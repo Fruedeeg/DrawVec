@@ -482,7 +482,9 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 		if p.is_empty():
 			continue
 		var ext := p.get_extension().to_lower()
-		if tag == "insert_image":
+		if ext == "np":
+			_import_np_as_new_note(p)
+		elif tag == "insert_image":
 			c.import_image_file(p)
 		elif tag == "insert_pdf":
 			c.import_pdf_file(p)
@@ -493,8 +495,33 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 				c.import_image_file(p)
 
 
+func _drop_entry_to_local_path(raw_entry: String) -> String:
+	var s := raw_entry.strip_edges()
+	if s.begins_with("file://"):
+		var stripped := s.substr(7)
+		if stripped.begins_with("localhost/"):
+			stripped = stripped.substr(9)
+		return stripped.uri_decode()
+	return ProjectSettings.globalize_path(s)
+
+
 func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Variant = null) -> void:
 	if files.is_empty():
+		return
+	var remaining := PackedStringArray()
+	var imported_single_np := false
+	for raw_entry in files:
+		var local_p := _drop_entry_to_local_path(raw_entry)
+		if local_p.get_extension().to_lower() == "np" and FileAccess.file_exists(local_p):
+			var is_bulk := NPImporter.is_bulk_np(local_p)
+			_import_np_as_new_note(local_p)
+			if not is_bulk:
+				imported_single_np = true
+		else:
+			remaining.append(raw_entry)
+	if imported_single_np and notes_manager != null and notes_manager.visible:
+		notes_manager.close_manager()
+	if remaining.is_empty():
 		return
 	var gpos: Vector2 = override_gpos if (override_gpos != null and override_gpos is Vector2) else get_viewport().get_mouse_position()
 	var target: InkCanvas = null
@@ -510,7 +537,7 @@ func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Varian
 	if idx != -1 and idx != active_tab_idx:
 		_activate_tab(idx)
 	var drop_world: Vector2 = target.to_world(gpos - target.global_position) if target.get_global_rect().has_point(gpos) else target.to_world(target.size * 0.5)
-	target.handle_dropped_entries(files, drop_world)
+	target.handle_dropped_entries(remaining, drop_world)
 
 
 func _exit_tree() -> void:
@@ -1387,7 +1414,7 @@ func _setup_insert_popup() -> void:
 	iv.add_child(b_pdf)
 
 	var b_any := Button.new()
-	UiIcons.apply_button_icon(b_any, "paperclip", 16.0, "Insert File...")
+	UiIcons.apply_button_icon(b_any, "paperclip", 16.0, "Insert File (.pdf/.np/Image)...")
 	b_any.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b_any.focus_mode = Control.FOCUS_NONE
 	b_any.pressed.connect(func():
@@ -4055,7 +4082,42 @@ func _on_new_note_from_manager(nb: String, title: String) -> void:
 	_activate_tab(idx)
 
 
+func _import_bulk_np_archive(parent_folder: String, np_path: String) -> void:
+	if notes_manager == null:
+		return
+	var res := NPImporter.import_bulk_np(notes_manager, np_path, parent_folder)
+	if not bool(res.get("ok", false)):
+		return
+	var root_folder := str(res.get("root_folder", ""))
+	if root_folder != "":
+		notes_manager.selected_manager_notebook = root_folder
+	notes_manager.refresh_dialog()
+	if not notes_manager.visible:
+		notes_manager.open_manager()
+
+
+func _import_np_as_new_note(np_path: String) -> void:
+	var nb := NotesManager.DEFAULT_FOLDER
+	if notes_manager != null and notes_manager.selected_manager_notebook != "":
+		nb = notes_manager.selected_manager_notebook
+	elif get_active_canvas() != null and get_active_canvas().current_notebook != "":
+		nb = get_active_canvas().current_notebook
+	if NPImporter.is_bulk_np(np_path) and notes_manager != null:
+		_import_bulk_np_archive(nb, np_path)
+		return
+	var raw_title := NPImporter.peek_note_title(np_path)
+	var title := notes_manager.sanitize_name(raw_title) if notes_manager != null else raw_title.validate_filename().strip_edges()
+	if title.is_empty():
+		title = "Untitled"
+	if notes_manager != null:
+		notes_manager.ensure_note_created(nb, title)
+	_on_pdf_note_imported(nb, title, np_path)
+
+
 func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
+	if pdf_path.get_extension().to_lower() == "np" and NPImporter.is_bulk_np(pdf_path) and notes_manager != null:
+		_import_bulk_np_archive(nb, pdf_path)
+		return
 	var final_title := title
 	if _find_open_tab(nb, final_title) != -1:
 		var n := 2
@@ -4065,9 +4127,19 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 	var idx := _create_canvas_tab(nb, final_title, false)
 	var c := canvases[idx]
 	c._clear_canvas_for_new_note()
-	c.import_pdf_file(pdf_path)
-	c.origin = Vector2.ZERO
-	c.zoom = 0.8
+	if pdf_path.get_extension().to_lower() == "np":
+		var res := NPImporter.import_np_into_canvas(c, pdf_path)
+		var cb: Rect2 = res.get("content_bounds", Rect2())
+		c.zoom = 0.8
+		if cb.has_area():
+			c.origin = cb.position - Vector2(40.0, 40.0)
+		else:
+			c.origin = Vector2.ZERO
+	else:
+		c.import_pdf_file(pdf_path)
+		c.origin = Vector2.ZERO
+		c.zoom = 0.8
+	c._refresh()
 	c.save_notes()
 	if notes_manager != null:
 		notes_manager.mark_note_opened(nb, final_title)
@@ -4156,7 +4228,7 @@ func _on_insert_pdf_into_active_note_pressed() -> void:
 
 func _open_insert_file_dialog() -> void:
 	if IOSBridge.is_available():
-		IOSBridge.open_file_picker(["pdf", "image"], "insert_file")
+		IOSBridge.open_file_picker(["pdf", "image", "np", "public.data"], "insert_file")
 		return
 	if active_note_file_dialog == null:
 		active_note_file_dialog = FileDialog.new()
@@ -4164,15 +4236,19 @@ func _open_insert_file_dialog() -> void:
 		active_note_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		active_note_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		active_note_file_dialog.filters = PackedStringArray([
-			"*.pdf, *.png, *.jpg, *.jpeg, *.webp ; Supported Documents & Images",
+			"*.pdf, *.np, *.png, *.jpg, *.jpeg, *.webp ; Supported Documents, Notes & Images",
 			"*.pdf ; PDF Document",
+			"*.np ; Notein Note Archive (*.np)",
 			"*.png, *.jpg, *.jpeg, *.webp ; Image Files"
 		])
 		active_note_file_dialog.file_selected.connect(func(path: String):
+			var ext := path.get_extension().to_lower()
+			if ext == "np":
+				_import_np_as_new_note(path)
+				return
 			var c := get_active_canvas()
 			if c == null:
 				return
-			var ext := path.get_extension().to_lower()
 			if ext == "pdf":
 				c.import_pdf_file(path)
 			elif ext in ["png", "jpg", "jpeg", "webp"]:

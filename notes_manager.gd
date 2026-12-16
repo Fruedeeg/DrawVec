@@ -266,6 +266,18 @@ func ensure_note_created(folder: String, title: String) -> void:
 	_save_meta()
 
 
+func set_note_created_at(folder: String, title: String, ts: float) -> void:
+	if ts <= 0.0:
+		return
+	_load_meta()
+	ensure_note_created(folder, title)
+	var key := _note_key(folder, title)
+	var entry: Dictionary = _meta["notes"][key]
+	entry["created_at"] = ts
+	_meta["notes"][key] = entry
+	_save_meta()
+
+
 func mark_note_opened(folder: String, title: String) -> void:
 	_load_meta()
 	ensure_note_created(folder, title)
@@ -1497,9 +1509,9 @@ func _build_ui() -> void:
 	header.add_child(btn_paste_note)
 
 	var b_import_pdf := Button.new()
-	UiIcons.apply_button_icon(b_import_pdf, "import_pdf", 16.0, "PDF as Note")
+	UiIcons.apply_button_icon(b_import_pdf, "import_pdf", 16.0, "PDF / .np")
 	b_import_pdf.focus_mode = Control.FOCUS_NONE
-	b_import_pdf.tooltip_text = "Import a PDF file as a new note"
+	b_import_pdf.tooltip_text = "Import a PDF or .np file as a new note"
 	b_import_pdf.pressed.connect(_on_import_pdf_as_note_pressed)
 	header.add_child(b_import_pdf)
 
@@ -1855,7 +1867,7 @@ func _build_context_menus() -> void:
 	grid_context_menu = PopupMenu.new()
 	grid_context_menu.add_item("New Note...", 0)
 	grid_context_menu.add_item("Paste Note", 1)
-	grid_context_menu.add_item("Import PDF as Note...", 2)
+	grid_context_menu.add_item("Import PDF / .np as Note...", 2)
 	grid_context_menu.id_pressed.connect(_on_grid_context_id)
 	add_child(grid_context_menu)
 
@@ -2077,14 +2089,18 @@ func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
 
 func _on_import_pdf_as_note_pressed() -> void:
 	if IOSBridge.is_available():
-		IOSBridge.open_file_picker(["pdf"], "import_pdf_note")
+		IOSBridge.open_file_picker(["pdf", "np", "public.data"], "import_pdf_note")
 		return
 	if pdf_file_dialog == null:
 		pdf_file_dialog = FileDialog.new()
 		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 		pdf_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		pdf_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
-		pdf_file_dialog.filters = PackedStringArray(["*.pdf ; PDF Document"])
+		pdf_file_dialog.filters = PackedStringArray([
+			"*.pdf, *.np ; PDF Documents & Notein Notes (*.pdf, *.np)",
+			"*.pdf ; PDF Document",
+			"*.np ; Notein Note Archive (*.np)"
+		])
 		pdf_file_dialog.file_selected.connect(_on_pdf_file_selected)
 		add_child(pdf_file_dialog)
 	pdf_file_dialog.popup_file_dialog()
@@ -2095,8 +2111,15 @@ func import_picked_pdf_as_note(path: String) -> void:
 
 
 func _on_pdf_file_selected(path: String) -> void:
-	var file_name := path.get_file().get_basename()
-	var note_title := sanitize_name(file_name)
+	var raw_name := path.get_file().get_basename()
+	if path.get_extension().to_lower() == "np":
+		if NPImporter.is_bulk_np(path):
+			pdf_note_imported.emit(selected_manager_notebook, sanitize_name(raw_name), path)
+			return
+		var peeked := NPImporter.peek_note_title(path)
+		if peeked != "":
+			raw_name = peeked
+	var note_title := sanitize_name(raw_name)
 	ensure_note_created(selected_manager_notebook, note_title)
 	pdf_note_imported.emit(selected_manager_notebook, note_title, path)
 	close_manager()

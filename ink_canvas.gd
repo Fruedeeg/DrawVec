@@ -5362,6 +5362,9 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		return
 
 	_ensure_render_batches()
+	var re_mask := _reattach_detached_selected_strokes()
+	if re_mask != 0:
+		_refresh_erase_mask(re_mask)
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		var cloned := _clone_stroke(s)
@@ -5468,9 +5471,6 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	selection_orig_strokes_data.clear()
 	selection_orig_images_data.clear()
 	selection_orig_texts_data.clear()
-	_detached_selected_strokes.clear()
-	_detached_selected_ink.clear()
-	_detached_selected_mid_hl.clear()
 	_clear_selection()
 	_refresh_selection_edit()
 	if viewport != null:
