@@ -155,6 +155,7 @@ var lbl_set_eraser_size_val: Label
 var chk_eraser_hl: CheckButton
 var chk_inverted_whole: CheckButton
 var chk_auto_select: CheckButton
+var chk_selection_fill: CheckButton
 var sel_size_mode_buttons: Array[Button] = []
 var sel_opacity_mode_buttons: Array[Button] = []
 var slider_rotate_zone: HSlider
@@ -273,6 +274,7 @@ func _get_default_settings() -> Dictionary:
 		"eraser_affects_highlighters": true,
 		"pen_inverted_uses_whole_stroke": true,
 		"auto_select_inserted": true,
+		"selection_fill_enabled": false,
 		"selection_size_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
 		"selection_opacity_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
 		"rotate_zone_px": 28.0,
@@ -380,6 +382,10 @@ func _process(delta: float) -> void:
 		return
 	var evs := IOSBridge.drain_events(delta)
 	var now_ms := Time.get_ticks_msec()
+	if not IOSBridge.pencil_active and IOSBridge.pencil_last_msec > 0 and (now_ms - IOSBridge.pencil_last_msec > 120):
+		for c in canvases:
+			if c != null and c.has_stuck_stylus():
+				c.force_end_stuck_stylus()
 	var hover_on := IOSBridge.hover_active and (now_ms - IOSBridge.hover_last_msec < 250)
 	if hover_on:
 		var vp_sz := get_viewport().get_visible_rect().size
@@ -856,6 +862,12 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 			cb.queue_free()
 	color_buttons.clear()
 
+	var btn_radius := 3
+	if btn_pen != null:
+		var pen_sb := btn_pen.get_theme_stylebox("normal")
+		if pen_sb is StyleBoxFlat:
+			btn_radius = (pen_sb as StyleBoxFlat).corner_radius_top_left
+
 	for i in range(palette_colors.size()):
 		var cb := Button.new()
 		cb.focus_mode = Control.FOCUS_NONE
@@ -866,10 +878,10 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 
 		var c_style := StyleBoxFlat.new()
 		c_style.bg_color = palette_colors[i]
-		c_style.corner_radius_bottom_left = 17
-		c_style.corner_radius_bottom_right = 17
-		c_style.corner_radius_top_left = 17
-		c_style.corner_radius_top_right = 17
+		c_style.corner_radius_bottom_left = btn_radius
+		c_style.corner_radius_bottom_right = btn_radius
+		c_style.corner_radius_top_left = btn_radius
+		c_style.corner_radius_top_right = btn_radius
 		cb.add_theme_stylebox_override("normal", c_style)
 		cb.add_theme_stylebox_override("hover", c_style)
 		cb.add_theme_stylebox_override("pressed", c_style)
@@ -2138,6 +2150,17 @@ func _setup_settings_popup() -> void:
 	)
 	sec_eraser.add_child(chk_auto_select)
 
+	chk_selection_fill = CheckButton.new()
+	chk_selection_fill.text = "Fill Selection Box"
+	chk_selection_fill.focus_mode = Control.FOCUS_NONE
+	chk_selection_fill.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["selection_fill_enabled"] = on
+		_apply_global_setting("selection_fill_enabled", on)
+	)
+	sec_eraser.add_child(chk_selection_fill)
+
 	var placement_labels := ["None", "Popup", "Top", "Both"]
 
 	var szm_row := HBoxContainer.new()
@@ -2471,6 +2494,7 @@ func _apply_global_setting(key: String, val) -> void:
 			"eraser_affects_highlighters": c.eraser_affects_highlighters = bool(val)
 			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
 			"auto_select_inserted": c.auto_select_inserted = bool(val)
+			"selection_fill_enabled": c.selection_fill_enabled = bool(val)
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -2522,6 +2546,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.eraser_affects_highlighters = bool(s.get("eraser_affects_highlighters", true))
 	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
 	c.auto_select_inserted = bool(s.get("auto_select_inserted", true))
+	c.selection_fill_enabled = bool(s.get("selection_fill_enabled", false))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))
@@ -3205,6 +3230,8 @@ func _sync_toolbar() -> void:
 		chk_inverted_whole.set_pressed_no_signal(active_c.pen_inverted_uses_whole_stroke)
 	if chk_auto_select != null:
 		chk_auto_select.set_pressed_no_signal(active_c.auto_select_inserted)
+	if chk_selection_fill != null:
+		chk_selection_fill.set_pressed_no_signal(active_c.selection_fill_enabled)
 	for i in range(sel_size_mode_buttons.size()):
 		sel_size_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.selection_size_slider_mode == i else Color(1, 1, 1, 0.65)
 	for i in range(sel_opacity_mode_buttons.size()):
@@ -3639,10 +3666,11 @@ func _on_split_drag_started() -> void:
 	_split_dragging = true
 	_split_collapse_side = ""
 	if current_mode == ViewMode.SPLIT:
+		var full_sz: Vector2 = split_container.size if split_container != null else get_viewport_rect().size
 		if split_left_idx >= 0 and split_left_idx < canvases.size():
-			canvases[split_left_idx].set_live_resizing(true)
+			canvases[split_left_idx].set_live_resizing(true, full_sz)
 		if split_right_idx >= 0 and split_right_idx < canvases.size():
-			canvases[split_right_idx].set_live_resizing(true)
+			canvases[split_right_idx].set_live_resizing(true, full_sz)
 
 
 func _get_collapse_threshold_px(total_w: float) -> float:

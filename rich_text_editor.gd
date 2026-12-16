@@ -51,6 +51,26 @@ func _reset_blink() -> void:
 		_blink_timer.start()
 
 
+func show_virtual_keyboard() -> void:
+	if target == null or not visible:
+		return
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		var r := get_selection_range()
+		DisplayServer.virtual_keyboard_show(
+			target.text,
+			get_global_rect(),
+			DisplayServer.KEYBOARD_TYPE_MULTILINE,
+			-1,
+			r.x,
+			r.y
+		)
+
+
+func hide_virtual_keyboard() -> void:
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		DisplayServer.virtual_keyboard_hide()
+
+
 func begin_edit(item: NoteText, z: float) -> void:
 	target = item
 	view_zoom = maxf(0.05, z)
@@ -62,10 +82,12 @@ func begin_edit(item: NoteText, z: float) -> void:
 	_dragging = false
 	_reset_blink()
 	grab_focus()
+	call_deferred("show_virtual_keyboard")
 	queue_redraw()
 
 
 func end_edit() -> void:
+	hide_virtual_keyboard()
 	visible = false
 	_dragging = false
 	if _blink_timer != null:
@@ -292,9 +314,28 @@ func _gui_input(event: InputEvent) -> void:
 				_reset_blink()
 				selection_changed.emit()
 				queue_redraw()
+				show_virtual_keyboard()
 			else:
 				_dragging = false
 			accept_event()
+		return
+
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			grab_focus()
+			var idx := target.get_char_index_at_local_point(_local_to_world(st.position))
+			sel_anchor = idx
+			sel_caret = idx
+			_dragging = false
+			_sync_typing_style_from_caret()
+			_reset_blink()
+			selection_changed.emit()
+			queue_redraw()
+			show_virtual_keyboard()
+		else:
+			_dragging = false
+		accept_event()
 		return
 
 	if event is InputEventMouseMotion:
@@ -442,6 +483,19 @@ func _gui_input(event: InputEvent) -> void:
 					_move_caret(target.text.length(), k.shift_pressed)
 				accept_event()
 				return
+
+		if k.unicode == 10 or k.unicode == 13:
+			_insert_text("\n")
+			accept_event()
+			return
+		if k.unicode == 8:
+			if has_text_selection():
+				var r := get_selection_range()
+				_delete_range(r.x, r.y)
+			elif sel_caret > 0:
+				_delete_range(sel_caret - 1, sel_caret)
+			accept_event()
+			return
 
 		if k.unicode >= 32 and not k.is_command_or_control_pressed():
 			_insert_text(String.chr(k.unicode))

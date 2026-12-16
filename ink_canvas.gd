@@ -59,6 +59,7 @@ var ink_layer: Node2D
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
+@export var selection_fill_enabled := false
 @export var eraser_radius_px := 14.0
 @export var eraser_partial := true
 @export var eraser_affects_highlighters := true
@@ -335,8 +336,11 @@ var _batch_build_count := 0
 var _nav_refresh_pending := false
 var _last_nav_msec := -10000
 var _live_resizing := false
+var _live_resize_extent := Vector2.ZERO
 var _resize_debounce_timer: Timer
 var _pending_localize_images: Array[NoteImage] = []
+var _pending_localize_src_dirs: Dictionary = {}
+var _bg_save_tasks: Array[int] = []
 
 # Standalone Notes Manager reference
 @export var notes_manager: NotesManager
@@ -700,10 +704,12 @@ func _select_at_click(wp: Vector2) -> void:
 				_recalculate_selection_bounds()
 				return
 
-	# 4. Images / PDFs
+	# 4. Images / PDFs (PDF pages are only selected by lassoing their border, not clicking inside)
 	for i in range(draw_order.size() - 1, -1, -1):
 		var item = draw_order[i]
 		if item is NoteImage and item.has_point(wp):
+			if item.is_pdf_document_page():
+				continue
 			selected_strokes.clear()
 			selected_images = [item]
 			selected_texts.clear()
@@ -746,7 +752,7 @@ func _on_canvas_resized() -> void:
 		_resize_debounce_timer.start()
 
 
-func set_live_resizing(active: bool) -> void:
+func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO) -> void:
 	if _live_resizing == active:
 		return
 	_live_resizing = active
@@ -760,15 +766,38 @@ func set_live_resizing(active: bool) -> void:
 	if active:
 		if _resize_debounce_timer != null:
 			_resize_debounce_timer.stop()
+		var extent := max_extent
+		if extent.x <= 1.0 or extent.y <= 1.0:
+			var p := get_parent()
+			if p is Control and (p as Control).size.x > 1.0 and (p as Control).size.y > 1.0:
+				extent = (p as Control).size
+			else:
+				extent = get_viewport_rect().size
+		extent = extent.max(size)
+		_live_resize_extent = extent
 		for n in freeze_nodes:
-			var sz := n.size
 			n.anchor_left = 0.0
 			n.anchor_top = 0.0
 			n.anchor_right = 0.0
 			n.anchor_bottom = 0.0
 			n.position = Vector2.ZERO
-			n.size = sz
+			n.size = extent
+		if viewport != null:
+			var s := Vector2i(maxi(1, roundi(extent.x)), maxi(1, roundi(extent.y)))
+			var phys := _get_physical_canvas_size(s)
+			var vp_sz := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
+			viewport.size = vp_sz
+			viewport.size_2d_override = s
+			if ink_viewport != null:
+				ink_viewport.size = vp_sz
+				ink_viewport.size_2d_override = s
+			for entry in _hl_pool:
+				var vp: SubViewport = entry["vp"]
+				vp.size = vp_sz
+				vp.size_2d_override = s
+			_refresh()
 	else:
+		_live_resize_extent = Vector2.ZERO
 		for n in freeze_nodes:
 			n.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_commit_viewport_resize()
@@ -817,7 +846,8 @@ func _update_grid_shader() -> void:
 	_grid_mat.set_shader_parameter("line_scale", grid_line_scale)
 	_grid_mat.set_shader_parameter("view_origin", origin)
 	_grid_mat.set_shader_parameter("view_zoom", zoom)
-	_grid_mat.set_shader_parameter("view_size", size.max(Vector2.ONE))
+	var view_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else size
+	_grid_mat.set_shader_parameter("view_size", view_sz.max(Vector2.ONE))
 
 
 func _invalidate_render_batches() -> void:
@@ -1088,7 +1118,11 @@ func _refresh_selection_edit() -> void:
 
 
 func _visible_world_rect() -> Rect2:
-	var sz := size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
+	var sz: Vector2
+	if _live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0:
+		sz = _live_resize_extent
+	else:
+		sz = size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
 	return Rect2(origin, sz / zoom)
 	
 func _on_view_changed() -> void:
@@ -1323,6 +1357,11 @@ func _cancel_live_drawing() -> void:
 	if live_erasing:
 		_end_erase()
 	lasso_active = false
+	_stylus_touch_idx = -1
+	_stylus_erase_pending = false
+	_finger_drawing = false
+	_finger_draw_touch_idx = -1
+	_finger_erase_pending = false
 
 
 func _cancel_touch_hold() -> void:
@@ -1385,6 +1424,8 @@ func _update_title_label() -> void:
 func save_notes() -> void:
 	if _is_editing_text():
 		_commit_text_edit()
+	_flush_pending_localize_images()
+	_wait_bg_save_tasks()
 	if notes_manager == null:
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
@@ -1569,6 +1610,20 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventScreenTouch:
 		if not event.pressed or event.is_canceled():
+			if _stylus_touch_idx != -1 and event.index == _stylus_touch_idx:
+				last_pen_time_msec = Time.get_ticks_msec()
+				_end_stylus_touch(event.position - global_position)
+				_stylus_touch_idx = -1
+				get_viewport().set_input_as_handled()
+				return
+			if _finger_drawing and event.index == _finger_draw_touch_idx and (event.is_canceled() or not get_global_rect().has_point(event.position)):
+				active_touches.erase(event.index)
+				touch_last_seen.erase(event.index)
+				_finish_finger_draw_at(event.position - global_position)
+				if active_touches.is_empty():
+					_finger_gesture_lock = false
+				get_viewport().set_input_as_handled()
+				return
 			active_touches.erase(event.index)
 			touch_last_seen.erase(event.index)
 			if active_touches.size() < 2:
@@ -1627,9 +1682,18 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				last_pen_time_msec = Time.get_ticks_msec()
 				_end_stylus_touch(e.position)
 				_stylus_touch_idx = -1
-			return
-		# Active stylus rejects simultaneous palm/finger touches.
-		return
+				return
+			force_end_stuck_stylus()
+		else:
+			var stale_stylus := false
+			if e.pressed and not e.is_canceled() and IOSBridge.is_available():
+				if IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size) or (not IOSBridge.pencil_active and IOSBridge.pencil_last_msec > 0 and Time.get_ticks_msec() - IOSBridge.pencil_last_msec > 120):
+					stale_stylus = true
+			if stale_stylus:
+				force_end_stuck_stylus()
+			else:
+				# Active stylus rejects simultaneous palm/finger touches.
+				return
 
 	if e.pressed and not e.is_canceled() and IOSBridge.is_available():
 		var vp_sz := get_viewport_rect().size
@@ -1646,6 +1710,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			return
 
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
+		if _finger_drawing or live != null:
+			_cancel_live_drawing()
 		_cancel_touch_hold()
 		active_touches.clear()
 		touch_last_seen.clear()
@@ -1839,11 +1905,16 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 
 	if _stylus_touch_idx != -1:
 		if e.index == _stylus_touch_idx:
-			last_pen_time_msec = Time.get_ticks_msec()
-			var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
-			pen_inverted = e.pen_inverted
-			_drag_stylus_touch(e.position, p, e.tilt)
-		return
+			if IOSBridge.is_available() and not IOSBridge.pencil_active and IOSBridge.pencil_last_msec > 0 and (Time.get_ticks_msec() - IOSBridge.pencil_last_msec > 120):
+				force_end_stuck_stylus()
+			else:
+				last_pen_time_msec = Time.get_ticks_msec()
+				var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
+				pen_inverted = e.pen_inverted
+				_drag_stylus_touch(e.position, p, e.tilt)
+				return
+		else:
+			return
 
 	if not finger_draw_mode and (e.pressure > 0.0 or e.pen_inverted or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))):
 		last_pen_time_msec = Time.get_ticks_msec()
@@ -2032,31 +2103,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			return
 
 		if _finger_drawing and e.index == _finger_draw_touch_idx and not _finger_gesture_lock:
-			_finger_drawing = false
-			if line_active:
-				var mask := _end_line(e.position)
-				_refresh_erase_mask(mask)
-			elif text_drag_active:
-				_end_text_drag(e.position)
-				_refresh()
-			elif current_tool == Tool.LASSO_SELECT:
-				_handle_lasso_select_release(e.position)
-			elif current_tool == Tool.LASSO_ERASER and lasso_active:
-				_finish_lasso_erase()
-			elif current_tool == Tool.HULL_HIGHLIGHTER and lasso_active:
-				_finish_hull_highlight()
-				_refresh()
-			elif _finger_erase_pending:
-				_finger_erase_pending = false
-				var mask := _begin_erase(e.position)
-				_end_erase()
-				_refresh_erase_mask(mask)
-			elif live_erasing:
-				_end_erase()
-				_refresh()
-			elif live != null:
-				var mask := _end_stroke(e.position)
-				_refresh_erase_mask(mask)
+			_finish_finger_draw_at(e.position)
 
 		if active_touches.is_empty():
 			var max_f := _touch_gesture_max_fingers
@@ -2246,6 +2293,47 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 		_refresh()
 	elif _stylus_erase_pending:
 		_stylus_erase_pending = false
+		var mask := _begin_erase(screen_p)
+		_end_erase()
+		_refresh_erase_mask(mask)
+	elif live_erasing:
+		_end_erase()
+		_refresh()
+	elif live != null:
+		var mask := _end_stroke(screen_p)
+		_refresh_erase_mask(mask)
+
+
+func has_stuck_stylus() -> bool:
+	return _stylus_touch_idx != -1
+
+
+func force_end_stuck_stylus() -> void:
+	if _stylus_touch_idx == -1:
+		return
+	last_pen_time_msec = Time.get_ticks_msec()
+	_end_stylus_touch(cursor_pos)
+	_stylus_touch_idx = -1
+
+
+func _finish_finger_draw_at(screen_p: Vector2) -> void:
+	_finger_drawing = false
+	_finger_draw_touch_idx = -1
+	if line_active:
+		var mask := _end_line(screen_p)
+		_refresh_erase_mask(mask)
+	elif text_drag_active:
+		_end_text_drag(screen_p)
+		_refresh()
+	elif current_tool == Tool.LASSO_SELECT:
+		_handle_lasso_select_release(screen_p)
+	elif current_tool == Tool.LASSO_ERASER and lasso_active:
+		_finish_lasso_erase()
+	elif current_tool == Tool.HULL_HIGHLIGHTER and lasso_active:
+		_finish_hull_highlight()
+		_refresh()
+	elif _finger_erase_pending:
+		_finger_erase_pending = false
 		var mask := _begin_erase(screen_p)
 		_end_erase()
 		_refresh_erase_mask(mask)
@@ -2993,7 +3081,7 @@ func _recognize_and_snap_shape() -> void:
 		var d := p1 - p0
 		var ang := d.angle()
 		var snapped_card := snappedf(ang, PI * 0.5)
-		if absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(5.0):
+		if chord * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.8):
 			p1 = p0 + Vector2.from_angle(snapped_card) * chord
 		_shape_snapped = true
 		_shape_kind = "line"
@@ -3335,7 +3423,7 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 				p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
 			else:
 				var snapped_card := snappedf(ang, PI * 0.5)
-				if absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(4.0):
+				if len_d * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.6):
 					p1 = _shape_origin + Vector2.from_angle(snapped_card) * len_d
 		live.shape_center = (_shape_origin + p1) * 0.5
 		live.shape_rotation = (p1 - _shape_origin).angle()
@@ -3550,6 +3638,7 @@ func _open_text_editor() -> void:
 	text_editor.begin_edit(editing_text, zoom)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
+	text_editor.show_virtual_keyboard()
 	_update_text_format_menu()
 	_refresh()
 
@@ -4273,7 +4362,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 					end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
 				else:
 					var snapped_card := snappedf(ang, PI * 0.5)
-					if absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(4.0):
+					if len_d * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.6):
 						end_pt = opp_pt + Vector2.from_angle(snapped_card) * len_d
 			sh.points[selection_drag_handle] = end_pt
 			sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
@@ -4784,6 +4873,8 @@ func _finish_hull_highlight() -> void:
 func _image_interacts_with_lasso(img: NoteImage, poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> bool:
 	if poly_bounds.size != Vector2.ZERO and not img.get_bounds().intersects(poly_bounds):
 		return false
+	if img.is_pdf_document_page():
+		return img.border_intersects_polygon(poly) or img.is_fully_inside_polygon(poly)
 	if _is_selection_only_inside_image(img, poly):
 		return true
 	return img.is_touched_by_polygon(poly)
@@ -5185,6 +5276,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
 	selection_transform = Transform2D.IDENTITY
+	_update_selection_menu()
 	_refresh_selection_edit()
 
 
@@ -5213,6 +5305,7 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		draw_order.erase(img)
 		_ordered_images.erase(img)
 		_pending_localize_images.erase(img)
+		_pending_localize_src_dirs.erase(img)
 		out_images.append(img)
 
 	var out_texts: Array[NoteText] = []
@@ -5257,6 +5350,7 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		"texts": out_texts,
 		"rect": payload_rect,
 		"source": _note_key(),
+		"source_base_dir": _get_note_base_dir(),
 		"source_zoom": zoom,
 		"touch_index": touch_idx
 	}
@@ -5293,10 +5387,14 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 		else:
 			_detached_selected_mid_hl.append(s)
 
+	var src_base_dir := str(payload.get("source_base_dir", ""))
 	var new_images: Array[NoteImage] = []
 	for img: NoteImage in payload.get("images", []):
-		if cross_note and not _pending_localize_images.has(img):
-			_pending_localize_images.append(img)
+		if cross_note:
+			if not _pending_localize_images.has(img):
+				_pending_localize_images.append(img)
+			if src_base_dir != "":
+				_pending_localize_src_dirs[img] = src_base_dir
 		if delta != Vector2.ZERO:
 			img.translate(delta)
 		if do_scale:
@@ -5331,6 +5429,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
 	selection_transform = Transform2D.IDENTITY
+	_update_selection_menu()
 	_refresh_selection_edit()
 
 
@@ -5343,10 +5442,8 @@ func _finish_drag_duplicate() -> void:
 	if selection_transform != Transform2D.IDENTITY:
 		_commit_selection_transform()
 
-	for img in _pending_localize_images:
-		if images.has(img):
-			_localize_image(img)
-	_pending_localize_images.clear()
+	if not _pending_localize_images.is_empty():
+		call_deferred("_flush_pending_localize_images")
 
 	undo_stack.append({
 		"type": "paste_selection",
@@ -5362,8 +5459,8 @@ func _finish_drag_duplicate() -> void:
 	selection_orig_images_data.clear()
 	selection_orig_texts_data.clear()
 
-	_invalidate_render_batches()
-	_refresh()
+	_update_selection_menu()
+	_refresh_selection_edit()
 
 
 # ---------------------------------------------------------------- Copy, Paste, Duplicate
@@ -5519,17 +5616,57 @@ func copy_selection() -> void:
 	}
 
 ## Writes an image's pixels into THIS note's assets as WebP and makes it a plain image item
-func _localize_image(item: NoteImage) -> void:
+func _wait_bg_save_tasks() -> void:
+	if _bg_save_tasks.is_empty():
+		return
+	for tid in _bg_save_tasks:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_bg_save_tasks.clear()
+
+
+func _flush_pending_localize_images() -> void:
+	for bi in range(_bg_save_tasks.size() - 1, -1, -1):
+		var tid := _bg_save_tasks[bi]
+		if WorkerThreadPool.is_task_completed(tid):
+			WorkerThreadPool.wait_for_task_completion(tid)
+			_bg_save_tasks.remove_at(bi)
+	if _pending_localize_images.is_empty():
+		return
+	var pending := _pending_localize_images.duplicate()
+	var src_dirs := _pending_localize_src_dirs.duplicate()
+	_pending_localize_images.clear()
+	_pending_localize_src_dirs.clear()
+	for img in pending:
+		if images.has(img):
+			_localize_image(img, str(src_dirs.get(img, "")))
+
+
+func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
+	if not item.is_pdf_page and item.rel_path != "" and source_base_dir != "":
+		var src_abs := source_base_dir.path_join(item.rel_path)
+		if FileAccess.file_exists(src_abs):
+			var assets_dir := _get_note_assets_dir()
+			if not DirAccess.dir_exists_absolute(assets_dir):
+				DirAccess.make_dir_recursive_absolute(assets_dir)
+			var ext := item.rel_path.get_extension().to_lower()
+			if ext.is_empty():
+				ext = "webp"
+			var fname := "paste_%d_%d.%s" % [Time.get_ticks_msec(), randi() % 100000, ext]
+			if DirAccess.copy_absolute(src_abs, assets_dir + "/" + fname) == OK:
+				item.rel_path = _get_note_assets_rel_dir() + "/" + fname
+				return
+
 	var image: Image = null
 	if item.is_pdf_page:
-		if item.pdf_global_path == "":
-			return
-		var scale := 2.0
-		var base := item.pdf_base_size
-		if base.x > 0.0:
-			scale = minf(1700.0 / base.x,
-				float(PDFImporter.MAX_TEX_SIDE) / maxf(base.x, base.y))
-		image = PDFImporter.render_page(item.pdf_global_path, item.pdf_page_index, scale)
+		if item.texture != null:
+			image = item.texture.get_image()
+		elif item.pdf_global_path != "":
+			var scale := 2.0
+			var base := item.pdf_base_size
+			if base.x > 0.0:
+				scale = minf(1700.0 / base.x,
+					float(PDFImporter.MAX_TEX_SIDE) / maxf(base.x, base.y))
+			image = PDFImporter.render_page(item.pdf_global_path, item.pdf_page_index, scale)
 	elif item.texture != null:
 		image = item.texture.get_image()
 
@@ -5541,15 +5678,19 @@ func _localize_image(item: NoteImage) -> void:
 		DirAccess.make_dir_recursive_absolute(assets_dir)
 
 	var fname := "paste_%d_%d.webp" % [Time.get_ticks_msec(), randi() % 100000]
-	image.save_webp(assets_dir + "/" + fname, false, 0.9)
-
-	item.texture = NoteImage.make_mipmapped_texture(image)
+	var dst_abs := assets_dir + "/" + fname
+	if item.texture == null:
+		item.texture = NoteImage.make_mipmapped_texture(image)
 	item.rel_path = _get_note_assets_rel_dir() + "/" + fname
 	item.is_pdf_page = false
 	item.pdf_thumb = null
 	item.pdf_global_path = ""
 	item.pdf_base_size = Vector2.ZERO
 	item.pdf_tex_scale = 0.0
+
+	var img_copy := image
+	var tid := WorkerThreadPool.add_task(func(): img_copy.save_webp(dst_abs, false, 0.9))
+	_bg_save_tasks.append(tid)
 
 func cut_selection() -> void:
 	if not _has_selection():
@@ -7461,7 +7602,8 @@ func _draw_overlay() -> void:
 		else:
 			var sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
 			if selection_drag_mode != 3 and not drag_duplicate_active:
-				overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.12), true)
+				if selection_fill_enabled:
+					overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.12), true)
 				overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.9), false, 2.0)
 				var handles = _get_selection_handles_screen()
 
@@ -7483,11 +7625,11 @@ func _draw_overlay() -> void:
 	if (cursor_inside or live != null) and not _is_editing_text() and current_tool == Tool.LASSO_SELECT and (_hover_select_cursor == "rotate" or selection_drag_mode == 3):
 		var rot_pos := cursor_pos if hide_os_cursor else (cursor_pos + Vector2(14.0, -14.0))
 		_draw_rotate_cursor_icon(rot_pos)
+	elif (cursor_inside or live_erasing or _finger_erase_pending) and _is_standard_erasing() and not _is_editing_text():
+		overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, Color(0, 0, 0, 0.7), 1.5, true)
 	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
 		var tip_pos := to_screen(live_tip) if live != null else cursor_pos
-		if _is_standard_erasing():
-			overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, Color(0, 0, 0, 0.7), 1.5, true)
-		elif current_tool == Tool.PEN:
+		if current_tool == Tool.PEN:
 			var pen_w := _target_width() if live != null else brush_size
 			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)
 			overlay.draw_circle(tip_pos, tip_r, _safe_color(color_index))

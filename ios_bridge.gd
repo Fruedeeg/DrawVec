@@ -135,16 +135,18 @@ static func drain_events(delta: float = 0.016) -> Array[Dictionary]:
 	if not is_available():
 		return []
 	poll_udp_now()
-	_poll_accum += delta
-	if _poll_accum >= 0.45:
-		_poll_accum = 0.0
-		var res := _rpc_call({"cmd": "poll_events"}, 400)
-		if bool(res.get("ok", false)):
-			var evs: Variant = res.get("events", [])
-			if evs is Array:
-				for item in evs:
-					if item is Dictionary:
-						_ingest_event(item)
+	if not pencil_active:
+		_poll_accum += delta
+		var tcp_interval := 1.0 if (_udp != null and _udp_port > 0) else 0.45
+		if _poll_accum >= tcp_interval:
+			_poll_accum = 0.0
+			var res := _rpc_call({"cmd": "poll_events"}, 400)
+			if bool(res.get("ok", false)):
+				var evs: Variant = res.get("events", [])
+				if evs is Array:
+					for item in evs:
+						if item is Dictionary:
+							_ingest_event(item)
 	if _event_queue.is_empty():
 		return []
 	var out: Array[Dictionary] = _event_queue.duplicate()

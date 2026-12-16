@@ -110,14 +110,9 @@ func is_fully_inside_polygon(poly: PackedVector2Array) -> bool:
 	return true
 
 
-func is_touched_by_polygon(poly: PackedVector2Array) -> bool:
-	if poly.size() < 3:
+func border_intersects_polygon(poly: PackedVector2Array) -> bool:
+	if poly.size() < 2:
 		return false
-	if is_fully_inside_polygon(poly):
-		return true
-	if Geometry2D.is_point_in_polygon(rect.get_center(), poly):
-		return true
-
 	var corners := get_corners()
 	for i in range(4):
 		var a = corners[i]
@@ -128,6 +123,16 @@ func is_touched_by_polygon(poly: PackedVector2Array) -> bool:
 			if Geometry2D.segment_intersects_segment(a, b, p1, p2) != null:
 				return true
 	return false
+
+
+func is_touched_by_polygon(poly: PackedVector2Array) -> bool:
+	if poly.size() < 3:
+		return false
+	if is_fully_inside_polygon(poly):
+		return true
+	if Geometry2D.is_point_in_polygon(rect.get_center(), poly):
+		return true
+	return border_intersects_polygon(poly)
 
 
 ## Saves clean relative paths without embedding large image buffers
