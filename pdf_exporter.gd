@@ -1,0 +1,1023 @@
+class_name PDFExporter
+extends RefCounted
+
+## Pure-GDScript vector + image PDF 1.4 exporter for InkCanvas notes.
+## Usage:
+##   PDFExporter.export_canvas_to_pdf(canvas, "/path/to/out.pdf", {"mode": "auto", "include_background": true})
+
+const A4_W_PT := 595.28
+const A4_H_PT := 841.89
+
+static var _mixbox_lut_img: Image = null
+static var _mixbox_lut_checked := false
+
+const WINANSI_SPECIAL := {
+	0x20AC: 0x80, 0x201A: 0x82, 0x0192: 0x83, 0x201E: 0x84, 0x2026: 0x85,
+	0x2020: 0x86, 0x2021: 0x87, 0x02C6: 0x88, 0x2030: 0x89, 0x0160: 0x8A,
+	0x2039: 0x8B, 0x0152: 0x8C, 0x017D: 0x8E, 0x2018: 0x91, 0x2019: 0x92,
+	0x201C: 0x93, 0x201D: 0x94, 0x2022: 0x95, 0x2013: 0x96, 0x2014: 0x97,
+	0x02DC: 0x98, 0x2122: 0x99, 0x0161: 0x9A, 0x203A: 0x9B, 0x0153: 0x9C,
+	0x017E: 0x9E, 0x0178: 0x9F
+}
+
+
+static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options: Dictionary = {}) -> Dictionary:
+	if canvas == null:
+		return {"ok": false, "pages": 0, "bytes": 0, "error": "No canvas to export."}
+	var gp := ProjectSettings.globalize_path(output_path)
+	if gp.is_empty():
+		return {"ok": false, "pages": 0, "bytes": 0, "error": "Empty output path."}
+
+	var mode := str(options.get("mode", "auto"))
+	var include_bg := bool(options.get("include_background", true))
+	var margin_pt := clampf(float(options.get("margin", 28.0)), 0.0, 120.0)
+
+	var bounds := _compute_content_bounds(canvas)
+	var pages := _build_page_specs(canvas, bounds, mode, margin_pt)
+	if pages.is_empty():
+		return {"ok": false, "pages": 0, "bytes": 0, "error": "No pages generated."}
+
+	var writer := _PDFWriter.new()
+	var catalog_id := writer.reserve_obj()
+	var pages_id := writer.reserve_obj()
+
+	var f_reg_id := writer.add_dict_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+	var f_bold_id := writer.add_dict_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+	var f_ital_id := writer.add_dict_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>")
+	var f_bi_id := writer.add_dict_obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>")
+	var fonts_dict_str := "<< /F1 %d 0 R /F2 %d 0 R /F3 %d 0 R /F4 %d 0 R >>" % [f_reg_id, f_bold_id, f_ital_id, f_bi_id]
+
+	# Shared caches across pages
+	var image_xobj_cache: Dictionary = {}  # NoteImage -> {"name": String, "id": int}
+	var img_counter := 0
+	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
+	var gs_counter := 0
+	var hl_form_counter := 0
+
+	var page_ids: Array[int] = []
+
+	for page_spec in pages:
+		var world_rect: Rect2 = page_spec["world_rect"]
+		var page_w: float = float(page_spec["page_w"])
+		var page_h: float = float(page_spec["page_h"])
+		var scale: float = float(page_spec["scale"])
+		var off_x: float = float(page_spec["off_x"])
+		var off_y: float = float(page_spec["off_y"])
+
+		var page_xobjs: Array[String] = []
+		var page_gs: Array[String] = []
+		var seen_xobj: Dictionary = {}
+		var seen_gs: Dictionary = {}
+
+		var parts := PackedStringArray()
+		parts.append("q\n0 0 %.3f %.3f re W n\n" % [page_w, page_h])
+
+		# Transform DrawVec world (Y-down) into PDF page space (Y-up)
+		var m_e := off_x - world_rect.position.x * scale
+		var m_f := page_h - off_y + world_rect.position.y * scale
+		parts.append("%.5f 0 0 %.5f %.3f %.3f cm\n" % [scale, -scale, m_e, m_f])
+
+		if include_bg:
+			_emit_background(parts, canvas, world_rect, scale)
+
+		# 1. Background highlighters (hl_layer < 0)
+		for item in canvas.draw_order:
+			if item is Stroke:
+				var s: Stroke = item
+				if s.is_highlighter and s.hl_layer < 0 and s.bounds.intersects(world_rect):
+					hl_form_counter += 1
+					var form_name := "/HL%d" % hl_form_counter
+					var form_id := _build_highlighter_form_xobj(writer, s)
+					if form_id != -1:
+						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+						gs_counter = int(gs_info["next_counter"])
+						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+
+		# 2. Images & imported PDF pages
+		for item in canvas.draw_order:
+			if item is NoteImage:
+				var img_item: NoteImage = item
+				if not img_item.get_bounds().intersects(world_rect):
+					continue
+				var xinfo: Dictionary
+				if image_xobj_cache.has(img_item):
+					xinfo = image_xobj_cache[img_item]
+				else:
+					img_counter += 1
+					var xid := _build_image_xobj(writer, img_item)
+					if xid == -1:
+						continue
+					xinfo = {"name": "/Im%d" % img_counter, "id": xid}
+					image_xobj_cache[img_item] = xinfo
+				var xname: String = xinfo["name"]
+				if not seen_xobj.has(xname):
+					seen_xobj[xname] = true
+					page_xobjs.append("%s %d 0 R" % [xname, int(xinfo["id"])])
+				_emit_image_draw(parts, img_item, xname)
+
+		# 3. Middle highlighters (hl_layer == 0, Mixbox pigment mixing + Multiply blend)
+		var hl_res := _emit_middle_highlighters_mixbox(
+			writer, canvas, world_rect, parts, page_xobjs,
+			gs_cache, seen_gs, page_gs, hl_form_counter, img_counter, gs_counter
+		)
+		hl_form_counter = int(hl_res["hl_counter"])
+		img_counter = int(hl_res["img_counter"])
+		gs_counter = int(hl_res["gs_counter"])
+
+		# 4. Regular ink strokes & vector rich text (in draw_order)
+		for item in canvas.draw_order:
+			if item is Stroke:
+				var s: Stroke = item
+				if not s.is_highlighter and s.bounds.intersects(world_rect):
+					_emit_solid_stroke(parts, s)
+			elif item is NoteText:
+				var txt: NoteText = item
+				if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
+					_emit_note_text(parts, txt)
+
+		# 5. Top highlighters (hl_layer > 0)
+		for item in canvas.draw_order:
+			if item is Stroke:
+				var s: Stroke = item
+				if s.is_highlighter and s.hl_layer > 0 and s.bounds.intersects(world_rect):
+					hl_form_counter += 1
+					var form_name := "/HL%d" % hl_form_counter
+					var form_id := _build_highlighter_form_xobj(writer, s)
+					if form_id != -1:
+						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+						gs_counter = int(gs_info["next_counter"])
+						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+
+		parts.append("Q\n")
+		var raw_stream := "".join(parts).to_ascii_buffer()
+		var comp_stream := raw_stream.compress(FileAccess.COMPRESSION_DEFLATE)
+		var content_id := writer.add_stream_obj("<< /Filter /FlateDecode /Length %d >>" % comp_stream.size(), comp_stream)
+
+		var res_parts := PackedStringArray(["<< /Font ", fonts_dict_str])
+		if not page_xobjs.is_empty():
+			res_parts.append(" /XObject << " + " ".join(page_xobjs) + " >>")
+		if not page_gs.is_empty():
+			res_parts.append(" /ExtGState << " + " ".join(page_gs) + " >>")
+		res_parts.append(" >>")
+
+		var page_dict := "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] /Resources %s /Contents %d 0 R >>" % [
+			pages_id, page_w, page_h, "".join(res_parts), content_id
+		]
+		page_ids.append(writer.add_dict_obj(page_dict))
+
+	var kids_strs := PackedStringArray()
+	for pid in page_ids:
+		kids_strs.append("%d 0 R" % pid)
+	writer.set_obj_dict(pages_id, "<< /Type /Pages /Count %d /Kids [%s] >>" % [page_ids.size(), " ".join(kids_strs)])
+	writer.set_obj_dict(catalog_id, "<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
+
+	var pdf_bytes := writer.finalize(catalog_id)
+	var fa := FileAccess.open(gp, FileAccess.WRITE)
+	if fa == null:
+		return {"ok": false, "pages": 0, "bytes": 0, "error": "Failed to write file: %s" % gp}
+	fa.store_buffer(pdf_bytes)
+	fa.close()
+	return {"ok": true, "pages": page_ids.size(), "bytes": pdf_bytes.size(), "error": ""}
+
+
+static func _compute_content_bounds(canvas: InkCanvas) -> Rect2:
+	var has := false
+	var r := Rect2()
+	for item in canvas.draw_order:
+		var ib := Rect2()
+		if item is Stroke:
+			var s: Stroke = item
+			if s.bounds.size == Vector2.ZERO and s.points.is_empty():
+				continue
+			ib = s.bounds
+		elif item is NoteImage:
+			ib = (item as NoteImage).get_bounds()
+		elif item is NoteText:
+			var txt: NoteText = item
+			if txt.text.is_empty():
+				continue
+			ib = txt.get_bounds()
+		else:
+			continue
+		if not has:
+			r = ib
+			has = true
+		else:
+			r = r.merge(ib)
+	if not has:
+		return Rect2(Vector2.ZERO, Vector2(A4_W_PT, A4_H_PT))
+	if r.size.x < 10.0:
+		r = r.grow_individual(10.0, 0.0, 10.0, 0.0)
+	if r.size.y < 10.0:
+		r = r.grow_individual(0.0, 10.0, 0.0, 10.0)
+	return r
+
+
+static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: String, margin_pt: float) -> Array[Dictionary]:
+	var eff_mode := mode
+	if eff_mode == "auto":
+		eff_mode = "pdf_pages" if canvas.has_pdf_pages() else "fit"
+
+	var pages: Array[Dictionary] = []
+	if eff_mode == "pdf_pages" or eff_mode == "pdf_pages_expanded":
+		var pdf_imgs: Array[NoteImage] = []
+		for img in canvas.images:
+			if img.is_pdf_document_page():
+				pdf_imgs.append(img)
+		if not pdf_imgs.is_empty():
+			pdf_imgs.sort_custom(func(a: NoteImage, b: NoteImage):
+				if absf(a.rect.position.y - b.rect.position.y) > 40.0:
+					return a.rect.position.y < b.rect.position.y
+				return a.rect.position.x < b.rect.position.x
+			)
+			var item_boxes: Array[Rect2] = []
+			if eff_mode == "pdf_pages_expanded":
+				for item in canvas.draw_order:
+					if item is Stroke:
+						var s: Stroke = item
+						if s.bounds.size == Vector2.ZERO and s.points.is_empty():
+							continue
+						item_boxes.append(s.bounds)
+					elif item is NoteImage:
+						var ni: NoteImage = item
+						if not ni.is_pdf_document_page():
+							item_boxes.append(ni.get_bounds())
+					elif item is NoteText:
+						var nt: NoteText = item
+						if not nt.text.is_empty():
+							item_boxes.append(nt.get_bounds())
+
+			for p_img in pdf_imgs:
+				var pr := p_img.rect
+				var w_rect := pr
+				if eff_mode == "pdf_pages_expanded":
+					var left_limit := -INF
+					var right_limit := INF
+					var pc_x := pr.get_center().x
+					for other in pdf_imgs:
+						if other == p_img:
+							continue
+						var opr := other.rect
+						var ov_y := minf(pr.end.y, opr.end.y) - maxf(pr.position.y, opr.position.y)
+						if ov_y > 0.3 * minf(pr.size.y, opr.size.y):
+							var oc_x := opr.get_center().x
+							if oc_x < pc_x:
+								left_limit = maxf(left_limit, (opr.end.x + pr.position.x) * 0.5)
+							elif oc_x > pc_x:
+								right_limit = minf(right_limit, (pr.end.x + opr.position.x) * 0.5)
+
+					var min_x := pr.position.x
+					var max_x := pr.end.x
+					var has_left := false
+					var has_right := false
+					for ib in item_boxes:
+						if ib.end.y <= pr.position.y or ib.position.y >= pr.end.y:
+							continue
+						var ic_x := ib.get_center().x
+						if ic_x < left_limit or ic_x > right_limit:
+							continue
+						if ib.position.x < min_x:
+							min_x = maxf(left_limit, ib.position.x)
+							has_left = true
+						if ib.end.x > max_x:
+							max_x = minf(right_limit, ib.end.x)
+							has_right = true
+					if has_left:
+						min_x = maxf(left_limit, min_x - margin_pt)
+					if has_right:
+						max_x = minf(right_limit, max_x + margin_pt)
+					w_rect = Rect2(min_x, pr.position.y, maxf(pr.size.x, max_x - min_x), pr.size.y)
+
+				var pw := maxf(72.0, w_rect.size.x)
+				var ph := maxf(72.0, w_rect.size.y)
+				pages.append({
+					"world_rect": w_rect,
+					"page_w": pw,
+					"page_h": ph,
+					"scale": 1.0,
+					"off_x": 0.0,
+					"off_y": 0.0
+				})
+			return pages
+		eff_mode = "fit"
+
+	if eff_mode == "a4":
+		var avail_w := maxf(100.0, A4_W_PT - margin_pt * 2.0)
+		var avail_h := maxf(100.0, A4_H_PT - margin_pt * 2.0)
+		var world_slice_w := clampf(content_bounds.size.x, 400.0, 1200.0)
+		var scale := avail_w / world_slice_w
+		var world_slice_h := avail_h / scale
+		var cols := maxi(1, ceili(content_bounds.size.x / world_slice_w - 0.001))
+		var rows := maxi(1, ceili(content_bounds.size.y / world_slice_h - 0.001))
+		for r_i in range(rows):
+			for c_i in range(cols):
+				var wx := content_bounds.position.x + float(c_i) * world_slice_w
+				var wy := content_bounds.position.y + float(r_i) * world_slice_h
+				pages.append({
+					"world_rect": Rect2(wx, wy, world_slice_w, world_slice_h),
+					"page_w": A4_W_PT,
+					"page_h": A4_H_PT,
+					"scale": scale,
+					"off_x": margin_pt,
+					"off_y": margin_pt
+				})
+		return pages
+
+	# "fit": single exact-size vector page around all content
+	var fit_w := maxf(72.0, content_bounds.size.x + margin_pt * 2.0)
+	var fit_h := maxf(72.0, content_bounds.size.y + margin_pt * 2.0)
+	pages.append({
+		"world_rect": content_bounds.grow(margin_pt),
+		"page_w": fit_w,
+		"page_h": fit_h,
+		"scale": 1.0,
+		"off_x": 0.0,
+		"off_y": 0.0
+	})
+	return pages
+
+
+static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: Rect2, scale: float) -> void:
+	var pc := canvas.paper_color
+	parts.append("%.3f %.3f %.3f rg %.3f %.3f %.3f %.3f re f\n" % [
+		pc.r, pc.g, pc.b, view.position.x, view.position.y, view.size.x, view.size.y
+	])
+	if canvas.grid_type == InkCanvas.GridType.NONE:
+		return
+
+	var step := maxf(8.0, canvas.grid_spacing)
+	while (step * scale) < 8.0:
+		step *= 2.0
+	var gc := canvas.grid_color
+	var blended := Color(
+		lerpf(pc.r, gc.r, gc.a),
+		lerpf(pc.g, gc.g, gc.a),
+		lerpf(pc.b, gc.b, gc.a)
+	)
+	var start_x := ceilf(view.position.x / step) * step
+	var start_y := ceilf(view.position.y / step) * step
+	var end_x := view.position.x + view.size.x
+	var end_y := view.position.y + view.size.y
+
+	if canvas.grid_type == InkCanvas.GridType.DOTS:
+		var dr := clampf(1.8 * maxf(0.4, canvas.grid_line_scale), 0.5, step * 0.25)
+		parts.append("%.3f %.3f %.3f rg\n" % [blended.r, blended.g, blended.b])
+		var y := start_y
+		while y <= end_y:
+			var x := start_x
+			while x <= end_x:
+				parts.append("%.2f %.2f %.2f %.2f re f\n" % [x - dr, y - dr, dr * 2.0, dr * 2.0])
+				x += step
+			y += step
+	else:
+		var lw := maxf(0.4, canvas.grid_line_scale)
+		parts.append("%.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, lw])
+		var y := start_y
+		while y <= end_y:
+			parts.append("%.2f %.2f m %.2f %.2f l S\n" % [view.position.x, y, end_x, y])
+			y += step
+		if canvas.grid_type == InkCanvas.GridType.GRID:
+			var x := start_x
+			while x <= end_x:
+				parts.append("%.2f %.2f m %.2f %.2f l S\n" % [x, view.position.y, x, end_y])
+				x += step
+
+
+static func _get_stroke_tris(s: Stroke) -> PackedVector2Array:
+	s.update_mesh()
+	s.ensure_mesh()
+	if not s.cached_tris.is_empty():
+		return s.cached_tris
+	if s.has_geometry():
+		var arr := s.mesh.surface_get_arrays(0)
+		if not arr.is_empty() and arr[Mesh.ARRAY_VERTEX] is PackedVector2Array:
+			return arr[Mesh.ARRAY_VERTEX]
+	return PackedVector2Array()
+
+
+static func _emit_tris(parts: PackedStringArray, tris: PackedVector2Array) -> void:
+	var n := tris.size()
+	var i := 0
+	while i + 2 < n:
+		var p0 := tris[i]
+		var p1 := tris[i + 1]
+		var p2 := tris[i + 2]
+		parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l f\n" % [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y])
+		i += 3
+
+
+static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
+	var tris := _get_stroke_tris(s)
+	if tris.is_empty():
+		return
+	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
+	_emit_tris(parts, tris)
+
+
+static func _emit_middle_highlighters_mixbox(
+	writer: _PDFWriter,
+	canvas: InkCanvas,
+	world_rect: Rect2,
+	parts: PackedStringArray,
+	page_xobjs: Array[String],
+	gs_cache: Dictionary,
+	seen_gs: Dictionary,
+	page_gs: Array[String],
+	hl_counter: int,
+	img_counter: int,
+	gs_counter: int
+) -> Dictionary:
+	var hl_strokes: Array[Stroke] = []
+	for item in canvas.draw_order:
+		if item is Stroke:
+			var s: Stroke = item
+			if s.is_highlighter and s.hl_layer == 0 and s.bounds.intersects(world_rect):
+				hl_strokes.append(s)
+
+	if hl_strokes.is_empty():
+		return {"hl_counter": hl_counter, "img_counter": img_counter, "gs_counter": gs_counter}
+
+	var n := hl_strokes.size()
+	var visited: Array[bool] = []
+	visited.resize(n)
+	visited.fill(false)
+
+	var lut: Image = _get_mixbox_lut()
+
+	for i in range(n):
+		if visited[i]:
+			continue
+		# BFS connected component of overlapping strokes
+		var comp_indices: Array[int] = []
+		var queue: Array[int] = [i]
+		visited[i] = true
+		while not queue.is_empty():
+			var cur: int = queue.pop_front()
+			comp_indices.append(cur)
+			var cur_b := hl_strokes[cur].bounds.grow(1.0)
+			for j in range(n):
+				if not visited[j] and cur_b.intersects(hl_strokes[j].bounds):
+					visited[j] = true
+					queue.append(j)
+		comp_indices.sort()
+
+		if comp_indices.size() == 1 or lut == null:
+			# Single isolated highlighter -> crisp vector Form XObject (matches Mixbox mathematically)
+			for ci in comp_indices:
+				var s := hl_strokes[ci]
+				hl_counter += 1
+				var form_name := "/HL%d" % hl_counter
+				var form_id := _build_highlighter_form_xobj(writer, s)
+				if form_id != -1:
+					page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+					var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, true, gs_counter)
+					gs_counter = int(gs_info["next_counter"])
+					parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+			continue
+
+		# Overlapping cluster -> composite exact Kubelka-Munk Mixbox pigment mixing to lossless RGB8 Image XObject
+		var cluster_strokes: Array[Stroke] = []
+		for ci in comp_indices:
+			cluster_strokes.append(hl_strokes[ci])
+		var xobj_res := _build_mixbox_cluster_image_xobj(writer, cluster_strokes, world_rect, lut)
+		var xid := int(xobj_res.get("id", -1))
+		if xid == -1:
+			continue
+		var cb: Rect2 = xobj_res["rect"]
+		img_counter += 1
+		var xname := "/Im%d" % img_counter
+		page_xobjs.append("%s %d 0 R" % [xname, xid])
+		var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, true, gs_counter)
+		gs_counter = int(gs_info["next_counter"])
+		parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [
+			gs_info["name"], cb.size.x, -cb.size.y, cb.position.x, cb.position.y + cb.size.y, xname
+		])
+
+	return {"hl_counter": hl_counter, "img_counter": img_counter, "gs_counter": gs_counter}
+
+
+static func _get_mixbox_lut() -> Image:
+	if _mixbox_lut_checked:
+		return _mixbox_lut_img
+	_mixbox_lut_checked = true
+	var gp := ProjectSettings.globalize_path("res://addons/mixbox/mixbox_lut.png")
+	var img: Image = null
+	if FileAccess.file_exists(gp):
+		img = Image.load_from_file(gp)
+	if img == null or img.is_empty():
+		var tex := ResourceLoader.load("res://addons/mixbox/mixbox_lut.png")
+		if tex is Texture2D:
+			img = (tex as Texture2D).get_image()
+	if img != null and not img.is_empty():
+		if img.is_compressed():
+			img.decompress()
+		if img.get_format() != Image.FORMAT_RGB8 and img.get_format() != Image.FORMAT_RGBA8:
+			img.convert(Image.FORMAT_RGB8)
+		_mixbox_lut_img = img
+	return _mixbox_lut_img
+
+
+static func _mixbox_eval_polynomial(c: Vector3) -> Vector3:
+	var c0 := c.x
+	var c1 := c.y
+	var c2 := c.z
+	var c3 := 1.0 - (c0 + c1 + c2)
+
+	var c00 := c0 * c0
+	var c11 := c1 * c1
+	var c22 := c2 * c2
+	var c01 := c0 * c1
+	var c02 := c0 * c2
+	var c12 := c1 * c2
+	var c33 := c3 * c3
+
+	return (
+		(c0 * c00) * Vector3(+0.07717053, +0.02826978, +0.24832992) +
+		(c1 * c11) * Vector3(+0.95912302, +0.80256528, +0.03561839) +
+		(c2 * c22) * Vector3(+0.74683774, +0.04868586, +0.00000000) +
+		(c3 * c33) * Vector3(+0.99518138, +0.99978149, +0.99704802) +
+		(c00 * c1) * Vector3(+0.04819146, +0.83363781, +0.32515377) +
+		(c01 * c1) * Vector3(-0.68146950, +1.46107803, +1.06980936) +
+		(c00 * c2) * Vector3(+0.27058419, -0.15324870, +1.98735057) +
+		(c02 * c2) * Vector3(+0.80478189, +0.67093710, +0.18424500) +
+		(c00 * c3) * Vector3(-0.35031003, +1.37855826, +3.68865000) +
+		(c0 * c33) * Vector3(+1.05128046, +1.97815239, +2.82989073) +
+		(c11 * c2) * Vector3(+3.21607125, +0.81270228, +1.03384539) +
+		(c1 * c22) * Vector3(+2.78893374, +0.41565549, -0.04487295) +
+		(c11 * c3) * Vector3(+3.02162577, +2.55374103, +0.32766114) +
+		(c1 * c33) * Vector3(+2.95124691, +2.81201112, +1.17578442) +
+		(c22 * c3) * Vector3(+2.82677043, +0.79933038, +1.81715262) +
+		(c2 * c33) * Vector3(+2.99691099, +1.22593053, +1.80653661) +
+		(c01 * c2) * Vector3(+1.87394106, +2.05027182, -0.29835996) +
+		(c01 * c3) * Vector3(+2.56609566, +7.03428198, +0.62575374) +
+		(c02 * c3) * Vector3(+4.08329484, -1.40408358, +2.14995522) +
+		(c12 * c3) * Vector3(+6.00078678, +2.55552042, +1.90739502)
+	)
+
+
+static func _mixbox_sample_slice(lut: Image, iz: int, x: float, y: float) -> Vector3:
+	var bx := (iz % 8) * 64
+	var by := int(iz / 8) * 64
+	var ix := clampi(int(floor(x)), 0, 63)
+	var iy := clampi(int(floor(y)), 0, 63)
+	var ix1 := mini(ix + 1, 63)
+	var iy1 := mini(iy + 1, 63)
+	var fx := clampf(x - float(ix), 0.0, 1.0)
+	var fy := clampf(y - float(iy), 0.0, 1.0)
+
+	var p00 := lut.get_pixel(bx + ix, by + iy)
+	var p10 := lut.get_pixel(bx + ix1, by + iy)
+	var p01 := lut.get_pixel(bx + ix, by + iy1)
+	var p11 := lut.get_pixel(bx + ix1, by + iy1)
+
+	var v00 := Vector3(p00.r, p00.g, p00.b)
+	var v10 := Vector3(p10.r, p10.g, p10.b)
+	var v01 := Vector3(p01.r, p01.g, p01.b)
+	var v11 := Vector3(p11.r, p11.g, p11.b)
+
+	var r0 := v00.lerp(v10, fx)
+	var r1 := v01.lerp(v11, fx)
+	return r0.lerp(r1, fy)
+
+
+static func _mixbox_rgb_to_latent(rgb: Vector3, lut: Image) -> Dictionary:
+	var crgb := Vector3(clampf(rgb.x, 0.0, 1.0), clampf(rgb.y, 0.0, 1.0), clampf(rgb.z, 0.0, 1.0))
+	var x := crgb.x * 63.0
+	var y := crgb.y * 63.0
+	var z := crgb.z * 63.0
+	var iz := clampi(int(floor(z)), 0, 63)
+	var iz1 := mini(iz + 1, 63)
+	var fz := z - float(iz)
+
+	var c0 := _mixbox_sample_slice(lut, iz, x, y)
+	var c1 := _mixbox_sample_slice(lut, iz1, x, y)
+	var c := c0.lerp(c1, fz)
+	return {"c": c, "r": crgb - _mixbox_eval_polynomial(c), "rgb": crgb}
+
+
+static func _mixbox_latent_to_rgb(c: Vector3, r: Vector3) -> Vector3:
+	var v := _mixbox_eval_polynomial(c) + r
+	return Vector3(clampf(v.x, 0.0, 1.0), clampf(v.y, 0.0, 1.0), clampf(v.z, 0.0, 1.0))
+
+
+static func _build_mixbox_cluster_image_xobj(
+	writer: _PDFWriter,
+	cluster_strokes: Array[Stroke],
+	world_rect: Rect2,
+	lut: Image
+) -> Dictionary:
+	var cb := cluster_strokes[0].bounds
+	for idx in range(1, cluster_strokes.size()):
+		cb = cb.merge(cluster_strokes[idx].bounds)
+	cb = cb.grow(2.0).intersection(world_rect)
+	if cb.size.x <= 0.1 or cb.size.y <= 0.1:
+		return {"id": -1}
+
+	var max_dim := maxf(cb.size.x, cb.size.y)
+	var pps := clampf(1600.0 / max_dim, 0.5, 2.5)
+	var rw := maxi(2, int(ceil(cb.size.x * pps)))
+	var rh := maxi(2, int(ceil(cb.size.y * pps)))
+	var sx := float(rw) / cb.size.x
+	var sy := float(rh) / cb.size.y
+
+	# Group strokes by quantized RGB color matching ink_canvas Mixbox slots
+	var color_groups: Array[Dictionary] = []
+	var key_to_group: Dictionary = {}
+	for s in cluster_strokes:
+		var ck := "%d_%d_%d" % [
+			clampi(roundi(s.color.r * 255.0), 0, 255),
+			clampi(roundi(s.color.g * 255.0), 0, 255),
+			clampi(roundi(s.color.b * 255.0), 0, 255)
+		]
+		var g_idx := -1
+		if key_to_group.has(ck):
+			g_idx = int(key_to_group[ck])
+		else:
+			g_idx = color_groups.size()
+			key_to_group[ck] = g_idx
+			var mask := PackedByteArray()
+			mask.resize(rw * rh)
+			mask.fill(0)
+			var latent := _mixbox_rgb_to_latent(Vector3(s.color.r, s.color.g, s.color.b), lut)
+			color_groups.append({
+				"mask": mask,
+				"c": latent["c"],
+				"r": latent["r"],
+				"rgb": latent["rgb"]
+			})
+
+		var tris := _get_stroke_tris(s)
+		if tris.is_empty():
+			continue
+		var op_byte := clampi(roundi(s.opacity * 255.0), 1, 255)
+		var g_mask: PackedByteArray = color_groups[g_idx]["mask"]
+		_rasterize_tris_to_mask(g_mask, rw, rh, tris, cb.position, sx, sy, op_byte)
+		color_groups[g_idx]["mask"] = g_mask
+
+	var px_count := rw * rh
+	var rgb_bytes := PackedByteArray()
+	rgb_bytes.resize(px_count * 3)
+	rgb_bytes.fill(255)
+
+	var g_count := color_groups.size()
+	var masks: Array[PackedByteArray] = []
+	var cs_arr: Array[Vector3] = []
+	var rs_arr: Array[Vector3] = []
+	var rgbs_arr: Array[Vector3] = []
+	for g in color_groups:
+		masks.append(g["mask"])
+		cs_arr.append(g["c"])
+		rs_arr.append(g["r"])
+		rgbs_arr.append(g["rgb"])
+
+	var combo_cache: Dictionary = {}
+	for pi in range(px_count):
+		var active_count := 0
+		var active_idx := 0
+		var active_wb := 0
+		var key_str := ""
+		for gi in range(g_count):
+			var wb := masks[gi][pi]
+			if wb > 0:
+				active_count += 1
+				active_idx = gi
+				active_wb = wb
+				if active_count > 1:
+					key_str += "|%d:%d" % [gi, wb]
+				else:
+					key_str = "%d:%d" % [gi, wb]
+		if active_count == 0:
+			continue
+
+		var out_bytes: PackedByteArray
+		if combo_cache.has(key_str):
+			out_bytes = combo_cache[key_str]
+		else:
+			var mixed_rgb := Vector3.ONE
+			if active_count == 1:
+				var w := float(active_wb) / 255.0
+				mixed_rgb = Vector3.ONE.lerp(rgbs_arr[active_idx], w)
+			else:
+				var c_sum := Vector3.ZERO
+				var r_sum := Vector3.ZERO
+				var total_w := 0.0
+				var max_op := 0.0
+				for gi in range(g_count):
+					var wb := masks[gi][pi]
+					if wb > 0:
+						var w := float(wb) / 255.0
+						c_sum += w * cs_arr[gi]
+						r_sum += w * rs_arr[gi]
+						total_w += w
+						if w > max_op:
+							max_op = w
+				var pigment := _mixbox_latent_to_rgb(c_sum / total_w, r_sum / total_w)
+				mixed_rgb = Vector3.ONE.lerp(pigment, max_op)
+
+			out_bytes = PackedByteArray([
+				clampi(roundi(mixed_rgb.x * 255.0), 0, 255),
+				clampi(roundi(mixed_rgb.y * 255.0), 0, 255),
+				clampi(roundi(mixed_rgb.z * 255.0), 0, 255)
+			])
+			combo_cache[key_str] = out_bytes
+
+		var bo := pi * 3
+		rgb_bytes[bo] = out_bytes[0]
+		rgb_bytes[bo + 1] = out_bytes[1]
+		rgb_bytes[bo + 2] = out_bytes[2]
+
+	var comp := rgb_bytes.compress(FileAccess.COMPRESSION_DEFLATE)
+	var dict := "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>" % [
+		rw, rh, comp.size()
+	]
+	return {"id": writer.add_stream_obj(dict, comp), "rect": cb}
+
+
+static func _rasterize_tris_to_mask(
+	mask: PackedByteArray,
+	rw: int,
+	rh: int,
+	tris: PackedVector2Array,
+	origin_w: Vector2,
+	sx: float,
+	sy: float,
+	op_byte: int
+) -> void:
+	var tn := tris.size()
+	var i := 0
+	while i + 2 < tn:
+		var p0 := Vector2((tris[i].x - origin_w.x) * sx, (tris[i].y - origin_w.y) * sy)
+		var p1 := Vector2((tris[i + 1].x - origin_w.x) * sx, (tris[i + 1].y - origin_w.y) * sy)
+		var p2 := Vector2((tris[i + 2].x - origin_w.x) * sx, (tris[i + 2].y - origin_w.y) * sy)
+		i += 3
+
+		var area := (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x)
+		if absf(area) < 0.0001:
+			continue
+
+		var minx := clampi(int(floor(minf(p0.x, minf(p1.x, p2.x)))), 0, rw - 1)
+		var maxx := clampi(int(ceil(maxf(p0.x, maxf(p1.x, p2.x)))), 0, rw - 1)
+		var miny := clampi(int(floor(minf(p0.y, minf(p1.y, p2.y)))), 0, rh - 1)
+		var maxy := clampi(int(ceil(maxf(p0.y, maxf(p1.y, p2.y)))), 0, rh - 1)
+		if minx > maxx or miny > maxy:
+			continue
+
+		var inv_sign := 1.0 if area > 0.0 else -1.0
+		var dx0 := (p0.y - p1.y) * inv_sign
+		var dy0 := (p1.x - p0.x) * inv_sign
+		var dx1 := (p1.y - p2.y) * inv_sign
+		var dy1 := (p2.x - p1.x) * inv_sign
+		var dx2 := (p2.y - p0.y) * inv_sign
+		var dy2 := (p0.x - p2.x) * inv_sign
+
+		var sx0 := float(minx) + 0.5
+		var sy0 := float(miny) + 0.5
+		var row_e0 := ((p1.x - p0.x) * (sy0 - p0.y) - (p1.y - p0.y) * (sx0 - p0.x)) * inv_sign
+		var row_e1 := ((p2.x - p1.x) * (sy0 - p1.y) - (p2.y - p1.y) * (sx0 - p1.x)) * inv_sign
+		var row_e2 := ((p0.x - p2.x) * (sy0 - p2.y) - (p0.y - p2.y) * (sx0 - p2.x)) * inv_sign
+
+		var eps := -absf(area) * 0.002
+		for y in range(miny, maxy + 1):
+			var e0 := row_e0
+			var e1 := row_e1
+			var e2 := row_e2
+			var row_off := y * rw
+			for x in range(minx, maxx + 1):
+				if e0 >= eps and e1 >= eps and e2 >= eps:
+					mask[row_off + x] = op_byte
+				e0 += dx0
+				e1 += dx1
+				e2 += dx2
+			row_e0 += dy0
+			row_e1 += dy1
+			row_e2 += dy2
+
+
+static func _build_highlighter_form_xobj(writer: _PDFWriter, s: Stroke) -> int:
+	var tris := _get_stroke_tris(s)
+	if tris.is_empty():
+		return -1
+	var b := s.bounds.grow(4.0)
+	var parts := PackedStringArray()
+	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
+	_emit_tris(parts, tris)
+	var raw := "".join(parts).to_ascii_buffer()
+	var comp := raw.compress(FileAccess.COMPRESSION_DEFLATE)
+	var dict := "<< /Type /XObject /Subtype /Form /BBox [%.2f %.2f %.2f %.2f] /Group << /Type /Group /S /Transparency /I true >> /Filter /FlateDecode /Length %d >>" % [
+		b.position.x, b.position.y, b.position.x + b.size.x, b.position.y + b.size.y, comp.size()
+	]
+	return writer.add_stream_obj(dict, comp)
+
+
+static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Dictionary, page_gs: Array[String], op: float, multiply: bool, counter: int) -> Dictionary:
+	var qop := clampf(snappedf(op, 0.01), 0.05, 1.0)
+	var key := ("m_" if multiply else "n_") + ("%.2f" % qop)
+	var next_c := counter
+	var info: Dictionary
+	if cache.has(key):
+		info = cache[key]
+	else:
+		next_c += 1
+		var gname := "/GS%d" % next_c
+		var bm := "/Multiply" if multiply else "/Normal"
+		var gid := writer.add_dict_obj("<< /Type /ExtGState /ca %.2f /CA %.2f /BM %s /AIS false >>" % [qop, qop, bm])
+		info = {"name": gname, "id": gid}
+		cache[key] = info
+	var name_s: String = info["name"]
+	if not seen_gs.has(name_s):
+		seen_gs[name_s] = true
+		page_gs.append("%s %d 0 R" % [name_s, int(info["id"])])
+	return {"name": name_s, "next_counter": next_c}
+
+
+static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
+	var src_img: Image = null
+	if img_item.is_pdf_page and not img_item.pdf_global_path.is_empty() and PDFImporter.is_pdfium_available():
+		var base := img_item.pdf_base_size
+		var sc := 2.0
+		if base.x > 0.0 and base.y > 0.0:
+			sc = minf(2.0, float(PDFImporter.MAX_TEX_SIDE) / maxf(base.x, base.y))
+		src_img = PDFImporter.render_page(img_item.pdf_global_path, img_item.pdf_page_index, sc)
+	if (src_img == null or src_img.is_empty()) and img_item.texture != null:
+		src_img = img_item.texture.get_image()
+	if src_img == null or src_img.is_empty():
+		return -1
+
+	var work := src_img.duplicate() as Image
+	if work.is_compressed():
+		work.decompress()
+	if work.get_format() != Image.FORMAT_RGBA8:
+		work.convert(Image.FORMAT_RGBA8)
+
+	var w := work.get_width()
+	var h := work.get_height()
+	var raw_rgba := work.get_data()
+	var pixel_count := w * h
+	var has_alpha := false
+	var alpha := PackedByteArray()
+	alpha.resize(pixel_count)
+	for i in range(pixel_count):
+		var a := raw_rgba[i * 4 + 3]
+		alpha[i] = a
+		if a < 254:
+			has_alpha = true
+
+	var rgb_img := work.duplicate() as Image
+	rgb_img.convert(Image.FORMAT_RGB8)
+	var jpg_buf := rgb_img.save_jpg_to_buffer(0.92)
+	if jpg_buf.is_empty():
+		return -1
+
+	var smask_str := ""
+	if has_alpha:
+		var comp_alpha := alpha.compress(FileAccess.COMPRESSION_DEFLATE)
+		var smask_dict := "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length %d >>" % [
+			w, h, comp_alpha.size()
+		]
+		var smask_id := writer.add_stream_obj(smask_dict, comp_alpha)
+		smask_str = " /SMask %d 0 R" % smask_id
+
+	var img_dict := "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode%s /Length %d >>" % [
+		w, h, smask_str, jpg_buf.size()
+	]
+	return writer.add_stream_obj(img_dict, jpg_buf)
+
+
+static func _emit_image_draw(parts: PackedStringArray, img_item: NoteImage, xname: String) -> void:
+	var rw := img_item.rect.size.x
+	var rh := img_item.rect.size.y
+	if rw <= 0.1 or rh <= 0.1:
+		return
+	var c := img_item.rect.get_center()
+	var cs := cos(img_item.rotation)
+	var sn := sin(img_item.rotation)
+	var ma := rw * cs
+	var mb := rw * sn
+	var mc := rh * sn
+	var md := -rh * cs
+	var me := c.x - 0.5 * rw * cs - 0.5 * rh * sn
+	var mf := c.y - 0.5 * rw * sn + 0.5 * rh * cs
+	parts.append("q %.4f %.4f %.4f %.4f %.3f %.3f cm %s Do Q\n" % [ma, mb, mc, md, me, mf, xname])
+
+
+static func _encode_pdf_winansi_escaped(s: String) -> String:
+	var out := PackedStringArray()
+	for i in range(s.length()):
+		var cp := s.unicode_at(i)
+		var b := 0x3F
+		if cp >= 0x20 and cp <= 0x7E:
+			if cp == 0x5C or cp == 0x28 or cp == 0x29:
+				out.append("\\")
+			out.append(char(cp))
+			continue
+		elif WINANSI_SPECIAL.has(cp):
+			b = int(WINANSI_SPECIAL[cp])
+		elif cp >= 0xA0 and cp <= 0xFF:
+			b = cp
+		out.append("\\%03o" % b)
+	return "".join(out)
+
+
+static func _emit_note_text(parts: PackedStringArray, txt: NoteText) -> void:
+	if txt.layout_lines.is_empty() or txt.size.x <= 0.0:
+		txt.recalculate_size()
+	var tc := txt.get_center()
+	var hs := txt.size * 0.5
+	var cs := cos(txt.rotation)
+	var sn := sin(txt.rotation)
+
+	for vline in txt.layout_lines:
+		var line_y := float(vline["y"])
+		var line_asc := float(vline["ascent"])
+		var seg_x := 0.0
+		var segs: Array = vline["segments"]
+		for seg in segs:
+			var s_txt := str(seg["text"])
+			var sw := float(seg["width"])
+			if s_txt.is_empty():
+				seg_x += sw
+				continue
+			var sz := float(seg["size"])
+			var sc: Color = seg["color"]
+			var is_b := bool(seg["bold"])
+			var is_i := bool(seg["italic"])
+			var font_ref := "/F4" if (is_b and is_i) else ("/F2" if is_b else ("/F3" if is_i else "/F1"))
+
+			var rel_base := Vector2(seg_x, line_y + line_asc) - hs
+			var wb := tc + rel_base.rotated(txt.rotation)
+
+			var escaped := _encode_pdf_winansi_escaped(s_txt)
+			# Inner Y axis flipped (sn, -cs) so outer -scale flip keeps glyphs upright in PDF space
+			parts.append("BT %s %.2f Tf %.3f %.3f %.3f rg %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET\n" % [
+				font_ref, sz, sc.r, sc.g, sc.b, cs, sn, sn, -cs, wb.x, wb.y, escaped
+			])
+
+			if bool(seg["underline"]) or bool(seg["strike"]):
+				var lw := maxf(1.0, sz * 0.075)
+				parts.append("%.3f %.3f %.3f RG %.3f w\n" % [sc.r, sc.g, sc.b, lw])
+				if bool(seg["underline"]):
+					var uy := line_y + line_asc + maxf(1.5, sz * 0.1)
+					var u0 := tc + (Vector2(seg_x, uy) - hs).rotated(txt.rotation)
+					var u1 := tc + (Vector2(seg_x + sw, uy) - hs).rotated(txt.rotation)
+					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [u0.x, u0.y, u1.x, u1.y])
+				if bool(seg["strike"]):
+					var sy := line_y + line_asc - sz * 0.30
+					var s0 := tc + (Vector2(seg_x, sy) - hs).rotated(txt.rotation)
+					var s1 := tc + (Vector2(seg_x + sw, sy) - hs).rotated(txt.rotation)
+					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [s0.x, s0.y, s1.x, s1.y])
+			seg_x += sw
+
+
+class _PDFWriter:
+	extends RefCounted
+	var _objs: Array[Dictionary] = []
+
+	func reserve_obj() -> int:
+		var id := _objs.size() + 1
+		_objs.append({"dict": "", "stream": PackedByteArray(), "has_stream": false})
+		return id
+
+	func set_obj_dict(id: int, dict_str: String) -> void:
+		_objs[id - 1]["dict"] = dict_str
+
+	func add_dict_obj(dict_str: String) -> int:
+		var id := reserve_obj()
+		set_obj_dict(id, dict_str)
+		return id
+
+	func add_stream_obj(dict_str: String, stream_bytes: PackedByteArray) -> int:
+		var id := reserve_obj()
+		_objs[id - 1]["dict"] = dict_str
+		_objs[id - 1]["stream"] = stream_bytes
+		_objs[id - 1]["has_stream"] = true
+		return id
+
+	func finalize(catalog_id: int) -> PackedByteArray:
+		var out := PackedByteArray()
+		out.append_array("%PDF-1.4\n".to_ascii_buffer())
+		out.append_array(PackedByteArray([0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A]))
+
+		var offsets: Array[int] = [0]
+		for i in range(_objs.size()):
+			offsets.append(out.size())
+			var obj_num := i + 1
+			var entry: Dictionary = _objs[i]
+			out.append_array(("%d 0 obj\n%s\n" % [obj_num, str(entry["dict"])]).to_ascii_buffer())
+			if bool(entry["has_stream"]):
+				out.append_array("stream\n".to_ascii_buffer())
+				out.append_array(entry["stream"] as PackedByteArray)
+				out.append_array("\nendstream\n".to_ascii_buffer())
+			out.append_array("endobj\n".to_ascii_buffer())
+
+		var xref_pos := out.size()
+		var n_objs := _objs.size() + 1
+		out.append_array(("xref\n0 %d\n0000000000 65535 f \n" % n_objs).to_ascii_buffer())
+		for i in range(1, n_objs):
+			out.append_array(("%010d 00000 n \n" % offsets[i]).to_ascii_buffer())
+
+		out.append_array(("trailer\n<< /Size %d /Root %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % [
+			n_objs, catalog_id, xref_pos
+		]).to_ascii_buffer())
+		return out

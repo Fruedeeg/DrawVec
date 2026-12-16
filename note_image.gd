@@ -1,0 +1,197 @@
+class_name NoteImage
+extends RefCounted
+
+var texture: ImageTexture
+var rect: Rect2                     # World coordinates
+var rotation: float = 0.0           # Angle in radians
+
+# Asset Reference Fields
+var rel_path: String = ""           # Relative path to asset file inside note assets folder
+var is_pdf_page: bool = false
+var pdf_page_index: int = 0
+var pdf_doc_id: String = ""
+var pdf_base_size := Vector2.ZERO
+var pdf_thumb: Texture2D
+var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
+var pdf_global_path := ""
+
+static func make_mipmapped_texture(img: Image) -> ImageTexture:
+	if img == null or img.is_empty():
+		return null
+	if not img.is_compressed() and not img.has_mipmaps():
+		img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
+
+
+static func create_from_image(img: Image, world_center: Vector2, max_world_size: float = 350.0) -> NoteImage:
+	var item := NoteImage.new()
+	item.texture = make_mipmapped_texture(img)
+
+	var w := float(img.get_width())
+	var h := float(img.get_height())
+	var aspect := w / maxf(1.0, h)
+	var size: Vector2
+	if w > h:
+		size = Vector2(max_world_size, max_world_size / aspect)
+	else:
+		size = Vector2(max_world_size * aspect, max_world_size)
+
+	item.rect = Rect2(world_center - size * 0.5, size)
+	item.rotation = 0.0
+	return item
+
+
+func is_pdf_document_page() -> bool:
+	return is_pdf_page or pdf_doc_id != ""
+
+
+func get_pdf_group_key() -> String:
+	return pdf_doc_id if pdf_doc_id != "" else rel_path
+
+
+func translate(delta: Vector2) -> void:
+	rect.position += delta
+
+
+func rotate_around(pivot: Vector2, angle: float) -> void:
+	var c := rect.get_center()
+	var new_c := pivot + (c - pivot).rotated(angle)
+	rect.position = new_c - rect.size * 0.5
+	rotation = wrapf(rotation + angle, -PI, PI)
+
+
+func scale_around(pivot: Vector2, factor: Vector2) -> void:
+	var p_min := pivot + (rect.position - pivot) * factor
+	var p_max := pivot + (rect.position + rect.size - pivot) * factor
+	rect.position = p_min.min(p_max)
+	rect.size = (p_max - p_min).abs()
+
+
+func has_point(p: Vector2) -> bool:
+	if is_zero_approx(rotation):
+		return rect.has_point(p)
+	var local_p := (p - rect.get_center()).rotated(-rotation)
+	return Rect2(-rect.size * 0.5, rect.size).has_point(local_p)
+
+
+func get_corners() -> Array[Vector2]:
+	var c := rect.get_center()
+	var hs := rect.size * 0.5
+	var unrotated = [
+		Vector2(-hs.x, -hs.y),
+		Vector2(hs.x, -hs.y),
+		Vector2(hs.x, hs.y),
+		Vector2(-hs.x, hs.y)
+	]
+	var res: Array[Vector2] = []
+	for pt in unrotated:
+		res.append(c + pt.rotated(rotation))
+	return res
+
+
+func get_bounds() -> Rect2:
+	if is_zero_approx(rotation):
+		return rect
+	var corners := get_corners()
+	var mn := corners[0]
+	var mx := corners[0]
+	for pt in corners:
+		mn = mn.min(pt)
+		mx = mx.max(pt)
+	return Rect2(mn, mx - mn)
+
+
+func is_fully_inside_polygon(poly: PackedVector2Array) -> bool:
+	if poly.size() < 3:
+		return false
+	for c in get_corners():
+		if not Geometry2D.is_point_in_polygon(c, poly):
+			return false
+	return true
+
+
+func is_touched_by_polygon(poly: PackedVector2Array) -> bool:
+	if poly.size() < 3:
+		return false
+	if is_fully_inside_polygon(poly):
+		return true
+	if Geometry2D.is_point_in_polygon(rect.get_center(), poly):
+		return true
+
+	var corners := get_corners()
+	for i in range(4):
+		var a = corners[i]
+		var b = corners[(i + 1) % 4]
+		for j in range(poly.size()):
+			var p1 = poly[j]
+			var p2 = poly[(j + 1) % poly.size()]
+			if Geometry2D.segment_intersects_segment(a, b, p1, p2) != null:
+				return true
+	return false
+
+
+## Saves clean relative paths without embedding large image buffers
+func to_dict() -> Dictionary:
+	var d := {
+		"x": rect.position.x,
+		"y": rect.position.y,
+		"w": rect.size.x,
+		"h": rect.size.y,
+		"rot": rotation,
+		"rel_path": rel_path
+	}
+	if is_pdf_page:
+		d["is_pdf"] = true
+		d["page"] = pdf_page_index
+		d["pdf_w"] = pdf_base_size.x
+		d["pdf_h"] = pdf_base_size.y
+	if pdf_doc_id != "":
+		d["pdf_doc"] = pdf_doc_id
+		d["page"] = pdf_page_index
+	return d
+
+
+static func from_dict(d: Dictionary, note_base_dir: String) -> NoteImage:
+	var item := NoteImage.new()
+	item.rect = Rect2(d["x"], d["y"], d["w"], d["h"])
+	item.rotation = d.get("rot", 0.0)
+	item.rel_path = d.get("rel_path", "")
+	item.is_pdf_page = d.get("is_pdf", false)
+	item.pdf_page_index = int(d.get("page", 0))
+	item.pdf_doc_id = str(d.get("pdf_doc", ""))
+
+	# 1. Load by file reference
+	if item.rel_path != "":
+		var full_path := note_base_dir + "/" + item.rel_path
+		if item.is_pdf_page:
+			var gp := ProjectSettings.globalize_path(full_path)
+			item.pdf_global_path = gp
+			if FileAccess.file_exists(gp):
+				var t := PDFImporter.render_thumb(gp, item.pdf_page_index)
+				if not t.is_empty():
+					item.pdf_base_size = t.size
+					item.pdf_thumb = t.thumb
+					item.texture = t.thumb
+		else:
+			if FileAccess.file_exists(full_path):
+				var img := Image.load_from_file(full_path)
+				if img != null and not img.is_empty():
+					item.texture = make_mipmapped_texture(img)
+
+	# 2. Backward compatibility: auto-migrate legacy Base64 notes to WebP
+	elif d.has("png"):
+		var raw: PackedByteArray = Marshalls.base64_to_raw(d["png"])
+		var img := Image.new()
+		if img.load_png_from_buffer(raw) == OK:
+			item.texture = make_mipmapped_texture(img)
+			var assets_dir := note_base_dir + "/assets"
+			if not DirAccess.dir_exists_absolute(assets_dir):
+				DirAccess.make_dir_recursive_absolute(assets_dir)
+			var fname := "migrated_%d_%d.webp" % [Time.get_unix_time_from_system(), randi() % 1000]
+			var fpath := assets_dir + "/" + fname
+			img.save_webp(fpath, false, 0.85)
+			item.rel_path = "assets/" + fname
+
+	if item.texture == null:
+		return null
+	return item

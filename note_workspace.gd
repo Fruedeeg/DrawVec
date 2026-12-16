@@ -1,0 +1,3848 @@
+class_name NoteWorkspace
+extends Control
+
+const PDFExporterRes := preload("res://pdf_exporter.gd")
+
+enum ViewMode { TABS, SPLIT }
+
+@export var default_notebook: String = "General"
+
+var current_mode: ViewMode = ViewMode.TABS
+var canvases: Array[InkCanvas] = []
+var active_tab_idx: int = 0
+var split_left_idx: int = -1
+var split_right_idx: int = -1
+var _recent_tab_idx: int = -1
+
+# Layout & Navigation Nodes
+var tab_panel: PanelContainer
+var tab_scroll: ScrollContainer
+var tab_strip: HBoxContainer
+var btn_new_tab: Button
+var _tab_pill_map: Array[PanelContainer] = []
+var _renaming_tab_idx: int = -1
+var _rename_line_edit: LineEdit = null
+var _rebuilding_tabs := false
+
+var canvas_area: Control
+var split_container: HSplitContainer
+var split_drop_overlay: Control
+var notes_manager: NotesManager
+var active_note_pdf_dialog: FileDialog
+var active_note_image_dialog: FileDialog
+var active_note_file_dialog: FileDialog
+
+# Top-left & Top-right floating HUD menus
+var top_left_menu: PanelContainer
+var top_right_menu: PanelContainer
+var btn_back_notes: Button
+var btn_undo: Button
+var btn_redo: Button
+var btn_finger_draw: Button
+var btn_copy: Button
+var btn_paste: Button
+var btn_settings: Button
+
+# Floating, draggable, flippable toolbox
+var floating_toolbox: PanelContainer
+var _toolbox_root_box: BoxContainer
+var btn_drag_grip: Button
+var btn_flip_toolbox: Button
+var btn_insert_plus: Button
+var toolbox_vertical := false
+var _toolbox_has_custom_pos := false
+var _toolbox_dragging := false
+var _toolbox_drag_offset := Vector2.ZERO
+
+# Tool / Preset Popup
+var tool_popup: PanelContainer
+var lbl_popup_title: Label
+var popup_size_row: HBoxContainer
+var lbl_popup_size_name: Label
+var slider_popup_size: HSlider
+var lbl_popup_size_val: Label
+var popup_smooth_row: HBoxContainer
+var slider_popup_smooth: HSlider
+var lbl_popup_smooth_val: Label
+var popup_opacity_row: HBoxContainer
+var slider_popup_opacity: HSlider
+var lbl_popup_opacity_val: Label
+var popup_eraser_mode_row: HBoxContainer
+var btn_eraser_partial: Button
+var btn_eraser_whole: Button
+var popup_shape_row: HBoxContainer
+var shape_mode_buttons: Array[Button] = []
+const SHAPE_MODE_ORDER := ["line", "rect", "circle", "triangle", "curve"]
+const SHAPE_MODE_ICONS := {"line": "╱", "rect": "▢", "circle": "◯", "triangle": "△", "curve": "∿"}
+const SHAPE_MODE_NAMES := {"line": "Line", "rect": "Rectangle", "circle": "Circle", "triangle": "Triangle", "curve": "Curve / Spline"}
+var _popup_mode: String = ""   # "", "tool", "preset"
+var _popup_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
+var _popup_preset_idx: int = -1
+
+# Insert Popup
+var insert_popup: PanelContainer
+
+# Color Preset Popup
+var color_popup: PanelContainer
+var lbl_color_popup_title: Label
+var color_picker: ColorPicker
+var _color_adv_toggle: Button
+var _color_adv_box: VBoxContainer
+var _slider_col_r: HSlider
+var _lbl_col_r: Label
+var _slider_col_g: HSlider
+var _lbl_col_g: Label
+var _slider_col_b: HSlider
+var _lbl_col_b: Label
+var _edit_col_hex: LineEdit
+var _syncing_color_popup := false
+var _color_popup_anchor: Control = null
+var btn_color_confirm: Button
+var btn_color_remove: Button
+var _color_popup_mode: String = ""   # "", "add", "edit"
+var _color_popup_idx: int = -1
+var btn_add_color: Button
+
+# Settings Popup & Dropdowns
+var settings_popup: PanelContainer
+var _settings_scroll: ScrollContainer
+var _settings_root_vbox: VBoxContainer
+var _dropdown_sections: Array[Dictionary] = []
+
+# Paper & Grid controls
+var grid_type_buttons: Array[Button] = []
+var picker_paper_color: ColorPickerButton
+var picker_grid_color: ColorPickerButton
+var slider_grid_opacity: HSlider
+var lbl_grid_opacity_val: Label
+var slider_grid_density: HSlider
+var lbl_grid_density_val: Label
+var slider_grid_thickness: HSlider
+var lbl_grid_thickness_val: Label
+
+# Drawing & Pen controls
+var chk_pressure: CheckButton
+var slider_min_pressure: HSlider
+var lbl_min_pressure_val: Label
+var slider_def_smooth: HSlider
+var lbl_def_smooth_val: Label
+var chk_hold_shape: CheckButton
+var slider_hold_delay: HSlider
+var lbl_hold_delay_val: Label
+var chk_dashed_default: CheckButton
+var slider_dash_len: HSlider
+var lbl_dash_len_val: Label
+var slider_dash_gap: HSlider
+var lbl_dash_gap_val: Label
+var slider_hl_opacity: HSlider
+var lbl_hl_opacity_val: Label
+var slider_hull_opacity: HSlider
+var lbl_hull_opacity_val: Label
+
+# Eraser & Selection controls
+var btn_set_eraser_partial: Button
+var btn_set_eraser_whole: Button
+var slider_set_eraser_size: HSlider
+var lbl_set_eraser_size_val: Label
+var chk_eraser_hl: CheckButton
+var chk_inverted_whole: CheckButton
+var chk_auto_select: CheckButton
+var sel_size_mode_buttons: Array[Button] = []
+var sel_opacity_mode_buttons: Array[Button] = []
+var slider_rotate_zone: HSlider
+var lbl_rotate_zone_val: Label
+
+# PDF & Import controls
+var chk_pdf_dual: CheckButton
+var chk_pdf_cover: CheckButton
+var slider_pdf_width: HSlider
+var lbl_pdf_width_val: Label
+var slider_pdf_row_gap: HSlider
+var lbl_pdf_row_gap_val: Label
+var slider_pdf_col_gap: HSlider
+var lbl_pdf_col_gap_val: Label
+
+# Display & Navigation controls
+var chk_hide_cursor: CheckButton
+var ss_buttons: Array[Button] = []
+var msaa_buttons: Array[Button] = []
+var slider_zoom_step: HSlider
+var lbl_zoom_step_val: Label
+var slider_palm_ms: HSlider
+var lbl_palm_ms_val: Label
+var chk_touch_multitap: CheckButton
+var chk_finger_draw: CheckButton
+var slider_ui_scale: HSlider
+var lbl_ui_scale_val: Label
+var _ui_scale_dragging := false
+
+# Export PDF Popup & Dialog
+var export_pdf_popup: PanelContainer
+var export_mode_buttons: Array[Button] = []
+const EXPORT_PDF_MODES := ["auto", "fit", "a4", "pdf_pages_expanded"]
+const EXPORT_PDF_MODE_DESCS := {
+	"auto": "Auto: Separate pages if PDF is imported, else Fit Page",
+	"fit": "Fit Page: Single page tightly framing all note content",
+	"a4": "A4 Pages: Tiled A4 sheets across note content",
+	"pdf_pages_expanded": "Expanded PDF: One page per PDF page, widened sideways to include side notes"
+}
+var _export_pdf_mode: String = "auto"
+var chk_export_pdf_bg: CheckButton
+var lbl_export_pdf_mode_desc: Label
+var lbl_export_pdf_status: Label
+var export_pdf_dialog: FileDialog
+
+# Workspace controls
+var btn_unsplit: Button
+
+# Tab drag-to-split & split edge-collapse state
+var _tab_drag_idx := -1
+var _tab_drag_start := Vector2.ZERO
+var _tab_dragging := false
+var _tab_drop_zone := ""   # "", "left", "right", "center"
+
+var _split_dragging := false
+var _split_collapse_side := ""   # "", "left", "right"
+
+# Tool, Palette & Preset References for Active Sync
+var btn_pen: Button
+var btn_line: Button
+var btn_dashed: Button
+var btn_text: Button
+var btn_eraser: Button
+var btn_lasso_eraser: Button
+var btn_select: Button
+var btn_highlighter: Button
+var btn_hull_highlighter: Button
+
+var palette_colors: Array[Color] = [
+	Color.BLACK, Color("1f4fd8"), Color("d12f2f"), Color("1c8a3a"), Color("e6a700")
+]
+var color_buttons: Array[Button] = []
+var size_preset_buttons: Array[Button] = []
+var size_preset_previews: Array[Control] = []
+
+var _syncing_toolbar := false
+
+var pen_presets: Array[float] = [1.5, 3.0, 6.0, 12.0]
+var text_presets: Array[float] = [14.0, 20.0, 32.0, 48.0]
+var highlighter_presets: Array[float] = [10.0, 16.0, 24.0, 36.0]
+var eraser_presets: Array[float] = [8.0, 16.0, 30.0, 50.0]
+var _active_preset_indices: Dictionary = {"pen": 0, "highlighter": 1, "eraser": 1, "text": 1}
+
+var workspace_settings: Dictionary = {}
+const WORKSPACE_SAVE_PATH := "user://workspace.json"
+
+
+func _get_default_settings() -> Dictionary:
+	return {
+		"grid_type": int(InkCanvas.GridType.NONE),
+		"grid_spacing": 32.0,
+		"grid_color": Color(0.62, 0.62, 0.66, 0.45).to_html(true),
+		"grid_line_scale": 1.0,
+		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
+		"use_pressure": false,
+		"min_pressure_scale": 0.3,
+		"smoothing": 0.2,
+		"hold_shape_enabled": true,
+		"hold_shape_delay": 0.45,
+		"dash_length_scale": 1.0,
+		"dash_gap_scale": 1.0,
+		"highlighter_opacity": 0.48,
+		"hull_highlighter_opacity": 0.48,
+		"eraser_partial": true,
+		"eraser_radius_px": 14.0,
+		"eraser_affects_highlighters": true,
+		"pen_inverted_uses_whole_stroke": true,
+		"auto_select_inserted": true,
+		"selection_size_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
+		"selection_opacity_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
+		"rotate_zone_px": 28.0,
+		"pdf_dual_page": false,
+		"pdf_cover_alone": false,
+		"pdf_page_width": 850.0,
+		"pdf_page_gap": 40.0,
+		"pdf_column_gap": 28.0,
+		"hide_os_cursor": true,
+		"supersample": 2,
+		"msaa_level": int(Viewport.MSAA_4X),
+		"ui_scale": 1.0,
+		"zoom_step_factor": 1.1,
+		"palm_rejection_ms": 400,
+		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
+		"touch_multitap_undo_redo": true
+	}
+
+
+func _init() -> void:
+	workspace_settings = _get_default_settings()
+
+
+func _input(event: InputEvent) -> void:
+	if _tab_drag_idx != -1:
+		if event is InputEventMouseMotion:
+			var gpos := get_global_mouse_position()
+			if not _tab_dragging and gpos.distance_to(_tab_drag_start) > 12.0:
+				_tab_dragging = true
+			if _tab_dragging and canvas_area != null:
+				var lp := canvas_area.get_local_mouse_position()
+				if Rect2(Vector2.ZERO, canvas_area.size).has_point(lp):
+					var rx := lp.x / maxf(1.0, canvas_area.size.x)
+					if rx < 0.35 and canvases.size() >= 2:
+						_tab_drop_zone = "left"
+					elif rx > 0.65 and canvases.size() >= 2:
+						_tab_drop_zone = "right"
+					elif current_mode == ViewMode.SPLIT:
+						_tab_drop_zone = "center"
+					else:
+						_tab_drop_zone = ""
+				else:
+					_tab_drop_zone = ""
+				if split_drop_overlay != null:
+					split_drop_overlay.queue_redraw()
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			var was_dragging := _tab_dragging
+			var drag_idx := _tab_drag_idx
+			var drop_zone := _tab_drop_zone
+			_tab_drag_idx = -1
+			_tab_dragging = false
+			_tab_drop_zone = ""
+			if split_drop_overlay != null:
+				split_drop_overlay.queue_redraw()
+			if was_dragging and drop_zone != "":
+				_apply_tab_drop(drag_idx, drop_zone)
+				get_viewport().set_input_as_handled()
+				return
+
+	if _toolbox_dragging:
+		if event is InputEventMouseMotion:
+			_move_toolbox_to(canvas_area.get_local_mouse_position() - _toolbox_drag_offset)
+			get_viewport().set_input_as_handled()
+			return
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			_toolbox_dragging = false
+			get_viewport().set_input_as_handled()
+			return
+
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F and event.ctrl_pressed:
+			toggle_fullscreen()
+		elif event.keycode == KEY_ESCAPE:
+			if _renaming_tab_idx != -1:
+				_cancel_inline_rename()
+				get_viewport().set_input_as_handled()
+			elif _any_popup_visible():
+				_hide_all_popups()
+				get_viewport().set_input_as_handled()
+
+
+func toggle_fullscreen() -> void:
+	if OS.get_name() in ["Android", "iOS"]:
+		return
+	var mode := DisplayServer.window_get_mode()
+	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+func _ready() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_setup_ui()
+	_load_workspace()
+	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
+	get_tree().root.files_dropped.connect(_on_workspace_files_dropped)
+
+
+func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Variant = null) -> void:
+	if files.is_empty():
+		return
+	var gpos: Vector2 = override_gpos if (override_gpos != null and override_gpos is Vector2) else get_viewport().get_mouse_position()
+	var target: InkCanvas = null
+	for c in canvases:
+		if c.visible and c.get_global_rect().has_point(gpos):
+			target = c
+			break
+	if target == null:
+		target = get_active_canvas()
+	if target == null:
+		return
+	var idx := canvases.find(target)
+	if idx != -1 and idx != active_tab_idx:
+		_activate_tab(idx)
+	var drop_world: Vector2 = target.to_world(gpos - target.global_position) if target.get_global_rect().has_point(gpos) else target.to_world(target.size * 0.5)
+	target.handle_dropped_entries(files, drop_world)
+
+
+func _exit_tree() -> void:
+	_save_workspace()
+
+
+# ---------------------------------------------------------------- UI Styling Helpers
+
+func _make_hud_style(radius: int = 10, pad_h: int = 8, pad_v: int = 6) -> StyleBoxFlat:
+	var s := StyleBoxFlat.new()
+	s.bg_color = Color(0.12, 0.14, 0.18, 0.94)
+	s.corner_radius_top_left = radius
+	s.corner_radius_top_right = radius
+	s.corner_radius_bottom_left = radius
+	s.corner_radius_bottom_right = radius
+	s.border_width_left = 1
+	s.border_width_top = 1
+	s.border_width_right = 1
+	s.border_width_bottom = 1
+	s.border_color = Color(1, 1, 1, 0.14)
+	s.content_margin_left = pad_h
+	s.content_margin_right = pad_h
+	s.content_margin_top = pad_v
+	s.content_margin_bottom = pad_v
+	return s
+
+
+# ---------------------------------------------------------------- Setup UI
+
+func _setup_ui() -> void:
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	vbox.add_theme_constant_override("separation", 0)
+	add_child(vbox)
+
+	# --- Slim Custom Tab Bar (Supports N open notes, Rename, Close X, Drag to Split) ---
+	tab_panel = PanelContainer.new()
+	var tp_style := StyleBoxFlat.new()
+	tp_style.bg_color = Color(0.10, 0.12, 0.15, 0.98)
+	tp_style.content_margin_left = 8
+	tp_style.content_margin_right = 8
+	tp_style.content_margin_top = 4
+	tp_style.content_margin_bottom = 4
+	tab_panel.add_theme_stylebox_override("panel", tp_style)
+	vbox.add_child(tab_panel)
+
+	var tab_bar_row := HBoxContainer.new()
+	tab_bar_row.add_theme_constant_override("separation", 6)
+	tab_panel.add_child(tab_bar_row)
+
+	tab_scroll = ScrollContainer.new()
+	tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	tab_scroll.custom_minimum_size = Vector2(0, 32)
+	tab_bar_row.add_child(tab_scroll)
+
+	tab_strip = HBoxContainer.new()
+	tab_strip.add_theme_constant_override("separation", 6)
+	tab_strip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	tab_scroll.add_child(tab_strip)
+
+	btn_new_tab = Button.new()
+	btn_new_tab.text = "+"
+	btn_new_tab.focus_mode = Control.FOCUS_NONE
+	btn_new_tab.custom_minimum_size = Vector2(30, 28)
+	btn_new_tab.tooltip_text = "Open New Note Tab"
+	btn_new_tab.pressed.connect(_on_new_tab_pressed)
+	tab_bar_row.add_child(btn_new_tab)
+
+	# --- Canvas Area + Floating HUD Overlay ---
+	canvas_area = Control.new()
+	canvas_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	canvas_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	canvas_area.clip_contents = true
+	canvas_area.resized.connect(_on_canvas_area_resized)
+	vbox.add_child(canvas_area)
+
+	split_container = HSplitContainer.new()
+	split_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	split_container.drag_started.connect(_on_split_drag_started)
+	split_container.dragged.connect(_on_split_dragged)
+	split_container.drag_ended.connect(_on_split_drag_ended)
+	canvas_area.add_child(split_container)
+
+	notes_manager = NotesManager.new()
+	notes_manager.note_opened.connect(_on_note_opened_from_manager)
+	notes_manager.new_note_created.connect(_on_new_note_from_manager)
+	notes_manager.pdf_note_imported.connect(_on_pdf_note_imported)
+	notes_manager.note_renamed.connect(_on_note_renamed_in_manager)
+	notes_manager.note_deleted.connect(_on_note_deleted_in_manager)
+	notes_manager.note_moved.connect(_on_note_moved_in_manager)
+	notes_manager.folder_moved.connect(_on_folder_moved_in_manager)
+	notes_manager.folder_deleted.connect(_on_folder_deleted_in_manager)
+	add_child(notes_manager)
+
+	# --- Floating HUD Menus ---
+	_setup_top_left_menu()
+	_setup_top_right_menu()
+	_setup_floating_toolbox()
+	_setup_tool_popup()
+	_setup_insert_popup()
+	_setup_color_popup()
+	_setup_settings_popup()
+	_setup_export_pdf_popup()
+
+	# Drop-zone & Split-collapse overlay
+	split_drop_overlay = Control.new()
+	split_drop_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	split_drop_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	split_drop_overlay.draw.connect(_draw_split_drop_overlay)
+	canvas_area.add_child(split_drop_overlay)
+
+	# Initial tabs (replaced if workspace.json exists)
+	_create_canvas_tab(default_notebook, "Quick Note 1", false)
+	_create_canvas_tab(default_notebook, "Quick Note 2", false)
+	_activate_tab(0)
+	_update_view_mode_layout()
+	call_deferred("_layout_floating_hud")
+
+
+func _setup_top_left_menu() -> void:
+	top_left_menu = PanelContainer.new()
+	top_left_menu.mouse_filter = Control.MOUSE_FILTER_STOP
+	top_left_menu.position = Vector2(12, 12)
+	top_left_menu.add_theme_stylebox_override("panel", _make_hud_style(10, 8, 5))
+	canvas_area.add_child(top_left_menu)
+
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 4)
+	top_left_menu.add_child(h)
+
+	btn_back_notes = Button.new()
+	btn_back_notes.text = "←"
+	btn_back_notes.focus_mode = Control.FOCUS_NONE
+	btn_back_notes.tooltip_text = "Notes & Notebooks (Ctrl+O)"
+	btn_back_notes.pressed.connect(func():
+		_hide_all_popups()
+		_on_open_manager_pressed()
+	)
+	h.add_child(btn_back_notes)
+
+	h.add_child(VSeparator.new())
+
+	btn_undo = Button.new()
+	btn_undo.text = "↩️"
+	btn_undo.focus_mode = Control.FOCUS_NONE
+	btn_undo.tooltip_text = "Undo (Ctrl+Z)"
+	btn_undo.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.undo()
+	)
+	h.add_child(btn_undo)
+
+	btn_redo = Button.new()
+	btn_redo.text = "↪️"
+	btn_redo.focus_mode = Control.FOCUS_NONE
+	btn_redo.tooltip_text = "Redo (Ctrl+Y)"
+	btn_redo.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.redo()
+	)
+	h.add_child(btn_redo)
+
+	h.add_child(VSeparator.new())
+
+	btn_finger_draw = Button.new()
+	btn_finger_draw.text = "☝️"
+	btn_finger_draw.focus_mode = Control.FOCUS_NONE
+	btn_finger_draw.tooltip_text = "Finger Draw Mode: 1-finger draws, 2-finger pans & zooms"
+	btn_finger_draw.pressed.connect(func():
+		var next_val := not bool(workspace_settings.get("finger_draw_mode", false))
+		workspace_settings["finger_draw_mode"] = next_val
+		_apply_global_setting("finger_draw_mode", next_val)
+		_sync_toolbar()
+	)
+	h.add_child(btn_finger_draw)
+
+
+func _setup_top_right_menu() -> void:
+	top_right_menu = PanelContainer.new()
+	top_right_menu.mouse_filter = Control.MOUSE_FILTER_STOP
+	top_right_menu.add_theme_stylebox_override("panel", _make_hud_style(10, 8, 5))
+	canvas_area.add_child(top_right_menu)
+
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 4)
+	top_right_menu.add_child(h)
+
+	btn_copy = Button.new()
+	btn_copy.text = "📄"
+	btn_copy.focus_mode = Control.FOCUS_NONE
+	btn_copy.tooltip_text = "Copy (Ctrl+C)"
+	btn_copy.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.copy_selection()
+	)
+	h.add_child(btn_copy)
+
+	btn_paste = Button.new()
+	btn_paste.text = "📋"
+	btn_paste.focus_mode = Control.FOCUS_NONE
+	btn_paste.tooltip_text = "Paste (Ctrl+V)"
+	btn_paste.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.paste()
+	)
+	h.add_child(btn_paste)
+
+	h.add_child(VSeparator.new())
+
+	btn_settings = Button.new()
+	btn_settings.text = "⋮"
+	btn_settings.focus_mode = Control.FOCUS_NONE
+	btn_settings.custom_minimum_size = Vector2(28, 0)
+	btn_settings.tooltip_text = "Settings"
+	btn_settings.pressed.connect(_toggle_settings_popup)
+	h.add_child(btn_settings)
+
+
+func _setup_floating_toolbox() -> void:
+	floating_toolbox = PanelContainer.new()
+	floating_toolbox.mouse_filter = Control.MOUSE_FILTER_STOP
+	floating_toolbox.add_theme_stylebox_override("panel", _make_hud_style(12, 10, 7))
+	floating_toolbox.gui_input.connect(_on_toolbox_drag_input)
+	canvas_area.add_child(floating_toolbox)
+
+	var ic_size := 22
+
+	btn_drag_grip = Button.new()
+	btn_drag_grip.text = "⋮⋮"
+	btn_drag_grip.flat = true
+	btn_drag_grip.focus_mode = Control.FOCUS_NONE
+	btn_drag_grip.mouse_default_cursor_shape = Control.CURSOR_MOVE
+	btn_drag_grip.tooltip_text = "Drag to move toolbox"
+	btn_drag_grip.gui_input.connect(_on_toolbox_drag_input)
+
+	btn_flip_toolbox = Button.new()
+	btn_flip_toolbox.text = "⇅"
+	btn_flip_toolbox.focus_mode = Control.FOCUS_NONE
+	btn_flip_toolbox.tooltip_text = "Flip Toolbox Horizontal / Vertical"
+	btn_flip_toolbox.pressed.connect(_toggle_toolbox_orientation)
+
+	btn_pen = Button.new()
+	btn_pen.text = "✏️"
+	btn_pen.focus_mode = Control.FOCUS_NONE
+	btn_pen.add_theme_font_size_override("font_size", ic_size)
+	btn_pen.tooltip_text = "Pen (B) — Click again for size & smoothness"
+	btn_pen.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.PEN, btn_pen, true))
+
+	btn_line = Button.new()
+	btn_line.text = "╱"
+	btn_line.focus_mode = Control.FOCUS_NONE
+	btn_line.add_theme_font_size_override("font_size", ic_size)
+	btn_line.tooltip_text = "Line (L) — Hold Shift to snap; click again for size"
+	btn_line.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LINE, btn_line, true))
+
+	btn_dashed = Button.new()
+	btn_dashed.text = "┄"
+	btn_dashed.focus_mode = Control.FOCUS_NONE
+	btn_dashed.add_theme_font_size_override("font_size", ic_size)
+	btn_dashed.tooltip_text = "Striped / Dashed Strokes & Shapes"
+	btn_dashed.pressed.connect(_on_dashed_button_pressed)
+
+	btn_text = Button.new()
+	btn_text.text = "T"
+	btn_text.focus_mode = Control.FOCUS_NONE
+	btn_text.add_theme_font_size_override("font_size", ic_size)
+	btn_text.tooltip_text = "Text (T) — Click or drag to type; click again for size"
+	btn_text.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.TEXT, btn_text, true))
+
+	btn_highlighter = Button.new()
+	btn_highlighter.text = "🖍️"
+	btn_highlighter.focus_mode = Control.FOCUS_NONE
+	btn_highlighter.add_theme_font_size_override("font_size", ic_size)
+	btn_highlighter.tooltip_text = "Highlighter (H) — Click again for size, opacity & smoothness"
+	btn_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HIGHLIGHTER, btn_highlighter, true))
+
+	btn_hull_highlighter = Button.new()
+	btn_hull_highlighter.text = "📿🖍️"
+	btn_hull_highlighter.focus_mode = Control.FOCUS_NONE
+	btn_hull_highlighter.add_theme_font_size_override("font_size", ic_size)
+	btn_hull_highlighter.tooltip_text = "Selection Highlighter (G) — Click again for size & opacity"
+	btn_hull_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HULL_HIGHLIGHTER, btn_hull_highlighter, true))
+
+	btn_select = Button.new()
+	btn_select.text = "📿"
+	btn_select.focus_mode = Control.FOCUS_NONE
+	btn_select.add_theme_font_size_override("font_size", ic_size)
+	btn_select.tooltip_text = "Lasso Select (S)"
+	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, false))
+
+	btn_eraser = Button.new()
+	btn_eraser.text = "🧼"
+	btn_eraser.focus_mode = Control.FOCUS_NONE
+	btn_eraser.add_theme_font_size_override("font_size", ic_size)
+	btn_eraser.tooltip_text = "Eraser (E) — Click again for size & mode"
+	btn_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.ERASER, btn_eraser, true))
+
+	btn_lasso_eraser = Button.new()
+	btn_lasso_eraser.text = "📿🧼"
+	btn_lasso_eraser.focus_mode = Control.FOCUS_NONE
+	btn_lasso_eraser.add_theme_font_size_override("font_size", ic_size)
+	btn_lasso_eraser.tooltip_text = "Lasso Eraser (F)"
+	btn_lasso_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_ERASER, btn_lasso_eraser, false))
+
+	btn_insert_plus = Button.new()
+	btn_insert_plus.text = "+"
+	btn_insert_plus.focus_mode = Control.FOCUS_NONE
+	btn_insert_plus.add_theme_font_size_override("font_size", ic_size)
+	btn_insert_plus.custom_minimum_size = Vector2(30, 0)
+	btn_insert_plus.tooltip_text = "Insert Image, PDF, or File"
+	btn_insert_plus.pressed.connect(_toggle_insert_popup)
+
+	btn_add_color = Button.new()
+	btn_add_color.text = "+"
+	btn_add_color.focus_mode = Control.FOCUS_NONE
+	btn_add_color.custom_minimum_size = Vector2(24, 24)
+	btn_add_color.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	btn_add_color.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	btn_add_color.tooltip_text = "Add New Color Preset"
+	btn_add_color.pressed.connect(_on_add_color_pressed)
+
+	_rebuild_color_buttons(false)
+
+	size_preset_buttons.clear()
+	size_preset_previews.clear()
+	for i in range(4):
+		var pb := Button.new()
+		pb.text = ""
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.custom_minimum_size = Vector2(44, 26)
+		pb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		pb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var preview := Control.new()
+		preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		preview.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var preset_idx := i
+		preview.draw.connect(func(): _draw_preset_preview(preview, preset_idx))
+		pb.add_child(preview)
+		pb.pressed.connect(func(): _on_preset_button_pressed(preset_idx))
+		size_preset_buttons.append(pb)
+		size_preset_previews.append(preview)
+
+	_rebuild_toolbox_layout()
+
+
+func _rebuild_color_buttons(relayout: bool = true) -> void:
+	for cb in color_buttons:
+		if cb != null:
+			if cb.get_parent() != null:
+				cb.get_parent().remove_child(cb)
+			cb.queue_free()
+	color_buttons.clear()
+
+	for i in range(palette_colors.size()):
+		var cb := Button.new()
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.custom_minimum_size = Vector2(24, 24)
+		cb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		cb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		cb.tooltip_text = "Select color (click again when active to edit/remove)"
+
+		var c_style := StyleBoxFlat.new()
+		c_style.bg_color = palette_colors[i]
+		c_style.corner_radius_bottom_left = 4
+		c_style.corner_radius_bottom_right = 4
+		c_style.corner_radius_top_left = 4
+		c_style.corner_radius_top_right = 4
+		cb.add_theme_stylebox_override("normal", c_style)
+		cb.add_theme_stylebox_override("hover", c_style)
+		cb.add_theme_stylebox_override("pressed", c_style)
+
+		var idx := i
+		cb.pressed.connect(func(): _on_color_button_pressed(idx))
+		color_buttons.append(cb)
+
+	if relayout:
+		_rebuild_toolbox_layout()
+		_sync_toolbar()
+
+
+func _detach_node(n: Control) -> void:
+	if n != null and n.get_parent() != null:
+		n.get_parent().remove_child(n)
+
+
+func _rebuild_toolbox_layout() -> void:
+	var persistent: Array[Control] = [
+		btn_drag_grip, btn_flip_toolbox,
+		btn_pen, btn_line, btn_dashed, btn_text,
+		btn_highlighter, btn_hull_highlighter, btn_select, btn_eraser, btn_lasso_eraser,
+		btn_insert_plus, btn_add_color
+	]
+	for cb in color_buttons:
+		persistent.append(cb)
+	for pb in size_preset_buttons:
+		persistent.append(pb)
+	for n in persistent:
+		_detach_node(n)
+
+	if _toolbox_root_box != null:
+		floating_toolbox.remove_child(_toolbox_root_box)
+		_toolbox_root_box.queue_free()
+		_toolbox_root_box = null
+
+	if not toolbox_vertical:
+		btn_flip_toolbox.text = "⇅"
+		var root_v := VBoxContainer.new()
+		root_v.add_theme_constant_override("separation", 6)
+		floating_toolbox.add_child(root_v)
+		_toolbox_root_box = root_v
+
+		var row1 := HBoxContainer.new()
+		row1.add_theme_constant_override("separation", 5)
+		root_v.add_child(row1)
+
+		row1.add_child(btn_drag_grip)
+		row1.add_child(btn_flip_toolbox)
+		row1.add_child(VSeparator.new())
+		row1.add_child(btn_pen)
+		row1.add_child(btn_line)
+		row1.add_child(btn_dashed)
+		row1.add_child(btn_text)
+		row1.add_child(btn_highlighter)
+		row1.add_child(btn_hull_highlighter)
+		row1.add_child(btn_select)
+		row1.add_child(btn_eraser)
+		row1.add_child(btn_lasso_eraser)
+		row1.add_child(VSeparator.new())
+		row1.add_child(btn_insert_plus)
+
+		var row2 := HBoxContainer.new()
+		row2.alignment = BoxContainer.ALIGNMENT_CENTER
+		row2.add_theme_constant_override("separation", 6)
+		root_v.add_child(row2)
+
+		for cb in color_buttons:
+			row2.add_child(cb)
+		row2.add_child(btn_add_color)
+		row2.add_child(VSeparator.new())
+		for pb in size_preset_buttons:
+			row2.add_child(pb)
+	else:
+		btn_flip_toolbox.text = "⇄"
+		var root_h := HBoxContainer.new()
+		root_h.add_theme_constant_override("separation", 6)
+		floating_toolbox.add_child(root_h)
+		_toolbox_root_box = root_h
+
+		var col1 := VBoxContainer.new()
+		col1.add_theme_constant_override("separation", 4)
+		root_h.add_child(col1)
+
+		col1.add_child(btn_drag_grip)
+		col1.add_child(btn_flip_toolbox)
+		col1.add_child(HSeparator.new())
+		col1.add_child(btn_pen)
+		col1.add_child(btn_line)
+		col1.add_child(btn_dashed)
+		col1.add_child(btn_text)
+		col1.add_child(btn_highlighter)
+		col1.add_child(btn_hull_highlighter)
+		col1.add_child(btn_select)
+		col1.add_child(btn_eraser)
+		col1.add_child(btn_lasso_eraser)
+		col1.add_child(HSeparator.new())
+		col1.add_child(btn_insert_plus)
+
+		var col2 := VBoxContainer.new()
+		col2.alignment = BoxContainer.ALIGNMENT_CENTER
+		col2.add_theme_constant_override("separation", 6)
+		root_h.add_child(col2)
+
+		for cb in color_buttons:
+			col2.add_child(cb)
+		col2.add_child(btn_add_color)
+		col2.add_child(HSeparator.new())
+		for pb in size_preset_buttons:
+			col2.add_child(pb)
+
+	floating_toolbox.reset_size()
+	call_deferred("_layout_floating_hud")
+
+
+func _on_toolbox_drag_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_hide_all_popups()
+				_toolbox_dragging = true
+				_toolbox_drag_offset = canvas_area.get_local_mouse_position() - floating_toolbox.position
+				accept_event()
+			else:
+				_toolbox_dragging = false
+				accept_event()
+
+
+func _move_toolbox_to(target_pos: Vector2) -> void:
+	if floating_toolbox == null or canvas_area == null:
+		return
+	_toolbox_has_custom_pos = true
+	var tb_sz := floating_toolbox.size
+	if tb_sz.x <= 1.0:
+		tb_sz = floating_toolbox.get_combined_minimum_size()
+	var max_x := maxf(8.0, canvas_area.size.x - tb_sz.x - 8.0)
+	var max_y := maxf(8.0, canvas_area.size.y - tb_sz.y - 8.0)
+	floating_toolbox.position = Vector2(clampf(target_pos.x, 8.0, max_x), clampf(target_pos.y, 8.0, max_y))
+	_update_canvas_top_bar_offsets()
+
+
+func _toggle_toolbox_orientation() -> void:
+	_hide_all_popups()
+	toolbox_vertical = not toolbox_vertical
+	_rebuild_toolbox_layout()
+	_sync_toolbar()
+
+
+func _on_canvas_area_resized() -> void:
+	_layout_floating_hud()
+	_clamp_settings_popup_size()
+	_hide_all_popups()
+
+
+func _layout_floating_hud() -> void:
+	if canvas_area == null:
+		return
+	var cw := canvas_area.size.x
+	var ch := canvas_area.size.y
+	if cw <= 1.0 or ch <= 1.0:
+		return
+
+	if top_left_menu != null:
+		top_left_menu.reset_size()
+		top_left_menu.position = Vector2(12, 12)
+
+	if top_right_menu != null:
+		top_right_menu.reset_size()
+		var tr_sz := top_right_menu.size
+		if tr_sz.x <= 1.0:
+			tr_sz = top_right_menu.get_combined_minimum_size()
+		top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - 12.0), 12.0)
+
+	if floating_toolbox != null:
+		floating_toolbox.reset_size()
+		var tb_sz := floating_toolbox.size
+		if tb_sz.x <= 1.0:
+			tb_sz = floating_toolbox.get_combined_minimum_size()
+		if _toolbox_has_custom_pos:
+			var px := clampf(floating_toolbox.position.x, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
+			var py := clampf(floating_toolbox.position.y, 8.0, maxf(8.0, ch - tb_sz.y - 8.0))
+			floating_toolbox.position = Vector2(px, py)
+		else:
+			var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
+			floating_toolbox.position = Vector2(cx, 12.0)
+	_update_canvas_top_bar_offsets()
+
+
+func _update_canvas_top_bar_offsets() -> void:
+	if floating_toolbox == null or not floating_toolbox.is_inside_tree():
+		return
+	var tb_grect := floating_toolbox.get_global_rect()
+	for c in canvases:
+		if c == null or not c.visible or not c.is_inside_tree():
+			continue
+		var c_grect := c.get_global_rect()
+		var mid_x := c_grect.position.x + c_grect.size.x * 0.5
+		var top_band := Rect2(mid_x - 150.0, c_grect.position.y, 300.0, 140.0)
+		if tb_grect.intersects(top_band):
+			c.selection_top_bar_y = (tb_grect.position.y + tb_grect.size.y - c_grect.position.y) + 8.0
+		else:
+			c.selection_top_bar_y = 14.0
+		c._update_selection_menu()
+
+
+# ---------------------------------------------------------------- Popups (Tool, Preset, Insert, Color, Settings)
+
+func _setup_tool_popup() -> void:
+	tool_popup = PanelContainer.new()
+	tool_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	tool_popup.visible = false
+	tool_popup.add_theme_stylebox_override("panel", _make_hud_style(8, 10, 8))
+
+	var pv := VBoxContainer.new()
+	pv.add_theme_constant_override("separation", 6)
+	tool_popup.add_child(pv)
+
+	lbl_popup_title = Label.new()
+	lbl_popup_title.text = "Tool Settings"
+	pv.add_child(lbl_popup_title)
+
+	# Size row
+	popup_size_row = HBoxContainer.new()
+	popup_size_row.add_theme_constant_override("separation", 8)
+	pv.add_child(popup_size_row)
+
+	lbl_popup_size_name = Label.new()
+	lbl_popup_size_name.text = "Size"
+	lbl_popup_size_name.custom_minimum_size = Vector2(56, 0)
+	popup_size_row.add_child(lbl_popup_size_name)
+
+	slider_popup_size = HSlider.new()
+	slider_popup_size.focus_mode = Control.FOCUS_NONE
+	slider_popup_size.min_value = 0.5
+	slider_popup_size.max_value = 25.0
+	slider_popup_size.step = 0.5
+	slider_popup_size.value = 2.5
+	slider_popup_size.custom_minimum_size = Vector2(150, 0)
+	slider_popup_size.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider_popup_size.value_changed.connect(func(v: float):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c == null:
+			return
+		if _popup_mode == "preset" and _popup_preset_idx >= 0 and _popup_preset_idx < 4:
+			var presets := _get_active_presets(c)
+			presets[_popup_preset_idx] = v
+		_set_current_tool_size(c, v)
+		lbl_popup_size_val.text = _format_size_num(v)
+		c._refresh()
+		_sync_toolbar()
+	)
+	popup_size_row.add_child(slider_popup_size)
+
+	lbl_popup_size_val = Label.new()
+	lbl_popup_size_val.text = "2.5"
+	lbl_popup_size_val.custom_minimum_size = Vector2(38, 0)
+	popup_size_row.add_child(lbl_popup_size_val)
+
+	# Smoothness row
+	popup_smooth_row = HBoxContainer.new()
+	popup_smooth_row.add_theme_constant_override("separation", 8)
+	pv.add_child(popup_smooth_row)
+
+	var lbl_sm_name := Label.new()
+	lbl_sm_name.text = "Smooth"
+	lbl_sm_name.custom_minimum_size = Vector2(56, 0)
+	popup_smooth_row.add_child(lbl_sm_name)
+
+	slider_popup_smooth = HSlider.new()
+	slider_popup_smooth.focus_mode = Control.FOCUS_NONE
+	slider_popup_smooth.min_value = 0.0
+	slider_popup_smooth.max_value = 1.0
+	slider_popup_smooth.step = 0.01
+	slider_popup_smooth.value = 0.2
+	slider_popup_smooth.custom_minimum_size = Vector2(150, 0)
+	slider_popup_smooth.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider_popup_smooth.value_changed.connect(func(v: float):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			c.smoothing = v
+		lbl_popup_smooth_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	popup_smooth_row.add_child(slider_popup_smooth)
+
+	lbl_popup_smooth_val = Label.new()
+	lbl_popup_smooth_val.text = "20%"
+	lbl_popup_smooth_val.custom_minimum_size = Vector2(38, 0)
+	popup_smooth_row.add_child(lbl_popup_smooth_val)
+
+	# Opacity row
+	popup_opacity_row = HBoxContainer.new()
+	popup_opacity_row.add_theme_constant_override("separation", 8)
+	pv.add_child(popup_opacity_row)
+
+	var lbl_op_name := Label.new()
+	lbl_op_name.text = "Opacity"
+	lbl_op_name.custom_minimum_size = Vector2(56, 0)
+	popup_opacity_row.add_child(lbl_op_name)
+
+	slider_popup_opacity = HSlider.new()
+	slider_popup_opacity.focus_mode = Control.FOCUS_NONE
+	slider_popup_opacity.min_value = 0.05
+	slider_popup_opacity.max_value = 1.0
+	slider_popup_opacity.step = 0.02
+	slider_popup_opacity.value = 0.48
+	slider_popup_opacity.custom_minimum_size = Vector2(150, 0)
+	slider_popup_opacity.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider_popup_opacity.value_changed.connect(func(v: float):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			if _popup_tool == InkCanvas.Tool.HULL_HIGHLIGHTER:
+				c.hull_highlighter_opacity = v
+			else:
+				c.highlighter_opacity = v
+		lbl_popup_opacity_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	popup_opacity_row.add_child(slider_popup_opacity)
+
+	lbl_popup_opacity_val = Label.new()
+	lbl_popup_opacity_val.text = "48%"
+	lbl_popup_opacity_val.custom_minimum_size = Vector2(38, 0)
+	popup_opacity_row.add_child(lbl_popup_opacity_val)
+
+	# Eraser mode row (Partial vs Whole Stroke)
+	popup_eraser_mode_row = HBoxContainer.new()
+	popup_eraser_mode_row.add_theme_constant_override("separation", 6)
+	popup_eraser_mode_row.visible = false
+	pv.add_child(popup_eraser_mode_row)
+
+	var lbl_em := Label.new()
+	lbl_em.text = "Mode"
+	lbl_em.custom_minimum_size = Vector2(56, 0)
+	popup_eraser_mode_row.add_child(lbl_em)
+
+	btn_eraser_partial = Button.new()
+	btn_eraser_partial.text = "Partial"
+	btn_eraser_partial.focus_mode = Control.FOCUS_NONE
+	btn_eraser_partial.pressed.connect(func():
+		workspace_settings["eraser_partial"] = true
+		_apply_global_setting("eraser_partial", true)
+		_sync_toolbar()
+	)
+	popup_eraser_mode_row.add_child(btn_eraser_partial)
+
+	btn_eraser_whole = Button.new()
+	btn_eraser_whole.text = "Stroke"
+	btn_eraser_whole.focus_mode = Control.FOCUS_NONE
+	btn_eraser_whole.pressed.connect(func():
+		workspace_settings["eraser_partial"] = false
+		_apply_global_setting("eraser_partial", false)
+		_sync_toolbar()
+	)
+	popup_eraser_mode_row.add_child(btn_eraser_whole)
+
+	# Shape mode row (Line / Rect / Circle / Triangle / Curve)
+	popup_shape_row = HBoxContainer.new()
+	popup_shape_row.add_theme_constant_override("separation", 4)
+	popup_shape_row.visible = false
+	pv.add_child(popup_shape_row)
+
+	var lbl_sh := Label.new()
+	lbl_sh.text = "Shape"
+	lbl_sh.custom_minimum_size = Vector2(56, 0)
+	popup_shape_row.add_child(lbl_sh)
+
+	shape_mode_buttons.clear()
+	for m_key in SHAPE_MODE_ORDER:
+		var sb := Button.new()
+		sb.text = str(SHAPE_MODE_ICONS[m_key])
+		sb.tooltip_text = str(SHAPE_MODE_NAMES[m_key])
+		sb.focus_mode = Control.FOCUS_NONE
+		sb.custom_minimum_size = Vector2(30, 0)
+		var mode_k: String = m_key
+		sb.pressed.connect(func():
+			var c := get_active_canvas()
+			if c != null:
+				c.line_shape_mode = mode_k
+				c.current_tool = InkCanvas.Tool.LINE
+				c._clear_selection()
+				c._refresh()
+			lbl_popup_title.text = "%s Settings" % str(SHAPE_MODE_NAMES[mode_k])
+			_sync_toolbar()
+		)
+		popup_shape_row.add_child(sb)
+		shape_mode_buttons.append(sb)
+
+	canvas_area.add_child(tool_popup)
+
+
+func _setup_insert_popup() -> void:
+	insert_popup = PanelContainer.new()
+	insert_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	insert_popup.visible = false
+	insert_popup.add_theme_stylebox_override("panel", _make_hud_style(8, 8, 8))
+
+	var iv := VBoxContainer.new()
+	iv.add_theme_constant_override("separation", 4)
+	insert_popup.add_child(iv)
+
+	var b_img := Button.new()
+	b_img.text = "🖼️ Insert Image..."
+	b_img.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b_img.focus_mode = Control.FOCUS_NONE
+	b_img.pressed.connect(func():
+		_hide_all_popups()
+		_open_insert_image_dialog()
+	)
+	iv.add_child(b_img)
+
+	var b_pdf := Button.new()
+	b_pdf.text = "📄 Insert PDF..."
+	b_pdf.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b_pdf.focus_mode = Control.FOCUS_NONE
+	b_pdf.pressed.connect(func():
+		_hide_all_popups()
+		_on_insert_pdf_into_active_note_pressed()
+	)
+	iv.add_child(b_pdf)
+
+	var b_any := Button.new()
+	b_any.text = "📎 Insert File..."
+	b_any.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b_any.focus_mode = Control.FOCUS_NONE
+	b_any.pressed.connect(func():
+		_hide_all_popups()
+		_open_insert_file_dialog()
+	)
+	iv.add_child(b_any)
+
+	canvas_area.add_child(insert_popup)
+
+
+func _setup_color_popup() -> void:
+	color_popup = PanelContainer.new()
+	color_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	color_popup.visible = false
+	color_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 10, 10))
+
+	var cv := VBoxContainer.new()
+	cv.add_theme_constant_override("separation", 6)
+	color_popup.add_child(cv)
+
+	lbl_color_popup_title = Label.new()
+	lbl_color_popup_title.text = "Color Preset"
+	cv.add_child(lbl_color_popup_title)
+
+	# Quick accent row
+	var quick_row := HBoxContainer.new()
+	quick_row.add_theme_constant_override("separation", 4)
+	cv.add_child(quick_row)
+	var quick_hex := ["8e24aa", "00897b", "fb8c00", "d81b60", "6d4c41", "546e7a", "7cb342", "00acc1"]
+	for qh in quick_hex:
+		var qc := Color(qh)
+		var qb := Button.new()
+		qb.focus_mode = Control.FOCUS_NONE
+		qb.custom_minimum_size = Vector2(22, 22)
+		var qs := StyleBoxFlat.new()
+		qs.bg_color = qc
+		qs.corner_radius_top_left = 4
+		qs.corner_radius_top_right = 4
+		qs.corner_radius_bottom_left = 4
+		qs.corner_radius_bottom_right = 4
+		qb.add_theme_stylebox_override("normal", qs)
+		qb.add_theme_stylebox_override("hover", qs)
+		qb.add_theme_stylebox_override("pressed", qs)
+		var col_pick := qc
+		qb.pressed.connect(func():
+			if color_picker != null:
+				color_picker.color = col_pick
+				_sync_color_popup_fields(col_pick)
+				_on_color_picker_changed(col_pick)
+		)
+		quick_row.add_child(qb)
+
+	color_picker = ColorPicker.new()
+	color_picker.edit_alpha = false
+	color_picker.presets_visible = false
+	color_picker.sampler_visible = false
+	color_picker.color_modes_visible = false
+	color_picker.hex_visible = false
+	color_picker.sliders_visible = false
+	color_picker.can_add_swatches = false
+	color_picker.custom_minimum_size = Vector2(230, 170)
+	color_picker.color_changed.connect(_on_color_picker_changed)
+	cv.add_child(color_picker)
+
+	_color_adv_toggle = Button.new()
+	_color_adv_toggle.text = "▸ RGB & Hex"
+	_color_adv_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_color_adv_toggle.focus_mode = Control.FOCUS_NONE
+	var adv_h_style := StyleBoxFlat.new()
+	adv_h_style.bg_color = Color(1, 1, 1, 0.08)
+	adv_h_style.corner_radius_top_left = 6
+	adv_h_style.corner_radius_top_right = 6
+	adv_h_style.corner_radius_bottom_left = 6
+	adv_h_style.corner_radius_bottom_right = 6
+	adv_h_style.content_margin_left = 8
+	adv_h_style.content_margin_right = 8
+	adv_h_style.content_margin_top = 3
+	adv_h_style.content_margin_bottom = 3
+	_color_adv_toggle.add_theme_stylebox_override("normal", adv_h_style)
+	_color_adv_toggle.add_theme_stylebox_override("hover", adv_h_style)
+	_color_adv_toggle.add_theme_stylebox_override("pressed", adv_h_style)
+	_color_adv_toggle.pressed.connect(func():
+		var next_open := not _color_adv_box.visible
+		_color_adv_box.visible = next_open
+		_color_adv_toggle.text = ("▾ " if next_open else "▸ ") + "RGB & Hex"
+		color_popup.size = Vector2.ZERO
+		if _color_popup_anchor != null:
+			_position_popup_near(color_popup, _color_popup_anchor)
+	)
+	cv.add_child(_color_adv_toggle)
+
+	_color_adv_box = VBoxContainer.new()
+	_color_adv_box.visible = false
+	_color_adv_box.add_theme_constant_override("separation", 4)
+	cv.add_child(_color_adv_box)
+
+	var rr := _make_color_channel_row(_color_adv_box, "R", func(v: float): _on_rgb_slider_changed(0, v))
+	_slider_col_r = rr["slider"]
+	_lbl_col_r = rr["val"]
+	var rg := _make_color_channel_row(_color_adv_box, "G", func(v: float): _on_rgb_slider_changed(1, v))
+	_slider_col_g = rg["slider"]
+	_lbl_col_g = rg["val"]
+	var rb := _make_color_channel_row(_color_adv_box, "B", func(v: float): _on_rgb_slider_changed(2, v))
+	_slider_col_b = rb["slider"]
+	_lbl_col_b = rb["val"]
+
+	var hex_row := HBoxContainer.new()
+	hex_row.add_theme_constant_override("separation", 6)
+	_color_adv_box.add_child(hex_row)
+	var lbl_hx := Label.new()
+	lbl_hx.text = "Hex"
+	lbl_hx.custom_minimum_size = Vector2(28, 0)
+	hex_row.add_child(lbl_hx)
+	_edit_col_hex = LineEdit.new()
+	_edit_col_hex.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_edit_col_hex.placeholder_text = "#RRGGBB"
+	_edit_col_hex.text_submitted.connect(_on_hex_input_committed)
+	_edit_col_hex.focus_exited.connect(func():
+		if _edit_col_hex != null:
+			_on_hex_input_committed(_edit_col_hex.text)
+	)
+	hex_row.add_child(_edit_col_hex)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 8)
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	cv.add_child(btn_row)
+
+	btn_color_remove = Button.new()
+	btn_color_remove.text = "Remove"
+	btn_color_remove.focus_mode = Control.FOCUS_NONE
+	btn_color_remove.modulate = Color(1.0, 0.55, 0.55)
+	btn_color_remove.pressed.connect(_on_color_popup_remove)
+	btn_row.add_child(btn_color_remove)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_row.add_child(spacer)
+
+	btn_color_confirm = Button.new()
+	btn_color_confirm.text = "Add Color"
+	btn_color_confirm.focus_mode = Control.FOCUS_NONE
+	btn_color_confirm.pressed.connect(_on_color_popup_confirm)
+	btn_row.add_child(btn_color_confirm)
+
+	canvas_area.add_child(color_popup)
+
+
+func _on_color_button_pressed(idx: int) -> void:
+	var active_c := get_active_canvas()
+	if active_c == null:
+		return
+	var already_selected := _is_color_ring_visible(active_c) and active_c.get_active_color_index() == idx
+	if already_selected:
+		if color_popup.visible and _color_popup_mode == "edit" and _color_popup_idx == idx:
+			_hide_all_popups()
+			return
+		_hide_all_popups()
+		_color_popup_mode = "edit"
+		_color_popup_idx = idx
+		_color_popup_anchor = color_buttons[idx]
+		lbl_color_popup_title.text = "Edit Color Preset"
+		color_picker.color = palette_colors[idx]
+		_color_adv_box.visible = false
+		_color_adv_toggle.text = "▸ RGB & Hex"
+		_sync_color_popup_fields(palette_colors[idx])
+		btn_color_confirm.text = "Done"
+		btn_color_remove.visible = true
+		btn_color_remove.disabled = (palette_colors.size() <= 1)
+		_position_popup_near(color_popup, color_buttons[idx])
+		return
+
+	_hide_all_popups()
+	active_c.set_active_color_index(idx)
+	_sync_toolbar()
+
+
+func _on_add_color_pressed() -> void:
+	if color_popup.visible and _color_popup_mode == "add":
+		_hide_all_popups()
+		return
+	_hide_all_popups()
+	_color_popup_mode = "add"
+	_color_popup_idx = -1
+	_color_popup_anchor = btn_add_color
+	lbl_color_popup_title.text = "Add Color Preset"
+	var init_col := Color("8e24aa")
+	color_picker.color = init_col
+	_color_adv_box.visible = false
+	_color_adv_toggle.text = "▸ RGB & Hex"
+	_sync_color_popup_fields(init_col)
+	btn_color_confirm.text = "Add Color"
+	btn_color_remove.visible = false
+	_position_popup_near(color_popup, btn_add_color)
+
+
+func _make_color_channel_row(parent: VBoxContainer, ch_name: String, on_change: Callable) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	parent.add_child(row)
+	var l := Label.new()
+	l.text = ch_name
+	l.custom_minimum_size = Vector2(20, 0)
+	row.add_child(l)
+	var s := HSlider.new()
+	s.focus_mode = Control.FOCUS_NONE
+	s.min_value = 0.0
+	s.max_value = 255.0
+	s.step = 1.0
+	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	s.value_changed.connect(func(v: float):
+		if _syncing_color_popup:
+			return
+		on_change.call(v)
+	)
+	row.add_child(s)
+	var vl := Label.new()
+	vl.custom_minimum_size = Vector2(30, 0)
+	vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	vl.text = "0"
+	row.add_child(vl)
+	return {"slider": s, "val": vl}
+
+
+func _sync_color_popup_fields(col: Color) -> void:
+	_syncing_color_popup = true
+	if _slider_col_r != null:
+		_slider_col_r.set_value_no_signal(float(col.r8))
+		_lbl_col_r.text = str(col.r8)
+	if _slider_col_g != null:
+		_slider_col_g.set_value_no_signal(float(col.g8))
+		_lbl_col_g.text = str(col.g8)
+	if _slider_col_b != null:
+		_slider_col_b.set_value_no_signal(float(col.b8))
+		_lbl_col_b.text = str(col.b8)
+	if _edit_col_hex != null and not _edit_col_hex.has_focus():
+		_edit_col_hex.text = "#" + col.to_html(false).to_upper()
+	_syncing_color_popup = false
+
+
+func _on_rgb_slider_changed(channel: int, val: float) -> void:
+	var c := color_picker.color if color_picker != null else Color.BLACK
+	var v01 := clampf(val / 255.0, 0.0, 1.0)
+	if channel == 0:
+		c.r = v01
+	elif channel == 1:
+		c.g = v01
+	else:
+		c.b = v01
+	if color_picker != null:
+		color_picker.color = c
+	_sync_color_popup_fields(c)
+	_on_color_picker_changed(c)
+
+
+func _on_hex_input_committed(raw_txt: String) -> void:
+	var s := raw_txt.strip_edges()
+	if s.is_empty():
+		return
+	if not Color.html_is_valid(s):
+		if color_picker != null:
+			_sync_color_popup_fields(color_picker.color)
+		return
+	var col := Color.html(s)
+	col.a = 1.0
+	if color_picker != null:
+		color_picker.color = col
+	_sync_color_popup_fields(col)
+	_on_color_picker_changed(col)
+
+
+func _on_color_picker_changed(new_col: Color) -> void:
+	_sync_color_popup_fields(new_col)
+	if _color_popup_mode != "edit" or _color_popup_idx < 0 or _color_popup_idx >= palette_colors.size():
+		return
+	palette_colors[_color_popup_idx] = new_col
+	if _color_popup_idx < color_buttons.size():
+		var cb := color_buttons[_color_popup_idx]
+		var s: StyleBoxFlat = cb.get_theme_stylebox("normal").duplicate()
+		s.bg_color = new_col
+		cb.add_theme_stylebox_override("normal", s)
+		cb.add_theme_stylebox_override("hover", s)
+		cb.add_theme_stylebox_override("pressed", s)
+	_sync_palette_to_canvases()
+	var active_c := get_active_canvas()
+	if active_c != null:
+		if active_c._is_editing_text() or not active_c.selected_strokes.is_empty() or not active_c.selected_texts.is_empty():
+			active_c.set_active_color_index(_color_popup_idx)
+
+
+func _on_color_popup_confirm() -> void:
+	if _color_popup_mode == "add":
+		var chosen := color_picker.color
+		palette_colors.append(chosen)
+		var new_idx := palette_colors.size() - 1
+		_sync_palette_to_canvases()
+		_rebuild_color_buttons(true)
+		var active_c := get_active_canvas()
+		if active_c != null:
+			active_c.set_active_color_index(new_idx)
+		_hide_all_popups()
+		_sync_toolbar()
+		_save_workspace()
+	else:
+		_hide_all_popups()
+		_sync_toolbar()
+		_save_workspace()
+
+
+func _on_color_popup_remove() -> void:
+	if _color_popup_mode != "edit" or palette_colors.size() <= 1:
+		return
+	var rm_idx := _color_popup_idx
+	if rm_idx < 0 or rm_idx >= palette_colors.size():
+		return
+	palette_colors.remove_at(rm_idx)
+	for c in canvases:
+		if c.color_index == rm_idx:
+			c.color_index = maxi(0, rm_idx - 1)
+		elif c.color_index > rm_idx:
+			c.color_index -= 1
+		if c.highlighter_color_index == rm_idx:
+			c.highlighter_color_index = maxi(0, rm_idx - 1)
+		elif c.highlighter_color_index > rm_idx:
+			c.highlighter_color_index -= 1
+	_sync_palette_to_canvases()
+	_hide_all_popups()
+	_rebuild_color_buttons(true)
+	_save_workspace()
+
+
+func _sync_palette_to_canvases() -> void:
+	for c in canvases:
+		if c != null:
+			c.set_palette(palette_colors)
+
+
+# ---------------------------------------------------------------- Settings Popup with Dropdowns
+
+func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: bool = false) -> VBoxContainer:
+	var wrapper := VBoxContainer.new()
+	wrapper.add_theme_constant_override("separation", 4)
+	parent.add_child(wrapper)
+
+	var header := Button.new()
+	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	header.focus_mode = Control.FOCUS_NONE
+	var h_style := StyleBoxFlat.new()
+	h_style.bg_color = Color(1, 1, 1, 0.08)
+	h_style.corner_radius_top_left = 6
+	h_style.corner_radius_top_right = 6
+	h_style.corner_radius_bottom_left = 6
+	h_style.corner_radius_bottom_right = 6
+	h_style.content_margin_left = 8
+	h_style.content_margin_right = 8
+	h_style.content_margin_top = 4
+	h_style.content_margin_bottom = 4
+	header.add_theme_stylebox_override("normal", h_style)
+	header.add_theme_stylebox_override("hover", h_style)
+	header.add_theme_stylebox_override("pressed", h_style)
+	header.text = ("▾ " if start_open else "▸ ") + title
+	wrapper.add_child(header)
+
+	var margin := MarginContainer.new()
+	margin.visible = start_open
+	margin.add_theme_constant_override("margin_left", 8)
+	margin.add_theme_constant_override("margin_right", 4)
+	margin.add_theme_constant_override("margin_top", 2)
+	margin.add_theme_constant_override("margin_bottom", 4)
+	wrapper.add_child(margin)
+
+	var content := VBoxContainer.new()
+	content.add_theme_constant_override("separation", 6)
+	margin.add_child(content)
+
+	var entry := {"header": header, "margin": margin, "title": title, "content": content}
+	_dropdown_sections.append(entry)
+
+	header.pressed.connect(func():
+		var next_open := not margin.visible
+		margin.visible = next_open
+		header.text = ("▾ " if next_open else "▸ ") + title
+		call_deferred("_clamp_settings_popup_size")
+	)
+	return content
+
+
+func _add_labeled_slider(parent: VBoxContainer, label_text: String, min_v: float, max_v: float, step_v: float, init_v: float, on_change: Callable) -> Dictionary:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	parent.add_child(row)
+
+	var lbl := Label.new()
+	lbl.text = label_text
+	lbl.custom_minimum_size = Vector2(96, 0)
+	row.add_child(lbl)
+
+	var sld := HSlider.new()
+	sld.focus_mode = Control.FOCUS_NONE
+	sld.min_value = min_v
+	sld.max_value = max_v
+	sld.step = step_v
+	sld.value = init_v
+	sld.custom_minimum_size = Vector2(124, 0)
+	sld.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sld.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	sld.value_changed.connect(func(v: float):
+		if _syncing_toolbar:
+			return
+		on_change.call(v)
+	)
+	row.add_child(sld)
+
+	var val_lbl := Label.new()
+	val_lbl.custom_minimum_size = Vector2(46, 0)
+	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	row.add_child(val_lbl)
+
+	return {"row": row, "slider": sld, "val": val_lbl}
+
+
+func _setup_settings_popup() -> void:
+	settings_popup = PanelContainer.new()
+	settings_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	settings_popup.visible = false
+	settings_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 10, 10))
+
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 6)
+	settings_popup.add_child(outer)
+
+	var title := Label.new()
+	title.text = "Settings"
+	outer.add_child(title)
+
+	var b_export_pdf := Button.new()
+	b_export_pdf.text = "📤 Export Note as PDF..."
+	b_export_pdf.focus_mode = Control.FOCUS_NONE
+	b_export_pdf.pressed.connect(_open_export_pdf_popup)
+	outer.add_child(b_export_pdf)
+
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_settings_scroll.custom_minimum_size = Vector2(310, 260)
+	outer.add_child(_settings_scroll)
+
+	_settings_root_vbox = VBoxContainer.new()
+	_settings_root_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_root_vbox.add_theme_constant_override("separation", 6)
+	_settings_scroll.add_child(_settings_root_vbox)
+
+	# 1. Paper & Grid
+	var sec_paper := _make_settings_dropdown(_settings_root_vbox, "Paper & Grid", true)
+
+	var grid_row := HBoxContainer.new()
+	grid_row.add_theme_constant_override("separation", 4)
+	sec_paper.add_child(grid_row)
+	var pattern_names := ["Blank", "Dots", "Lines", "Grid"]
+	grid_type_buttons.clear()
+	for i in range(4):
+		var gb := Button.new()
+		gb.text = pattern_names[i]
+		gb.focus_mode = Control.FOCUS_NONE
+		gb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var g_idx := i
+		gb.pressed.connect(func():
+			var c := get_active_canvas()
+			if c != null:
+				c.grid_type = g_idx as InkCanvas.GridType
+				c._refresh()
+			workspace_settings["grid_type"] = g_idx
+			_sync_toolbar()
+		)
+		grid_row.add_child(gb)
+		grid_type_buttons.append(gb)
+
+	var paper_row := HBoxContainer.new()
+	paper_row.add_theme_constant_override("separation", 5)
+	sec_paper.add_child(paper_row)
+	var lbl_pc := Label.new()
+	lbl_pc.text = "Paper"
+	lbl_pc.custom_minimum_size = Vector2(54, 0)
+	paper_row.add_child(lbl_pc)
+	var paper_presets := [
+		["Cream", Color(0.98, 0.97, 0.94)],
+		["White", Color(1.0, 1.0, 1.0)],
+		["Gray", Color(0.90, 0.91, 0.93)],
+		["Dark", Color(0.14, 0.16, 0.20)],
+		["Night", Color(0.06, 0.07, 0.09)]
+	]
+	for pp in paper_presets:
+		var pb := Button.new()
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.custom_minimum_size = Vector2(22, 22)
+		pb.tooltip_text = pp[0]
+		var ps := StyleBoxFlat.new()
+		ps.bg_color = pp[1]
+		ps.corner_radius_top_left = 4
+		ps.corner_radius_top_right = 4
+		ps.corner_radius_bottom_left = 4
+		ps.corner_radius_bottom_right = 4
+		ps.border_width_left = 1
+		ps.border_width_top = 1
+		ps.border_width_right = 1
+		ps.border_width_bottom = 1
+		ps.border_color = Color(1, 1, 1, 0.35)
+		pb.add_theme_stylebox_override("normal", ps)
+		pb.add_theme_stylebox_override("hover", ps)
+		pb.add_theme_stylebox_override("pressed", ps)
+		var pcol: Color = pp[1]
+		pb.pressed.connect(func():
+			var c := get_active_canvas()
+			if c != null:
+				c.paper_color = pcol
+				c._refresh()
+			workspace_settings["paper_color"] = pcol.to_html(false)
+			_sync_toolbar()
+		)
+		paper_row.add_child(pb)
+
+	picker_paper_color = ColorPickerButton.new()
+	picker_paper_color.focus_mode = Control.FOCUS_NONE
+	picker_paper_color.edit_alpha = false
+	picker_paper_color.custom_minimum_size = Vector2(36, 22)
+	picker_paper_color.color_changed.connect(func(col: Color):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			c.paper_color = col
+			c._refresh()
+		workspace_settings["paper_color"] = col.to_html(false)
+	)
+	paper_row.add_child(picker_paper_color)
+
+	var gcol_row := HBoxContainer.new()
+	gcol_row.add_theme_constant_override("separation", 8)
+	sec_paper.add_child(gcol_row)
+	var lbl_gc := Label.new()
+	lbl_gc.text = "Grid Color"
+	lbl_gc.custom_minimum_size = Vector2(96, 0)
+	gcol_row.add_child(lbl_gc)
+	picker_grid_color = ColorPickerButton.new()
+	picker_grid_color.focus_mode = Control.FOCUS_NONE
+	picker_grid_color.edit_alpha = false
+	picker_grid_color.custom_minimum_size = Vector2(48, 22)
+	picker_grid_color.color_changed.connect(func(col: Color):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			c.grid_color = Color(col.r, col.g, col.b, c.grid_color.a)
+			workspace_settings["grid_color"] = c.grid_color.to_html(true)
+			c._refresh()
+	)
+	gcol_row.add_child(picker_grid_color)
+
+	var r_gop := _add_labeled_slider(sec_paper, "Opacity", 0.05, 1.0, 0.05, 0.45, func(v: float):
+		var c := get_active_canvas()
+		if c != null:
+			c.grid_color.a = v
+			workspace_settings["grid_color"] = c.grid_color.to_html(true)
+			c._refresh()
+		lbl_grid_opacity_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_grid_opacity = r_gop["slider"]
+	lbl_grid_opacity_val = r_gop["val"]
+
+	var r_gden := _add_labeled_slider(sec_paper, "Density", 0.6, 4.0, 0.1, 2.0, func(v: float):
+		var sp := clampf(64.0 / maxf(0.1, v), 10.0, 120.0)
+		var c := get_active_canvas()
+		if c != null:
+			c.grid_spacing = sp
+			c._refresh()
+		workspace_settings["grid_spacing"] = sp
+		lbl_grid_density_val.text = "%.1fx" % v
+	)
+	slider_grid_density = r_gden["slider"]
+	lbl_grid_density_val = r_gden["val"]
+
+	var r_gthk := _add_labeled_slider(sec_paper, "Line Weight", 0.5, 3.0, 0.1, 1.0, func(v: float):
+		var c := get_active_canvas()
+		if c != null:
+			c.grid_line_scale = v
+			c._refresh()
+		workspace_settings["grid_line_scale"] = v
+		lbl_grid_thickness_val.text = "%.1fx" % v
+	)
+	slider_grid_thickness = r_gthk["slider"]
+	lbl_grid_thickness_val = r_gthk["val"]
+
+	# 2. Drawing & Pen
+	var sec_draw := _make_settings_dropdown(_settings_root_vbox, "Drawing & Pen", false)
+
+	chk_pressure = CheckButton.new()
+	chk_pressure.text = "Pen Pressure Sensitivity"
+	chk_pressure.focus_mode = Control.FOCUS_NONE
+	chk_pressure.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["use_pressure"] = on
+		_apply_global_setting("use_pressure", on)
+	)
+	sec_draw.add_child(chk_pressure)
+
+	var r_minp := _add_labeled_slider(sec_draw, "Min Pressure", 0.05, 0.9, 0.05, 0.3, func(v: float):
+		workspace_settings["min_pressure_scale"] = v
+		_apply_global_setting("min_pressure_scale", v)
+		lbl_min_pressure_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_min_pressure = r_minp["slider"]
+	lbl_min_pressure_val = r_minp["val"]
+
+	var r_sm := _add_labeled_slider(sec_draw, "Smoothing", 0.0, 1.0, 0.02, 0.2, func(v: float):
+		workspace_settings["smoothing"] = v
+		_apply_global_setting("smoothing", v)
+		lbl_def_smooth_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_def_smooth = r_sm["slider"]
+	lbl_def_smooth_val = r_sm["val"]
+
+	chk_hold_shape = CheckButton.new()
+	chk_hold_shape.text = "Hold-to-Shape Recognition"
+	chk_hold_shape.focus_mode = Control.FOCUS_NONE
+	chk_hold_shape.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["hold_shape_enabled"] = on
+		_apply_global_setting("hold_shape_enabled", on)
+	)
+	sec_draw.add_child(chk_hold_shape)
+
+	var r_hd := _add_labeled_slider(sec_draw, "Hold Delay", 0.15, 1.2, 0.05, 0.45, func(v: float):
+		workspace_settings["hold_shape_delay"] = v
+		_apply_global_setting("hold_shape_delay", v)
+		lbl_hold_delay_val.text = "%.2fs" % v
+	)
+	slider_hold_delay = r_hd["slider"]
+	lbl_hold_delay_val = r_hd["val"]
+
+	chk_dashed_default = CheckButton.new()
+	chk_dashed_default.text = "Dashed / Striped New Strokes"
+	chk_dashed_default.focus_mode = Control.FOCUS_NONE
+	chk_dashed_default.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			c.line_dashed = on
+			c._refresh()
+		_sync_toolbar()
+	)
+	sec_draw.add_child(chk_dashed_default)
+
+	var r_dlen := _add_labeled_slider(sec_draw, "Dash Length", 0.4, 3.0, 0.1, 1.0, func(v: float):
+		workspace_settings["dash_length_scale"] = v
+		_apply_global_setting("dash_length_scale", v)
+		lbl_dash_len_val.text = "%.1fx" % v
+	)
+	slider_dash_len = r_dlen["slider"]
+	lbl_dash_len_val = r_dlen["val"]
+
+	var r_dgap := _add_labeled_slider(sec_draw, "Dash Gap", 0.4, 3.0, 0.1, 1.0, func(v: float):
+		workspace_settings["dash_gap_scale"] = v
+		_apply_global_setting("dash_gap_scale", v)
+		lbl_dash_gap_val.text = "%.1fx" % v
+	)
+	slider_dash_gap = r_dgap["slider"]
+	lbl_dash_gap_val = r_dgap["val"]
+
+	var r_hlop := _add_labeled_slider(sec_draw, "HL Opacity", 0.05, 1.0, 0.05, 0.48, func(v: float):
+		workspace_settings["highlighter_opacity"] = v
+		_apply_global_setting("highlighter_opacity", v)
+		lbl_hl_opacity_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_hl_opacity = r_hlop["slider"]
+	lbl_hl_opacity_val = r_hlop["val"]
+
+	var r_hullop := _add_labeled_slider(sec_draw, "Box HL Opacity", 0.05, 1.0, 0.05, 0.48, func(v: float):
+		workspace_settings["hull_highlighter_opacity"] = v
+		_apply_global_setting("hull_highlighter_opacity", v)
+		lbl_hull_opacity_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_hull_opacity = r_hullop["slider"]
+	lbl_hull_opacity_val = r_hullop["val"]
+
+	# 3. Eraser & Selection
+	var sec_eraser := _make_settings_dropdown(_settings_root_vbox, "Eraser & Selection", false)
+
+	var em_row := HBoxContainer.new()
+	em_row.add_theme_constant_override("separation", 6)
+	sec_eraser.add_child(em_row)
+	var lbl_em2 := Label.new()
+	lbl_em2.text = "Eraser Mode"
+	lbl_em2.custom_minimum_size = Vector2(96, 0)
+	em_row.add_child(lbl_em2)
+	btn_set_eraser_partial = Button.new()
+	btn_set_eraser_partial.text = "Partial"
+	btn_set_eraser_partial.focus_mode = Control.FOCUS_NONE
+	btn_set_eraser_partial.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_set_eraser_partial.pressed.connect(func():
+		workspace_settings["eraser_partial"] = true
+		_apply_global_setting("eraser_partial", true)
+		_sync_toolbar()
+	)
+	em_row.add_child(btn_set_eraser_partial)
+	btn_set_eraser_whole = Button.new()
+	btn_set_eraser_whole.text = "Stroke"
+	btn_set_eraser_whole.focus_mode = Control.FOCUS_NONE
+	btn_set_eraser_whole.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_set_eraser_whole.pressed.connect(func():
+		workspace_settings["eraser_partial"] = false
+		_apply_global_setting("eraser_partial", false)
+		_sync_toolbar()
+	)
+	em_row.add_child(btn_set_eraser_whole)
+
+	var r_esz := _add_labeled_slider(sec_eraser, "Eraser Size", 4.0, 60.0, 1.0, 14.0, func(v: float):
+		workspace_settings["eraser_radius_px"] = v
+		_apply_global_setting("eraser_radius_px", v)
+		lbl_set_eraser_size_val.text = "%d" % roundi(v)
+	)
+	slider_set_eraser_size = r_esz["slider"]
+	lbl_set_eraser_size_val = r_esz["val"]
+
+	chk_eraser_hl = CheckButton.new()
+	chk_eraser_hl.text = "Erase Highlights Too"
+	chk_eraser_hl.focus_mode = Control.FOCUS_NONE
+	chk_eraser_hl.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["eraser_affects_highlighters"] = on
+		_apply_global_setting("eraser_affects_highlighters", on)
+	)
+	sec_eraser.add_child(chk_eraser_hl)
+
+	chk_inverted_whole = CheckButton.new()
+	chk_inverted_whole.text = "Stylus Tail Uses Whole Stroke"
+	chk_inverted_whole.focus_mode = Control.FOCUS_NONE
+	chk_inverted_whole.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["pen_inverted_uses_whole_stroke"] = on
+		_apply_global_setting("pen_inverted_uses_whole_stroke", on)
+	)
+	sec_eraser.add_child(chk_inverted_whole)
+
+	chk_auto_select = CheckButton.new()
+	chk_auto_select.text = "Auto-Select Inserted Files"
+	chk_auto_select.focus_mode = Control.FOCUS_NONE
+	chk_auto_select.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["auto_select_inserted"] = on
+		_apply_global_setting("auto_select_inserted", on)
+	)
+	sec_eraser.add_child(chk_auto_select)
+
+	var placement_labels := ["None", "Popup", "Top", "Both"]
+
+	var szm_row := HBoxContainer.new()
+	szm_row.add_theme_constant_override("separation", 4)
+	sec_eraser.add_child(szm_row)
+	var lbl_szm := Label.new()
+	lbl_szm.text = "Size Slider"
+	lbl_szm.custom_minimum_size = Vector2(74, 0)
+	szm_row.add_child(lbl_szm)
+	sel_size_mode_buttons.clear()
+	for i in range(4):
+		var b := Button.new()
+		b.text = placement_labels[i]
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var mode_idx := i
+		b.pressed.connect(func():
+			workspace_settings["selection_size_slider_mode"] = mode_idx
+			_apply_global_setting("selection_size_slider_mode", mode_idx)
+			_sync_toolbar()
+		)
+		szm_row.add_child(b)
+		sel_size_mode_buttons.append(b)
+
+	var opm_row := HBoxContainer.new()
+	opm_row.add_theme_constant_override("separation", 4)
+	sec_eraser.add_child(opm_row)
+	var lbl_opm := Label.new()
+	lbl_opm.text = "HL Opacity"
+	lbl_opm.custom_minimum_size = Vector2(74, 0)
+	opm_row.add_child(lbl_opm)
+	sel_opacity_mode_buttons.clear()
+	for i in range(4):
+		var b := Button.new()
+		b.text = placement_labels[i]
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var mode_idx := i
+		b.pressed.connect(func():
+			workspace_settings["selection_opacity_slider_mode"] = mode_idx
+			_apply_global_setting("selection_opacity_slider_mode", mode_idx)
+			_sync_toolbar()
+		)
+		opm_row.add_child(b)
+		sel_opacity_mode_buttons.append(b)
+
+	var r_rot := _add_labeled_slider(sec_eraser, "Rotate Zone", 12.0, 64.0, 2.0, 28.0, func(v: float):
+		workspace_settings["rotate_zone_px"] = v
+		_apply_global_setting("rotate_zone_px", v)
+		lbl_rotate_zone_val.text = "%dpx" % roundi(v)
+	)
+	slider_rotate_zone = r_rot["slider"]
+	lbl_rotate_zone_val = r_rot["val"]
+
+	# 4. PDF & Import
+	var sec_pdf := _make_settings_dropdown(_settings_root_vbox, "PDF & Import", false)
+
+	chk_pdf_dual = CheckButton.new()
+	chk_pdf_dual.text = "Dual Page Mode (Side by Side)"
+	chk_pdf_dual.focus_mode = Control.FOCUS_NONE
+	chk_pdf_dual.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["pdf_dual_page"] = on
+		var c := get_active_canvas()
+		if c != null:
+			c.set_pdf_dual_page(on, true)
+		_sync_toolbar()
+	)
+	sec_pdf.add_child(chk_pdf_dual)
+
+	chk_pdf_cover = CheckButton.new()
+	chk_pdf_cover.text = "Cover Page Solo (Book Spread)"
+	chk_pdf_cover.focus_mode = Control.FOCUS_NONE
+	chk_pdf_cover.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["pdf_cover_alone"] = on
+		var c := get_active_canvas()
+		if c != null:
+			c.pdf_cover_alone = on
+			if c.pdf_dual_page:
+				c.reflow_pdf_pages(true)
+	)
+	sec_pdf.add_child(chk_pdf_cover)
+
+	var r_pw := _add_labeled_slider(sec_pdf, "Page Width", 500.0, 1400.0, 25.0, 850.0, func(v: float):
+		workspace_settings["pdf_page_width"] = v
+		_apply_global_setting("pdf_page_width", v)
+		lbl_pdf_width_val.text = "%d" % roundi(v)
+	)
+	slider_pdf_width = r_pw["slider"]
+	lbl_pdf_width_val = r_pw["val"]
+
+	var r_prg := _add_labeled_slider(sec_pdf, "Row Gap", 0.0, 120.0, 5.0, 40.0, func(v: float):
+		workspace_settings["pdf_page_gap"] = v
+		_apply_global_setting("pdf_page_gap", v)
+		lbl_pdf_row_gap_val.text = "%d" % roundi(v)
+	)
+	slider_pdf_row_gap = r_prg["slider"]
+	lbl_pdf_row_gap_val = r_prg["val"]
+
+	var r_pcg := _add_labeled_slider(sec_pdf, "Spread Gap", 0.0, 100.0, 4.0, 28.0, func(v: float):
+		workspace_settings["pdf_column_gap"] = v
+		_apply_global_setting("pdf_column_gap", v)
+		lbl_pdf_col_gap_val.text = "%d" % roundi(v)
+	)
+	slider_pdf_col_gap = r_pcg["slider"]
+	lbl_pdf_col_gap_val = r_pcg["val"]
+
+	var b_reflow := Button.new()
+	b_reflow.text = "Reflow PDFs in Current Note"
+	b_reflow.focus_mode = Control.FOCUS_NONE
+	b_reflow.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.reflow_pdf_pages(true)
+	)
+	sec_pdf.add_child(b_reflow)
+
+	# 5. Display & Navigation
+	var sec_disp := _make_settings_dropdown(_settings_root_vbox, "Display & Navigation", false)
+
+	chk_hide_cursor = CheckButton.new()
+	chk_hide_cursor.text = "Hide OS Cursor Over Canvas"
+	chk_hide_cursor.focus_mode = Control.FOCUS_NONE
+	chk_hide_cursor.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["hide_os_cursor"] = on
+		_apply_global_setting("hide_os_cursor", on)
+	)
+	sec_disp.add_child(chk_hide_cursor)
+
+	var ss_row := HBoxContainer.new()
+	ss_row.add_theme_constant_override("separation", 4)
+	sec_disp.add_child(ss_row)
+	var lbl_ss := Label.new()
+	lbl_ss.text = "Sharpness"
+	lbl_ss.custom_minimum_size = Vector2(96, 0)
+	ss_row.add_child(lbl_ss)
+	ss_buttons.clear()
+	for lv in [1, 2, 3, 4]:
+		var sb := Button.new()
+		sb.text = "%dx" % int(lv)
+		sb.focus_mode = Control.FOCUS_NONE
+		sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var s_lv: int = int(lv)
+		sb.pressed.connect(func():
+			workspace_settings["supersample"] = s_lv
+			for c in canvases:
+				c.set_supersample(s_lv)
+			_sync_toolbar()
+		)
+		ss_row.add_child(sb)
+		ss_buttons.append(sb)
+
+	var msaa_row := HBoxContainer.new()
+	msaa_row.add_theme_constant_override("separation", 4)
+	sec_disp.add_child(msaa_row)
+	var lbl_msaa := Label.new()
+	lbl_msaa.text = "Anti-Alias"
+	lbl_msaa.custom_minimum_size = Vector2(96, 0)
+	msaa_row.add_child(lbl_msaa)
+	msaa_buttons.clear()
+	var msaa_labels := ["Off", "2x", "4x", "8x"]
+	for mlv in range(4):
+		var mb := Button.new()
+		mb.text = msaa_labels[mlv]
+		mb.focus_mode = Control.FOCUS_NONE
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var m_val: int = mlv
+		mb.pressed.connect(func():
+			workspace_settings["msaa_level"] = m_val
+			for c in canvases:
+				c.set_msaa_level(m_val)
+			_sync_toolbar()
+		)
+		msaa_row.add_child(mb)
+		msaa_buttons.append(mb)
+
+	var r_zs := _add_labeled_slider(sec_disp, "Zoom Speed", 1.03, 1.30, 0.01, 1.10, func(v: float):
+		workspace_settings["zoom_step_factor"] = v
+		_apply_global_setting("zoom_step_factor", v)
+		lbl_zoom_step_val.text = "%.2fx" % v
+	)
+	slider_zoom_step = r_zs["slider"]
+	lbl_zoom_step_val = r_zs["val"]
+
+	var r_palm := _add_labeled_slider(sec_disp, "Palm Reject", 0.0, 1000.0, 50.0, 400.0, func(v: float):
+		workspace_settings["palm_rejection_ms"] = int(v)
+		_apply_global_setting("palm_rejection_ms", int(v))
+		lbl_palm_ms_val.text = "%dms" % int(v)
+	)
+	slider_palm_ms = r_palm["slider"]
+	lbl_palm_ms_val = r_palm["val"]
+
+	chk_touch_multitap = CheckButton.new()
+	chk_touch_multitap.text = "2-Finger Undo / 3-Finger Redo"
+	chk_touch_multitap.focus_mode = Control.FOCUS_NONE
+	chk_touch_multitap.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["touch_multitap_undo_redo"] = on
+		_apply_global_setting("touch_multitap_undo_redo", on)
+	)
+	sec_disp.add_child(chk_touch_multitap)
+
+	chk_finger_draw = CheckButton.new()
+	chk_finger_draw.text = "Finger Draw Mode (1-Finger Draw)"
+	chk_finger_draw.focus_mode = Control.FOCUS_NONE
+	chk_finger_draw.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["finger_draw_mode"] = on
+		_apply_global_setting("finger_draw_mode", on)
+		_sync_toolbar()
+	)
+	sec_disp.add_child(chk_finger_draw)
+
+	var b_reset_view := Button.new()
+	b_reset_view.text = "Reset View (100%)"
+	b_reset_view.focus_mode = Control.FOCUS_NONE
+	b_reset_view.pressed.connect(func():
+		var c := get_active_canvas()
+		if c != null:
+			c.reset_view()
+	)
+	sec_disp.add_child(b_reset_view)
+
+	# 6. Workspace & Interface
+	var sec_ws := _make_settings_dropdown(_settings_root_vbox, "Workspace & Interface", false)
+
+	var r_ui_scale := _add_labeled_slider(sec_ws, "UI Scale", 0.50, 2.00, 0.05, 1.00, func(v: float):
+		lbl_ui_scale_val.text = "%d%%" % roundi(v * 100.0)
+		if not _ui_scale_dragging:
+			_apply_ui_scale(v)
+	)
+	slider_ui_scale = r_ui_scale["slider"]
+	lbl_ui_scale_val = r_ui_scale["val"]
+	lbl_ui_scale_val.text = "100%"
+	slider_ui_scale.drag_started.connect(func():
+		_ui_scale_dragging = true
+	)
+	slider_ui_scale.drag_ended.connect(func(_changed: bool):
+		_ui_scale_dragging = false
+		_apply_ui_scale(slider_ui_scale.value)
+	)
+
+	var b_flip_tb := Button.new()
+	b_flip_tb.text = "Flip Toolbox (Horizontal / Vertical)"
+	b_flip_tb.focus_mode = Control.FOCUS_NONE
+	b_flip_tb.pressed.connect(_toggle_toolbox_orientation)
+	sec_ws.add_child(b_flip_tb)
+
+	var b_reset_tb := Button.new()
+	b_reset_tb.text = "Reset Toolbox Position"
+	b_reset_tb.focus_mode = Control.FOCUS_NONE
+	b_reset_tb.pressed.connect(func():
+		_toolbox_has_custom_pos = false
+		_layout_floating_hud()
+	)
+	sec_ws.add_child(b_reset_tb)
+
+	var b_fs := Button.new()
+	b_fs.text = "Toggle Fullscreen (Ctrl+F)"
+	b_fs.focus_mode = Control.FOCUS_NONE
+	b_fs.pressed.connect(toggle_fullscreen)
+	sec_ws.add_child(b_fs)
+
+	btn_unsplit = Button.new()
+	btn_unsplit.text = "Exit Split View"
+	btn_unsplit.focus_mode = Control.FOCUS_NONE
+	btn_unsplit.visible = false
+	btn_unsplit.pressed.connect(func():
+		_exit_split_keep(active_tab_idx)
+		_hide_all_popups()
+	)
+	sec_ws.add_child(btn_unsplit)
+
+	var b_reset_def := Button.new()
+	b_reset_def.text = "Reset Settings to Defaults"
+	b_reset_def.focus_mode = Control.FOCUS_NONE
+	b_reset_def.pressed.connect(_reset_settings_to_defaults)
+	sec_ws.add_child(b_reset_def)
+
+	canvas_area.add_child(settings_popup)
+
+
+func _apply_global_setting(key: String, val) -> void:
+	for c in canvases:
+		if c == null:
+			continue
+		match key:
+			"use_pressure": c.use_pressure = bool(val)
+			"min_pressure_scale": c.min_pressure_scale = float(val)
+			"smoothing": c.smoothing = float(val)
+			"hold_shape_enabled": c.hold_shape_enabled = bool(val)
+			"hold_shape_delay": c.hold_shape_delay = float(val)
+			"dash_length_scale":
+				c.dash_length_scale = float(val)
+			"dash_gap_scale":
+				c.dash_gap_scale = float(val)
+			"highlighter_opacity": c.highlighter_opacity = float(val)
+			"hull_highlighter_opacity": c.hull_highlighter_opacity = float(val)
+			"eraser_partial": c.eraser_partial = bool(val)
+			"eraser_radius_px": c.eraser_radius_px = float(val)
+			"eraser_affects_highlighters": c.eraser_affects_highlighters = bool(val)
+			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
+			"auto_select_inserted": c.auto_select_inserted = bool(val)
+			"selection_size_slider_mode":
+				c.selection_size_slider_mode = int(val)
+				c._update_selection_menu()
+			"selection_opacity_slider_mode":
+				c.selection_opacity_slider_mode = int(val)
+				c._update_selection_menu()
+			"rotate_zone_px":
+				c.rotate_zone_px = float(val)
+			"pdf_page_width": c.pdf_page_width = float(val)
+			"pdf_page_gap": c.pdf_page_gap = float(val)
+			"pdf_column_gap": c.pdf_column_gap = float(val)
+			"hide_os_cursor": c.hide_os_cursor = bool(val)
+			"zoom_step_factor": c.zoom_step_factor = float(val)
+			"palm_rejection_ms": c.palm_rejection_ms = int(val)
+			"finger_draw_mode": c.finger_draw_mode = bool(val)
+			"touch_multitap_undo_redo": c.touch_multitap_undo_redo = bool(val)
+		c._refresh()
+
+
+func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = true) -> void:
+	if c == null:
+		return
+	var s := workspace_settings
+	if include_note_defaults:
+		c.grid_type = int(s.get("grid_type", 0)) as InkCanvas.GridType
+		c.grid_spacing = float(s.get("grid_spacing", 32.0))
+		c.grid_color = Color.html(str(s.get("grid_color", Color(0.62, 0.62, 0.66, 0.45).to_html(true))))
+		c.grid_line_scale = float(s.get("grid_line_scale", 1.0))
+		c.paper_color = Color.html(str(s.get("paper_color", Color(0.98, 0.97, 0.94).to_html(false))))
+		c.pdf_dual_page = bool(s.get("pdf_dual_page", false))
+		c.pdf_cover_alone = bool(s.get("pdf_cover_alone", false))
+	c.use_pressure = bool(s.get("use_pressure", false))
+	c.min_pressure_scale = float(s.get("min_pressure_scale", 0.3))
+	c.smoothing = float(s.get("smoothing", 0.2))
+	c.hold_shape_enabled = bool(s.get("hold_shape_enabled", true))
+	c.hold_shape_delay = float(s.get("hold_shape_delay", 0.45))
+	c.dash_length_scale = float(s.get("dash_length_scale", 1.0))
+	c.dash_gap_scale = float(s.get("dash_gap_scale", 1.0))
+	c.highlighter_opacity = float(s.get("highlighter_opacity", 0.48))
+	c.hull_highlighter_opacity = float(s.get("hull_highlighter_opacity", 0.48))
+	c.eraser_partial = bool(s.get("eraser_partial", true))
+	c.eraser_radius_px = float(s.get("eraser_radius_px", 14.0))
+	c.eraser_affects_highlighters = bool(s.get("eraser_affects_highlighters", true))
+	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
+	c.auto_select_inserted = bool(s.get("auto_select_inserted", true))
+	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
+	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
+	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))
+	c.pdf_page_width = float(s.get("pdf_page_width", 850.0))
+	c.pdf_page_gap = float(s.get("pdf_page_gap", 40.0))
+	c.pdf_column_gap = float(s.get("pdf_column_gap", 28.0))
+	c.hide_os_cursor = bool(s.get("hide_os_cursor", true))
+	c.zoom_step_factor = float(s.get("zoom_step_factor", 1.1))
+	c.palm_rejection_ms = int(s.get("palm_rejection_ms", 400))
+	var def_finger := (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available()))
+	c.finger_draw_mode = bool(s.get("finger_draw_mode", def_finger))
+	c.touch_multitap_undo_redo = bool(s.get("touch_multitap_undo_redo", true))
+	c.set_supersample(int(s.get("supersample", 2)))
+	c.set_msaa_level(int(s.get("msaa_level", int(Viewport.MSAA_4X))))
+
+
+func _apply_ui_scale(scale_val: float) -> void:
+	var cl := clampf(snappedf(scale_val, 0.05), 0.50, 2.00)
+	workspace_settings["ui_scale"] = cl
+	var win := get_window()
+	if win != null:
+		win.content_scale_factor = cl
+	if slider_ui_scale != null:
+		slider_ui_scale.set_value_no_signal(cl)
+	if lbl_ui_scale_val != null:
+		lbl_ui_scale_val.text = "%d%%" % roundi(cl * 100.0)
+	call_deferred("_on_ui_scale_applied")
+
+
+func _on_ui_scale_applied() -> void:
+	for c in canvases:
+		if is_instance_valid(c):
+			c._update_viewport_size()
+	_layout_floating_hud()
+	if settings_popup != null and settings_popup.visible:
+		_clamp_settings_popup_size()
+
+
+func _reset_settings_to_defaults() -> void:
+	workspace_settings = _get_default_settings()
+	for c in canvases:
+		_apply_all_settings_to_canvas(c, true)
+		c._refresh()
+	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
+	_sync_toolbar()
+
+
+func _clamp_settings_popup_size() -> void:
+	if settings_popup == null or _settings_scroll == null or canvas_area == null:
+		return
+	var max_w := minf(310.0, maxf(220.0, canvas_area.size.x - 40.0))
+	var max_h := maxf(180.0, minf(520.0, canvas_area.size.y - 80.0))
+	var content_h := _settings_root_vbox.get_combined_minimum_size().y + 6.0 if _settings_root_vbox != null else max_h
+	_settings_scroll.custom_minimum_size = Vector2(max_w, minf(content_h, max_h))
+	settings_popup.reset_size()
+	if settings_popup.visible and btn_settings != null:
+		_position_popup_near(settings_popup, btn_settings)
+
+
+func _any_popup_visible() -> bool:
+	return (
+		(tool_popup != null and tool_popup.visible)
+		or (insert_popup != null and insert_popup.visible)
+		or (color_popup != null and color_popup.visible)
+		or (settings_popup != null and settings_popup.visible)
+		or (export_pdf_popup != null and export_pdf_popup.visible)
+	)
+
+
+func _hide_all_popups() -> void:
+	_popup_mode = ""
+	_popup_preset_idx = -1
+	_color_popup_mode = ""
+	_color_popup_idx = -1
+	_color_popup_anchor = null
+	if tool_popup != null:
+		tool_popup.visible = false
+	if insert_popup != null:
+		insert_popup.visible = false
+	if color_popup != null:
+		color_popup.visible = false
+	if settings_popup != null:
+		settings_popup.visible = false
+	if export_pdf_popup != null:
+		export_pdf_popup.visible = false
+
+
+func _setup_export_pdf_popup() -> void:
+	export_pdf_popup = PanelContainer.new()
+	export_pdf_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	export_pdf_popup.visible = false
+	export_pdf_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 12, 10))
+
+	var ev := VBoxContainer.new()
+	ev.add_theme_constant_override("separation", 8)
+	ev.custom_minimum_size = Vector2(340, 0)
+	export_pdf_popup.add_child(ev)
+
+	var lbl_t := Label.new()
+	lbl_t.text = "Export Note as PDF"
+	ev.add_child(lbl_t)
+
+	var mode_grid := GridContainer.new()
+	mode_grid.columns = 2
+	mode_grid.add_theme_constant_override("h_separation", 6)
+	mode_grid.add_theme_constant_override("v_separation", 6)
+	ev.add_child(mode_grid)
+	var mode_labels := ["Auto", "Fit Page", "A4 Pages", "Expanded PDF"]
+	export_mode_buttons.clear()
+	for i in range(EXPORT_PDF_MODES.size()):
+		var mb := Button.new()
+		mb.text = mode_labels[i]
+		mb.focus_mode = Control.FOCUS_NONE
+		mb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var m_val: String = EXPORT_PDF_MODES[i]
+		mb.tooltip_text = str(EXPORT_PDF_MODE_DESCS.get(m_val, ""))
+		mb.pressed.connect(func():
+			_export_pdf_mode = m_val
+			_sync_export_pdf_buttons()
+		)
+		mode_grid.add_child(mb)
+		export_mode_buttons.append(mb)
+
+	lbl_export_pdf_mode_desc = Label.new()
+	lbl_export_pdf_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_export_pdf_mode_desc.modulate = Color(1, 1, 1, 0.7)
+	lbl_export_pdf_mode_desc.add_theme_font_size_override("font_size", 11)
+	ev.add_child(lbl_export_pdf_mode_desc)
+
+	chk_export_pdf_bg = CheckButton.new()
+	chk_export_pdf_bg.text = "Include Paper Color & Grid"
+	chk_export_pdf_bg.focus_mode = Control.FOCUS_NONE
+	chk_export_pdf_bg.button_pressed = true
+	ev.add_child(chk_export_pdf_bg)
+
+	lbl_export_pdf_status = Label.new()
+	lbl_export_pdf_status.text = ""
+	lbl_export_pdf_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	ev.add_child(lbl_export_pdf_status)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 6)
+	ev.add_child(btn_row)
+
+	var b_cancel := Button.new()
+	b_cancel.text = "Close"
+	b_cancel.focus_mode = Control.FOCUS_NONE
+	b_cancel.pressed.connect(func():
+		export_pdf_popup.visible = false
+	)
+	btn_row.add_child(b_cancel)
+
+	var b_save := Button.new()
+	b_save.text = "Choose File & Export..."
+	b_save.focus_mode = Control.FOCUS_NONE
+	b_save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_save.pressed.connect(_open_export_pdf_file_dialog)
+	btn_row.add_child(b_save)
+
+	canvas_area.add_child(export_pdf_popup)
+	_sync_export_pdf_buttons()
+
+
+func _sync_export_pdf_buttons() -> void:
+	for i in range(export_mode_buttons.size()):
+		var active: bool = (_export_pdf_mode == EXPORT_PDF_MODES[i])
+		export_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active else Color(1, 1, 1, 0.65)
+	if lbl_export_pdf_mode_desc != null:
+		lbl_export_pdf_mode_desc.text = str(EXPORT_PDF_MODE_DESCS.get(_export_pdf_mode, ""))
+
+
+func _open_export_pdf_popup() -> void:
+	_hide_all_popups()
+	if lbl_export_pdf_status != null:
+		lbl_export_pdf_status.text = ""
+	_sync_export_pdf_buttons()
+	if btn_settings != null:
+		_position_popup_near(export_pdf_popup, btn_settings)
+	else:
+		export_pdf_popup.visible = true
+
+
+func _open_export_pdf_file_dialog() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if export_pdf_dialog == null:
+		export_pdf_dialog = FileDialog.new()
+		export_pdf_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		export_pdf_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		export_pdf_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
+		export_pdf_dialog.filters = PackedStringArray(["*.pdf ; PDF Document"])
+		export_pdf_dialog.file_selected.connect(func(path: String):
+			var target_path := path if path.to_lower().ends_with(".pdf") else (path + ".pdf")
+			var active_c := get_active_canvas()
+			if active_c == null:
+				return
+			var res := PDFExporterRes.export_canvas_to_pdf(active_c, target_path, {
+				"mode": _export_pdf_mode,
+				"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
+			})
+			if bool(res.get("ok", false)):
+				if lbl_export_pdf_status != null:
+					lbl_export_pdf_status.text = "Exported %d page(s) to %s" % [int(res["pages"]), target_path.get_file()]
+			else:
+				if lbl_export_pdf_status != null:
+					lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
+		)
+		add_child(export_pdf_dialog)
+	var default_name := (c.current_note if not c.current_note.is_empty() else "note") + ".pdf"
+	if OS.get_name() == "Web":
+		var tmp_path := "user://_export_tmp.pdf"
+		var res := PDFExporterRes.export_canvas_to_pdf(c, tmp_path, {
+			"mode": _export_pdf_mode,
+			"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
+		})
+		if bool(res.get("ok", false)) and FileAccess.file_exists(tmp_path):
+			var pdf_bytes := FileAccess.get_file_as_bytes(tmp_path)
+			DirAccess.remove_absolute(tmp_path)
+			JavaScriptBridge.download_buffer(pdf_bytes, default_name, "application/pdf")
+			if lbl_export_pdf_status != null:
+				lbl_export_pdf_status.text = "Exported %d page(s) (%s)" % [int(res["pages"]), default_name]
+		else:
+			if lbl_export_pdf_status != null:
+				lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
+		return
+	export_pdf_dialog.current_file = default_name
+	export_pdf_dialog.popup_file_dialog()
+
+
+func _position_popup_near(popup: Control, anchor_ctrl: Control) -> void:
+	popup.visible = true
+	popup.reset_size()
+	var cw := canvas_area.size.x
+	var ch := canvas_area.size.y
+	var area_origin := canvas_area.global_position
+	var ar := anchor_ctrl.get_global_rect()
+	ar.position -= area_origin
+	var pop_size := popup.get_combined_minimum_size()
+	if popup.size.x > pop_size.x:
+		pop_size.x = popup.size.x
+	if popup.size.y > pop_size.y:
+		pop_size.y = popup.size.y
+
+	var px := 8.0
+	var py := 8.0
+	if toolbox_vertical and floating_toolbox != null and (floating_toolbox.is_ancestor_of(anchor_ctrl) or anchor_ctrl == floating_toolbox):
+		px = ar.position.x + ar.size.x + 8.0
+		if px + pop_size.x > cw - 8.0:
+			px = ar.position.x - pop_size.x - 8.0
+		py = ar.position.y + (ar.size.y - pop_size.y) * 0.5
+	else:
+		px = ar.position.x + (ar.size.x - pop_size.x) * 0.5
+		py = ar.position.y + ar.size.y + 8.0
+		if py + pop_size.y > ch - 8.0:
+			py = ar.position.y - pop_size.y - 8.0
+
+	px = clampf(px, 8.0, maxf(8.0, cw - pop_size.x - 8.0))
+	py = clampf(py, 8.0, maxf(8.0, ch - pop_size.y - 8.0))
+	popup.position = Vector2(px, py)
+
+
+func _toggle_insert_popup() -> void:
+	if insert_popup.visible:
+		_hide_all_popups()
+		return
+	_hide_all_popups()
+	_position_popup_near(insert_popup, btn_insert_plus)
+
+
+func _toggle_settings_popup() -> void:
+	if settings_popup.visible:
+		_hide_all_popups()
+		return
+	_hide_all_popups()
+	_sync_toolbar()
+	_clamp_settings_popup_size()
+	_position_popup_near(settings_popup, btn_settings)
+
+
+func _on_dashed_button_pressed() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if not c.selected_strokes.is_empty():
+		c.toggle_selected_dashed()
+	else:
+		c.line_dashed = not c.line_dashed
+		c._refresh()
+		_sync_toolbar()
+
+
+func _on_tool_button_pressed(tool_type: InkCanvas.Tool, anchor_btn: Button, has_popup: bool) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if c.current_tool == tool_type and has_popup:
+		_toggle_tool_popup(tool_type, anchor_btn)
+	else:
+		_hide_all_popups()
+		c._set_tool(tool_type)
+
+
+func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
+	if tool_popup.visible and _popup_mode == "tool" and _popup_tool == tool_type:
+		_hide_all_popups()
+		return
+
+	_hide_all_popups()
+	_popup_mode = "tool"
+	_popup_tool = tool_type
+	_popup_preset_idx = -1
+
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var spec := _get_tool_size_spec(c)
+	var cur_sz := _get_current_tool_size(c)
+
+	match tool_type:
+		InkCanvas.Tool.PEN:
+			lbl_popup_title.text = "Pen Settings"
+			popup_size_row.visible = true
+			popup_smooth_row.visible = true
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = false
+			popup_shape_row.visible = false
+		InkCanvas.Tool.LINE:
+			lbl_popup_title.text = "%s Settings" % str(SHAPE_MODE_NAMES.get(c.line_shape_mode, "Shape"))
+			popup_size_row.visible = true
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = false
+			popup_shape_row.visible = true
+		InkCanvas.Tool.TEXT:
+			lbl_popup_title.text = "Text Settings"
+			popup_size_row.visible = true
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = false
+			popup_shape_row.visible = false
+		InkCanvas.Tool.HIGHLIGHTER:
+			lbl_popup_title.text = "Highlighter Settings"
+			popup_size_row.visible = true
+			popup_smooth_row.visible = true
+			popup_opacity_row.visible = true
+			popup_eraser_mode_row.visible = false
+			popup_shape_row.visible = false
+		InkCanvas.Tool.HULL_HIGHLIGHTER:
+			lbl_popup_title.text = "Selection Highlight Settings"
+			popup_size_row.visible = true
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = true
+			popup_eraser_mode_row.visible = false
+			popup_shape_row.visible = false
+		InkCanvas.Tool.ERASER:
+			lbl_popup_title.text = "Eraser Settings"
+			popup_size_row.visible = true
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = true
+			popup_shape_row.visible = false
+		_:
+			_hide_all_popups()
+			return
+
+	var op := c.hull_highlighter_opacity if tool_type == InkCanvas.Tool.HULL_HIGHLIGHTER else c.highlighter_opacity
+	_syncing_toolbar = true
+	lbl_popup_size_name.text = str(spec["label"])
+	slider_popup_size.min_value = float(spec["min"])
+	slider_popup_size.max_value = float(spec["max"])
+	slider_popup_size.step = float(spec["step"])
+	slider_popup_size.set_value_no_signal(cur_sz)
+	lbl_popup_size_val.text = _format_size_num(cur_sz)
+
+	slider_popup_smooth.set_value_no_signal(c.smoothing)
+	lbl_popup_smooth_val.text = "%d%%" % roundi(c.smoothing * 100.0)
+
+	slider_popup_opacity.set_value_no_signal(op)
+	lbl_popup_opacity_val.text = "%d%%" % roundi(op * 100.0)
+	_syncing_toolbar = false
+
+	_sync_toolbar()
+	_position_popup_near(tool_popup, anchor_btn)
+
+
+func _toggle_preset_popup(idx: int, anchor_btn: Button) -> void:
+	if tool_popup.visible and _popup_mode == "preset" and _popup_preset_idx == idx:
+		_hide_all_popups()
+		return
+
+	_hide_all_popups()
+	_popup_mode = "preset"
+	_popup_preset_idx = idx
+
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var spec := _get_tool_size_spec(c)
+	var presets := _get_active_presets(c)
+	var cur_val: float = presets[idx]
+
+	lbl_popup_title.text = "Preset %d Size" % (idx + 1)
+	popup_size_row.visible = true
+	popup_smooth_row.visible = false
+	popup_opacity_row.visible = false
+	popup_eraser_mode_row.visible = false
+	popup_shape_row.visible = false
+
+	_syncing_toolbar = true
+	lbl_popup_size_name.text = str(spec["label"])
+	slider_popup_size.min_value = float(spec["min"])
+	slider_popup_size.max_value = float(spec["max"])
+	slider_popup_size.step = float(spec["step"])
+	slider_popup_size.set_value_no_signal(cur_val)
+	lbl_popup_size_val.text = _format_size_num(cur_val)
+	_syncing_toolbar = false
+
+	_position_popup_near(tool_popup, anchor_btn)
+
+
+func _format_size_num(v: float) -> String:
+	return str(int(roundf(v))) if is_equal_approx(v, roundf(v)) else "%.1f" % v
+
+
+func _get_active_preset_group(c: InkCanvas) -> String:
+	if c.current_tool == InkCanvas.Tool.ERASER:
+		return "eraser"
+	elif c._is_highlighter_tool():
+		return "highlighter"
+	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
+		return "text"
+	return "pen"
+
+
+func _get_tool_size_spec(c: InkCanvas) -> Dictionary:
+	if c.current_tool == InkCanvas.Tool.ERASER:
+		return {"label": "Eraser", "min": 4.0, "max": 60.0, "step": 1.0}
+	elif c._is_highlighter_tool():
+		return {"label": "Highlight", "min": 4.0, "max": 50.0, "step": 1.0}
+	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
+		return {"label": "Text", "min": 8.0, "max": 96.0, "step": 1.0}
+	return {"label": "Size", "min": 0.5, "max": 25.0, "step": 0.5}
+
+
+func _get_current_tool_size(c: InkCanvas) -> float:
+	if c.current_tool == InkCanvas.Tool.ERASER:
+		return c.eraser_radius_px
+	elif c._is_highlighter_tool():
+		return c.highlighter_size
+	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
+		if c._is_editing_text():
+			return float(c.text_editor.get_active_style().get("size", c.editing_text.font_size))
+		elif c._is_only_texts_selected():
+			return c.selected_texts[0].font_size
+		return c.text_size
+	return c.brush_size
+
+
+func _set_current_tool_size(c: InkCanvas, val: float) -> void:
+	if c.current_tool == InkCanvas.Tool.ERASER:
+		c.eraser_radius_px = val
+	elif c._is_highlighter_tool():
+		c.highlighter_size = val
+	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
+		c.text_size = val
+		if c._is_editing_text() and c.text_editor != null:
+			c.text_editor.grab_focus()
+	else:
+		c.brush_size = val
+
+
+func _get_active_presets(c: InkCanvas) -> Array[float]:
+	if c.current_tool == InkCanvas.Tool.ERASER:
+		return eraser_presets
+	elif c._is_highlighter_tool():
+		return highlighter_presets
+	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
+		return text_presets
+	return pen_presets
+
+
+func _on_preset_button_pressed(idx: int) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var grp := _get_active_preset_group(c)
+	var presets := _get_active_presets(c)
+	var cur_val := _get_current_tool_size(c)
+	var active_idx: int = int(_active_preset_indices.get(grp, -1))
+	if active_idx == idx and is_equal_approx(cur_val, presets[idx]):
+		_toggle_preset_popup(idx, size_preset_buttons[idx])
+		return
+	_hide_all_popups()
+	_active_preset_indices[grp] = idx
+	_apply_size_preset(idx)
+
+
+func _apply_size_preset(idx: int) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var presets := _get_active_presets(c)
+	var val: float = presets[idx]
+	_set_current_tool_size(c, val)
+	c._refresh()
+	_sync_toolbar()
+
+
+func _draw_preset_preview(ctrl: Control, idx: int) -> void:
+	var c := get_active_canvas()
+	if c == null or idx < 0 or idx >= 4:
+		return
+	var presets := _get_active_presets(c)
+	var spec := _get_tool_size_spec(c)
+	var pv: float = presets[idx]
+	var t := clampf((pv - float(spec["min"])) / maxf(0.01, float(spec["max"]) - float(spec["min"])), 0.0, 1.0)
+	var th := minf(lerpf(1.5, 16.0, t), maxf(2.0, ctrl.size.y - 8.0))
+	var r := th * 0.5
+	var x0 := 9.0 + r
+	var x1 := maxf(x0, ctrl.size.x - 9.0 - r)
+	var cy := ctrl.size.y * 0.5
+
+	var line_col := Color(0.92, 0.94, 0.98)
+	if c._is_highlighter_tool():
+		var hc := c._safe_color(c.highlighter_color_index)
+		line_col = hc.lerp(Color.WHITE, 0.25)
+
+	ctrl.draw_circle(Vector2(x0, cy), r, line_col)
+	if x1 > x0:
+		ctrl.draw_rect(Rect2(x0, cy - r, x1 - x0, th), line_col)
+		ctrl.draw_circle(Vector2(x1, cy), r, line_col)
+
+
+func _is_color_ring_visible(active_c: InkCanvas) -> bool:
+	if active_c == null:
+		return false
+	return (
+		active_c.current_tool == InkCanvas.Tool.PEN
+		or active_c.current_tool == InkCanvas.Tool.LINE
+		or active_c.current_tool == InkCanvas.Tool.TEXT
+		or active_c._is_highlighter_tool()
+		or active_c._is_only_texts_selected()
+		or active_c._is_editing_text()
+	)
+
+
+func _sync_toolbar() -> void:
+	var active_c := get_active_canvas()
+	if active_c == null or size_preset_buttons.is_empty():
+		return
+	_syncing_toolbar = true
+
+	var current_val := _get_current_tool_size(active_c)
+	var presets := _get_active_presets(active_c)
+	var grp := _get_active_preset_group(active_c)
+	var active_preset_idx: int = int(_active_preset_indices.get(grp, -1))
+	for i in range(size_preset_buttons.size()):
+		var pb := size_preset_buttons[i]
+		var pv: float = presets[i]
+		pb.tooltip_text = "Size: %s (click again to adjust)" % _format_size_num(pv)
+		var is_active := is_equal_approx(current_val, pv) and (active_preset_idx == i or active_preset_idx == -1)
+		pb.modulate = Color(1.35, 1.35, 1.35) if is_active else Color(1, 1, 1, 0.72)
+		if i < size_preset_previews.size():
+			size_preset_previews[i].queue_redraw()
+
+	if tool_popup != null and tool_popup.visible:
+		if _popup_mode == "tool":
+			slider_popup_size.set_value_no_signal(current_val)
+			lbl_popup_size_val.text = _format_size_num(current_val)
+			slider_popup_smooth.set_value_no_signal(active_c.smoothing)
+			lbl_popup_smooth_val.text = "%d%%" % roundi(active_c.smoothing * 100.0)
+			var op := active_c.hull_highlighter_opacity if _popup_tool == InkCanvas.Tool.HULL_HIGHLIGHTER else active_c.highlighter_opacity
+			slider_popup_opacity.set_value_no_signal(op)
+			lbl_popup_opacity_val.text = "%d%%" % roundi(op * 100.0)
+			btn_eraser_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.eraser_partial else Color(1, 1, 1, 0.65)
+			btn_eraser_whole.modulate = Color(1.35, 1.35, 1.35) if not active_c.eraser_partial else Color(1, 1, 1, 0.65)
+		elif _popup_mode == "preset" and _popup_preset_idx >= 0 and _popup_preset_idx < presets.size():
+			var pval: float = presets[_popup_preset_idx]
+			slider_popup_size.set_value_no_signal(pval)
+			lbl_popup_size_val.text = _format_size_num(pval)
+
+	# Sync Settings popup
+	for i in range(grid_type_buttons.size()):
+		grid_type_buttons[i].modulate = Color(1.35, 1.35, 1.35) if int(active_c.grid_type) == i else Color(1, 1, 1, 0.65)
+	if picker_paper_color != null:
+		picker_paper_color.color = active_c.paper_color
+	if picker_grid_color != null:
+		picker_grid_color.color = Color(active_c.grid_color.r, active_c.grid_color.g, active_c.grid_color.b, 1.0)
+	if slider_grid_opacity != null:
+		slider_grid_opacity.set_value_no_signal(active_c.grid_color.a)
+		lbl_grid_opacity_val.text = "%d%%" % roundi(active_c.grid_color.a * 100.0)
+	if slider_grid_density != null:
+		var dens := clampf(64.0 / maxf(10.0, active_c.grid_spacing), 0.6, 4.0)
+		slider_grid_density.set_value_no_signal(dens)
+		lbl_grid_density_val.text = "%.1fx" % dens
+	if slider_grid_thickness != null:
+		slider_grid_thickness.set_value_no_signal(active_c.grid_line_scale)
+		lbl_grid_thickness_val.text = "%.1fx" % active_c.grid_line_scale
+
+	if chk_pressure != null:
+		chk_pressure.set_pressed_no_signal(active_c.use_pressure)
+	if slider_min_pressure != null:
+		slider_min_pressure.set_value_no_signal(active_c.min_pressure_scale)
+		lbl_min_pressure_val.text = "%d%%" % roundi(active_c.min_pressure_scale * 100.0)
+	if slider_def_smooth != null:
+		slider_def_smooth.set_value_no_signal(active_c.smoothing)
+		lbl_def_smooth_val.text = "%d%%" % roundi(active_c.smoothing * 100.0)
+	if chk_hold_shape != null:
+		chk_hold_shape.set_pressed_no_signal(active_c.hold_shape_enabled)
+	if slider_hold_delay != null:
+		slider_hold_delay.set_value_no_signal(active_c.hold_shape_delay)
+		lbl_hold_delay_val.text = "%.2fs" % active_c.hold_shape_delay
+	if chk_dashed_default != null:
+		chk_dashed_default.set_pressed_no_signal(active_c.line_dashed)
+	if slider_dash_len != null:
+		slider_dash_len.set_value_no_signal(active_c.dash_length_scale)
+		lbl_dash_len_val.text = "%.1fx" % active_c.dash_length_scale
+	if slider_dash_gap != null:
+		slider_dash_gap.set_value_no_signal(active_c.dash_gap_scale)
+		lbl_dash_gap_val.text = "%.1fx" % active_c.dash_gap_scale
+	if slider_hl_opacity != null:
+		slider_hl_opacity.set_value_no_signal(active_c.highlighter_opacity)
+		lbl_hl_opacity_val.text = "%d%%" % roundi(active_c.highlighter_opacity * 100.0)
+	if slider_hull_opacity != null:
+		slider_hull_opacity.set_value_no_signal(active_c.hull_highlighter_opacity)
+		lbl_hull_opacity_val.text = "%d%%" % roundi(active_c.hull_highlighter_opacity * 100.0)
+
+	if btn_set_eraser_partial != null:
+		btn_set_eraser_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.eraser_partial else Color(1, 1, 1, 0.65)
+		btn_set_eraser_whole.modulate = Color(1.35, 1.35, 1.35) if not active_c.eraser_partial else Color(1, 1, 1, 0.65)
+	if slider_set_eraser_size != null:
+		slider_set_eraser_size.set_value_no_signal(active_c.eraser_radius_px)
+		lbl_set_eraser_size_val.text = "%d" % roundi(active_c.eraser_radius_px)
+	if chk_eraser_hl != null:
+		chk_eraser_hl.set_pressed_no_signal(active_c.eraser_affects_highlighters)
+	if chk_inverted_whole != null:
+		chk_inverted_whole.set_pressed_no_signal(active_c.pen_inverted_uses_whole_stroke)
+	if chk_auto_select != null:
+		chk_auto_select.set_pressed_no_signal(active_c.auto_select_inserted)
+	for i in range(sel_size_mode_buttons.size()):
+		sel_size_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.selection_size_slider_mode == i else Color(1, 1, 1, 0.65)
+	for i in range(sel_opacity_mode_buttons.size()):
+		sel_opacity_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.selection_opacity_slider_mode == i else Color(1, 1, 1, 0.65)
+	if slider_rotate_zone != null:
+		slider_rotate_zone.set_value_no_signal(active_c.rotate_zone_px)
+		lbl_rotate_zone_val.text = "%dpx" % roundi(active_c.rotate_zone_px)
+
+	if chk_pdf_dual != null:
+		chk_pdf_dual.set_pressed_no_signal(active_c.pdf_dual_page)
+	if chk_pdf_cover != null:
+		chk_pdf_cover.set_pressed_no_signal(active_c.pdf_cover_alone)
+	if slider_pdf_width != null:
+		slider_pdf_width.set_value_no_signal(active_c.pdf_page_width)
+		lbl_pdf_width_val.text = "%d" % roundi(active_c.pdf_page_width)
+	if slider_pdf_row_gap != null:
+		slider_pdf_row_gap.set_value_no_signal(active_c.pdf_page_gap)
+		lbl_pdf_row_gap_val.text = "%d" % roundi(active_c.pdf_page_gap)
+	if slider_pdf_col_gap != null:
+		slider_pdf_col_gap.set_value_no_signal(active_c.pdf_column_gap)
+		lbl_pdf_col_gap_val.text = "%d" % roundi(active_c.pdf_column_gap)
+
+	if chk_hide_cursor != null:
+		chk_hide_cursor.set_pressed_no_signal(active_c.hide_os_cursor)
+	for i in range(ss_buttons.size()):
+		ss_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.supersample == (i + 1) else Color(1, 1, 1, 0.65)
+	for i in range(msaa_buttons.size()):
+		msaa_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.msaa_level == i else Color(1, 1, 1, 0.65)
+	if slider_zoom_step != null:
+		slider_zoom_step.set_value_no_signal(active_c.zoom_step_factor)
+		lbl_zoom_step_val.text = "%.2fx" % active_c.zoom_step_factor
+	if slider_palm_ms != null:
+		slider_palm_ms.set_value_no_signal(float(active_c.palm_rejection_ms))
+		lbl_palm_ms_val.text = "%dms" % active_c.palm_rejection_ms
+	if chk_touch_multitap != null:
+		chk_touch_multitap.set_pressed_no_signal(active_c.touch_multitap_undo_redo)
+	if chk_finger_draw != null:
+		chk_finger_draw.set_pressed_no_signal(active_c.finger_draw_mode)
+	if slider_ui_scale != null and not _ui_scale_dragging:
+		var uis := float(workspace_settings.get("ui_scale", 1.0))
+		slider_ui_scale.set_value_no_signal(uis)
+		if lbl_ui_scale_val != null:
+			lbl_ui_scale_val.text = "%d%%" % roundi(uis * 100.0)
+	if btn_finger_draw != null:
+		btn_finger_draw.modulate = Color(0.55, 0.95, 1.35) if active_c.finger_draw_mode else Color(1, 1, 1, 0.65)
+		btn_finger_draw.tooltip_text = "Finger Draw Mode: ON (1-finger draws, 2-finger pan/zoom)" if active_c.finger_draw_mode else "Finger Draw Mode: OFF (Stylus draws, 1-finger pans)"
+
+	if btn_unsplit != null:
+		btn_unsplit.visible = (current_mode == ViewMode.SPLIT)
+
+	# Highlight active tool buttons
+	btn_pen.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.PEN else Color(1, 1, 1, 0.7)
+	btn_line.text = str(SHAPE_MODE_ICONS.get(active_c.line_shape_mode, "╱"))
+	btn_line.tooltip_text = "%s — Hold Shift to snap; click again for shapes & size" % str(SHAPE_MODE_NAMES.get(active_c.line_shape_mode, "Line"))
+	btn_line.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LINE else Color(1, 1, 1, 0.7)
+	for i in range(shape_mode_buttons.size()):
+		shape_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.line_shape_mode == SHAPE_MODE_ORDER[i] else Color(1, 1, 1, 0.65)
+	btn_text.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.TEXT else Color(1, 1, 1, 0.7)
+	btn_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.ERASER else Color(1, 1, 1, 0.7)
+	btn_lasso_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_ERASER else Color(1, 1, 1, 0.7)
+	btn_select.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_SELECT else Color(1, 1, 1, 0.7)
+	btn_highlighter.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.HIGHLIGHTER else Color(1, 1, 1, 0.7)
+	btn_hull_highlighter.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.HULL_HIGHLIGHTER else Color(1, 1, 1, 0.7)
+
+	var dashed_on := active_c.line_dashed
+	if not active_c.selected_strokes.is_empty():
+		dashed_on = active_c.selected_strokes[0].is_dashed
+	btn_dashed.modulate = Color(1.35, 1.35, 1.35) if dashed_on else Color(1, 1, 1, 0.65)
+
+	# Highlight active color button with a white ring border
+	var show_color_ring := _is_color_ring_visible(active_c)
+	var active_col_idx := active_c.get_active_color_index()
+	for i in range(color_buttons.size()):
+		var cb := color_buttons[i]
+		var style: StyleBoxFlat = cb.get_theme_stylebox("normal").duplicate()
+		if show_color_ring and i == active_col_idx:
+			style.border_width_left = 3
+			style.border_width_top = 3
+			style.border_width_right = 3
+			style.border_width_bottom = 3
+			style.border_color = Color.WHITE
+		else:
+			style.border_width_left = 1
+			style.border_width_top = 1
+			style.border_width_right = 1
+			style.border_width_bottom = 1
+			style.border_color = Color(1, 1, 1, 0.25)
+		cb.add_theme_stylebox_override("normal", style)
+		cb.add_theme_stylebox_override("hover", style)
+		cb.add_theme_stylebox_override("pressed", style)
+	_syncing_toolbar = false
+
+
+# ---------------------------------------------------------------- Multi-Tab Management
+
+func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) -> int:
+	var c := InkCanvas.new()
+	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	c.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	c.set_show_internal_toolbar(false)
+	c.notes_manager = notes_manager
+	c.current_notebook = nb
+	c.current_note = title
+	c.set_palette(palette_colors)
+	_apply_all_settings_to_canvas(c, true)
+
+	c.canvas_activated.connect(func():
+		if _any_popup_visible():
+			_hide_all_popups()
+		if _renaming_tab_idx != -1 and _rename_line_edit != null:
+			_commit_inline_rename.call_deferred(_rename_line_edit.text)
+		var idx := canvases.find(c)
+		if idx != -1 and idx != active_tab_idx:
+			_activate_tab(idx)
+	)
+	c.tool_changed.connect(_sync_toolbar)
+	c.drag_duplicate_moved_global.connect(_on_drag_duplicate_moved_global)
+
+	canvases.append(c)
+	split_container.add_child(c)
+	if load_from_disk:
+		c.load_notes()
+	else:
+		c._update_title_label()
+
+	_rebuild_tabs_ui()
+	return canvases.size() - 1
+
+
+func _on_drag_duplicate_moved_global(src: InkCanvas, gpos: Vector2) -> void:
+	for dst in canvases:
+		if dst == src or not dst.visible:
+			continue
+		if dst.get_global_rect().has_point(gpos):
+			var payload := src.detach_drag_duplicate_payload()
+			var has_items := (
+				not (payload.get("strokes", []) as Array).is_empty()
+				or not (payload.get("images", []) as Array).is_empty()
+				or not (payload.get("texts", []) as Array).is_empty()
+			)
+			if has_items:
+				dst.accept_drag_duplicate_payload(payload, gpos)
+				var idx := canvases.find(dst)
+				if idx != -1 and idx != active_tab_idx:
+					_activate_tab(idx)
+			return
+
+
+func _find_open_tab(nb: String, title: String) -> int:
+	var clean_nb := notes_manager.sanitize_folder_path(nb) if notes_manager != null else nb
+	var clean := notes_manager.sanitize_name(title) if notes_manager != null else title
+	for i in range(canvases.size()):
+		if canvases[i].current_notebook == clean_nb and canvases[i].current_note == clean:
+			return i
+	return -1
+
+
+func _generate_unique_quick_note_title(nb: String) -> String:
+	var num := 1
+	while true:
+		var cand := "Quick Note %d" % num
+		var conflict := false
+		for c in canvases:
+			if c.current_notebook == nb and c.current_note == cand:
+				conflict = true
+				break
+		if not conflict and notes_manager != null and FileAccess.file_exists(notes_manager.get_note_path(nb, cand)):
+			conflict = true
+		if not conflict:
+			return cand
+		num += 1
+	return "Quick Note"
+
+
+func _on_new_tab_pressed() -> void:
+	_hide_all_popups()
+	var active_c := get_active_canvas()
+	var nb := active_c.current_notebook if active_c != null else default_notebook
+	var title := _generate_unique_quick_note_title(nb)
+	var new_idx := _create_canvas_tab(nb, title, false)
+	canvases[new_idx].save_notes()
+	_activate_tab(new_idx)
+
+
+func _activate_tab(idx: int) -> void:
+	if idx < 0 or idx >= canvases.size():
+		return
+	if idx == active_tab_idx and (current_mode != ViewMode.SPLIT or idx == split_left_idx or idx == split_right_idx):
+		if _any_popup_visible():
+			_hide_all_popups()
+		return
+	if active_tab_idx != idx:
+		var prev_c := get_active_canvas()
+		if prev_c != null and prev_c._is_editing_text():
+			prev_c._commit_text_edit()
+		if active_tab_idx >= 0 and active_tab_idx < canvases.size():
+			_recent_tab_idx = active_tab_idx
+
+	if current_mode == ViewMode.SPLIT:
+		if idx != split_left_idx and idx != split_right_idx:
+			if active_tab_idx == split_left_idx:
+				split_left_idx = idx
+			else:
+				split_right_idx = idx
+	active_tab_idx = idx
+	if notes_manager != null and idx >= 0 and idx < canvases.size():
+		notes_manager.mark_note_opened(canvases[idx].current_notebook, canvases[idx].current_note)
+	_update_view_mode_layout()
+	_hide_all_popups()
+
+
+func _close_tab(idx: int, save_before_close: bool = true) -> void:
+	if idx < 0 or idx >= canvases.size():
+		return
+	if _renaming_tab_idx == idx:
+		_renaming_tab_idx = -1
+	elif _renaming_tab_idx > idx:
+		_renaming_tab_idx -= 1
+
+	var target := canvases[idx]
+	if save_before_close and target != null:
+		target.save_notes()
+	if target != null:
+		if target.get_parent() != null:
+			target.get_parent().remove_child(target)
+		target.queue_free()
+	canvases.remove_at(idx)
+
+	if canvases.is_empty():
+		current_mode = ViewMode.TABS
+		split_left_idx = -1
+		split_right_idx = -1
+		_recent_tab_idx = -1
+		_create_canvas_tab(default_notebook, _generate_unique_quick_note_title(default_notebook), false)
+		active_tab_idx = 0
+		_update_view_mode_layout()
+		return
+
+	# Remap recent_tab_idx
+	if _recent_tab_idx == idx:
+		_recent_tab_idx = -1
+	elif _recent_tab_idx > idx:
+		_recent_tab_idx -= 1
+
+	# Remap split indices
+	if current_mode == ViewMode.SPLIT:
+		if idx == split_left_idx or idx == split_right_idx or canvases.size() < 2:
+			var survivor := split_right_idx if idx == split_left_idx else split_left_idx
+			if survivor > idx:
+				survivor -= 1
+			_exit_split_keep(clampi(survivor, 0, canvases.size() - 1))
+			return
+		else:
+			if split_left_idx > idx:
+				split_left_idx -= 1
+			if split_right_idx > idx:
+				split_right_idx -= 1
+
+	if active_tab_idx == idx:
+		active_tab_idx = clampi(idx, 0, canvases.size() - 1)
+	elif active_tab_idx > idx:
+		active_tab_idx -= 1
+
+	_update_view_mode_layout()
+
+
+func _start_inline_rename(idx: int) -> void:
+	if idx < 0 or idx >= canvases.size():
+		return
+	_hide_all_popups()
+	_renaming_tab_idx = idx
+	_rebuild_tabs_ui()
+	if _rename_line_edit != null and _rename_line_edit.is_inside_tree():
+		_rename_line_edit.grab_focus()
+		_rename_line_edit.select_all()
+
+
+func _commit_inline_rename(new_text: String) -> void:
+	if _renaming_tab_idx == -1:
+		return
+	var idx := _renaming_tab_idx
+	_renaming_tab_idx = -1
+	_rename_line_edit = null
+	if idx < 0 or idx >= canvases.size():
+		_rebuild_tabs_ui()
+		return
+	var c := canvases[idx]
+	var clean := notes_manager.sanitize_name(new_text) if notes_manager != null else new_text.strip_edges()
+	if clean != "" and clean != c.current_note:
+		var dup_tab := _find_open_tab(c.current_notebook, clean)
+		if dup_tab == -1:
+			c.rename_current_note(clean)
+	_rebuild_tabs_ui()
+	_sync_toolbar()
+	call_deferred("_update_canvas_top_bar_offsets")
+	_save_workspace()
+
+
+func _cancel_inline_rename() -> void:
+	_renaming_tab_idx = -1
+	_rename_line_edit = null
+	_rebuild_tabs_ui()
+
+
+func _rebuild_tabs_ui() -> void:
+	if tab_strip == null or _rebuilding_tabs:
+		return
+	_rebuilding_tabs = true
+	_tab_pill_map.clear()
+	_rename_line_edit = null
+	for ch in tab_strip.get_children():
+		tab_strip.remove_child(ch)
+		ch.queue_free()
+
+	for i in range(canvases.size()):
+		var c := canvases[i]
+		var idx := i
+		var is_active := (i == active_tab_idx)
+		var is_left := (current_mode == ViewMode.SPLIT and i == split_left_idx)
+		var is_right := (current_mode == ViewMode.SPLIT and i == split_right_idx)
+
+		var pill := PanelContainer.new()
+		pill.mouse_filter = Control.MOUSE_FILTER_STOP
+		pill.tooltip_text = "%s / %s — Drag onto canvas edge to split" % [c.current_notebook, c.current_note]
+		var ps := StyleBoxFlat.new()
+		if is_active:
+			ps.bg_color = Color(0.22, 0.28, 0.38, 0.98)
+			ps.border_color = Color(0.45, 0.72, 1.0, 0.9)
+		elif is_left or is_right:
+			ps.bg_color = Color(0.17, 0.21, 0.28, 0.95)
+			ps.border_color = Color(0.35, 0.58, 0.9, 0.55)
+		else:
+			ps.bg_color = Color(0.13, 0.15, 0.19, 0.9)
+			ps.border_color = Color(1, 1, 1, 0.10)
+		ps.border_width_left = 1
+		ps.border_width_top = 1
+		ps.border_width_right = 1
+		ps.border_width_bottom = 2 if is_active else 1
+		ps.corner_radius_top_left = 7
+		ps.corner_radius_top_right = 7
+		ps.corner_radius_bottom_left = 4
+		ps.corner_radius_bottom_right = 4
+		ps.content_margin_left = 8
+		ps.content_margin_right = 4
+		ps.content_margin_top = 3
+		ps.content_margin_bottom = 3
+		pill.add_theme_stylebox_override("panel", ps)
+
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 4)
+		pill.add_child(hb)
+
+		var prefix := ""
+		if is_left:
+			prefix = "◀ "
+		elif is_right:
+			prefix = "▶ "
+		if prefix != "":
+			var lbl_p := Label.new()
+			lbl_p.text = prefix
+			lbl_p.add_theme_font_size_override("font_size", 11)
+			lbl_p.modulate = Color(0.55, 0.80, 1.0)
+			hb.add_child(lbl_p)
+
+		if _renaming_tab_idx == idx:
+			var le := LineEdit.new()
+			le.text = c.current_note
+			le.custom_minimum_size = Vector2(120, 22)
+			le.expand_to_text_length = true
+			le.text_submitted.connect(func(txt: String): _commit_inline_rename.call_deferred(txt))
+			le.focus_exited.connect(func():
+				if not _rebuilding_tabs and _renaming_tab_idx == idx:
+					_commit_inline_rename.call_deferred(le.text)
+			)
+			_rename_line_edit = le
+			hb.add_child(le)
+		else:
+			var lbl_t := Label.new()
+			lbl_t.text = c.current_note
+			lbl_t.add_theme_font_size_override("font_size", 13)
+			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(0.82, 0.85, 0.90)
+			hb.add_child(lbl_t)
+
+		var b_ren := Button.new()
+		b_ren.text = "✎"
+		b_ren.flat = true
+		b_ren.focus_mode = Control.FOCUS_NONE
+		b_ren.custom_minimum_size = Vector2(20, 20)
+		b_ren.tooltip_text = "Rename Note"
+		b_ren.modulate = Color(0.8, 0.85, 0.92, 0.75)
+		b_ren.pressed.connect(func(): _start_inline_rename(idx))
+		hb.add_child(b_ren)
+
+		var b_close := Button.new()
+		b_close.text = "×"
+		b_close.flat = true
+		b_close.focus_mode = Control.FOCUS_NONE
+		b_close.custom_minimum_size = Vector2(20, 20)
+		b_close.tooltip_text = "Close Tab"
+		b_close.modulate = Color(0.95, 0.7, 0.7, 0.85)
+		b_close.pressed.connect(func(): _close_tab(idx, true))
+		hb.add_child(b_close)
+
+		pill.gui_input.connect(func(ev: InputEvent):
+			if _renaming_tab_idx == idx:
+				return
+			if ev is InputEventMouseButton:
+				var mb := ev as InputEventMouseButton
+				if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+					if mb.double_click:
+						_start_inline_rename(idx)
+						return
+					_tab_drag_idx = idx
+					_tab_drag_start = get_global_mouse_position()
+					_tab_dragging = false
+					_tab_drop_zone = ""
+					_activate_tab(idx)
+				elif mb.button_index == MOUSE_BUTTON_MIDDLE and mb.pressed:
+					_close_tab(idx, true)
+		)
+
+		tab_strip.add_child(pill)
+		_tab_pill_map.append(pill)
+	_rebuilding_tabs = false
+
+
+# ---------------------------------------------------------------- Split Layout, Drag-to-Split & Edge-Collapse
+
+func _on_split_drag_started() -> void:
+	_split_dragging = true
+	_split_collapse_side = ""
+
+
+func _get_collapse_threshold_px(total_w: float) -> float:
+	return clampf(total_w * 0.12, 48.0, 120.0)
+
+
+func _evaluate_split_collapse(offset: int) -> String:
+	if current_mode != ViewMode.SPLIT or split_container == null:
+		return ""
+	if split_left_idx < 0 or split_right_idx < 0 or split_left_idx >= canvases.size() or split_right_idx >= canvases.size():
+		return ""
+	var total_w := maxf(1.0, split_container.size.x)
+	var thresh := _get_collapse_threshold_px(total_w)
+	var est_left := total_w * 0.5 + float(offset)
+	var est_right := total_w * 0.5 - float(offset)
+	var left_w := minf(est_left, canvases[split_left_idx].size.x if canvases[split_left_idx].size.x > 0.0 else est_left)
+	var right_w := minf(est_right, canvases[split_right_idx].size.x if canvases[split_right_idx].size.x > 0.0 else est_right)
+	if left_w <= thresh:
+		return "left"
+	elif right_w <= thresh:
+		return "right"
+	return ""
+
+
+func _on_split_dragged(offset: int) -> void:
+	if current_mode != ViewMode.SPLIT:
+		return
+	_split_dragging = true
+	_split_collapse_side = _evaluate_split_collapse(offset)
+	if split_drop_overlay != null:
+		split_drop_overlay.queue_redraw()
+
+
+func _on_split_drag_ended() -> void:
+	_split_dragging = false
+	var collapse := _evaluate_split_collapse(split_container.split_offset)
+	if collapse == "":
+		collapse = _split_collapse_side
+	_split_collapse_side = ""
+	if split_drop_overlay != null:
+		split_drop_overlay.queue_redraw()
+	if collapse == "left":
+		_exit_split_keep(split_right_idx)
+	elif collapse == "right":
+		_exit_split_keep(split_left_idx)
+
+
+func _exit_split_keep(keep_idx: int) -> void:
+	current_mode = ViewMode.TABS
+	split_left_idx = -1
+	split_right_idx = -1
+	_split_dragging = false
+	_split_collapse_side = ""
+	if split_container != null:
+		split_container.split_offset = 0
+	if not canvases.is_empty():
+		active_tab_idx = clampi(keep_idx, 0, canvases.size() - 1)
+	else:
+		active_tab_idx = 0
+	_update_view_mode_layout()
+
+
+func _apply_tab_drop(tab_idx: int, zone: String) -> void:
+	if tab_idx < 0 or tab_idx >= canvases.size():
+		return
+	if zone == "center":
+		_exit_split_keep(tab_idx)
+		return
+	if canvases.size() < 2:
+		return
+
+	var prev_other := active_tab_idx if active_tab_idx != tab_idx else _recent_tab_idx
+	if prev_other < 0 or prev_other >= canvases.size() or prev_other == tab_idx:
+		prev_other = 1 if tab_idx == 0 else 0
+
+	if zone == "left":
+		if current_mode == ViewMode.SPLIT and split_left_idx >= 0 and split_right_idx >= 0:
+			if tab_idx == split_right_idx:
+				var tmp := split_left_idx
+				split_left_idx = split_right_idx
+				split_right_idx = tmp
+			else:
+				split_left_idx = tab_idx
+		else:
+			split_left_idx = tab_idx
+			split_right_idx = prev_other
+		current_mode = ViewMode.SPLIT
+		active_tab_idx = tab_idx
+		if split_container != null:
+			split_container.split_offset = 0
+		_update_view_mode_layout()
+	elif zone == "right":
+		if current_mode == ViewMode.SPLIT and split_left_idx >= 0 and split_right_idx >= 0:
+			if tab_idx == split_left_idx:
+				var tmp := split_right_idx
+				split_right_idx = split_left_idx
+				split_left_idx = tmp
+			else:
+				split_right_idx = tab_idx
+		else:
+			split_right_idx = tab_idx
+			split_left_idx = prev_other
+		current_mode = ViewMode.SPLIT
+		active_tab_idx = tab_idx
+		if split_container != null:
+			split_container.split_offset = 0
+		_update_view_mode_layout()
+
+
+func _draw_split_drop_overlay() -> void:
+	if canvas_area == null:
+		return
+	var w := canvas_area.size.x
+	var h := canvas_area.size.y
+
+	# Split divider edge-collapse feedback
+	if _split_dragging and _split_collapse_side != "" and current_mode == ViewMode.SPLIT:
+		var cr := Rect2(8.0, 8.0, w * 0.25, h - 16.0) if _split_collapse_side == "left" else Rect2(w * 0.75 - 8.0, 8.0, w * 0.25, h - 16.0)
+		split_drop_overlay.draw_rect(cr, Color(0.92, 0.30, 0.30, 0.18), true)
+		split_drop_overlay.draw_rect(cr, Color(0.95, 0.35, 0.35, 0.85), false, 2.5)
+		var cf := ThemeDB.fallback_font
+		if cf != null:
+			var clbl := "Release to close pane"
+			var csz := cf.get_string_size(clbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 15)
+			split_drop_overlay.draw_string(cf, cr.get_center() - Vector2(csz.x * 0.5, -csz.y * 0.25), clbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(0.95, 0.3, 0.3))
+		return
+
+	if not _tab_dragging:
+		return
+	var zone_rect := Rect2()
+	var zone_label := ""
+	if _tab_drop_zone == "left":
+		zone_rect = Rect2(8.0, 8.0, w * 0.5 - 12.0, h - 16.0)
+		zone_label = "Split Left"
+	elif _tab_drop_zone == "right":
+		zone_rect = Rect2(w * 0.5 + 4.0, 8.0, w * 0.5 - 12.0, h - 16.0)
+		zone_label = "Split Right"
+	elif _tab_drop_zone == "center":
+		zone_rect = Rect2(8.0, 8.0, w - 16.0, h - 16.0)
+		zone_label = "Single View"
+
+	if zone_rect.size != Vector2.ZERO:
+		split_drop_overlay.draw_rect(zone_rect, Color(0.2, 0.55, 0.98, 0.16), true)
+		split_drop_overlay.draw_rect(zone_rect, Color(0.25, 0.65, 1.0, 0.85), false, 2.5)
+		var f := ThemeDB.fallback_font
+		if f != null:
+			var t_sz := f.get_string_size(zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
+			var tp := zone_rect.get_center() - Vector2(t_sz.x * 0.5, -t_sz.y * 0.25)
+			split_drop_overlay.draw_string(f, tp, zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.15, 0.35, 0.75, 0.95))
+
+	# Dragging pill near cursor
+	var lp := canvas_area.get_local_mouse_position()
+	var tab_txt := canvases[_tab_drag_idx].current_note if (_tab_drag_idx >= 0 and _tab_drag_idx < canvases.size()) else "Tab"
+	var pill := Rect2(lp + Vector2(14, 14), Vector2(maxf(80.0, tab_txt.length() * 8.0 + 20.0), 28.0))
+	split_drop_overlay.draw_rect(pill, Color(0.12, 0.14, 0.18, 0.92), true)
+	split_drop_overlay.draw_rect(pill, Color(1, 1, 1, 0.25), false, 1.0)
+	var f2 := ThemeDB.fallback_font
+	if f2 != null:
+		split_drop_overlay.draw_string(f2, pill.position + Vector2(10, 19), tab_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+
+
+func _update_view_mode_layout() -> void:
+	if canvases.is_empty():
+		return
+	active_tab_idx = clampi(active_tab_idx, 0, canvases.size() - 1)
+
+	var valid_split := (
+		current_mode == ViewMode.SPLIT
+		and canvases.size() >= 2
+		and split_left_idx >= 0 and split_left_idx < canvases.size()
+		and split_right_idx >= 0 and split_right_idx < canvases.size()
+		and split_left_idx != split_right_idx
+	)
+
+	if not valid_split:
+		current_mode = ViewMode.TABS
+		split_left_idx = -1
+		split_right_idx = -1
+		for i in range(canvases.size()):
+			var c := canvases[i]
+			c.visible = (i == active_tab_idx)
+			c.is_active_canvas = (i == active_tab_idx)
+	else:
+		var left_c := canvases[split_left_idx]
+		var right_c := canvases[split_right_idx]
+		for i in range(canvases.size()):
+			var c := canvases[i]
+			c.visible = (i == split_left_idx or i == split_right_idx)
+			c.is_active_canvas = (i == active_tab_idx)
+		if split_container != null:
+			split_container.move_child(left_c, 0)
+			split_container.move_child(right_c, 1)
+
+	_rebuild_tabs_ui()
+	_sync_toolbar()
+	call_deferred("_update_canvas_top_bar_offsets")
+
+
+func get_active_canvas() -> InkCanvas:
+	if canvases.is_empty():
+		return null
+	return canvases[clampi(active_tab_idx, 0, canvases.size() - 1)]
+
+
+# ---------------------------------------------------------------- Notes Manager & File Dialog Routing
+
+func _on_open_manager_pressed() -> void:
+	var active_c := get_active_canvas()
+	if active_c != null:
+		active_c.save_notes()
+		notes_manager.set_current_active(active_c.current_notebook, active_c.current_note)
+	notes_manager.open_manager()
+
+
+func _on_note_opened_from_manager(nb: String, title: String) -> void:
+	if notes_manager != null:
+		notes_manager.mark_note_opened(nb, title)
+	var existing := _find_open_tab(nb, title)
+	if existing != -1:
+		_activate_tab(existing)
+		return
+	var idx := _create_canvas_tab(nb, title, true)
+	_activate_tab(idx)
+
+
+func _on_new_note_from_manager(nb: String, title: String) -> void:
+	if notes_manager != null:
+		notes_manager.ensure_note_created(nb, title)
+		notes_manager.mark_note_opened(nb, title)
+	var existing := _find_open_tab(nb, title)
+	if existing != -1:
+		_activate_tab(existing)
+		return
+	var idx := _create_canvas_tab(nb, title, false)
+	var c := canvases[idx]
+	c._clear_canvas_for_new_note()
+	c.save_notes()
+	_activate_tab(idx)
+
+
+func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
+	var final_title := title
+	if _find_open_tab(nb, final_title) != -1:
+		var n := 2
+		while _find_open_tab(nb, "%s (%d)" % [title, n]) != -1:
+			n += 1
+		final_title = "%s (%d)" % [title, n]
+	var idx := _create_canvas_tab(nb, final_title, false)
+	var c := canvases[idx]
+	c._clear_canvas_for_new_note()
+	c.import_pdf_file(pdf_path)
+	c.origin = Vector2.ZERO
+	c.zoom = 0.8
+	c.save_notes()
+	if notes_manager != null:
+		notes_manager.mark_note_opened(nb, final_title)
+	_activate_tab(idx)
+
+
+func _on_note_renamed_in_manager(nb: String, old_title: String, new_title: String) -> void:
+	for c in canvases:
+		if c.current_notebook == nb and c.current_note == old_title:
+			c.current_note = new_title
+			c.refresh_asset_paths()
+	_rebuild_tabs_ui()
+
+
+func _on_note_deleted_in_manager(nb: String, title: String) -> void:
+	var idx := _find_open_tab(nb, title)
+	if idx != -1:
+		_close_tab(idx, false)
+
+
+func _on_note_moved_in_manager(old_nb: String, old_title: String, new_nb: String, new_title: String) -> void:
+	for c in canvases:
+		if c.current_notebook == old_nb and c.current_note == old_title:
+			c.current_notebook = new_nb
+			c.current_note = new_title
+			c.refresh_asset_paths()
+	_rebuild_tabs_ui()
+
+
+func _on_folder_moved_in_manager(old_prefix: String, new_prefix: String) -> void:
+	for c in canvases:
+		if c.current_notebook == old_prefix:
+			c.current_notebook = new_prefix
+			c.refresh_asset_paths()
+		elif c.current_notebook.begins_with(old_prefix + "/"):
+			c.current_notebook = new_prefix + c.current_notebook.substr(old_prefix.length())
+			c.refresh_asset_paths()
+	_rebuild_tabs_ui()
+
+
+func _on_folder_deleted_in_manager(folder_prefix: String) -> void:
+	for i in range(canvases.size() - 1, -1, -1):
+		var nb := canvases[i].current_notebook
+		if nb == folder_prefix or nb.begins_with(folder_prefix + "/"):
+			_close_tab(i, false)
+
+
+func _open_insert_image_dialog() -> void:
+	if active_note_image_dialog == null:
+		active_note_image_dialog = FileDialog.new()
+		active_note_image_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		active_note_image_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		active_note_image_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
+		active_note_image_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Image Files"])
+		active_note_image_dialog.file_selected.connect(func(path: String):
+			var c := get_active_canvas()
+			if c != null:
+				c.import_image_file(path)
+		)
+		add_child(active_note_image_dialog)
+	active_note_image_dialog.popup_file_dialog()
+
+
+func _on_insert_pdf_into_active_note_pressed() -> void:
+	if active_note_pdf_dialog == null:
+		active_note_pdf_dialog = FileDialog.new()
+		active_note_pdf_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		active_note_pdf_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		active_note_pdf_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
+		active_note_pdf_dialog.filters = PackedStringArray(["*.pdf ; PDF Document"])
+		active_note_pdf_dialog.file_selected.connect(func(path: String):
+			var c := get_active_canvas()
+			if c != null:
+				c.import_pdf_file(path)
+		)
+		add_child(active_note_pdf_dialog)
+
+	active_note_pdf_dialog.popup_file_dialog()
+
+
+func _open_insert_file_dialog() -> void:
+	if active_note_file_dialog == null:
+		active_note_file_dialog = FileDialog.new()
+		active_note_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		active_note_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		active_note_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
+		active_note_file_dialog.filters = PackedStringArray([
+			"*.pdf, *.png, *.jpg, *.jpeg, *.webp ; Supported Documents & Images",
+			"*.pdf ; PDF Document",
+			"*.png, *.jpg, *.jpeg, *.webp ; Image Files"
+		])
+		active_note_file_dialog.file_selected.connect(func(path: String):
+			var c := get_active_canvas()
+			if c == null:
+				return
+			var ext := path.get_extension().to_lower()
+			if ext == "pdf":
+				c.import_pdf_file(path)
+			elif ext in ["png", "jpg", "jpeg", "webp"]:
+				c.import_image_file(path)
+		)
+		add_child(active_note_file_dialog)
+	active_note_file_dialog.popup_file_dialog()
+
+
+# ---------------------------------------------------------------- Persistence
+
+func _save_workspace() -> void:
+	var tabs_out: Array = []
+	for c in canvases:
+		c.save_notes()
+		tabs_out.append({"nb": c.current_notebook, "note": c.current_note})
+
+	var pal_out: Array = []
+	for col in palette_colors:
+		pal_out.append(col.to_html(false))
+
+	var data := {
+		"mode": "split" if current_mode == ViewMode.SPLIT else "tabs",
+		"active_tab_idx": active_tab_idx,
+		"split_left_idx": split_left_idx,
+		"split_right_idx": split_right_idx,
+		"toolbox_vertical": toolbox_vertical,
+		"toolbox_custom_pos": _toolbox_has_custom_pos,
+		"toolbox_x": floating_toolbox.position.x if floating_toolbox != null else 0.0,
+		"toolbox_y": floating_toolbox.position.y if floating_toolbox != null else 12.0,
+		"tabs": tabs_out,
+		"palette": pal_out,
+		"settings": workspace_settings,
+		"presets": {
+			"pen": pen_presets,
+			"text": text_presets,
+			"highlighter": highlighter_presets,
+			"eraser": eraser_presets
+		}
+	}
+	var f := FileAccess.open(WORKSPACE_SAVE_PATH, FileAccess.WRITE)
+	if f != null:
+		f.store_string(JSON.stringify(data))
+
+
+func _load_preset_array(src: Array, target: Array[float]) -> void:
+	if src.size() != 4:
+		return
+	for i in range(4):
+		target[i] = float(src[i])
+
+
+func _load_workspace() -> void:
+	if not FileAccess.file_exists(WORKSPACE_SAVE_PATH):
+		_update_view_mode_layout()
+		return
+
+	var parsed = JSON.parse_string(FileAccess.get_file_as_string(WORKSPACE_SAVE_PATH))
+	if typeof(parsed) != TYPE_DICTIONARY:
+		return
+
+	if parsed.has("palette") and typeof(parsed["palette"]) == TYPE_ARRAY:
+		var pal_in: Array = parsed["palette"]
+		if not pal_in.is_empty():
+			var next_pal: Array[Color] = []
+			for hex in pal_in:
+				next_pal.append(Color.html(str(hex)))
+			palette_colors = next_pal
+			_rebuild_color_buttons(false)
+
+	if parsed.has("settings") and typeof(parsed["settings"]) == TYPE_DICTIONARY:
+		var st_in: Dictionary = parsed["settings"]
+		for k in st_in.keys():
+			workspace_settings[k] = st_in[k]
+
+	if parsed.has("presets") and typeof(parsed["presets"]) == TYPE_DICTIONARY:
+		var pr: Dictionary = parsed["presets"]
+		if pr.has("pen") and typeof(pr["pen"]) == TYPE_ARRAY:
+			_load_preset_array(pr["pen"], pen_presets)
+		if pr.has("text") and typeof(pr["text"]) == TYPE_ARRAY:
+			_load_preset_array(pr["text"], text_presets)
+		if pr.has("highlighter") and typeof(pr["highlighter"]) == TYPE_ARRAY:
+			_load_preset_array(pr["highlighter"], highlighter_presets)
+		if pr.has("eraser") and typeof(pr["eraser"]) == TYPE_ARRAY:
+			_load_preset_array(pr["eraser"], eraser_presets)
+
+	toolbox_vertical = bool(parsed.get("toolbox_vertical", false))
+	_toolbox_has_custom_pos = bool(parsed.get("toolbox_custom_pos", false))
+	if _toolbox_has_custom_pos and floating_toolbox != null:
+		floating_toolbox.position = Vector2(float(parsed.get("toolbox_x", 0.0)), float(parsed.get("toolbox_y", 12.0)))
+	_rebuild_toolbox_layout()
+
+	# Clear initial placeholder canvases before loading saved tabs
+	for c in canvases:
+		if c.get_parent() != null:
+			c.get_parent().remove_child(c)
+		c.queue_free()
+	canvases.clear()
+
+	if parsed.has("tabs") and typeof(parsed["tabs"]) == TYPE_ARRAY:
+		for item in parsed["tabs"]:
+			if typeof(item) == TYPE_DICTIONARY:
+				var nb := str(item.get("nb", default_notebook))
+				var nt := str(item.get("note", "Quick Note"))
+				_create_canvas_tab(nb, nt, true)
+	else:
+		# Backward compatibility with legacy 2-slot saves
+		if parsed.has("slot_0"):
+			_create_canvas_tab(str(parsed["slot_0"].get("nb", default_notebook)), str(parsed["slot_0"].get("note", "Quick Note 1")), true)
+		if parsed.has("slot_1"):
+			_create_canvas_tab(str(parsed["slot_1"].get("nb", default_notebook)), str(parsed["slot_1"].get("note", "Quick Note 2")), true)
+
+	if canvases.is_empty():
+		_create_canvas_tab(default_notebook, "Quick Note 1", false)
+
+	_sync_palette_to_canvases()
+
+	if parsed.has("tabs"):
+		active_tab_idx = clampi(int(parsed.get("active_tab_idx", 0)), 0, canvases.size() - 1)
+		split_left_idx = int(parsed.get("split_left_idx", -1))
+		split_right_idx = int(parsed.get("split_right_idx", -1))
+	else:
+		active_tab_idx = clampi(int(parsed.get("active_slot", 0)), 0, canvases.size() - 1)
+		var swapped := bool(parsed.get("split_swapped", false))
+		split_left_idx = 1 if swapped and canvases.size() > 1 else 0
+		split_right_idx = 0 if swapped and canvases.size() > 1 else (1 if canvases.size() > 1 else -1)
+
+	if parsed.get("mode") == "split" and split_left_idx >= 0 and split_right_idx >= 0 and split_left_idx < canvases.size() and split_right_idx < canvases.size() and split_left_idx != split_right_idx:
+		current_mode = ViewMode.SPLIT
+	else:
+		current_mode = ViewMode.TABS
+		split_left_idx = -1
+		split_right_idx = -1
+
+	_update_view_mode_layout()
+	call_deferred("_layout_floating_hud")

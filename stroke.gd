@@ -1,0 +1,1116 @@
+class_name Stroke
+extends RefCounted
+
+const MIN_SEG := 0.0001
+## Points closer than this (world units) are merged before meshing.
+const MIN_PT_DIST := 0.001
+const MIN_PT_DIST_SQ := MIN_PT_DIST * MIN_PT_DIST
+## Max distance (world units) the polygonal round parts may deviate from a true circle.
+const EDGE_TOLERANCE := 0.01
+const MIN_CIRCLE_SEGS := 12
+const MAX_CIRCLE_SEGS := 96
+
+# Near is_highlighter / is_hull:
+#var is_highlighter := false
+#var is_hull := false
+var opacity := 0.48
+
+var points := PackedVector2Array()
+var widths := PackedFloat32Array()
+var color := Color.BLACK
+var bounds := Rect2()
+var mesh := ArrayMesh.new()
+var cached_tris := PackedVector2Array()
+
+var _dirty := false
+var _pv := PackedVector2Array()
+var _pw := PackedFloat32Array()
+
+var _baked_tris := PackedVector2Array()
+var _baked_count := 0
+var _baked_has_start := false
+var _baked_has_seg := false
+var _baked_last_p := Vector2.ZERO
+var _baked_last_r := 0.0
+var _baked_prev_dir := Vector2.ZERO
+var _baked_prev_ln := Vector2.ZERO
+var _baked_prev_rn := Vector2.ZERO
+var _baked_prev_lb := Vector2.ZERO
+var _baked_prev_rrb := Vector2.ZERO
+
+var _stale := false
+# Near the other vars at the top of stroke.gd:
+var is_highlighter := false
+var is_hull := false
+var is_dashed := false
+var dash_scale: float = 1.0
+var gap_scale: float = 1.0
+#var opacity := 0.48
+var hl_layer := 0  # -1 = behind images, 0 = middle (Mixbox), 1 = above ink
+
+# Editable vector shape metadata ("" = freehand, "line", "rect", "circle", "triangle", "curve")
+var shape_type: String = ""
+var shape_center := Vector2.ZERO
+var shape_half_size := Vector2.ZERO
+var shape_rotation := 0.0
+var shape_control_points := PackedVector2Array()
+
+func ensure_mesh() -> void:
+	if _stale:
+		_rebuild_mesh()
+
+
+func last_point() -> Vector2:
+	return points[points.size() - 1]
+
+
+func last_width() -> float:
+	return widths[widths.size() - 1]
+
+
+func has_geometry() -> bool:
+	return mesh.get_surface_count() > 0
+
+
+func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
+	_pv = pts.duplicate()
+	_pw = ws.duplicate()
+	_dirty = true
+
+
+func clear_preview() -> void:
+	_pv.clear()
+	_pw.clear()
+	_dirty = true
+
+
+func add_point(p: Vector2, w: float) -> void:
+	if not points.is_empty() and p.distance_squared_to(points[points.size() - 1]) < MIN_SEG * MIN_SEG:
+		return
+	points.append(p)
+	widths.append(w)
+	_dirty = true
+
+
+func translate(delta: Vector2) -> void:
+	for i in range(points.size()):
+		points[i] += delta
+	for i in range(shape_control_points.size()):
+		shape_control_points[i] += delta
+	if shape_type != "":
+		shape_center += delta
+	bounds.position += delta
+	if not _stale and not cached_tris.is_empty():
+		for i in range(cached_tris.size()):
+			cached_tris[i] += delta
+		_build(cached_tris)
+	else:
+		_stale = true
+		_reset_incremental_bake()
+
+
+func scale_around(pivot: Vector2, factor: Vector2) -> void:
+	var avg_factor := (absf(factor.x) + absf(factor.y)) * 0.5
+	for i in range(points.size()):
+		points[i] = pivot + (points[i] - pivot) * factor
+		widths[i] = maxf(0.2, widths[i] * avg_factor)
+	if shape_type == "rect" or shape_type == "circle":
+		if not is_zero_approx(shape_rotation) and not is_equal_approx(absf(factor.x), absf(factor.y)):
+			shape_type = ""
+		else:
+			shape_center = pivot + (shape_center - pivot) * factor
+			shape_half_size = Vector2(
+				maxf(2.0, shape_half_size.x * absf(factor.x)),
+				maxf(2.0, shape_half_size.y * absf(factor.y))
+			)
+	elif shape_type == "triangle" or shape_type == "curve":
+		var sum_c := Vector2.ZERO
+		for i in range(shape_control_points.size()):
+			shape_control_points[i] = pivot + (shape_control_points[i] - pivot) * factor
+			sum_c += shape_control_points[i]
+		if not shape_control_points.is_empty():
+			shape_center = sum_c / float(shape_control_points.size())
+	_recalculate_bounds()
+	_stale = true
+	_reset_incremental_bake()
+
+
+func rotate_around(pivot: Vector2, angle: float) -> void:
+	var cs := cos(angle)
+	var sn := sin(angle)
+	for i in range(points.size()):
+		var rel := points[i] - pivot
+		points[i] = Vector2(pivot.x + rel.x * cs - rel.y * sn, pivot.y + rel.x * sn + rel.y * cs)
+	for i in range(shape_control_points.size()):
+		var rel := shape_control_points[i] - pivot
+		shape_control_points[i] = Vector2(pivot.x + rel.x * cs - rel.y * sn, pivot.y + rel.x * sn + rel.y * cs)
+	if shape_type != "":
+		shape_center = pivot + (shape_center - pivot).rotated(angle)
+		shape_rotation = wrapf(shape_rotation + angle, -PI, PI)
+	_recalculate_bounds()
+	_stale = true
+	_reset_incremental_bake()
+
+
+static func eval_quad_bezier(p0: Vector2, p1: Vector2, p2: Vector2, t: float) -> Vector2:
+	var u := 1.0 - t
+	return u * u * p0 + (2.0 * u * t) * p1 + (t * t) * p2
+
+
+static func eval_catmull_rom(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
+	var t2 := t * t
+	var t3 := t2 * t
+	return 0.5 * (
+		(2.0 * p1)
+		+ (-p0 + p2) * t
+		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+	)
+
+
+static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var n := cps.size()
+	if n < 2:
+		return cps.duplicate()
+	if n == 2:
+		return PackedVector2Array([cps[0], cps[1]])
+	if n == 3:
+		var segs := 48
+		out.resize(segs + 1)
+		for i in range(segs + 1):
+			out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
+		return out
+	var span_segs := 24
+	out.append(cps[0])
+	for s_i in range(n - 1):
+		var p1 := cps[s_i]
+		var p2 := cps[s_i + 1]
+		var p0 := cps[s_i - 1] if s_i > 0 else (2.0 * p1 - p2)
+		var p3 := cps[s_i + 2] if (s_i + 2 < n) else (2.0 * p2 - p1)
+		for k in range(1, span_segs + 1):
+			out.append(eval_catmull_rom(p0, p1, p2, p3, float(k) / float(span_segs)))
+	return out
+
+
+func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool = true) -> void:
+	if shape_type == "":
+		return
+	var w := width_override if width_override > 0.0 else (widths[0] if not widths.is_empty() else 2.5)
+	if shape_type == "line":
+		if points.size() >= 2:
+			points = PackedVector2Array([points[0], points[points.size() - 1]])
+			widths = PackedFloat32Array([w, w])
+	elif shape_type == "rect":
+		var hw := maxf(2.0, shape_half_size.x)
+		var hh := maxf(2.0, shape_half_size.y)
+		var corners := [
+			Vector2(-hw, -hh),
+			Vector2(hw, -hh),
+			Vector2(hw, hh),
+			Vector2(-hw, hh),
+			Vector2(-hw, -hh)
+		]
+		points.resize(5)
+		widths.resize(5)
+		for i in range(5):
+			points[i] = shape_center + corners[i].rotated(shape_rotation)
+			widths[i] = w
+	elif shape_type == "circle":
+		var rx := maxf(2.0, shape_half_size.x)
+		var ry := maxf(2.0, shape_half_size.y)
+		var segs := 96
+		points.resize(segs + 1)
+		widths.resize(segs + 1)
+		var cs := cos(shape_rotation)
+		var sn := sin(shape_rotation)
+		for i in range(segs + 1):
+			var a := TAU * float(i) / float(segs)
+			var lx := cos(a) * rx
+			var ly := sin(a) * ry
+			points[i] = shape_center + Vector2(lx * cs - ly * sn, lx * sn + ly * cs)
+			widths[i] = w
+	elif shape_type == "triangle":
+		if shape_control_points.size() >= 3:
+			var v0 := shape_control_points[0]
+			var v1 := shape_control_points[1]
+			var v2 := shape_control_points[2]
+			points = PackedVector2Array([v0, v1, v2, v0])
+			widths = PackedFloat32Array([w, w, w, w])
+			shape_center = (v0 + v1 + v2) / 3.0
+	elif shape_type == "curve":
+		if shape_control_points.size() >= 3:
+			points = sample_curve_control_points(shape_control_points)
+			widths.resize(points.size())
+			widths.fill(w)
+			var sum_c := Vector2.ZERO
+			for p in shape_control_points:
+				sum_c += p
+			shape_center = sum_c / float(shape_control_points.size())
+	if rebuild_mesh_now:
+		finalize()
+	else:
+		_recalculate_bounds()
+		_stale = true
+		_reset_incremental_bake()
+
+
+func _reset_incremental_bake() -> void:
+	_baked_tris.clear()
+	_baked_count = 0
+	_baked_has_start = false
+	_baked_has_seg = false
+
+
+func _append_segment_and_join(a: Vector2, b: Vector2, ra: float, rb: float, tris: PackedVector2Array, state: Dictionary) -> void:
+	var d := b - a
+	var l := d.length()
+	var inv_l := 1.0 / l
+	var dir := d * inv_l
+	var nrm := Vector2(-dir.y, dir.x)
+	var s := clampf((ra - rb) * inv_l, -0.98, 0.98)
+	var c := sqrt(1.0 - s * s)
+	var ln := nrm * c + dir * s
+	var rn := -nrm * c + dir * s
+
+	var la := a + ln * ra
+	var rra := a + rn * ra
+	var lb := b + ln * rb
+	var rrb := b + rn * rb
+
+	var has_seg: bool = state["has_seg"]
+	var is_hairpin := false
+	if has_seg:
+		var prev_dir: Vector2 = state["prev_dir"]
+		var prev_ln: Vector2 = state["prev_ln"]
+		var prev_rn: Vector2 = state["prev_rn"]
+		var prev_lb: Vector2 = state["prev_lb"]
+		var prev_rrb: Vector2 = state["prev_rrb"]
+		is_hairpin = (prev_dir.dot(dir) < -0.99)
+		if not is_hairpin:
+			if prev_ln.distance_squared_to(ln) < 1e-10:
+				la = prev_lb
+			if prev_rn.distance_squared_to(rn) < 1e-10:
+				rra = prev_rrb
+
+		if is_hairpin:
+			_append_disc(a, ra, tris)
+		else:
+			var p_rn: Vector2 = state["prev_rn"]
+			var p_ln: Vector2 = state["prev_ln"]
+			if p_rn.distance_squared_to(rn) >= 1e-10 and p_rn.cross(rn) > 0.0:
+				_append_fan_exact(a, ra, p_rn, rn, state["prev_rrb"], rra, tris)
+			if p_ln.distance_squared_to(ln) >= 1e-10 and ln.cross(p_ln) > 0.0:
+				_append_fan_exact(a, ra, ln, p_ln, la, state["prev_lb"], tris)
+
+	var base := tris.size()
+	tris.resize(base + 12)
+	tris[base] = a
+	tris[base + 1] = la
+	tris[base + 2] = lb
+	tris[base + 3] = a
+	tris[base + 4] = lb
+	tris[base + 5] = b
+	tris[base + 6] = a
+	tris[base + 7] = b
+	tris[base + 8] = rrb
+	tris[base + 9] = a
+	tris[base + 10] = rrb
+	tris[base + 11] = rra
+
+	state["has_seg"] = true
+	state["prev_dir"] = dir
+	state["prev_ln"] = ln
+	state["prev_rn"] = rn
+	state["prev_lb"] = lb
+	state["prev_rrb"] = rrb
+
+
+func update_mesh() -> void:
+	if not _dirty:
+		return
+	_dirty = false
+
+	if not is_dashed and not is_hull and shape_type == "" and points.size() >= _baked_count:
+		var bake_state := {
+			"has_seg": _baked_has_seg,
+			"prev_dir": _baked_prev_dir,
+			"prev_ln": _baked_prev_ln,
+			"prev_rn": _baked_prev_rn,
+			"prev_lb": _baked_prev_lb,
+			"prev_rrb": _baked_prev_rrb
+		}
+		var n_pts := points.size()
+		while _baked_count < n_pts:
+			var p := points[_baked_count]
+			var r := maxf(widths[_baked_count], 0.01) * 0.5
+			_baked_count += 1
+			if _baked_has_start and p.distance_squared_to(_baked_last_p) < MIN_PT_DIST_SQ:
+				continue
+			if not _baked_has_start:
+				_append_disc(p, r, _baked_tris)
+				_baked_last_p = p
+				_baked_last_r = r
+				_baked_has_start = true
+			else:
+				_append_segment_and_join(_baked_last_p, p, _baked_last_r, r, _baked_tris, bake_state)
+				_baked_last_p = p
+				_baked_last_r = r
+
+		_baked_has_seg = bake_state["has_seg"]
+		_baked_prev_dir = bake_state["prev_dir"]
+		_baked_prev_ln = bake_state["prev_ln"]
+		_baked_prev_rn = bake_state["prev_rn"]
+		_baked_prev_lb = bake_state["prev_lb"]
+		_baked_prev_rrb = bake_state["prev_rrb"]
+
+		if not _baked_has_start and _pv.is_empty():
+			_build(PackedVector2Array())
+			return
+
+		var out_tris := _baked_tris.duplicate()
+		var cur_p := _baked_last_p
+		var cur_r := _baked_last_r
+		var has_start := _baked_has_start
+		for j in range(_pv.size()):
+			var p := _pv[j]
+			var r := maxf(_pw[j], 0.01) * 0.5
+			if has_start and p.distance_squared_to(cur_p) < MIN_PT_DIST_SQ:
+				continue
+			if not has_start:
+				_append_disc(p, r, out_tris)
+				cur_p = p
+				cur_r = r
+				has_start = true
+			else:
+				_append_segment_and_join(cur_p, p, cur_r, r, out_tris, bake_state)
+				cur_p = p
+				cur_r = r
+		if has_start:
+			_append_disc(cur_p, cur_r, out_tris)
+		_build(out_tris)
+		return
+
+	var pts := points.duplicate()
+	var ws := widths.duplicate()
+	if not _pv.is_empty():
+		for i in _pv.size():
+			pts.append(_pv[i])
+			ws.append(_pw[i])
+
+	_build(_generate_continuous_mesh(pts, ws))
+
+
+func finalize() -> void:
+	clear_preview()
+	_rebuild_mesh()
+
+
+func _rebuild_mesh() -> void:
+	_dirty = false
+	_stale = false
+	_reset_incremental_bake()
+	_build(_generate_continuous_mesh(points, widths))
+	_recalculate_bounds()
+
+
+func _recalculate_bounds() -> void:
+	if points.is_empty():
+		bounds = Rect2()
+		return
+	var mn := points[0]
+	var mx := points[0]
+	var wmax := 0.0
+	for i in points.size():
+		mn = mn.min(points[i])
+		mx = mx.max(points[i])
+		wmax = maxf(wmax, widths[i])
+	bounds = Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
+
+
+# ---------------------------------------------------------------- Mesh generation
+
+static func _arc_step(r: float) -> float:
+	var rr := maxf(r, EDGE_TOLERANCE * 2.0)
+	var step := 2.0 * acos(clampf(1.0 - EDGE_TOLERANCE / rr, -1.0, 1.0))
+	return clampf(step, TAU / float(MAX_CIRCLE_SEGS), TAU / float(MIN_CIRCLE_SEGS))
+
+
+func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array) -> PackedVector2Array:
+	if is_hull:
+		var tris_hull := PackedVector2Array()
+		if pts_in.size() >= 3:
+			var idx := Geometry2D.triangulate_polygon(pts_in)
+			tris_hull.resize(idx.size())
+			for i in idx.size():
+				tris_hull[i] = pts_in[idx[i]]
+		return tris_hull
+
+	var tris := PackedVector2Array()
+	if pts_in.is_empty():
+		return tris
+
+	if is_dashed and pts_in.size() >= 2:
+		var w_sum := 0.0
+		for w in ws_in:
+			w_sum += w
+		var avg_w := w_sum / float(maxi(1, ws_in.size()))
+		var dash_len := maxf(4.0, avg_w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+		var gap_len := maxf(3.0, avg_w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+		var in_dash := true
+		var rem := dash_len
+		var sub_pts := PackedVector2Array([pts_in[0]])
+		var sub_ws := PackedFloat32Array([ws_in[0]])
+
+		for i in range(pts_in.size() - 1):
+			var p0 := pts_in[i]
+			var p1 := pts_in[i + 1]
+			var w0 := ws_in[i]
+			var w1 := ws_in[i + 1]
+			var seg_len := p0.distance_to(p1)
+			if seg_len < 0.0001:
+				continue
+			var pos := 0.0
+			while pos < seg_len - 0.0001:
+				var take := minf(rem, seg_len - pos)
+				var t_end := (pos + take) / seg_len
+				var p_end := p0.lerp(p1, t_end)
+				var w_end := lerpf(w0, w1, t_end)
+				if in_dash:
+					sub_pts.append(p_end)
+					sub_ws.append(w_end)
+				pos += take
+				rem -= take
+				if rem <= 0.0001:
+					if in_dash:
+						_append_polyline_mesh(sub_pts, sub_ws, tris)
+						sub_pts.clear()
+						sub_ws.clear()
+						in_dash = false
+						rem = gap_len
+					else:
+						in_dash = true
+						rem = dash_len
+						sub_pts = PackedVector2Array([p_end])
+						sub_ws = PackedFloat32Array([w_end])
+		if in_dash and not sub_pts.is_empty():
+			_append_polyline_mesh(sub_pts, sub_ws, tris)
+		return tris
+
+	_append_polyline_mesh(pts_in, ws_in, tris)
+	return tris
+
+
+func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array, tris: PackedVector2Array) -> void:
+	var n_in := pts_in.size()
+	if n_in == 0:
+		return
+
+	# 0. Merge near-duplicate points using squared distance (no sqrt)
+	var pts := PackedVector2Array()
+	var rad := PackedFloat32Array()
+	pts.resize(n_in)
+	rad.resize(n_in)
+	var n := 0
+	var last_p := Vector2.ZERO
+	for i in n_in:
+		var p := pts_in[i]
+		if n > 0 and p.distance_squared_to(last_p) < MIN_PT_DIST_SQ:
+			continue
+		pts[n] = p
+		rad[n] = maxf(ws_in[i], 0.01) * 0.5
+		last_p = p
+		n += 1
+
+	if n == 0:
+		return
+	if n == 1:
+		_append_disc(pts[0], rad[0], tris)
+		return
+
+	# Start cap
+	_append_disc(pts[0], rad[0], tris)
+
+	var prev_dir := Vector2.ZERO
+	var prev_ln := Vector2.ZERO
+	var prev_rn := Vector2.ZERO
+	var prev_lb := Vector2.ZERO
+	var prev_rrb := Vector2.ZERO
+
+	# Single pass: watertight segment triangulation + exact outer round joins
+	for i in range(n - 1):
+		var a := pts[i]
+		var b := pts[i + 1]
+		var ra := rad[i]
+		var rb := rad[i + 1]
+
+		var d := b - a
+		var l := d.length()
+		var inv_l := 1.0 / l
+		var dir := d * inv_l
+		var nrm := Vector2(-dir.y, dir.x)
+		var s := clampf((ra - rb) * inv_l, -0.98, 0.98)
+		var c := sqrt(1.0 - s * s)
+		var ln := nrm * c + dir * s
+		var rn := -nrm * c + dir * s
+
+		var la := a + ln * ra
+		var rra := a + rn * ra
+		var lb := b + ln * rb
+		var rrb := b + rn * rb
+
+		var is_hairpin := (i > 0 and prev_dir.dot(dir) < -0.99)
+		if i > 0 and not is_hairpin:
+			if prev_ln.distance_squared_to(ln) < 1e-10:
+				la = prev_lb
+			if prev_rn.distance_squared_to(rn) < 1e-10:
+				rra = prev_rrb
+
+		# Round join at vertex a (check both outer wedges independently for tapered widths)
+		if i > 0:
+			if is_hairpin:
+				_append_disc(a, ra, tris)
+			else:
+				if prev_rn.distance_squared_to(rn) >= 1e-10 and prev_rn.cross(rn) > 0.0:
+					_append_fan_exact(a, ra, prev_rn, rn, prev_rrb, rra, tris)
+				if prev_ln.distance_squared_to(ln) >= 1e-10 and ln.cross(prev_ln) > 0.0:
+					_append_fan_exact(a, ra, ln, prev_ln, la, prev_lb, tris)
+
+		# Triangulate through centerline vertices `a` and `b` so there are no T-junctions
+		var base := tris.size()
+		tris.resize(base + 12)
+		tris[base] = a
+		tris[base + 1] = la
+		tris[base + 2] = lb
+		tris[base + 3] = a
+		tris[base + 4] = lb
+		tris[base + 5] = b
+		tris[base + 6] = a
+		tris[base + 7] = b
+		tris[base + 8] = rrb
+		tris[base + 9] = a
+		tris[base + 10] = rrb
+		tris[base + 11] = rra
+
+		prev_dir = dir
+		prev_ln = ln
+		prev_rn = rn
+		prev_lb = lb
+		prev_rrb = rrb
+
+	# End cap
+	_append_disc(pts[n - 1], rad[n - 1], tris)
+
+
+## Full disc of radius r around c using incremental 2D rotation (1 cos/sin total).
+func _append_disc(c: Vector2, r: float, v: PackedVector2Array) -> void:
+	var seg := ceili(TAU / _arc_step(r))
+	var step_ang := TAU / float(seg)
+	var cs := cos(step_ang)
+	var sn := sin(step_ang)
+	var vx := r
+	var vy := 0.0
+	var first := Vector2(c.x + r, c.y)
+	var prev := first
+	var base := v.size()
+	v.resize(base + seg * 3)
+	var idx := base
+	for i in range(1, seg):
+		var nx := vx * cs - vy * sn
+		vy = vx * sn + vy * cs
+		vx = nx
+		var q := Vector2(c.x + vx, c.y + vy)
+		v[idx] = c
+		v[idx + 1] = prev
+		v[idx + 2] = q
+		idx += 3
+		prev = q
+	v[idx] = c
+	v[idx + 1] = prev
+	v[idx + 2] = first
+
+
+## Circular wedge around c from unit direction `from_n` to `to_n`, sharing exact endpoints `from_pt` and `to_pt`.
+func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, from_pt: Vector2, to_pt: Vector2, v: PackedVector2Array) -> void:
+	if from_pt == to_pt:
+		return
+	var dot_n := clampf(from_n.dot(to_n), -1.0, 1.0)
+
+	# Fast path: single triangle is already within EDGE_TOLERANCE (zero trig)
+	if dot_n > 0.0 and r * (1.0 - dot_n) * 0.25 <= EDGE_TOLERANCE:
+		var b0 := v.size()
+		v.resize(b0 + 3)
+		v[b0] = c
+		v[b0 + 1] = from_pt
+		v[b0 + 2] = to_pt
+		return
+
+	var angle := from_n.angle_to(to_n)
+	var steps := maxi(1, ceili(absf(angle) / _arc_step(r)))
+	if steps == 1:
+		var b1 := v.size()
+		v.resize(b1 + 3)
+		v[b1] = c
+		v[b1 + 1] = from_pt
+		v[b1 + 2] = to_pt
+		return
+
+	# Incremental 2D rotation (1 cos/sin total)
+	var step_ang := angle / float(steps)
+	var cs := cos(step_ang)
+	var sn := sin(step_ang)
+	var vx := from_n.x * r
+	var vy := from_n.y * r
+	var prev := from_pt
+	var base := v.size()
+	v.resize(base + steps * 3)
+	var idx := base
+	for k in range(1, steps):
+		var nx := vx * cs - vy * sn
+		vy = vx * sn + vy * cs
+		vx = nx
+		var q := Vector2(c.x + vx, c.y + vy)
+		v[idx] = c
+		v[idx + 1] = prev
+		v[idx + 2] = q
+		idx += 3
+		prev = q
+	v[idx] = c
+	v[idx + 1] = prev
+	v[idx + 2] = to_pt
+
+
+func _build(v: PackedVector2Array) -> void:
+	cached_tris = v
+	mesh.clear_surfaces()
+	if v.is_empty():
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = v
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+
+# ---------------------------------------------------------------- Hit testing
+func touches_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> bool:
+	if poly.size() < 3 or points.is_empty():
+		return false
+	if poly_bounds.size != Vector2.ZERO and not bounds.intersects(poly_bounds):
+		return false
+
+	var has_pb := poly_bounds.size != Vector2.ZERO
+	var pb_min_x := poly_bounds.position.x
+	var pb_min_y := poly_bounds.position.y
+	var pb_max_x := pb_min_x + poly_bounds.size.x
+	var pb_max_y := pb_min_y + poly_bounds.size.y
+
+	# 1. Check endpoints + strided vertices first for rapid inside hit, then remaining vertices
+	var p_count := points.size()
+	if p_count >= 1:
+		var p_first := points[0]
+		if (not has_pb or (p_first.x >= pb_min_x and p_first.x <= pb_max_x and p_first.y >= pb_min_y and p_first.y <= pb_max_y)) and Geometry2D.is_point_in_polygon(p_first, poly):
+			return true
+		if p_count > 1:
+			var p_last := points[p_count - 1]
+			if (not has_pb or (p_last.x >= pb_min_x and p_last.x <= pb_max_x and p_last.y >= pb_min_y and p_last.y <= pb_max_y)) and Geometry2D.is_point_in_polygon(p_last, poly):
+				return true
+		var vi := 4
+		while vi < p_count - 1:
+			var p := points[vi]
+			if (not has_pb or (p.x >= pb_min_x and p.x <= pb_max_x and p.y >= pb_min_y and p.y <= pb_max_y)) and Geometry2D.is_point_in_polygon(p, poly):
+				return true
+			vi += 4
+		for i in range(1, p_count - 1):
+			if (i & 3) == 0:
+				continue
+			var p := points[i]
+			if (not has_pb or (p.x >= pb_min_x and p.x <= pb_max_x and p.y >= pb_min_y and p.y <= pb_max_y)) and Geometry2D.is_point_in_polygon(p, poly):
+				return true
+
+	# 2. Check if any segment (including closing border edge for hulls) crosses the lasso.
+	#    Precompute polygon edge AABBs once with raw floats (zero Rect2 allocations).
+	var seg_count := p_count if is_hull else (p_count - 1)
+	if seg_count <= 0:
+		return false
+	var poly_count := poly.size()
+	var qmin_x := PackedFloat32Array()
+	var qmax_x := PackedFloat32Array()
+	var qmin_y := PackedFloat32Array()
+	var qmax_y := PackedFloat32Array()
+	qmin_x.resize(poly_count)
+	qmax_x.resize(poly_count)
+	qmin_y.resize(poly_count)
+	qmax_y.resize(poly_count)
+	for j in range(poly_count):
+		var q1 := poly[j]
+		var q2 := poly[(j + 1) % poly_count]
+		qmin_x[j] = minf(q1.x, q2.x)
+		qmax_x[j] = maxf(q1.x, q2.x)
+		qmin_y[j] = minf(q1.y, q2.y)
+		qmax_y[j] = maxf(q1.y, q2.y)
+
+	for i in range(seg_count):
+		var p1 := points[i]
+		var p2 := points[(i + 1) % p_count]
+		var sx0 := minf(p1.x, p2.x)
+		var sx1 := maxf(p1.x, p2.x)
+		var sy0 := minf(p1.y, p2.y)
+		var sy1 := maxf(p1.y, p2.y)
+
+		if has_pb and (sx1 < pb_min_x or sx0 > pb_max_x or sy1 < pb_min_y or sy0 > pb_max_y):
+			continue
+
+		for j in range(poly_count):
+			if sx1 < qmin_x[j] or sx0 > qmax_x[j] or sy1 < qmin_y[j] or sy0 > qmax_y[j]:
+				continue
+			if Geometry2D.segment_intersects_segment(p1, p2, poly[j], poly[(j + 1) % poly_count]) != null:
+				return true
+	return false
+
+
+## Used by the standard eraser: highlights only hit when the eraser crosses their border.
+func hit(p: Vector2, r: float) -> bool:
+	if not bounds.grow(r).has_point(p):
+		return false
+	if is_hull:
+		var n := points.size()
+		if n < 3:
+			return false
+		for i in range(n):
+			var c := Geometry2D.get_closest_point_to_segment(p, points[i], points[(i + 1) % n])
+			if c.distance_to(p) <= r:
+				return true
+		return false
+	if points.size() == 1:
+		var hw := widths[0] * 0.5
+		var d := points[0].distance_to(p)
+		return absf(d - hw) <= r if is_highlighter else d <= r + hw
+	for i in range(points.size() - 1):
+		var a := points[i]
+		var b := points[i + 1]
+		var hw := maxf(widths[i], widths[i + 1]) * 0.5
+		var rad := r + hw
+		if maxf(a.x, b.x) < p.x - rad or minf(a.x, b.x) > p.x + rad or maxf(a.y, b.y) < p.y - rad or minf(a.y, b.y) > p.y + rad:
+			continue
+		var c := Geometry2D.get_closest_point_to_segment(p, a, b)
+		var d := c.distance_to(p)
+		if is_highlighter:
+			if absf(d - hw) <= r:
+				return true
+		else:
+			if d <= rad:
+				return true
+	return false
+
+
+## Used for single-clicking to select an item (matches image click-to-select behavior).
+func hit_select_click(p: Vector2, r: float) -> bool:
+	if not bounds.grow(r).has_point(p):
+		return false
+	if is_hull:
+		return points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points)
+	if points.size() == 1:
+		return points[0].distance_to(p) <= r + widths[0] * 0.5
+	for i in range(points.size() - 1):
+		var a := points[i]
+		var b := points[i + 1]
+		var rad := r + maxf(widths[i], widths[i + 1]) * 0.5
+		if maxf(a.x, b.x) < p.x - rad or minf(a.x, b.x) > p.x + rad or maxf(a.y, b.y) < p.y - rad or minf(a.y, b.y) > p.y + rad:
+			continue
+		var c := Geometry2D.get_closest_point_to_segment(p, a, b)
+		if c.distance_to(p) <= rad:
+			return true
+	return false
+
+# ---------------------------------------------------------------- Partial Erasing
+
+func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag: bool) -> Stroke:
+	var p := Stroke.new()
+	p.color = color
+	p.is_highlighter = is_highlighter
+	p.opacity = opacity
+	p.hl_layer = hl_layer
+	p.is_dashed = is_dashed
+	p.dash_scale = dash_scale
+	p.gap_scale = gap_scale
+	p.is_hull = hull_flag
+	p.shape_type = ""
+	p.points = pts_p
+	p.widths = ws_p
+	p._recalculate_bounds()
+	p._stale = true
+	return p
+
+
+## Splits this stroke against an eraser circle, returning {"changed": bool, "pieces": Array[Stroke]}.
+func erase_circle(center: Vector2, radius: float) -> Dictionary:
+	if not bounds.grow(radius + 2.0).has_point(center):
+		return {"changed": false, "pieces": [self]}
+
+	if is_hull:
+		if points.size() < 3:
+			return {"changed": false, "pieces": [self]}
+		var touched := Geometry2D.is_point_in_polygon(center, points)
+		if not touched:
+			for i in range(points.size()):
+				var cp := Geometry2D.get_closest_point_to_segment(center, points[i], points[(i + 1) % points.size()])
+				if cp.distance_to(center) <= radius:
+					touched = true
+					break
+		if not touched:
+			return {"changed": false, "pieces": [self]}
+		var c_poly := PackedVector2Array()
+		c_poly.resize(24)
+		for k in range(24):
+			var a := TAU * float(k) / 24.0
+			c_poly[k] = center + Vector2(cos(a), sin(a)) * radius
+		var orig_cw := Geometry2D.is_polygon_clockwise(points)
+		var clipped := Geometry2D.clip_polygons(points, c_poly)
+		var out_pieces: Array[Stroke] = []
+		for poly in clipped:
+			if poly.size() >= 3 and Geometry2D.is_polygon_clockwise(poly) == orig_cw:
+				var ws := PackedFloat32Array()
+				ws.resize(poly.size())
+				ws.fill(1.0)
+				out_pieces.append(_make_piece(poly, ws, true))
+		return {"changed": true, "pieces": out_pieces}
+
+	if points.is_empty():
+		return {"changed": false, "pieces": [self]}
+
+	if points.size() == 1:
+		var hw := widths[0] * 0.5
+		if points[0].distance_to(center) <= radius + (0.0 if is_highlighter else hw):
+			return {"changed": true, "pieces": []}
+		return {"changed": false, "pieces": [self]}
+
+	# Zero-allocation early out + segment AABB rejection before splitting
+	var first_hit_i := -1
+	var seg_count := points.size() - 1
+	var cx := center.x
+	var cy := center.y
+	for i in range(seg_count):
+		var A := points[i]
+		var B := points[i + 1]
+		var wA := widths[i]
+		var wB := widths[i + 1]
+		var clip_r := radius + (0.0 if is_highlighter else (wA + wB) * 0.25)
+		if maxf(A.x, B.x) < cx - clip_r or minf(A.x, B.x) > cx + clip_r or maxf(A.y, B.y) < cy - clip_r or minf(A.y, B.y) > cy + clip_r:
+			continue
+		var r_sq := clip_r * clip_r
+		var d := B - A
+		var f := A - center
+		var a_coef := d.dot(d)
+		if f.length_squared() <= r_sq or (B - center).length_squared() <= r_sq:
+			first_hit_i = i
+			break
+		if a_coef < 1e-9:
+			continue
+		var b_coef := 2.0 * f.dot(d)
+		var c_coef := f.length_squared() - r_sq
+		var disc := b_coef * b_coef - 4.0 * a_coef * c_coef
+		if disc <= 0.0:
+			continue
+		var sq_disc := sqrt(disc)
+		var t1 := (-b_coef - sq_disc) / (2.0 * a_coef)
+		var t2 := (-b_coef + sq_disc) / (2.0 * a_coef)
+		if t2 > 0.0 and t1 < 1.0:
+			first_hit_i = i
+			break
+
+	if first_hit_i == -1:
+		return {"changed": false, "pieces": [self]}
+
+	var changed := false
+	var piece_list: Array[Stroke] = []
+	var cur_pts := points.slice(0, first_hit_i + 1) if first_hit_i > 0 else PackedVector2Array()
+	var cur_ws := widths.slice(0, first_hit_i + 1) if first_hit_i > 0 else PackedFloat32Array()
+
+	for i in range(first_hit_i, seg_count):
+		var A := points[i]
+		var B := points[i + 1]
+		var wA := widths[i]
+		var wB := widths[i + 1]
+		var clip_r := radius + (0.0 if is_highlighter else (wA + wB) * 0.25)
+		if maxf(A.x, B.x) < cx - clip_r or minf(A.x, B.x) > cx + clip_r or maxf(A.y, B.y) < cy - clip_r or minf(A.y, B.y) > cy + clip_r:
+			if cur_pts.is_empty():
+				cur_pts.append(A)
+				cur_ws.append(wA)
+			cur_pts.append(B)
+			cur_ws.append(wB)
+			continue
+		var r_sq := clip_r * clip_r
+
+		var d := B - A
+		var f := A - center
+		var a_coef := d.dot(d)
+		var dA_in := f.length_squared() <= r_sq
+		var dB_in := (B - center).length_squared() <= r_sq
+
+		if a_coef < 1e-9:
+			if dA_in:
+				changed = true
+				if cur_pts.size() >= 2:
+					piece_list.append(_make_piece(cur_pts, cur_ws, false))
+				cur_pts = PackedVector2Array()
+				cur_ws = PackedFloat32Array()
+			continue
+
+		if dA_in and dB_in:
+			changed = true
+			if cur_pts.size() >= 2:
+				piece_list.append(_make_piece(cur_pts, cur_ws, false))
+			cur_pts = PackedVector2Array()
+			cur_ws = PackedFloat32Array()
+			continue
+
+		var b_coef := 2.0 * f.dot(d)
+		var c_coef := f.length_squared() - r_sq
+		var disc := b_coef * b_coef - 4.0 * a_coef * c_coef
+
+		if disc <= 0.0:
+			# Segment lies completely outside the circle
+			if cur_pts.is_empty():
+				cur_pts.append(A)
+				cur_ws.append(wA)
+			cur_pts.append(B)
+			cur_ws.append(wB)
+			continue
+
+		var sq_disc := sqrt(disc)
+		var t1 := (-b_coef - sq_disc) / (2.0 * a_coef)
+		var t2 := (-b_coef + sq_disc) / (2.0 * a_coef)
+
+		if t2 <= 0.0 or t1 >= 1.0:
+			# Line intersects circle outside segment [0, 1]
+			if cur_pts.is_empty():
+				cur_pts.append(A)
+				cur_ws.append(wA)
+			cur_pts.append(B)
+			cur_ws.append(wB)
+			continue
+
+		changed = true
+		if not dA_in and dB_in:
+			var t_enter := clampf(t1, 0.0, 1.0)
+			if cur_pts.is_empty():
+				cur_pts.append(A)
+				cur_ws.append(wA)
+			cur_pts.append(A.lerp(B, t_enter))
+			cur_ws.append(lerpf(wA, wB, t_enter))
+			if cur_pts.size() >= 2:
+				piece_list.append(_make_piece(cur_pts, cur_ws, false))
+			cur_pts = PackedVector2Array()
+			cur_ws = PackedFloat32Array()
+		elif dA_in and not dB_in:
+			if cur_pts.size() >= 2:
+				piece_list.append(_make_piece(cur_pts, cur_ws, false))
+			cur_pts = PackedVector2Array()
+			cur_ws = PackedFloat32Array()
+			var t_exit := clampf(t2, 0.0, 1.0)
+			if t_exit < 0.999:
+				cur_pts.append(A.lerp(B, t_exit))
+				cur_ws.append(lerpf(wA, wB, t_exit))
+				cur_pts.append(B)
+				cur_ws.append(wB)
+		else:
+			# Outside -> through circle -> outside
+			var t_enter := clampf(t1, 0.0, 1.0)
+			var t_exit := clampf(t2, 0.0, 1.0)
+			if t_enter > 0.001:
+				if cur_pts.is_empty():
+					cur_pts.append(A)
+					cur_ws.append(wA)
+				cur_pts.append(A.lerp(B, t_enter))
+				cur_ws.append(lerpf(wA, wB, t_enter))
+			if cur_pts.size() >= 2:
+				piece_list.append(_make_piece(cur_pts, cur_ws, false))
+			cur_pts = PackedVector2Array()
+			cur_ws = PackedFloat32Array()
+			if t_exit < 0.999:
+				cur_pts.append(A.lerp(B, t_exit))
+				cur_ws.append(lerpf(wA, wB, t_exit))
+				cur_pts.append(B)
+				cur_ws.append(wB)
+
+	if not changed:
+		return {"changed": false, "pieces": [self]}
+
+	if cur_pts.size() >= 2:
+		piece_list.append(_make_piece(cur_pts, cur_ws, false))
+	return {"changed": true, "pieces": piece_list}
+
+
+# ---------------------------------------------------------------- Serialization
+func to_dict() -> Dictionary:
+	var flat: Array[float] = []
+	for i in points.size():
+		flat.append(snappedf(points[i].x, 0.01))
+		flat.append(snappedf(points[i].y, 0.01))
+		flat.append(snappedf(widths[i], 0.01))
+	var d := {"color": color.to_html(false), "pts": flat}
+	if is_highlighter:
+		d["hl"] = true
+		d["op"] = snappedf(opacity, 0.01)
+	if hl_layer != 0:
+		d["hl_layer"] = hl_layer
+	if is_hull:
+		d["hull"] = true
+	if is_dashed:
+		d["dashed"] = true
+	if not is_equal_approx(dash_scale, 1.0):
+		d["ds"] = snappedf(dash_scale, 0.01)
+	if not is_equal_approx(gap_scale, 1.0):
+		d["gs"] = snappedf(gap_scale, 0.01)
+	if shape_type != "":
+		d["shape"] = shape_type
+		d["sc"] = [snappedf(shape_center.x, 0.01), snappedf(shape_center.y, 0.01)]
+		d["sh"] = [snappedf(shape_half_size.x, 0.01), snappedf(shape_half_size.y, 0.01)]
+		if not is_zero_approx(shape_rotation):
+			d["sr"] = snappedf(shape_rotation, 0.0001)
+		if not shape_control_points.is_empty():
+			var scp: Array[float] = []
+			for cp in shape_control_points:
+				scp.append(snappedf(cp.x, 0.01))
+				scp.append(snappedf(cp.y, 0.01))
+			d["scp"] = scp
+	return d
+
+
+static func from_dict(d: Dictionary) -> Stroke:
+	var s := Stroke.new()
+	s.color = Color.html(d["color"])
+	s.is_highlighter = d.get("hl", false)
+	s.is_hull = d.get("hull", false)
+	s.is_dashed = d.get("dashed", false)
+	s.dash_scale = float(d.get("ds", 1.0))
+	s.gap_scale = float(d.get("gs", 1.0))
+	s.hl_layer = int(d.get("hl_layer", 0))
+	s.opacity = float(d.get("op", 0.48))
+	s.shape_type = str(d.get("shape", ""))
+	if s.shape_type != "":
+		var sc = d.get("sc", [0.0, 0.0])
+		if typeof(sc) == TYPE_ARRAY and sc.size() >= 2:
+			s.shape_center = Vector2(float(sc[0]), float(sc[1]))
+		var sh = d.get("sh", [0.0, 0.0])
+		if typeof(sh) == TYPE_ARRAY and sh.size() >= 2:
+			s.shape_half_size = Vector2(float(sh[0]), float(sh[1]))
+		s.shape_rotation = float(d.get("sr", 0.0))
+		var scp = d.get("scp", [])
+		if typeof(scp) == TYPE_ARRAY and scp.size() >= 2:
+			var cp_cnt := int(scp.size() / 2.0)
+			s.shape_control_points.resize(cp_cnt)
+			for i in cp_cnt:
+				s.shape_control_points[i] = Vector2(float(scp[i * 2]), float(scp[i * 2 + 1]))
+	var flat: Array = d["pts"]
+	var n := int(flat.size() / 3.0)
+	if n == 0:
+		return null
+	s.points.resize(n)
+	s.widths.resize(n)
+	for i in n:
+		s.points[i] = Vector2(flat[i * 3], flat[i * 3 + 1])
+		s.widths[i] = flat[i * 3 + 2]
+	s._recalculate_bounds()
+	s._stale = true
+	return s

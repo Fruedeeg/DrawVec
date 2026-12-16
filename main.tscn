@@ -1,0 +1,38 @@
+[gd_scene format=3 uid="uid://ysmb0bo0soix"]
+
+[ext_resource type="Script" uid="uid://ckaat8r6rbed2" path="res://ink_canvas.gd" id="1_ink"]
+[ext_resource type="Script" uid="uid://cmatsup3xel87" path="res://notes_manager.gd" id="2_0xm2m"]
+
+[node name="InkCanvas" type="Control" unique_id=1842808329 node_paths=PackedStringArray("notes_manager")]
+z_as_relative = false
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_ink")
+use_pressure = false
+notes_manager = NodePath("NotesManager")
+
+[node name="NotesManager" type="Control" parent="." unique_id=1764696869]
+z_index = 1
+z_as_relative = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("2_0xm2m")
+
+[node name="HBoxContainer" type="HBoxContainer" parent="NotesManager" unique_id=1045665311]
+layout_mode = 0
+offset_right = 40.0
+offset_bottom = 40.0
+
+[node name="TabBar" type="TabBar" parent="NotesManager/HBoxContainer" unique_id=661494723]
+layout_mode = 2
+
+[node name="Button" type="Button" parent="NotesManager/HBoxContainer" unique_id=619166868]
+layout_mode = 2

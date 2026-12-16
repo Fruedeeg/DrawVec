@@ -1,0 +1,12 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Local exports and build artifacts
+build/
+web_export/
+*.apk
+*.apk.idsig
+*.ipa
+*.xcarchive
+.DS_Store
