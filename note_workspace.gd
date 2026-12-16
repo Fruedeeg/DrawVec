@@ -73,7 +73,7 @@ var btn_eraser_whole: Button
 var popup_shape_row: HBoxContainer
 var shape_mode_buttons: Array[Button] = []
 const SHAPE_MODE_ORDER := ["line", "rect", "circle", "triangle", "curve"]
-const SHAPE_MODE_ICONS := {"line": "╱", "rect": "▢", "circle": "◯", "triangle": "△", "curve": "∿"}
+const SHAPE_MODE_ICONS := {"line": "shape_line", "rect": "shape_rect", "circle": "shape_circle", "triangle": "shape_triangle", "curve": "shape_curve"}
 const SHAPE_MODE_NAMES := {"line": "Line", "rect": "Rectangle", "circle": "Circle", "triangle": "Triangle", "curve": "Curve / Spline"}
 var _popup_mode: String = ""   # "", "tool", "preset"
 var _popup_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
@@ -505,7 +505,8 @@ func _setup_top_left_menu() -> void:
 	top_left_menu.add_child(h)
 
 	btn_back_notes = Button.new()
-	btn_back_notes.text = "←"
+	UiIcons.apply_button_icon(btn_back_notes, "arrow_left", 18.0)
+	btn_back_notes.custom_minimum_size = Vector2(32, 30)
 	btn_back_notes.focus_mode = Control.FOCUS_NONE
 	btn_back_notes.tooltip_text = "Notes & Notebooks (Ctrl+O)"
 	btn_back_notes.pressed.connect(func():
@@ -517,7 +518,8 @@ func _setup_top_left_menu() -> void:
 	h.add_child(VSeparator.new())
 
 	btn_undo = Button.new()
-	btn_undo.text = "↩️"
+	UiIcons.apply_button_icon(btn_undo, "undo", 18.0)
+	btn_undo.custom_minimum_size = Vector2(32, 30)
 	btn_undo.focus_mode = Control.FOCUS_NONE
 	btn_undo.tooltip_text = "Undo (Ctrl+Z)"
 	btn_undo.pressed.connect(func():
@@ -528,7 +530,8 @@ func _setup_top_left_menu() -> void:
 	h.add_child(btn_undo)
 
 	btn_redo = Button.new()
-	btn_redo.text = "↪️"
+	UiIcons.apply_button_icon(btn_redo, "redo", 18.0)
+	btn_redo.custom_minimum_size = Vector2(32, 30)
 	btn_redo.focus_mode = Control.FOCUS_NONE
 	btn_redo.tooltip_text = "Redo (Ctrl+Y)"
 	btn_redo.pressed.connect(func():
@@ -541,7 +544,8 @@ func _setup_top_left_menu() -> void:
 	h.add_child(VSeparator.new())
 
 	btn_finger_draw = Button.new()
-	btn_finger_draw.text = "☝️"
+	UiIcons.apply_button_icon(btn_finger_draw, "finger_draw", 18.0)
+	btn_finger_draw.custom_minimum_size = Vector2(32, 30)
 	btn_finger_draw.focus_mode = Control.FOCUS_NONE
 	btn_finger_draw.tooltip_text = "Finger Draw Mode: 1-finger draws, 2-finger pans & zooms"
 	btn_finger_draw.pressed.connect(func():
@@ -564,7 +568,8 @@ func _setup_top_right_menu() -> void:
 	top_right_menu.add_child(h)
 
 	btn_copy = Button.new()
-	btn_copy.text = "📄"
+	UiIcons.apply_button_icon(btn_copy, "copy", 18.0)
+	btn_copy.custom_minimum_size = Vector2(32, 30)
 	btn_copy.focus_mode = Control.FOCUS_NONE
 	btn_copy.tooltip_text = "Copy (Ctrl+C)"
 	btn_copy.pressed.connect(func():
@@ -575,7 +580,8 @@ func _setup_top_right_menu() -> void:
 	h.add_child(btn_copy)
 
 	btn_paste = Button.new()
-	btn_paste.text = "📋"
+	UiIcons.apply_button_icon(btn_paste, "paste", 18.0)
+	btn_paste.custom_minimum_size = Vector2(32, 30)
 	btn_paste.focus_mode = Control.FOCUS_NONE
 	btn_paste.tooltip_text = "Paste (Ctrl+V)"
 	btn_paste.pressed.connect(func():
@@ -588,9 +594,9 @@ func _setup_top_right_menu() -> void:
 	h.add_child(VSeparator.new())
 
 	btn_settings = Button.new()
-	btn_settings.text = "⋮"
+	UiIcons.apply_button_icon(btn_settings, "more_vertical", 18.0)
 	btn_settings.focus_mode = Control.FOCUS_NONE
-	btn_settings.custom_minimum_size = Vector2(28, 0)
+	btn_settings.custom_minimum_size = Vector2(32, 30)
 	btn_settings.tooltip_text = "Settings"
 	btn_settings.pressed.connect(_toggle_settings_popup)
 	h.add_child(btn_settings)
@@ -603,10 +609,9 @@ func _setup_floating_toolbox() -> void:
 	floating_toolbox.gui_input.connect(_on_toolbox_drag_input)
 	canvas_area.add_child(floating_toolbox)
 
-	var ic_size := 22
-
 	btn_drag_grip = Button.new()
-	btn_drag_grip.text = "⋮⋮"
+	UiIcons.apply_button_icon(btn_drag_grip, "grip", 16.0)
+	btn_drag_grip.custom_minimum_size = Vector2(24, 30)
 	btn_drag_grip.flat = true
 	btn_drag_grip.focus_mode = Control.FOCUS_NONE
 	btn_drag_grip.mouse_default_cursor_shape = Control.CURSOR_MOVE
@@ -614,86 +619,86 @@ func _setup_floating_toolbox() -> void:
 	btn_drag_grip.gui_input.connect(_on_toolbox_drag_input)
 
 	btn_flip_toolbox = Button.new()
-	btn_flip_toolbox.text = "⇅"
+	UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
+	btn_flip_toolbox.custom_minimum_size = Vector2(28, 30)
 	btn_flip_toolbox.focus_mode = Control.FOCUS_NONE
 	btn_flip_toolbox.tooltip_text = "Flip Toolbox Horizontal / Vertical"
 	btn_flip_toolbox.pressed.connect(_toggle_toolbox_orientation)
 
 	btn_pen = Button.new()
-	btn_pen.text = "✏️"
+	UiIcons.apply_button_icon(btn_pen, "pen", 20.0)
+	btn_pen.custom_minimum_size = Vector2(36, 36)
 	btn_pen.focus_mode = Control.FOCUS_NONE
-	btn_pen.add_theme_font_size_override("font_size", ic_size)
 	btn_pen.tooltip_text = "Pen (B) — Click again for size & smoothness"
 	btn_pen.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.PEN, btn_pen, true))
 
 	btn_line = Button.new()
-	btn_line.text = "╱"
+	UiIcons.apply_button_icon(btn_line, "shape_line", 20.0)
+	btn_line.custom_minimum_size = Vector2(36, 36)
 	btn_line.focus_mode = Control.FOCUS_NONE
-	btn_line.add_theme_font_size_override("font_size", ic_size)
 	btn_line.tooltip_text = "Line (L) — Hold Shift to snap; click again for size"
 	btn_line.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LINE, btn_line, true))
 
 	btn_dashed = Button.new()
-	btn_dashed.text = "┄"
+	UiIcons.apply_button_icon(btn_dashed, "dashed", 20.0)
+	btn_dashed.custom_minimum_size = Vector2(36, 36)
 	btn_dashed.focus_mode = Control.FOCUS_NONE
-	btn_dashed.add_theme_font_size_override("font_size", ic_size)
 	btn_dashed.tooltip_text = "Striped / Dashed Strokes & Shapes"
 	btn_dashed.pressed.connect(_on_dashed_button_pressed)
 
 	btn_text = Button.new()
-	btn_text.text = "T"
+	UiIcons.apply_button_icon(btn_text, "text", 20.0)
+	btn_text.custom_minimum_size = Vector2(36, 36)
 	btn_text.focus_mode = Control.FOCUS_NONE
-	btn_text.add_theme_font_size_override("font_size", ic_size)
 	btn_text.tooltip_text = "Text (T) — Click or drag to type; click again for size"
 	btn_text.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.TEXT, btn_text, true))
 
 	btn_highlighter = Button.new()
-	btn_highlighter.text = "🖍️"
+	UiIcons.apply_button_icon(btn_highlighter, "highlighter", 20.0)
+	btn_highlighter.custom_minimum_size = Vector2(36, 36)
 	btn_highlighter.focus_mode = Control.FOCUS_NONE
-	btn_highlighter.add_theme_font_size_override("font_size", ic_size)
 	btn_highlighter.tooltip_text = "Highlighter (H) — Click again for size, opacity & smoothness"
 	btn_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HIGHLIGHTER, btn_highlighter, true))
 
 	btn_hull_highlighter = Button.new()
-	btn_hull_highlighter.text = "📿🖍️"
+	UiIcons.apply_button_icon(btn_hull_highlighter, "lasso_highlighter", 20.0)
+	btn_hull_highlighter.custom_minimum_size = Vector2(36, 36)
 	btn_hull_highlighter.focus_mode = Control.FOCUS_NONE
-	btn_hull_highlighter.add_theme_font_size_override("font_size", ic_size)
 	btn_hull_highlighter.tooltip_text = "Selection Highlighter (G) — Click again for size & opacity"
 	btn_hull_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HULL_HIGHLIGHTER, btn_hull_highlighter, true))
 
 	btn_select = Button.new()
-	btn_select.text = "📿"
+	UiIcons.apply_button_icon(btn_select, "lasso", 20.0)
+	btn_select.custom_minimum_size = Vector2(36, 36)
 	btn_select.focus_mode = Control.FOCUS_NONE
-	btn_select.add_theme_font_size_override("font_size", ic_size)
 	btn_select.tooltip_text = "Lasso Select (S)"
 	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, false))
 
 	btn_eraser = Button.new()
-	btn_eraser.text = "🧼"
+	UiIcons.apply_button_icon(btn_eraser, "eraser", 20.0)
+	btn_eraser.custom_minimum_size = Vector2(36, 36)
 	btn_eraser.focus_mode = Control.FOCUS_NONE
-	btn_eraser.add_theme_font_size_override("font_size", ic_size)
 	btn_eraser.tooltip_text = "Eraser (E) — Click again for size & mode"
 	btn_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.ERASER, btn_eraser, true))
 
 	btn_lasso_eraser = Button.new()
-	btn_lasso_eraser.text = "📿🧼"
+	UiIcons.apply_button_icon(btn_lasso_eraser, "lasso_eraser", 20.0)
+	btn_lasso_eraser.custom_minimum_size = Vector2(36, 36)
 	btn_lasso_eraser.focus_mode = Control.FOCUS_NONE
-	btn_lasso_eraser.add_theme_font_size_override("font_size", ic_size)
 	btn_lasso_eraser.tooltip_text = "Lasso Eraser (F)"
 	btn_lasso_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_ERASER, btn_lasso_eraser, false))
 
 	btn_insert_plus = Button.new()
-	btn_insert_plus.text = "+"
+	UiIcons.apply_button_icon(btn_insert_plus, "plus", 20.0)
 	btn_insert_plus.focus_mode = Control.FOCUS_NONE
-	btn_insert_plus.add_theme_font_size_override("font_size", ic_size)
-	btn_insert_plus.custom_minimum_size = Vector2(30, 0)
+	btn_insert_plus.custom_minimum_size = Vector2(36, 36)
 	btn_insert_plus.tooltip_text = "Insert Image, PDF, or File"
 	btn_insert_plus.pressed.connect(_toggle_insert_popup)
 
 	btn_add_color = Button.new()
-	btn_add_color.text = "+"
+	UiIcons.apply_button_icon(btn_add_color, "plus", 15.0)
 	btn_add_color.focus_mode = Control.FOCUS_NONE
-	btn_add_color.custom_minimum_size = Vector2(24, 24)
+	btn_add_color.custom_minimum_size = Vector2(26, 26)
 	btn_add_color.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_add_color.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	btn_add_color.tooltip_text = "Add New Color Preset"
@@ -783,7 +788,7 @@ func _rebuild_toolbox_layout() -> void:
 		_toolbox_root_box = null
 
 	if not toolbox_vertical:
-		btn_flip_toolbox.text = "⇅"
+		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
 		var root_v := VBoxContainer.new()
 		root_v.add_theme_constant_override("separation", 6)
 		floating_toolbox.add_child(root_v)
@@ -820,7 +825,7 @@ func _rebuild_toolbox_layout() -> void:
 		for pb in size_preset_buttons:
 			row2.add_child(pb)
 	else:
-		btn_flip_toolbox.text = "⇄"
+		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_horizontal", 16.0)
 		var root_h := HBoxContainer.new()
 		root_h.add_theme_constant_override("separation", 6)
 		floating_toolbox.add_child(root_h)
@@ -1121,10 +1126,10 @@ func _setup_tool_popup() -> void:
 	shape_mode_buttons.clear()
 	for m_key in SHAPE_MODE_ORDER:
 		var sb := Button.new()
-		sb.text = str(SHAPE_MODE_ICONS[m_key])
+		UiIcons.apply_button_icon(sb, str(SHAPE_MODE_ICONS[m_key]), 18.0)
 		sb.tooltip_text = str(SHAPE_MODE_NAMES[m_key])
 		sb.focus_mode = Control.FOCUS_NONE
-		sb.custom_minimum_size = Vector2(30, 0)
+		sb.custom_minimum_size = Vector2(32, 30)
 		var mode_k: String = m_key
 		sb.pressed.connect(func():
 			var c := get_active_canvas()
@@ -1153,7 +1158,7 @@ func _setup_insert_popup() -> void:
 	insert_popup.add_child(iv)
 
 	var b_img := Button.new()
-	b_img.text = "🖼️ Insert Image..."
+	UiIcons.apply_button_icon(b_img, "image", 16.0, "Insert Image...")
 	b_img.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b_img.focus_mode = Control.FOCUS_NONE
 	b_img.pressed.connect(func():
@@ -1163,7 +1168,7 @@ func _setup_insert_popup() -> void:
 	iv.add_child(b_img)
 
 	var b_pdf := Button.new()
-	b_pdf.text = "📄 Insert PDF..."
+	UiIcons.apply_button_icon(b_pdf, "file_text", 16.0, "Insert PDF...")
 	b_pdf.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b_pdf.focus_mode = Control.FOCUS_NONE
 	b_pdf.pressed.connect(func():
@@ -1173,7 +1178,7 @@ func _setup_insert_popup() -> void:
 	iv.add_child(b_pdf)
 
 	var b_any := Button.new()
-	b_any.text = "📎 Insert File..."
+	UiIcons.apply_button_icon(b_any, "paperclip", 16.0, "Insert File...")
 	b_any.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b_any.focus_mode = Control.FOCUS_NONE
 	b_any.pressed.connect(func():
@@ -1240,7 +1245,7 @@ func _setup_color_popup() -> void:
 	cv.add_child(color_picker)
 
 	_color_adv_toggle = Button.new()
-	_color_adv_toggle.text = "▸ RGB & Hex"
+	UiIcons.apply_button_icon(_color_adv_toggle, "chevron_right", 14.0, "RGB & Hex")
 	_color_adv_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_color_adv_toggle.focus_mode = Control.FOCUS_NONE
 	var adv_h_style := StyleBoxFlat.new()
@@ -1259,7 +1264,7 @@ func _setup_color_popup() -> void:
 	_color_adv_toggle.pressed.connect(func():
 		var next_open := not _color_adv_box.visible
 		_color_adv_box.visible = next_open
-		_color_adv_toggle.text = ("▾ " if next_open else "▸ ") + "RGB & Hex"
+		UiIcons.apply_button_icon(_color_adv_toggle, "chevron_down" if next_open else "chevron_right", 14.0, "RGB & Hex")
 		color_popup.size = Vector2.ZERO
 		if _color_popup_anchor != null:
 			_position_popup_near(color_popup, _color_popup_anchor)
@@ -1339,7 +1344,7 @@ func _on_color_button_pressed(idx: int) -> void:
 		lbl_color_popup_title.text = "Edit Color Preset"
 		color_picker.color = palette_colors[idx]
 		_color_adv_box.visible = false
-		_color_adv_toggle.text = "▸ RGB & Hex"
+		UiIcons.apply_button_icon(_color_adv_toggle, "chevron_right", 14.0, "RGB & Hex")
 		_sync_color_popup_fields(palette_colors[idx])
 		btn_color_confirm.text = "Done"
 		btn_color_remove.visible = true
@@ -1364,7 +1369,7 @@ func _on_add_color_pressed() -> void:
 	var init_col := Color("8e24aa")
 	color_picker.color = init_col
 	_color_adv_box.visible = false
-	_color_adv_toggle.text = "▸ RGB & Hex"
+	UiIcons.apply_button_icon(_color_adv_toggle, "chevron_right", 14.0, "RGB & Hex")
 	_sync_color_popup_fields(init_col)
 	btn_color_confirm.text = "Add Color"
 	btn_color_remove.visible = false
@@ -1536,7 +1541,7 @@ func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: b
 	header.add_theme_stylebox_override("normal", h_style)
 	header.add_theme_stylebox_override("hover", h_style)
 	header.add_theme_stylebox_override("pressed", h_style)
-	header.text = ("▾ " if start_open else "▸ ") + title
+	UiIcons.apply_button_icon(header, "chevron_down" if start_open else "chevron_right", 14.0, title)
 	wrapper.add_child(header)
 
 	var margin := MarginContainer.new()
@@ -1557,7 +1562,7 @@ func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: b
 	header.pressed.connect(func():
 		var next_open := not margin.visible
 		margin.visible = next_open
-		header.text = ("▾ " if next_open else "▸ ") + title
+		UiIcons.apply_button_icon(header, "chevron_down" if next_open else "chevron_right", 14.0, title)
 		call_deferred("_clamp_settings_popup_size")
 	)
 	return content
@@ -1612,7 +1617,7 @@ func _setup_settings_popup() -> void:
 	outer.add_child(title)
 
 	var b_export_pdf := Button.new()
-	b_export_pdf.text = "📤 Export Note as PDF..."
+	UiIcons.apply_button_icon(b_export_pdf, "export_pdf", 16.0, "Export Note as PDF...")
 	b_export_pdf.focus_mode = Control.FOCUS_NONE
 	b_export_pdf.pressed.connect(_open_export_pdf_popup)
 	outer.add_child(b_export_pdf)
@@ -2982,7 +2987,7 @@ func _sync_toolbar() -> void:
 
 	# Highlight active tool buttons
 	btn_pen.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.PEN else Color(1, 1, 1, 0.7)
-	btn_line.text = str(SHAPE_MODE_ICONS.get(active_c.line_shape_mode, "╱"))
+	UiIcons.apply_button_icon(btn_line, str(SHAPE_MODE_ICONS.get(active_c.line_shape_mode, "shape_line")), 20.0)
 	btn_line.tooltip_text = "%s — Hold Shift to snap; click again for shapes & size" % str(SHAPE_MODE_NAMES.get(active_c.line_shape_mode, "Line"))
 	btn_line.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LINE else Color(1, 1, 1, 0.7)
 	for i in range(shape_mode_buttons.size()):
@@ -3282,17 +3287,8 @@ func _rebuild_tabs_ui() -> void:
 		hb.add_theme_constant_override("separation", 4)
 		pill.add_child(hb)
 
-		var prefix := ""
-		if is_left:
-			prefix = "◀ "
-		elif is_right:
-			prefix = "▶ "
-		if prefix != "":
-			var lbl_p := Label.new()
-			lbl_p.text = prefix
-			lbl_p.add_theme_font_size_override("font_size", 11)
-			lbl_p.modulate = Color(0.55, 0.80, 1.0)
-			hb.add_child(lbl_p)
+		if is_left or is_right:
+			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 13.0, Color(0.55, 0.80, 1.0)))
 
 		if _renaming_tab_idx == idx:
 			var le := LineEdit.new()
@@ -3314,20 +3310,20 @@ func _rebuild_tabs_ui() -> void:
 			hb.add_child(lbl_t)
 
 		var b_ren := Button.new()
-		b_ren.text = "✎"
+		UiIcons.apply_button_icon(b_ren, "pen", 13.0)
 		b_ren.flat = true
 		b_ren.focus_mode = Control.FOCUS_NONE
-		b_ren.custom_minimum_size = Vector2(20, 20)
+		b_ren.custom_minimum_size = Vector2(22, 22)
 		b_ren.tooltip_text = "Rename Note"
 		b_ren.modulate = Color(0.8, 0.85, 0.92, 0.75)
 		b_ren.pressed.connect(func(): _start_inline_rename(idx))
 		hb.add_child(b_ren)
 
 		var b_close := Button.new()
-		b_close.text = "×"
+		UiIcons.apply_button_icon(b_close, "close", 13.0)
 		b_close.flat = true
 		b_close.focus_mode = Control.FOCUS_NONE
-		b_close.custom_minimum_size = Vector2(20, 20)
+		b_close.custom_minimum_size = Vector2(22, 22)
 		b_close.tooltip_text = "Close Tab"
 		b_close.modulate = Color(0.95, 0.7, 0.7, 0.85)
 		b_close.pressed.connect(func(): _close_tab(idx, true))

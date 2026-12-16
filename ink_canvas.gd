@@ -216,6 +216,7 @@ var selection_orig_strokes_data: Array = []
 var selection_orig_images_data: Array = []
 var selection_orig_texts_data: Array = []
 var drag_duplicate_active := false
+var _drag_dup_touch_index: int = -1
 
 var selection_transform := Transform2D.IDENTITY
 var selection_scale_pivot := Vector2.ZERO
@@ -1260,7 +1261,7 @@ func _clear_canvas_for_new_note() -> void:
 
 func _update_title_label() -> void:
 	if lbl_current_note_title != null:
-		lbl_current_note_title.text = "📁 %s / %s" % [current_notebook, current_note]
+		lbl_current_note_title.text = "%s / %s" % [current_notebook, current_note]
 	if notes_manager != null:
 		notes_manager.set_current_active(current_notebook, current_note)
 
@@ -1400,34 +1401,54 @@ func load_notes() -> void:
 func _input(event: InputEvent) -> void:
 	if drag_duplicate_active:
 		if event is InputEventMouseMotion:
+			if event.device == InputEvent.DEVICE_ID_EMULATION:
+				return
+			if not selected_strokes.is_empty() and _detached_selected_strokes.is_empty():
+				_ensure_render_batches()
+				_detach_selected_strokes_for_edit()
 			var gpos: Vector2 = event.global_position if event.global_position != Vector2.ZERO else event.position
 			if not get_global_rect().has_point(gpos):
 				drag_duplicate_moved_global.emit(self, gpos)
 				if not drag_duplicate_active:
+					get_viewport().set_input_as_handled()
 					return
 			var wp := to_world(gpos - global_position)
 			selection_move_offset = wp - selection_drag_start
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
 			_refresh_selection_edit()
+			get_viewport().set_input_as_handled()
 			return
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			if event.device == InputEvent.DEVICE_ID_EMULATION:
+				return
 			_finish_drag_duplicate()
+			get_viewport().set_input_as_handled()
 			return
 		elif event is InputEventScreenDrag:
+			if _drag_dup_touch_index != -1 and event.index != _drag_dup_touch_index:
+				return
+			if not selected_strokes.is_empty() and _detached_selected_strokes.is_empty():
+				_ensure_render_batches()
+				_detach_selected_strokes_for_edit()
 			var gpos: Vector2 = event.position
 			if not get_global_rect().has_point(gpos):
 				drag_duplicate_moved_global.emit(self, gpos)
 				if not drag_duplicate_active:
+					get_viewport().set_input_as_handled()
 					return
 			var wp := to_world(event.position - global_position)
 			selection_move_offset = wp - selection_drag_start
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
 			_refresh_selection_edit()
+			get_viewport().set_input_as_handled()
 			return
-		elif event is InputEventScreenTouch and not event.pressed:
+		elif event is InputEventScreenTouch and (not event.pressed or event.is_canceled()):
+			if _drag_dup_touch_index != -1 and event.index != _drag_dup_touch_index:
+				return
 			_finish_drag_duplicate()
+			get_viewport().set_input_as_handled()
 			return
 
 	if event is InputEventScreenTouch:
@@ -4799,7 +4820,7 @@ func _change_selected_strokes_size(new_size: float) -> void:
 
 # ---------------------------------------------------------------- Drag Duplicate
 
-func _start_drag_duplicate() -> void:
+func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 	if not _has_selection():
 		return
 
@@ -4831,11 +4852,15 @@ func _start_drag_duplicate() -> void:
 
 	drag_duplicate_active = true
 	selection_drag_mode = 1
-	var wp := to_world(get_local_mouse_position())
+	var local_p := (start_global_pos - global_position) if start_global_pos != Vector2.INF else get_local_mouse_position()
+	var wp := to_world(local_p)
 	selection_drag_start = wp
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
+	selection_transform = Transform2D.IDENTITY
 	_invalidate_render_batches()
+	_ensure_render_batches()
+	_detach_selected_strokes_for_edit()
 	_refresh()
 
 
@@ -4865,7 +4890,9 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		out_texts.append(txt)
 
 	var payload_rect := selection_rect
+	var touch_idx := _drag_dup_touch_index
 	drag_duplicate_active = false
+	_drag_dup_touch_index = -1
 	selection_drag_mode = 0
 	selection_drag_handle = -1
 	selection_transform = Transform2D.IDENTITY
@@ -4885,7 +4912,8 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		"texts": out_texts,
 		"rect": payload_rect,
 		"source": _note_key(),
-		"source_zoom": zoom
+		"source_zoom": zoom,
+		"touch_index": touch_idx
 	}
 
 
@@ -4939,12 +4967,15 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 	_recalculate_selection_bounds()
 
 	drag_duplicate_active = true
+	_drag_dup_touch_index = int(payload.get("touch_index", -1))
 	selection_drag_mode = 1
 	selection_drag_start = wp
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
 	selection_transform = Transform2D.IDENTITY
 	_invalidate_render_batches()
+	_ensure_render_batches()
+	_detach_selected_strokes_for_edit()
 	_refresh()
 
 
@@ -4952,6 +4983,7 @@ func _finish_drag_duplicate() -> void:
 	if not drag_duplicate_active:
 		return
 	drag_duplicate_active = false
+	_drag_dup_touch_index = -1
 
 	if selection_transform != Transform2D.IDENTITY:
 		_commit_selection_transform()
@@ -7272,7 +7304,7 @@ func _update_selection_menu() -> void:
 				break
 		btn_sel_pdf_dual.visible = has_pdf_sel
 		if has_pdf_sel:
-			btn_sel_pdf_dual.text = "📄 Single Page" if pdf_dual_page else "📖 Dual Page"
+			UiIcons.apply_button_icon(btn_sel_pdf_dual, "file_text" if pdf_dual_page else "book_open", 16.0, "Single Page" if pdf_dual_page else "Dual Page")
 			btn_sel_pdf_dual.modulate = Color(1.35, 1.35, 1.35) if pdf_dual_page else Color(1, 1, 1, 0.8)
 
 	var has_size := _has_resizable_strokes_selected()
@@ -7352,13 +7384,21 @@ func _update_selection_menu() -> void:
 	selection_menu.position = Vector2(px, py)
 
 
-func _on_drag_dup_button_input(event: InputEvent) -> void:
+func _on_drag_dup_button_input(event: InputEvent, btn: Control = null) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
 			return
-		_start_drag_duplicate()
-	elif event is InputEventScreenTouch and event.pressed:
-		_start_drag_duplicate()
+		_drag_dup_touch_index = -1
+		var mb := event as InputEventMouseButton
+		var gpos: Vector2 = (btn.global_position + mb.position) if btn != null else get_global_mouse_position()
+		_start_drag_duplicate(gpos)
+		get_viewport().set_input_as_handled()
+	elif event is InputEventScreenTouch and event.pressed and not event.is_canceled():
+		var st := event as InputEventScreenTouch
+		_drag_dup_touch_index = st.index
+		var gpos: Vector2 = (btn.global_position + st.position) if btn != null else (global_position + get_local_mouse_position())
+		_start_drag_duplicate(gpos)
+		get_viewport().set_input_as_handled()
 		
 func _on_del_button_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
@@ -7411,72 +7451,71 @@ func _setup_gui() -> void:
 
 	# Tool buttons
 	var b_pen := Button.new()
-	b_pen.text = "✏️"
+	UiIcons.apply_button_icon(b_pen, "pen", 18.0)
 	b_pen.tooltip_text = "Pen (B)"
 	b_pen.pressed.connect(func(): _set_tool(Tool.PEN))
 	hbox.add_child(b_pen)
 
 	var b_line := Button.new()
-	b_line.text = "╱"
-	b_line.tooltip_text = "Line (L) — Hold Shift to snap angle"
+	UiIcons.apply_button_icon(b_line, "shape_line", 18.0)
+	b_line.tooltip_text = "Line (L) - Hold Shift to snap angle"
 	b_line.pressed.connect(func(): _set_tool(Tool.LINE))
 	hbox.add_child(b_line)
 
 	var b_text := Button.new()
-	b_text.text = "T"
-	b_text.tooltip_text = "Text (T) — Click or drag to type"
+	UiIcons.apply_button_icon(b_text, "text", 18.0)
+	b_text.tooltip_text = "Text (T) - Click or drag to type"
 	b_text.pressed.connect(func(): _set_tool(Tool.TEXT))
 	hbox.add_child(b_text)
 
 	var b_eraser := Button.new()
-	b_eraser.text = "🧼"
+	UiIcons.apply_button_icon(b_eraser, "eraser", 18.0)
 	b_eraser.pressed.connect(func(): _set_tool(Tool.ERASER))
 	hbox.add_child(b_eraser)
 
 	var b_lasso_eraser := Button.new()
-	b_lasso_eraser.text = "📿🧼"
+	UiIcons.apply_button_icon(b_lasso_eraser, "lasso_eraser", 18.0)
 	b_lasso_eraser.pressed.connect(func(): _set_tool(Tool.LASSO_ERASER))
 	hbox.add_child(b_lasso_eraser)
 
 	var b_select := Button.new()
-	b_select.text = "📿🔺"
+	UiIcons.apply_button_icon(b_select, "lasso", 18.0)
 	b_select.pressed.connect(func(): _set_tool(Tool.LASSO_SELECT))
 	hbox.add_child(b_select)
 
 	hbox.add_child(VSeparator.new())
 
 	var b_copy := Button.new()
-	b_copy.text = "📄"
+	UiIcons.apply_button_icon(b_copy, "copy", 18.0)
 	b_copy.tooltip_text = "Copy Selection (Ctrl+C)"
 	b_copy.pressed.connect(copy_selection)
 	hbox.add_child(b_copy)
 
 	var b_paste := Button.new()
-	b_paste.text = "📋"
+	UiIcons.apply_button_icon(b_paste, "paste", 18.0)
 	b_paste.tooltip_text = "Paste (Ctrl+V, Shift to paste OS Image)"
 	b_paste.pressed.connect(paste)
 	hbox.add_child(b_paste)
 
 	var b_dup := Button.new()
-	b_dup.text = "👥"
+	UiIcons.apply_button_icon(b_dup, "drag_duplicate", 18.0)
 	b_dup.tooltip_text = "Duplicate Selection (Ctrl+D)"
 	b_dup.pressed.connect(duplicate_selection)
 	hbox.add_child(b_dup)
 
 	#var b_rot := Button.new()
-	#b_rot.text = "🔄"
 	#b_rot.tooltip_text = "Rotate 90° (Ctrl+R)"
 	#b_rot.pressed.connect(func(): rotate_selection_90(true))
 	#hbox.add_child(b_rot)
 
 	var b_undo := Button.new()
-	b_undo.text = "↩️"
+	UiIcons.apply_button_icon(b_undo, "undo", 18.0)
 	b_undo.tooltip_text = "Undo (Ctrl+Z)"
 	b_undo.pressed.connect(undo)
 	hbox.add_child(b_undo)
 
 	var b_redo := Button.new()
-	b_redo.text = "↪️"
+	UiIcons.apply_button_icon(b_redo, "redo", 18.0)
 	b_redo.tooltip_text = "Redo (Ctrl+Y)"
 	b_redo.pressed.connect(redo)
 	hbox.add_child(b_redo)
@@ -7637,34 +7676,49 @@ func _setup_gui() -> void:
 	#selection_menu.add_child(m_hbox)
 
 	var b_top := Button.new()
-	b_top.text = "🔺"
+	UiIcons.apply_button_icon(b_top, "bring_front", 18.0)
+	b_top.custom_minimum_size = Vector2(32, 30)
+	b_top.focus_mode = Control.FOCUS_NONE
+	b_top.tooltip_text = "Bring to Front"
 	b_top.pressed.connect(bring_selection_to_top)
 	m_hbox.add_child(b_top)
 
 	var b_bottom := Button.new()
-	b_bottom.text = "🔻"
+	UiIcons.apply_button_icon(b_bottom, "send_back", 18.0)
+	b_bottom.custom_minimum_size = Vector2(32, 30)
+	b_bottom.focus_mode = Control.FOCUS_NONE
+	b_bottom.tooltip_text = "Send to Back"
 	b_bottom.pressed.connect(send_selection_to_bottom)
 	m_hbox.add_child(b_bottom)
 
 	var b_drag_dup := Button.new()
-	b_drag_dup.text = "💠"
-	b_drag_dup.gui_input.connect(_on_drag_dup_button_input)
+	UiIcons.apply_button_icon(b_drag_dup, "drag_duplicate", 18.0)
+	b_drag_dup.custom_minimum_size = Vector2(32, 30)
+	b_drag_dup.focus_mode = Control.FOCUS_NONE
+	b_drag_dup.tooltip_text = "Drag to Duplicate"
+	b_drag_dup.gui_input.connect(_on_drag_dup_button_input.bind(b_drag_dup))
 	m_hbox.add_child(b_drag_dup)
 	
 	var b_del := Button.new()
-	b_del.text = "🗑️"
+	UiIcons.apply_button_icon(b_del, "trash", 18.0)
+	b_del.custom_minimum_size = Vector2(32, 30)
+	b_del.focus_mode = Control.FOCUS_NONE
+	b_del.tooltip_text = "Delete Selection"
 	b_del.gui_input.connect(_on_del_button_input)
 	m_hbox.add_child(b_del)
 	
 	var b_sel_copy := Button.new()
-	b_sel_copy.text = "📄"
+	UiIcons.apply_button_icon(b_sel_copy, "copy", 18.0)
+	b_sel_copy.custom_minimum_size = Vector2(32, 30)
 	b_sel_copy.focus_mode = Control.FOCUS_NONE
 	b_sel_copy.tooltip_text = "Copy (Ctrl+C)"
 	b_sel_copy.pressed.connect(copy_selection)
 	m_hbox.add_child(b_sel_copy)
 
 	btn_edit_text = Button.new()
-	btn_edit_text.text = "✏️"
+	UiIcons.apply_button_icon(btn_edit_text, "pen", 18.0)
+	btn_edit_text.custom_minimum_size = Vector2(32, 30)
+	btn_edit_text.focus_mode = Control.FOCUS_NONE
 	btn_edit_text.tooltip_text = "Edit Text (Double-click)"
 	btn_edit_text.visible = false
 	btn_edit_text.pressed.connect(func():
@@ -7674,14 +7728,16 @@ func _setup_gui() -> void:
 	m_hbox.add_child(btn_edit_text)
 
 	btn_sel_dashed = Button.new()
-	btn_sel_dashed.text = "┄"
+	UiIcons.apply_button_icon(btn_sel_dashed, "dashed", 18.0)
+	btn_sel_dashed.custom_minimum_size = Vector2(32, 30)
+	btn_sel_dashed.focus_mode = Control.FOCUS_NONE
 	btn_sel_dashed.tooltip_text = "Toggle Striped / Dashed"
 	btn_sel_dashed.visible = false
 	btn_sel_dashed.pressed.connect(toggle_selected_dashed)
 	m_hbox.add_child(btn_sel_dashed)
 
 	btn_sel_pdf_dual = Button.new()
-	btn_sel_pdf_dual.text = "📖 Dual Page"
+	UiIcons.apply_button_icon(btn_sel_pdf_dual, "book_open", 16.0, "Dual Page")
 	btn_sel_pdf_dual.focus_mode = Control.FOCUS_NONE
 	btn_sel_pdf_dual.tooltip_text = "Toggle Single / Dual Page PDF Layout"
 	btn_sel_pdf_dual.visible = false
@@ -7714,13 +7770,10 @@ func _setup_gui() -> void:
 	tf_vbox.add_child(tf_btns)
 
 	btn_fmt_bold = Button.new()
-	btn_fmt_bold.text = "B"
+	UiIcons.apply_button_icon(btn_fmt_bold, "bold", 16.0)
 	btn_fmt_bold.focus_mode = Control.FOCUS_NONE
 	btn_fmt_bold.tooltip_text = "Bold (Ctrl+B)"
-	btn_fmt_bold.custom_minimum_size = Vector2(30, 0)
-	var b_font := NoteText.get_styled_font(true, false)
-	if b_font != null:
-		btn_fmt_bold.add_theme_font_override("font", b_font)
+	btn_fmt_bold.custom_minimum_size = Vector2(30, 28)
 	btn_fmt_bold.pressed.connect(func():
 		if _is_editing_text():
 			text_editor.toggle_format("bold")
@@ -7729,13 +7782,10 @@ func _setup_gui() -> void:
 	tf_btns.add_child(btn_fmt_bold)
 
 	btn_fmt_italic = Button.new()
-	btn_fmt_italic.text = "I"
+	UiIcons.apply_button_icon(btn_fmt_italic, "italic", 16.0)
 	btn_fmt_italic.focus_mode = Control.FOCUS_NONE
 	btn_fmt_italic.tooltip_text = "Italic (Ctrl+I)"
-	btn_fmt_italic.custom_minimum_size = Vector2(30, 0)
-	var i_font := NoteText.get_styled_font(false, true)
-	if i_font != null:
-		btn_fmt_italic.add_theme_font_override("font", i_font)
+	btn_fmt_italic.custom_minimum_size = Vector2(30, 28)
 	btn_fmt_italic.pressed.connect(func():
 		if _is_editing_text():
 			text_editor.toggle_format("italic")
@@ -7744,10 +7794,10 @@ func _setup_gui() -> void:
 	tf_btns.add_child(btn_fmt_italic)
 
 	btn_fmt_underline = Button.new()
-	btn_fmt_underline.text = "U̲"
+	UiIcons.apply_button_icon(btn_fmt_underline, "underline", 16.0)
 	btn_fmt_underline.focus_mode = Control.FOCUS_NONE
 	btn_fmt_underline.tooltip_text = "Underline (Ctrl+U)"
-	btn_fmt_underline.custom_minimum_size = Vector2(30, 0)
+	btn_fmt_underline.custom_minimum_size = Vector2(30, 28)
 	btn_fmt_underline.pressed.connect(func():
 		if _is_editing_text():
 			text_editor.toggle_format("underline")
@@ -7756,10 +7806,10 @@ func _setup_gui() -> void:
 	tf_btns.add_child(btn_fmt_underline)
 
 	btn_fmt_strike = Button.new()
-	btn_fmt_strike.text = "S̶"
+	UiIcons.apply_button_icon(btn_fmt_strike, "strikethrough", 16.0)
 	btn_fmt_strike.focus_mode = Control.FOCUS_NONE
 	btn_fmt_strike.tooltip_text = "Strikethrough"
-	btn_fmt_strike.custom_minimum_size = Vector2(30, 0)
+	btn_fmt_strike.custom_minimum_size = Vector2(30, 28)
 	btn_fmt_strike.pressed.connect(func():
 		if _is_editing_text():
 			text_editor.toggle_format("strike")

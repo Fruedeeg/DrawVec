@@ -64,6 +64,7 @@ var _folder_rows: Array = []
 var _drag_candidate: Dictionary = {}
 var _drag_active := false
 var _drag_ghost: PanelContainer
+var _drag_ghost_icon: TextureRect
 var _drag_ghost_thumb: TextureRect
 var _drag_ghost_label: Label
 var _drag_hover_target: Control = null
@@ -1459,8 +1460,10 @@ func _build_ui() -> void:
 	header.add_theme_constant_override("separation", 10)
 	vbox.add_child(header)
 
+	header.add_child(UiIcons.make_icon_rect("library", 22.0))
+
 	var title := Label.new()
-	title.text = "📚 Notes Browser"
+	title.text = "Notes Browser"
 	title.add_theme_font_size_override("font_size", 20)
 	header.add_child(title)
 
@@ -1485,7 +1488,7 @@ func _build_ui() -> void:
 	header.add_child(sort_option)
 
 	btn_paste_note = Button.new()
-	btn_paste_note.text = "📋 Paste Note"
+	UiIcons.apply_button_icon(btn_paste_note, "paste", 16.0, "Paste Note")
 	btn_paste_note.focus_mode = Control.FOCUS_NONE
 	btn_paste_note.tooltip_text = "Paste copied note into current folder (Ctrl+V)"
 	btn_paste_note.pressed.connect(func():
@@ -1494,14 +1497,14 @@ func _build_ui() -> void:
 	header.add_child(btn_paste_note)
 
 	var b_import_pdf := Button.new()
-	b_import_pdf.text = "📥 PDF as Note"
+	UiIcons.apply_button_icon(b_import_pdf, "import_pdf", 16.0, "PDF as Note")
 	b_import_pdf.focus_mode = Control.FOCUS_NONE
 	b_import_pdf.tooltip_text = "Import a PDF file as a new note"
 	b_import_pdf.pressed.connect(_on_import_pdf_as_note_pressed)
 	header.add_child(b_import_pdf)
 
 	var b_new_note := Button.new()
-	b_new_note.text = "➕ New Note"
+	UiIcons.apply_button_icon(b_new_note, "plus", 16.0, "New Note")
 	b_new_note.focus_mode = Control.FOCUS_NONE
 	b_new_note.pressed.connect(func():
 		prompt_user("New Note Name:", "Untitled Note", func(nname: String):
@@ -1514,7 +1517,7 @@ func _build_ui() -> void:
 	header.add_child(b_new_note)
 
 	var b_close := Button.new()
-	b_close.text = "✕"
+	UiIcons.apply_button_icon(b_close, "close", 18.0)
 	b_close.focus_mode = Control.FOCUS_NONE
 	b_close.tooltip_text = "Close Notes Browser (Esc)"
 	b_close.custom_minimum_size = Vector2(36, 32)
@@ -1703,6 +1706,9 @@ func _build_drag_ghost() -> void:
 	_drag_ghost_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(_drag_ghost_thumb)
 
+	_drag_ghost_icon = UiIcons.make_icon_rect("file_text", 16.0)
+	h.add_child(_drag_ghost_icon)
+
 	_drag_ghost_label = Label.new()
 	_drag_ghost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	h.add_child(_drag_ghost_label)
@@ -1783,10 +1789,12 @@ func _update_browser_drag(global_pos: Vector2) -> void:
 				var thumb_t: Variant = _drag_candidate.get("thumb", null)
 				_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
 				_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
-				_drag_ghost_label.text = "📝 " + str(_drag_candidate.get("title", ""))
+				_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
+				_drag_ghost_label.text = str(_drag_candidate.get("title", ""))
 			else:
 				_drag_ghost_thumb.visible = false
-				_drag_ghost_label.text = "📁 " + str(_drag_candidate.get("path", "")).get_file()
+				_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
+				_drag_ghost_label.text = str(_drag_candidate.get("path", "")).get_file()
 			_drag_ghost.reset_size()
 			_drag_ghost.visible = true
 
@@ -2118,11 +2126,17 @@ class _RootDropZone:
 		_style_hover.border_width_bottom = 1
 
 		add_theme_stylebox_override("panel", _style_normal)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 5)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(row)
+		row.add_child(UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.55)))
 		_lbl = Label.new()
-		_lbl.text = "⬆ Top Level (Drop subfolder here)"
+		_lbl.text = "Top Level (Drop subfolder here)"
 		_lbl.modulate = Color(1, 1, 1, 0.55)
 		_lbl.add_theme_font_size_override("font_size", 11)
-		add_child(_lbl)
+		_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(_lbl)
 
 	func set_drop_highlight(active: bool) -> void:
 		add_theme_stylebox_override("panel", _style_hover if active else _style_normal)
@@ -2174,7 +2188,7 @@ class _FolderRow:
 
 		if has_children:
 			var b_exp := Button.new()
-			b_exp.text = "▸" if collapsed else "▾"
+			UiIcons.apply_button_icon(b_exp, "chevron_right" if collapsed else "chevron_down", 13.0)
 			b_exp.flat = true
 			b_exp.focus_mode = Control.FOCUS_NONE
 			b_exp.custom_minimum_size = Vector2(22, 24)
@@ -2190,8 +2204,9 @@ class _FolderRow:
 			row.add_child(sp)
 
 		var leaf := folder_path.get_file()
+		row.add_child(UiIcons.make_icon_rect("folder_open" if is_sel else "folder", 15.0, Color(0.75, 0.88, 1.0) if is_sel else Color(0.85, 0.87, 0.92)))
 		var lbl := Label.new()
-		lbl.text = ("📂 " if is_sel else "📁 ") + leaf
+		lbl.text = leaf
 		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lbl.clip_text = true
 		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -2200,7 +2215,7 @@ class _FolderRow:
 		row.add_child(lbl)
 
 		var b_sub := Button.new()
-		b_sub.text = "+"
+		UiIcons.apply_button_icon(b_sub, "plus", 13.0)
 		b_sub.flat = true
 		b_sub.focus_mode = Control.FOCUS_NONE
 		b_sub.custom_minimum_size = Vector2(22, 24)
@@ -2214,7 +2229,7 @@ class _FolderRow:
 
 		if folder_path != DEFAULT_FOLDER:
 			var b_ren := Button.new()
-			b_ren.text = "✎"
+			UiIcons.apply_button_icon(b_ren, "pen", 13.0)
 			b_ren.flat = true
 			b_ren.focus_mode = Control.FOCUS_NONE
 			b_ren.custom_minimum_size = Vector2(22, 24)
@@ -2227,7 +2242,7 @@ class _FolderRow:
 			row.add_child(b_ren)
 
 			var b_del := Button.new()
-			b_del.text = "🗑"
+			UiIcons.apply_button_icon(b_del, "trash", 13.0)
 			b_del.flat = true
 			b_del.focus_mode = Control.FOCUS_NONE
 			b_del.custom_minimum_size = Vector2(24, 24)
@@ -2319,7 +2334,7 @@ class _NoteCard:
 		preview_frame.add_child(overlay_bar)
 
 		var b_pin := Button.new()
-		b_pin.text = "📌"
+		UiIcons.apply_button_icon(b_pin, "pin", 15.0)
 		b_pin.focus_mode = Control.FOCUS_NONE
 		b_pin.custom_minimum_size = Vector2(26, 26)
 		b_pin.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -2331,7 +2346,7 @@ class _NoteCard:
 		overlay_bar.add_child(b_pin)
 
 		var b_menu := Button.new()
-		b_menu.text = "⋯"
+		UiIcons.apply_button_icon(b_menu, "more_horizontal", 15.0)
 		b_menu.focus_mode = Control.FOCUS_NONE
 		b_menu.custom_minimum_size = Vector2(26, 26)
 		b_menu.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -2343,16 +2358,30 @@ class _NoteCard:
 
 		# Title underneath preview
 		var lbl_title := Label.new()
-		lbl_title.text = ("📌 " if pinned else "") + note_title
+		lbl_title.text = note_title
 		lbl_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl_title.clip_text = true
 		lbl_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		lbl_title.add_theme_font_size_override("font_size", 14)
 		lbl_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vbox.add_child(lbl_title)
+		if pinned:
+			var title_row := HBoxContainer.new()
+			title_row.alignment = BoxContainer.ALIGNMENT_CENTER
+			title_row.add_theme_constant_override("separation", 4)
+			title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			title_row.add_child(UiIcons.make_icon_rect("pin", 12.0, Color(1.0, 0.85, 0.25)))
+			lbl_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			title_row.add_child(lbl_title)
+			var bal := Control.new()
+			bal.custom_minimum_size = Vector2(12, 0)
+			bal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			title_row.add_child(bal)
+			vbox.add_child(title_row)
+		else:
+			vbox.add_child(lbl_title)
 
 		var lbl_sub := Label.new()
-		lbl_sub.text = ("● Open  •  " + mod_str) if is_active else mod_str
+		lbl_sub.text = ("Open - " + mod_str) if is_active else mod_str
 		lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		lbl_sub.modulate = Color(0.55, 0.80, 1.0, 0.95) if is_active else Color(1, 1, 1, 0.5)
 		lbl_sub.add_theme_font_size_override("font_size", 11)
