@@ -399,7 +399,7 @@ func _process(delta: float) -> void:
 		for c in canvases:
 			if c != null and c.has_stuck_stylus():
 				c.force_end_stuck_stylus()
-	var hover_on := IOSBridge.hover_active and (now_ms - IOSBridge.hover_last_msec < 250)
+	var hover_on := (not IOSBridge.pencil_active) and IOSBridge.hover_active and (now_ms - IOSBridge.hover_last_msec < 250)
 	if hover_on:
 		var vp_sz := get_viewport().get_visible_rect().size
 		var hpos := Vector2(IOSBridge.hover_norm_pos.x * vp_sz.x, IOSBridge.hover_norm_pos.y * vp_sz.y)
@@ -410,7 +410,7 @@ func _process(delta: float) -> void:
 					c.update_external_hover(true, hpos - grect.position)
 				else:
 					c.update_external_hover(false, Vector2.ZERO)
-	elif IOSBridge.hover_last_msec > 0 and (now_ms - IOSBridge.hover_last_msec < 600):
+	elif (not IOSBridge.pencil_active) and IOSBridge.hover_last_msec > 0 and (now_ms - IOSBridge.hover_last_msec < 600):
 		for c in canvases:
 			if c != null and c.visible and c.cursor_inside:
 				c.update_external_hover(false, Vector2.ZERO)

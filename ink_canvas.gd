@@ -2294,6 +2294,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 			return
 
 	_stylus_erase_pending = false
+	cursor_inside = true
 	cursor_pos = screen_p
 
 	if current_tool == Tool.LINE:
@@ -2326,6 +2327,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vector2 = Vector2.ZERO) -> void:
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
+	cursor_inside = true
 	cursor_pos = screen_p
 	if line_active:
 		_update_line(screen_p)
@@ -2388,6 +2390,10 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 	elif live != null:
 		var mask := _end_stroke(screen_p)
 		_refresh_erase_mask(mask)
+	if IOSBridge.is_available():
+		cursor_inside = IOSBridge.hover_active
+		if overlay != null:
+			overlay.queue_redraw()
 
 
 func has_stuck_stylus() -> bool:
@@ -2429,6 +2435,10 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 	elif live != null:
 		var mask := _end_stroke(screen_p)
 		_refresh_erase_mask(mask)
+	if IOSBridge.is_available():
+		cursor_inside = IOSBridge.hover_active
+		if overlay != null:
+			overlay.queue_redraw()
 
 
 func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_tilt: Vector2 = Vector2.ZERO) -> void:
@@ -2642,6 +2652,8 @@ func _wheel(e: InputEventMouseButton, dir: float) -> void:
 
 
 func update_external_hover(active: bool, local_pos: Vector2) -> void:
+	if _stylus_touch_idx != -1 or live != null or live_erasing or _stylus_erase_pending or _finger_drawing or _finger_erase_pending or line_active or lasso_active or text_drag_active:
+		return
 	var moved := (cursor_inside != active) or (active and cursor_pos.distance_squared_to(local_pos) > 0.25)
 	cursor_inside = active
 	if active:
@@ -7801,7 +7813,7 @@ func _draw_overlay() -> void:
 	elif (cursor_inside or live_erasing or _finger_erase_pending) and _is_standard_erasing() and not _is_editing_text():
 		overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, Color(0, 0, 0, 0.7), 1.5, true)
 	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
-		var tip_pos := to_screen(live_tip) if live != null else cursor_pos
+		var tip_pos := cursor_pos
 		if current_tool == Tool.PEN:
 			var pen_w := _target_width() if live != null else brush_size
 			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)

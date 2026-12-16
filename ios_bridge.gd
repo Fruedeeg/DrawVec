@@ -111,8 +111,13 @@ static func _ingest_event(d: Dictionary) -> void:
 		pencil_pressure = clampf(float(d.get("pressure", 0.0)), 0.0, 1.0)
 		pencil_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		pencil_last_msec = Time.get_ticks_msec()
+		if pencil_active:
+			hover_active = false
 		return
 	if ev_name == "pencil_hover":
+		if pencil_active and (Time.get_ticks_msec() - pencil_last_msec) < 150:
+			hover_active = false
+			return
 		hover_active = bool(d.get("active", false))
 		hover_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		hover_last_msec = Time.get_ticks_msec()
