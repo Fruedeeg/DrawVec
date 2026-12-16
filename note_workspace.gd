@@ -124,6 +124,8 @@ var lbl_grid_thickness_val: Label
 var chk_pressure: CheckButton
 var slider_min_pressure: HSlider
 var lbl_min_pressure_val: Label
+var opt_smooth_algo: OptionButton
+var lbl_smooth_algo_desc: Label
 var slider_def_smooth: HSlider
 var lbl_def_smooth_val: Label
 var chk_hold_shape: CheckButton
@@ -246,6 +248,7 @@ func _get_default_settings() -> Dictionary:
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
 		"use_pressure": true,
 		"min_pressure_scale": 0.3,
+		"smoothing_algorithm": int(StrokeSmoother.Algorithm.ONE_EURO),
 		"smoothing": 0.2,
 		"hold_shape_enabled": true,
 		"hold_shape_delay": 0.45,
@@ -1882,6 +1885,37 @@ func _setup_settings_popup() -> void:
 	slider_min_pressure = r_minp["slider"]
 	lbl_min_pressure_val = r_minp["val"]
 
+	var algo_row := HBoxContainer.new()
+	algo_row.add_theme_constant_override("separation", 6)
+	sec_draw.add_child(algo_row)
+
+	var lbl_algo := Label.new()
+	lbl_algo.text = "Smooth Algo"
+	lbl_algo.custom_minimum_size = Vector2(96, 0)
+	algo_row.add_child(lbl_algo)
+
+	opt_smooth_algo = OptionButton.new()
+	opt_smooth_algo.focus_mode = Control.FOCUS_NONE
+	opt_smooth_algo.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in range(StrokeSmoother.ALGO_NAMES.size()):
+		opt_smooth_algo.add_item(StrokeSmoother.ALGO_NAMES[i], i)
+	opt_smooth_algo.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		workspace_settings["smoothing_algorithm"] = idx
+		_apply_global_setting("smoothing_algorithm", idx)
+		if lbl_smooth_algo_desc != null:
+			lbl_smooth_algo_desc.text = StrokeSmoother.get_description(idx)
+	)
+	algo_row.add_child(opt_smooth_algo)
+
+	lbl_smooth_algo_desc = Label.new()
+	lbl_smooth_algo_desc.add_theme_font_size_override("font_size", 11)
+	lbl_smooth_algo_desc.modulate = Color(1, 1, 1, 0.65)
+	lbl_smooth_algo_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_smooth_algo_desc.text = StrokeSmoother.get_description(StrokeSmoother.Algorithm.ONE_EURO)
+	sec_draw.add_child(lbl_smooth_algo_desc)
+
 	var r_sm := _add_labeled_slider(sec_draw, "Smoothing", 0.0, 1.0, 0.02, 0.2, func(v: float):
 		workspace_settings["smoothing"] = v
 		_apply_global_setting("smoothing", v)
@@ -2323,6 +2357,7 @@ func _apply_global_setting(key: String, val) -> void:
 		match key:
 			"use_pressure": c.use_pressure = bool(val)
 			"min_pressure_scale": c.min_pressure_scale = float(val)
+			"smoothing_algorithm": c.smoothing_algorithm = int(val)
 			"smoothing": c.smoothing = float(val)
 			"hold_shape_enabled": c.hold_shape_enabled = bool(val)
 			"hold_shape_delay": c.hold_shape_delay = float(val)
@@ -2370,6 +2405,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 		c.pdf_cover_alone = bool(s.get("pdf_cover_alone", false))
 	c.use_pressure = bool(s.get("use_pressure", true))
 	c.min_pressure_scale = float(s.get("min_pressure_scale", 0.3))
+	c.smoothing_algorithm = int(s.get("smoothing_algorithm", int(StrokeSmoother.Algorithm.ONE_EURO)))
 	c.smoothing = float(s.get("smoothing", 0.2))
 	c.hold_shape_enabled = bool(s.get("hold_shape_enabled", true))
 	c.hold_shape_delay = float(s.get("hold_shape_delay", 0.45))
@@ -3009,6 +3045,11 @@ func _sync_toolbar() -> void:
 	if slider_min_pressure != null:
 		slider_min_pressure.set_value_no_signal(active_c.min_pressure_scale)
 		lbl_min_pressure_val.text = "%d%%" % roundi(active_c.min_pressure_scale * 100.0)
+	if opt_smooth_algo != null:
+		var sa := clampi(active_c.smoothing_algorithm, 0, StrokeSmoother.ALGO_NAMES.size() - 1)
+		opt_smooth_algo.select(sa)
+		if lbl_smooth_algo_desc != null:
+			lbl_smooth_algo_desc.text = StrokeSmoother.get_description(sa)
 	if slider_def_smooth != null:
 		slider_def_smooth.set_value_no_signal(active_c.smoothing)
 		lbl_def_smooth_val.text = "%d%%" % roundi(active_c.smoothing * 100.0)

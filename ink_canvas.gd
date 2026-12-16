@@ -49,6 +49,7 @@ var ink_layer: Node2D
 			return
 
 @export_range(0.0, 1.0) var smoothing := 0.2
+@export var smoothing_algorithm: int = StrokeSmoother.Algorithm.ONE_EURO
 @export var use_pressure := true
 @export var min_pressure_scale := 0.3
 @export_range(1, 4) var supersample := 2
@@ -133,7 +134,7 @@ var live_tip := Vector2.ZERO
 var start_screen := Vector2.ZERO
 var pen_stroke := false
 var pressure := 1.0
-var filter := OneEuroFilter.new()
+var filter := StrokeSmoother.new()
 var sampler := CurveSampler.new()
 var out_p := PackedVector2Array()
 var out_w := PackedFloat32Array()
@@ -2624,9 +2625,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	var adaptive_spacing := clampf(SPACING_PX / zoom, MIN_SPACING, MAX_SPACING)
 	sampler.reset(adaptive_spacing)
 
-	filter.min_cutoff = lerpf(12.0, 1.4, smoothing)
-	filter.beta = lerpf(0.25, 0.06, smoothing)
-	filter.d_cutoff = 2.0
+	filter.configure(smoothing_algorithm, smoothing)
 	filter.reset(screen_p)
 
 
@@ -2720,11 +2719,16 @@ func _end_stroke(screen_p: Vector2) -> int:
 			for i in out_p.size():
 				live.add_point(out_p[i], out_w[i])
 			live.add_point(live_tip, sampler.last_width())
-			if smoothing > 0.01:
+			if smoothing > 0.01 and filter.uses_end_catchup():
 				var raw_end := to_world(screen_p)
 				var end_gap := raw_end.distance_to(live_tip)
 				if end_gap > 0.0001 and end_gap * zoom < 64.0:
 					live.add_point(live_tip.lerp(raw_end, 0.65), sampler.last_width())
+			if smoothing_algorithm == StrokeSmoother.Algorithm.POST_CHAIKIN and smoothing > 0.01 and live.points.size() >= 3:
+				var smoothed := filter.post_smooth(live.points, live.widths)
+				live.points = smoothed["points"]
+				live.widths = smoothed["widths"]
+				live._dirty = true
 		live.finalize()
 	var committed := live
 	strokes.append(committed)
@@ -7145,6 +7149,12 @@ func _draw_overlay() -> void:
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
 			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, live.color)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	if live != null and not _shape_snapped and smoothing > 0.01 and smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING:
+		var tip_s := to_screen(live_tip)
+		if tip_s.distance_to(cursor_pos) > 1.5:
+			overlay.draw_line(tip_s, cursor_pos, Color(0.3, 0.65, 1.0, 0.55), 1.2, true)
+			overlay.draw_circle(tip_s, 3.0, Color(0.3, 0.65, 1.0, 0.85))
 
 	if _shape_snapped and live != null:
 		var anchor_col := Color(0.2, 0.5, 0.95, 0.9)
