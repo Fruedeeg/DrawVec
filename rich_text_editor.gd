@@ -18,6 +18,16 @@ var _dragging := false
 var _caret_visible := true
 var _blink_timer: Timer
 
+var _touch_idx: int = -1
+var _last_tap_msec: int = -10000
+var _last_tap_pos := Vector2.ZERO
+var _tap_count: int = 0
+var _touch_press_pos := Vector2.ZERO
+var _touch_moved := false
+var _touch_word_mode := false
+var _touch_word_anchor := Vector2i.ZERO
+var _drag_handle_mode: int = 0   # 0: none, 1: start handle, 2: end handle
+
 
 func _ready() -> void:
 	focus_mode = Control.FOCUS_CLICK
@@ -71,15 +81,23 @@ func hide_virtual_keyboard() -> void:
 		DisplayServer.virtual_keyboard_hide()
 
 
-func begin_edit(item: NoteText, z: float) -> void:
+func begin_edit(item: NoteText, z: float, caret_world_pos: Vector2 = Vector2.INF) -> void:
 	target = item
 	view_zoom = maxf(0.05, z)
-	var end_idx := target.text.length()
-	sel_anchor = end_idx
-	sel_caret = end_idx
-	typing_style = target.get_style_at(maxi(0, end_idx - 1))
+	var start_idx := target.text.length()
+	if caret_world_pos != Vector2.INF:
+		var local_pt: Vector2
+		if is_zero_approx(item.rotation):
+			local_pt = caret_world_pos - item.position
+		else:
+			local_pt = (caret_world_pos - item.get_center()).rotated(-item.rotation) + item.size * 0.5
+		start_idx = target.get_char_index_at_local_point(local_pt)
+	sel_anchor = start_idx
+	sel_caret = start_idx
+	typing_style = target.get_style_at(maxi(0, start_idx - 1))
 	visible = true
 	_dragging = false
+	_reset_touch_state()
 	_reset_blink()
 	grab_focus()
 	call_deferred("show_virtual_keyboard")
@@ -90,12 +108,25 @@ func end_edit() -> void:
 	hide_virtual_keyboard()
 	visible = false
 	_dragging = false
+	_reset_touch_state()
 	if _blink_timer != null:
 		_blink_timer.stop()
 	if has_focus():
 		release_focus()
 	target = null
 	queue_redraw()
+
+
+func _reset_touch_state() -> void:
+	_touch_idx = -1
+	_last_tap_msec = -10000
+	_last_tap_pos = Vector2.ZERO
+	_tap_count = 0
+	_touch_press_pos = Vector2.ZERO
+	_touch_moved = false
+	_touch_word_mode = false
+	_touch_word_anchor = Vector2i.ZERO
+	_drag_handle_mode = 0
 
 
 func has_text_selection() -> bool:
@@ -249,6 +280,94 @@ func _next_word_idx(idx: int) -> int:
 	return i
 
 
+func _line_bounds_at(idx: int) -> Vector2i:
+	if target == null:
+		return Vector2i.ZERO
+	if target.layout_lines.is_empty():
+		target.recalculate_size()
+	if target.layout_lines.is_empty():
+		return Vector2i(0, target.text.length())
+	var li := target.get_line_index_for_char(idx)
+	var vline: Dictionary = target.layout_lines[li]
+	return Vector2i(int(vline["char_start"]), int(vline["char_end"]))
+
+
+func _get_selection_handle_positions() -> Dictionary:
+	if target == null or not has_text_selection():
+		return {}
+	if target.layout_lines.is_empty():
+		target.recalculate_size()
+	if target.layout_lines.is_empty():
+		return {}
+	var r := get_selection_range()
+	var li0 := target.get_line_index_for_char(r.x)
+	var li1 := target.get_line_index_for_char(r.y)
+	var line0: Dictionary = target.layout_lines[li0]
+	var line1: Dictionary = target.layout_lines[li1]
+	var sx := pad.x + target.get_char_x_in_line(line0, r.x) * view_zoom
+	var sy0 := pad.y + float(line0["y"]) * view_zoom
+	var sy1 := pad.y + (float(line0["y"]) + float(line0["height"])) * view_zoom
+	var ex := pad.x + target.get_char_x_in_line(line1, r.y) * view_zoom
+	var ey0 := pad.y + float(line1["y"]) * view_zoom
+	var ey1 := pad.y + (float(line1["y"]) + float(line1["height"])) * view_zoom
+	return {
+		"start_top": Vector2(sx, sy0),
+		"start_bot": Vector2(sx, sy1),
+		"end_top": Vector2(ex, ey0),
+		"end_bot": Vector2(ex, ey1),
+		"start_knob": Vector2(sx, maxf(3.0, sy0 - 3.5)),
+		"end_knob": Vector2(ex, minf(size.y - 3.0, ey1 + 3.5))
+	}
+
+
+func _hit_selection_handle(local_pos: Vector2, radius: float = 18.0) -> int:
+	var h := _get_selection_handle_positions()
+	if h.is_empty():
+		return 0
+	var d_start := local_pos.distance_to(h["start_knob"])
+	var d_end := local_pos.distance_to(h["end_knob"])
+	if d_start <= radius and d_start <= d_end:
+		return 1
+	if d_end <= radius:
+		return 2
+	return 0
+
+
+func _update_drag_selection_at(local_pos: Vector2) -> void:
+	if target == null:
+		return
+	var idx := target.get_char_index_at_local_point(_local_to_world(local_pos))
+	var changed := false
+	if _drag_handle_mode == 1 or _drag_handle_mode == 2:
+		if idx != sel_caret:
+			sel_caret = idx
+			changed = true
+	elif _touch_word_mode:
+		var wb := _word_bounds_at(idx)
+		var next_anchor: int
+		var next_caret: int
+		if idx < _touch_word_anchor.x:
+			next_anchor = _touch_word_anchor.y
+			next_caret = wb.x
+		else:
+			next_anchor = _touch_word_anchor.x
+			next_caret = maxi(_touch_word_anchor.y, wb.y)
+		if next_anchor != sel_anchor or next_caret != sel_caret:
+			sel_anchor = next_anchor
+			sel_caret = next_caret
+			changed = true
+	else:
+		if idx != sel_caret:
+			sel_caret = idx
+			changed = true
+
+	if changed:
+		_sync_typing_style_from_caret()
+		_reset_blink()
+		selection_changed.emit()
+		queue_redraw()
+
+
 func _move_caret(new_idx: int, keep_anchor: bool) -> void:
 	sel_caret = clampi(new_idx, 0, target.text.length())
 	if not keep_anchor:
@@ -287,8 +406,44 @@ func _delete_range(a: int, b: int) -> void:
 	queue_redraw()
 
 
+func _input(event: InputEvent) -> void:
+	if target == null or not visible or _touch_idx == -1:
+		return
+	if event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if sd.index != _touch_idx:
+			return
+		var local_p := sd.position - global_position
+		if _dragging:
+			if not _touch_moved and _drag_handle_mode == 0 and not _touch_word_mode:
+				if local_p.distance_to(_touch_press_pos) <= 4.0:
+					get_viewport().set_input_as_handled()
+					return
+				_touch_moved = true
+			_update_drag_selection_at(local_p)
+		get_viewport().set_input_as_handled()
+		return
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.index == _touch_idx and (not st.pressed or st.is_canceled()):
+			_touch_idx = -1
+			_dragging = false
+			_touch_moved = false
+			_touch_word_mode = false
+			_drag_handle_mode = 0
+			_sync_typing_style_from_caret()
+			selection_changed.emit()
+			queue_redraw()
+			get_viewport().set_input_as_handled()
+			return
+
+
 func _gui_input(event: InputEvent) -> void:
 	if target == null or not visible:
+		return
+
+	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
+		accept_event()
 		return
 
 	if event is InputEventMouseButton:
@@ -296,57 +451,126 @@ func _gui_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.pressed:
 				grab_focus()
-				var idx := target.get_char_index_at_local_point(_local_to_world(mb.position))
-				if mb.double_click:
-					var wb := _word_bounds_at(idx)
-					sel_anchor = wb.x
-					sel_caret = wb.y
-					_dragging = false
-					_sync_typing_style_from_caret()
-				elif mb.shift_pressed:
-					sel_caret = idx
+				var hit_h := _hit_selection_handle(mb.position, 14.0)
+				if hit_h != 0:
+					var r := get_selection_range()
+					_drag_handle_mode = hit_h
+					if hit_h == 1:
+						sel_anchor = r.y
+						sel_caret = r.x
+					else:
+						sel_anchor = r.x
+						sel_caret = r.y
 					_dragging = true
+					_touch_word_mode = false
 				else:
-					sel_anchor = idx
-					sel_caret = idx
-					_dragging = true
-					_sync_typing_style_from_caret()
+					_drag_handle_mode = 0
+					_touch_word_mode = false
+					var idx := target.get_char_index_at_local_point(_local_to_world(mb.position))
+					if mb.double_click:
+						var wb := _word_bounds_at(idx)
+						sel_anchor = wb.x
+						sel_caret = wb.y
+						_dragging = false
+						_sync_typing_style_from_caret()
+					elif mb.shift_pressed:
+						sel_caret = idx
+						_dragging = true
+					else:
+						sel_anchor = idx
+						sel_caret = idx
+						_dragging = true
+						_sync_typing_style_from_caret()
 				_reset_blink()
 				selection_changed.emit()
 				queue_redraw()
 				show_virtual_keyboard()
 			else:
 				_dragging = false
+				_drag_handle_mode = 0
 			accept_event()
 		return
 
 	if event is InputEventScreenTouch:
 		var st := event as InputEventScreenTouch
-		if st.pressed:
+		if st.pressed and not st.is_canceled():
+			if _touch_idx != -1 and st.index != _touch_idx:
+				accept_event()
+				return
+			_touch_idx = st.index
+			_touch_press_pos = st.position
+			_touch_moved = false
 			grab_focus()
-			var idx := target.get_char_index_at_local_point(_local_to_world(st.position))
-			sel_anchor = idx
-			sel_caret = idx
-			_dragging = false
+			var hit_h := _hit_selection_handle(st.position, 20.0)
+			if hit_h != 0:
+				var r := get_selection_range()
+				_drag_handle_mode = hit_h
+				if hit_h == 1:
+					sel_anchor = r.y
+					sel_caret = r.x
+				else:
+					sel_anchor = r.x
+					sel_caret = r.y
+				_dragging = true
+				_touch_word_mode = false
+				_tap_count = 0
+			else:
+				_drag_handle_mode = 0
+				var now := Time.get_ticks_msec()
+				var is_repeat := st.double_tap or (now - _last_tap_msec <= 380 and st.position.distance_to(_last_tap_pos) <= 28.0)
+				_tap_count = (_tap_count + 1) if is_repeat else 1
+				_last_tap_msec = now
+				_last_tap_pos = st.position
+				var idx := target.get_char_index_at_local_point(_local_to_world(st.position))
+				if _tap_count >= 3:
+					var lb := _line_bounds_at(idx)
+					sel_anchor = lb.x
+					sel_caret = lb.y
+					_dragging = false
+					_touch_word_mode = false
+					_tap_count = 0
+				elif _tap_count == 2:
+					var wb := _word_bounds_at(idx)
+					sel_anchor = wb.x
+					sel_caret = wb.y
+					_dragging = true
+					_touch_word_mode = true
+					_touch_word_anchor = wb
+				else:
+					sel_anchor = idx
+					sel_caret = idx
+					_dragging = true
+					_touch_word_mode = false
 			_sync_typing_style_from_caret()
 			_reset_blink()
 			selection_changed.emit()
 			queue_redraw()
 			show_virtual_keyboard()
-		else:
+		elif st.index == _touch_idx or _touch_idx == -1:
+			_touch_idx = -1
 			_dragging = false
+			_touch_moved = false
+			_touch_word_mode = false
+			_drag_handle_mode = 0
+		accept_event()
+		return
+
+	if event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if _dragging and (_touch_idx == -1 or sd.index == _touch_idx):
+			if not _touch_moved and _drag_handle_mode == 0 and not _touch_word_mode:
+				if sd.position.distance_to(_touch_press_pos) <= 4.0:
+					accept_event()
+					return
+				_touch_moved = true
+			_update_drag_selection_at(sd.position)
 		accept_event()
 		return
 
 	if event is InputEventMouseMotion:
 		if _dragging:
 			var mm := event as InputEventMouseMotion
-			var idx := target.get_char_index_at_local_point(_local_to_world(mm.position))
-			if idx != sel_caret:
-				sel_caret = idx
-				_reset_blink()
-				selection_changed.emit()
-				queue_redraw()
+			_update_drag_selection_at(mm.position)
 			accept_event()
 		return
 
@@ -539,6 +763,18 @@ func _draw() -> void:
 
 	var base_xform := Transform2D.IDENTITY.translated(pad) * Transform2D.IDENTITY.scaled(Vector2(view_zoom, view_zoom))
 	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom, Transform2D.IDENTITY)
+
+	# Draw touch/pencil selection handle pins when text is selected
+	if has_text_selection():
+		var hpos := _get_selection_handle_positions()
+		if not hpos.is_empty():
+			var pin_col := Color(0.18, 0.50, 0.96, 0.95)
+			draw_line(hpos["start_knob"], hpos["start_bot"], pin_col, 1.8, true)
+			draw_circle(hpos["start_knob"], 4.5, pin_col)
+			draw_circle(hpos["start_knob"], 1.8, Color.WHITE)
+			draw_line(hpos["end_top"], hpos["end_knob"], pin_col, 1.8, true)
+			draw_circle(hpos["end_knob"], 4.5, pin_col)
+			draw_circle(hpos["end_knob"], 1.8, Color.WHITE)
 
 	# Draw blinking caret
 	if _caret_visible and has_focus() and not target.layout_lines.is_empty():

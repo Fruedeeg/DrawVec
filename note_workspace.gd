@@ -16,9 +16,14 @@ var _recent_tab_idx: int = -1
 
 # Layout & Navigation Nodes
 var tab_panel: PanelContainer
+var tab_bar_row: HBoxContainer
+var tab_center_box: HBoxContainer
 var tab_scroll: ScrollContainer
 var tab_strip: HBoxContainer
 var btn_new_tab: Button
+var _top_menus_docked := false
+var _top_menu_style_floating: StyleBoxFlat
+var _top_menu_style_docked: StyleBoxEmpty
 var _tab_pill_map: Array[PanelContainer] = []
 var _renaming_tab_idx: int = -1
 var _rename_line_edit: LineEdit = null
@@ -200,6 +205,11 @@ const EXPORT_PDF_MODE_DESCS := {
 }
 var _export_pdf_mode: String = "auto"
 var chk_export_pdf_bg: CheckButton
+var chk_export_pdf_border: CheckButton
+var chk_export_pdf_const_w: CheckButton
+var export_pdf_pad_row: HBoxContainer
+var slider_export_pdf_side_pad: HSlider
+var lbl_export_pdf_side_pad_val: Label
 var lbl_export_pdf_mode_desc: Label
 var lbl_export_pdf_status: Label
 var export_pdf_dialog: FileDialog
@@ -331,10 +341,13 @@ func _input(event: InputEvent) -> void:
 			_tab_drop_zone = ""
 			if split_drop_overlay != null:
 				split_drop_overlay.queue_redraw()
-			if was_dragging and drop_zone != "":
-				_apply_tab_drop(drag_idx, drop_zone)
-				get_viewport().set_input_as_handled()
-				return
+			if was_dragging:
+				if drop_zone != "":
+					_apply_tab_drop(drag_idx, drop_zone)
+			else:
+				_activate_tab(drag_idx)
+			get_viewport().set_input_as_handled()
+			return
 
 	if _toolbox_dragging:
 		if event is InputEventMouseMotion:
@@ -544,16 +557,23 @@ func _setup_ui() -> void:
 	tab_panel.add_theme_stylebox_override("panel", tp_style)
 	vbox.add_child(tab_panel)
 
-	var tab_bar_row := HBoxContainer.new()
-	tab_bar_row.add_theme_constant_override("separation", 6)
+	tab_bar_row = HBoxContainer.new()
+	tab_bar_row.add_theme_constant_override("separation", 8)
 	tab_panel.add_child(tab_bar_row)
+
+	tab_center_box = HBoxContainer.new()
+	tab_center_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	tab_center_box.add_theme_constant_override("separation", 6)
+	tab_bar_row.add_child(tab_center_box)
 
 	tab_scroll = ScrollContainer.new()
 	tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_scroll.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	tab_scroll.custom_minimum_size = Vector2(0, 32)
-	tab_bar_row.add_child(tab_scroll)
+	tab_center_box.add_child(tab_scroll)
 
 	tab_strip = HBoxContainer.new()
 	tab_strip.add_theme_constant_override("separation", 6)
@@ -564,9 +584,10 @@ func _setup_ui() -> void:
 	btn_new_tab.text = "+"
 	btn_new_tab.focus_mode = Control.FOCUS_NONE
 	btn_new_tab.custom_minimum_size = Vector2(30, 28)
+	btn_new_tab.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_new_tab.tooltip_text = "Open New Note Tab"
 	btn_new_tab.pressed.connect(_on_new_tab_pressed)
-	tab_bar_row.add_child(btn_new_tab)
+	tab_center_box.add_child(btn_new_tab)
 
 	# --- Canvas Area + Floating HUD Overlay ---
 	canvas_area = Control.new()
@@ -620,10 +641,12 @@ func _setup_ui() -> void:
 
 
 func _setup_top_left_menu() -> void:
+	_top_menu_style_floating = _make_hud_style(10, 8, 5)
+	_top_menu_style_docked = StyleBoxEmpty.new()
 	top_left_menu = PanelContainer.new()
 	top_left_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	top_left_menu.position = Vector2(12, 12)
-	top_left_menu.add_theme_stylebox_override("panel", _make_hud_style(10, 8, 5))
+	top_left_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
 	canvas_area.add_child(top_left_menu)
 
 	var h := HBoxContainer.new()
@@ -686,7 +709,7 @@ func _setup_top_left_menu() -> void:
 func _setup_top_right_menu() -> void:
 	top_right_menu = PanelContainer.new()
 	top_right_menu.mouse_filter = Control.MOUSE_FILTER_STOP
-	top_right_menu.add_theme_stylebox_override("panel", _make_hud_style(10, 8, 5))
+	top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_floating if _top_menu_style_floating != null else _make_hud_style(10, 8, 5))
 	canvas_area.add_child(top_right_menu)
 
 	var h := HBoxContainer.new()
@@ -822,9 +845,9 @@ func _setup_floating_toolbox() -> void:
 	btn_insert_plus.pressed.connect(_toggle_insert_popup)
 
 	btn_add_color = Button.new()
-	UiIcons.apply_button_icon(btn_add_color, "plus", 18.0)
+	UiIcons.apply_button_icon(btn_add_color, "plus", 16.0)
 	btn_add_color.focus_mode = Control.FOCUS_NONE
-	btn_add_color.custom_minimum_size = Vector2(34, 34)
+	btn_add_color.custom_minimum_size = Vector2(28, 28)
 	btn_add_color.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_add_color.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	btn_add_color.tooltip_text = "Add New Color Preset"
@@ -871,7 +894,7 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 	for i in range(palette_colors.size()):
 		var cb := Button.new()
 		cb.focus_mode = Control.FOCUS_NONE
-		cb.custom_minimum_size = Vector2(34, 34)
+		cb.custom_minimum_size = Vector2(28, 28)
 		cb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		cb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		cb.tooltip_text = "Select color (click again when active to edit/remove)"
@@ -1038,6 +1061,57 @@ func _on_canvas_area_resized() -> void:
 	_hide_all_popups()
 
 
+func _update_top_menus_docking() -> void:
+	if tab_panel == null or tab_bar_row == null or tab_center_box == null or canvas_area == null or top_left_menu == null or top_right_menu == null:
+		return
+	var bar_w := tab_panel.size.x - 16.0
+	if bar_w <= 1.0:
+		bar_w = canvas_area.size.x - 16.0
+	if bar_w <= 1.0:
+		return
+
+	var left_w := top_left_menu.get_combined_minimum_size().x
+	var right_w := top_right_menu.get_combined_minimum_size().x
+	var strip_w := tab_strip.get_combined_minimum_size().x
+	var new_btn_w := btn_new_tab.get_combined_minimum_size().x
+	var needed := left_w + right_w + strip_w + new_btn_w + 36.0
+	var should_dock := (needed <= bar_w + 4.0) if _top_menus_docked else (needed <= bar_w - 12.0)
+
+	if should_dock != _top_menus_docked:
+		_top_menus_docked = should_dock
+		if should_dock:
+			_detach_node(top_left_menu)
+			_detach_node(top_right_menu)
+			tab_bar_row.add_child(top_left_menu)
+			tab_bar_row.move_child(top_left_menu, 0)
+			tab_bar_row.add_child(top_right_menu)
+			tab_bar_row.move_child(top_right_menu, tab_bar_row.get_child_count() - 1)
+			top_left_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			top_right_menu.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			if _top_menu_style_docked != null:
+				top_left_menu.add_theme_stylebox_override("panel", _top_menu_style_docked)
+				top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_docked)
+			tab_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
+		else:
+			_detach_node(top_left_menu)
+			_detach_node(top_right_menu)
+			canvas_area.add_child(top_left_menu)
+			canvas_area.move_child(top_left_menu, mini(1, canvas_area.get_child_count() - 1))
+			canvas_area.add_child(top_right_menu)
+			canvas_area.move_child(top_right_menu, mini(2, canvas_area.get_child_count() - 1))
+			if _top_menu_style_floating != null:
+				top_left_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
+				top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
+			tab_center_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+			tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			tab_scroll.custom_minimum_size = Vector2(0, 32)
+
+	if _top_menus_docked:
+		var max_scroll_w := maxf(40.0, bar_w - left_w - right_w - new_btn_w - 32.0)
+		tab_scroll.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), 32.0)
+
+
 func _layout_floating_hud() -> void:
 	if canvas_area == null:
 		return
@@ -1046,16 +1120,19 @@ func _layout_floating_hud() -> void:
 	if cw <= 1.0 or ch <= 1.0:
 		return
 
-	if top_left_menu != null:
-		top_left_menu.reset_size()
-		top_left_menu.position = Vector2(12, 12)
+	_update_top_menus_docking()
 
-	if top_right_menu != null:
-		top_right_menu.reset_size()
-		var tr_sz := top_right_menu.size
-		if tr_sz.x <= 1.0:
-			tr_sz = top_right_menu.get_combined_minimum_size()
-		top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - 12.0), 12.0)
+	if not _top_menus_docked:
+		if top_left_menu != null:
+			top_left_menu.reset_size()
+			top_left_menu.position = Vector2(12, 12)
+
+		if top_right_menu != null:
+			top_right_menu.reset_size()
+			var tr_sz := top_right_menu.size
+			if tr_sz.x <= 1.0:
+				tr_sz = top_right_menu.get_combined_minimum_size()
+			top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - 12.0), 12.0)
 
 	if floating_toolbox != null:
 		floating_toolbox.reset_size()
@@ -2684,6 +2761,42 @@ func _setup_export_pdf_popup() -> void:
 	chk_export_pdf_bg.button_pressed = true
 	ev.add_child(chk_export_pdf_bg)
 
+	chk_export_pdf_border = CheckButton.new()
+	chk_export_pdf_border.text = "Add Page Border / Margin"
+	chk_export_pdf_border.focus_mode = Control.FOCUS_NONE
+	chk_export_pdf_border.button_pressed = true
+	ev.add_child(chk_export_pdf_border)
+
+	chk_export_pdf_const_w = CheckButton.new()
+	chk_export_pdf_const_w.text = "Constant Page Width"
+	chk_export_pdf_const_w.focus_mode = Control.FOCUS_NONE
+	chk_export_pdf_const_w.button_pressed = false
+	ev.add_child(chk_export_pdf_const_w)
+
+	export_pdf_pad_row = HBoxContainer.new()
+	export_pdf_pad_row.add_theme_constant_override("separation", 6)
+	var lbl_sp := Label.new()
+	lbl_sp.text = "Side Padding"
+	lbl_sp.custom_minimum_size = Vector2(90, 0)
+	export_pdf_pad_row.add_child(lbl_sp)
+	slider_export_pdf_side_pad = HSlider.new()
+	slider_export_pdf_side_pad.min_value = 0.0
+	slider_export_pdf_side_pad.max_value = 240.0
+	slider_export_pdf_side_pad.step = 4.0
+	slider_export_pdf_side_pad.value = 28.0
+	slider_export_pdf_side_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider_export_pdf_side_pad.focus_mode = Control.FOCUS_NONE
+	export_pdf_pad_row.add_child(slider_export_pdf_side_pad)
+	lbl_export_pdf_side_pad_val = Label.new()
+	lbl_export_pdf_side_pad_val.text = "28pt"
+	lbl_export_pdf_side_pad_val.custom_minimum_size = Vector2(44, 0)
+	lbl_export_pdf_side_pad_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	export_pdf_pad_row.add_child(lbl_export_pdf_side_pad_val)
+	slider_export_pdf_side_pad.value_changed.connect(func(v: float):
+		lbl_export_pdf_side_pad_val.text = "%dpt" % roundi(v)
+	)
+	ev.add_child(export_pdf_pad_row)
+
 	lbl_export_pdf_status = Label.new()
 	lbl_export_pdf_status.text = ""
 	lbl_export_pdf_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -2716,8 +2829,28 @@ func _sync_export_pdf_buttons() -> void:
 	for i in range(export_mode_buttons.size()):
 		var active: bool = (_export_pdf_mode == EXPORT_PDF_MODES[i])
 		export_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active else Color(1, 1, 1, 0.65)
+	if chk_export_pdf_border != null:
+		chk_export_pdf_border.visible = (_export_pdf_mode == "a4")
+	var is_exp := (_export_pdf_mode == "pdf_pages_expanded")
+	if chk_export_pdf_const_w != null:
+		chk_export_pdf_const_w.visible = is_exp
+	if export_pdf_pad_row != null:
+		export_pdf_pad_row.visible = is_exp
 	if lbl_export_pdf_mode_desc != null:
 		lbl_export_pdf_mode_desc.text = str(EXPORT_PDF_MODE_DESCS.get(_export_pdf_mode, ""))
+	if export_pdf_popup != null and export_pdf_popup.visible:
+		export_pdf_popup.reset_size()
+
+
+func _get_export_pdf_options() -> Dictionary:
+	var use_border := (chk_export_pdf_border == null or chk_export_pdf_border.button_pressed)
+	return {
+		"mode": _export_pdf_mode,
+		"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true,
+		"margin": 28.0 if use_border else 0.0,
+		"expanded_constant_width": chk_export_pdf_const_w.button_pressed if chk_export_pdf_const_w != null else false,
+		"expanded_side_pad": slider_export_pdf_side_pad.value if slider_export_pdf_side_pad != null else 28.0
+	}
 
 
 func _open_export_pdf_popup() -> void:
@@ -2746,10 +2879,7 @@ func _open_export_pdf_file_dialog() -> void:
 			var active_c := get_active_canvas()
 			if active_c == null:
 				return
-			var res := PDFExporterRes.export_canvas_to_pdf(active_c, target_path, {
-				"mode": _export_pdf_mode,
-				"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
-			})
+			var res := PDFExporterRes.export_canvas_to_pdf(active_c, target_path, _get_export_pdf_options())
 			if bool(res.get("ok", false)):
 				if lbl_export_pdf_status != null:
 					lbl_export_pdf_status.text = "Exported %d page(s) to %s" % [int(res["pages"]), target_path.get_file()]
@@ -2766,10 +2896,7 @@ func _open_export_pdf_file_dialog() -> void:
 		if not DirAccess.dir_exists_absolute(exp_dir):
 			DirAccess.make_dir_recursive_absolute(exp_dir)
 		var out_path := exp_dir.path_join(default_name)
-		var res := PDFExporterRes.export_canvas_to_pdf(c, out_path, {
-			"mode": _export_pdf_mode,
-			"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
-		})
+		var res := PDFExporterRes.export_canvas_to_pdf(c, out_path, _get_export_pdf_options())
 		if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
 			if IOSBridge.is_available():
 				IOSBridge.share_file(out_path)
@@ -2781,10 +2908,7 @@ func _open_export_pdf_file_dialog() -> void:
 		return
 	if OS.get_name() == "Web":
 		var tmp_path := "user://_export_tmp.pdf"
-		var res := PDFExporterRes.export_canvas_to_pdf(c, tmp_path, {
-			"mode": _export_pdf_mode,
-			"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
-		})
+		var res := PDFExporterRes.export_canvas_to_pdf(c, tmp_path, _get_export_pdf_options())
 		if bool(res.get("ok", false)) and FileAccess.file_exists(tmp_path):
 			var pdf_bytes := FileAccess.get_file_as_bytes(tmp_path)
 			DirAccess.remove_absolute(tmp_path)
@@ -3354,6 +3478,7 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) 
 	)
 	c.tool_changed.connect(_sync_toolbar)
 	c.drag_duplicate_moved_global.connect(_on_drag_duplicate_moved_global)
+	c.drag_move_moved_global.connect(_on_drag_move_moved_global)
 
 	canvases.append(c)
 	split_container.add_child(c)
@@ -3366,28 +3491,41 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) 
 	return canvases.size() - 1
 
 
+func _transfer_payload_to_canvas(dst: InkCanvas, payload: Dictionary, gpos: Vector2) -> void:
+	var has_items := (
+		not (payload.get("strokes", []) as Array).is_empty()
+		or not (payload.get("images", []) as Array).is_empty()
+		or not (payload.get("texts", []) as Array).is_empty()
+	)
+	if not has_items:
+		return
+	dst.accept_drag_duplicate_payload(payload, gpos)
+	var idx := canvases.find(dst)
+	if idx != -1 and idx != active_tab_idx:
+		if active_tab_idx >= 0 and active_tab_idx < canvases.size():
+			_recent_tab_idx = active_tab_idx
+			canvases[active_tab_idx].is_active_canvas = false
+		active_tab_idx = idx
+		dst.is_active_canvas = true
+		_rebuild_tabs_ui.call_deferred()
+		_sync_toolbar.call_deferred()
+
+
 func _on_drag_duplicate_moved_global(src: InkCanvas, gpos: Vector2) -> void:
 	for dst in canvases:
 		if dst == src or not dst.visible:
 			continue
 		if dst.get_global_rect().has_point(gpos):
-			var payload := src.detach_drag_duplicate_payload()
-			var has_items := (
-				not (payload.get("strokes", []) as Array).is_empty()
-				or not (payload.get("images", []) as Array).is_empty()
-				or not (payload.get("texts", []) as Array).is_empty()
-			)
-			if has_items:
-				dst.accept_drag_duplicate_payload(payload, gpos)
-				var idx := canvases.find(dst)
-				if idx != -1 and idx != active_tab_idx:
-					if active_tab_idx >= 0 and active_tab_idx < canvases.size():
-						_recent_tab_idx = active_tab_idx
-						canvases[active_tab_idx].is_active_canvas = false
-					active_tab_idx = idx
-					dst.is_active_canvas = true
-					_rebuild_tabs_ui.call_deferred()
-					_sync_toolbar.call_deferred()
+			_transfer_payload_to_canvas(dst, src.detach_drag_duplicate_payload(), gpos)
+			return
+
+
+func _on_drag_move_moved_global(src: InkCanvas, gpos: Vector2, touch_idx: int) -> void:
+	for dst in canvases:
+		if dst == src or not dst.visible:
+			continue
+		if dst.get_global_rect().has_point(gpos):
+			_transfer_payload_to_canvas(dst, src.detach_drag_move_payload(touch_idx), gpos)
 			return
 
 
@@ -3650,7 +3788,6 @@ func _rebuild_tabs_ui() -> void:
 					_tab_drag_start = get_global_mouse_position()
 					_tab_dragging = false
 					_tab_drop_zone = ""
-					_activate_tab(idx)
 				elif mb.button_index == MOUSE_BUTTON_MIDDLE and mb.pressed:
 					_close_tab(idx, true)
 		)
@@ -3658,6 +3795,7 @@ func _rebuild_tabs_ui() -> void:
 		tab_strip.add_child(pill)
 		_tab_pill_map.append(pill)
 	_rebuilding_tabs = false
+	call_deferred("_layout_floating_hud")
 
 
 # ---------------------------------------------------------------- Split Layout, Drag-to-Split & Edge-Collapse
@@ -3668,9 +3806,9 @@ func _on_split_drag_started() -> void:
 	if current_mode == ViewMode.SPLIT:
 		var full_sz: Vector2 = split_container.size if split_container != null else get_viewport_rect().size
 		if split_left_idx >= 0 and split_left_idx < canvases.size():
-			canvases[split_left_idx].set_live_resizing(true, full_sz)
+			canvases[split_left_idx].set_live_resizing(true, full_sz, false)
 		if split_right_idx >= 0 and split_right_idx < canvases.size():
-			canvases[split_right_idx].set_live_resizing(true, full_sz)
+			canvases[split_right_idx].set_live_resizing(true, full_sz, true)
 
 
 func _get_collapse_threshold_px(total_w: float) -> float:
@@ -3699,6 +3837,8 @@ func _on_split_dragged(offset: int) -> void:
 	if current_mode != ViewMode.SPLIT:
 		return
 	_split_dragging = true
+	if split_right_idx >= 0 and split_right_idx < canvases.size():
+		canvases[split_right_idx]._sync_live_resize_offset()
 	_split_collapse_side = _evaluate_split_collapse(offset)
 	if split_drop_overlay != null:
 		split_drop_overlay.queue_redraw()

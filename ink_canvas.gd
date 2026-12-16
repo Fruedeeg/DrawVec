@@ -213,6 +213,9 @@ var _sel_slider_dragging := false
 var btn_sel_dashed: Button
 var btn_sel_pdf_dual: Button
 var _last_text_size_undo_msec := -10000
+var _last_select_text_tap_item: NoteText = null
+var _last_select_text_tap_msec: int = -10000
+var _last_select_text_tap_screen := Vector2.ZERO
 
 # Selection state
 var selected_strokes: Array[Stroke] = []
@@ -231,6 +234,7 @@ var selection_move_offset := Vector2.ZERO
 var selection_orig_strokes_data: Array = []
 var selection_orig_images_data: Array = []
 var selection_orig_texts_data: Array = []
+var _text_live_reflow_active := false
 var drag_duplicate_active := false
 var _drag_dup_touch_index: int = -1
 
@@ -337,6 +341,9 @@ var _nav_refresh_pending := false
 var _last_nav_msec := -10000
 var _live_resizing := false
 var _live_resize_extent := Vector2.ZERO
+var _live_resize_anchor_right := false
+var _live_resize_start_x := 0.0
+var _live_resize_start_origin_x := 0.0
 var _resize_debounce_timer: Timer
 var _pending_localize_images: Array[NoteImage] = []
 var _pending_localize_src_dirs: Dictionary = {}
@@ -347,6 +354,7 @@ var _bg_save_tasks: Array[int] = []
 # Active Canvas State (for multi-note workspaces)
 signal canvas_activated
 signal drag_duplicate_moved_global(src_canvas: InkCanvas, global_pos: Vector2)
+signal drag_move_moved_global(src_canvas: InkCanvas, global_pos: Vector2, touch_index: int)
 var is_active_canvas: bool = true
 #var _pdf_queue: Array[NoteImage] = []
 #var _pdf_timer: Timer
@@ -412,15 +420,21 @@ void fragment() {
 		vec2 screen_px = UV * view_size;
 		vec2 world_p = screen_px / max(0.001, view_zoom) + view_origin;
 		vec2 g_mod = abs(mod(world_p + step_world * 0.5, step_world) - step_world * 0.5) * view_zoom;
+		float step_px = step_world * view_zoom;
+		float fade = smoothstep(2.0, 6.0, step_px);
 		float a = 0.0;
 		if (grid_type_u == 1) {
 			float d_dot = length(g_mod);
-			float r = 2.5 * max(0.4, line_scale);
-			a = 1.0 - smoothstep(r - 0.6, r + 0.6, d_dot);
+			float r = 2.5 * max(0.4, line_scale) * view_zoom;
+			float eff_r = max(r, 0.5);
+			float sub_cov = min(1.0, (r * r) / (eff_r * eff_r));
+			a = (1.0 - smoothstep(eff_r - 0.5, eff_r + 0.5, d_dot)) * sub_cov * fade;
 		} else {
 			float dist_px = (grid_type_u == 2) ? g_mod.y : min(g_mod.x, g_mod.y);
-			float hw = max(0.4, line_scale) * 0.5;
-			a = 1.0 - smoothstep(hw - 0.5, hw + 0.5, dist_px);
+			float hw = max(0.4, line_scale) * 0.5 * view_zoom;
+			float eff_hw = max(hw, 0.5);
+			float sub_cov = min(1.0, hw / 0.5);
+			a = (1.0 - smoothstep(eff_hw - 0.5, eff_hw + 0.5, dist_px)) * sub_cov * fade;
 		}
 		COLOR = vec4(mix(paper_col.rgb, grid_col.rgb, grid_col.a * a), 1.0);
 	}
@@ -669,6 +683,7 @@ func _select_at_click(wp: Vector2) -> void:
 		var item = draw_order[i]
 		if item is Stroke and item.is_highlighter and item.hl_layer > 0:
 			if item.hit_select_click(wp, hit_r):
+				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
 				selected_texts.clear()
@@ -680,6 +695,7 @@ func _select_at_click(wp: Vector2) -> void:
 		var item = draw_order[i]
 		if item is Stroke and not item.is_highlighter:
 			if item.hit_select_click(wp, hit_r):
+				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
 				selected_texts.clear()
@@ -691,6 +707,7 @@ func _select_at_click(wp: Vector2) -> void:
 				selected_images.clear()
 				selected_texts = [item]
 				_recalculate_selection_bounds()
+				_register_or_trigger_text_double_tap(item, to_screen(wp))
 				return
 
 	# 3. Middle highlights (Mixbox composite layer, above images)
@@ -698,6 +715,7 @@ func _select_at_click(wp: Vector2) -> void:
 		var item = draw_order[i]
 		if item is Stroke and item.is_highlighter and item.hl_layer == 0:
 			if item.hit_select_click(wp, hit_r):
+				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
 				selected_texts.clear()
@@ -710,6 +728,7 @@ func _select_at_click(wp: Vector2) -> void:
 		if item is NoteImage and item.has_point(wp):
 			if item.is_pdf_document_page():
 				continue
+			_last_select_text_tap_item = null
 			selected_strokes.clear()
 			selected_images = [item]
 			selected_texts.clear()
@@ -721,12 +740,14 @@ func _select_at_click(wp: Vector2) -> void:
 		var item = draw_order[i]
 		if item is Stroke and item.is_highlighter and item.hl_layer < 0:
 			if item.hit_select_click(wp, hit_r):
+				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
 				selected_texts.clear()
 				_recalculate_selection_bounds()
 				return
 
+	_last_select_text_tap_item = null
 	_clear_selection()
 
 func _exit_tree() -> void:
@@ -744,6 +765,7 @@ func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
 
 func _on_canvas_resized() -> void:
 	if _live_resizing:
+		_sync_live_resize_offset()
 		return
 	if viewport != null and viewport.size.x <= 2:
 		_commit_viewport_resize()
@@ -752,7 +774,24 @@ func _on_canvas_resized() -> void:
 		_resize_debounce_timer.start()
 
 
-func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO) -> void:
+func _sync_live_resize_offset() -> void:
+	if not _live_resizing or not _live_resize_anchor_right:
+		return
+	var off_x := -position.x
+	if shown != null:
+		shown.position.x = off_x
+	if hl_composite != null:
+		hl_composite.position.x = off_x
+	if ink_shown != null:
+		ink_shown.position.x = off_x
+	origin.x = _live_resize_start_origin_x + (position.x - _live_resize_start_x) / zoom
+	if _is_editing_text():
+		_sync_text_editor_layout()
+	if _has_selection() or _is_editing_text():
+		overlay.queue_redraw()
+
+
+func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_right: bool = false) -> void:
 	if _live_resizing == active:
 		return
 	_live_resizing = active
@@ -766,6 +805,9 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO) -> void
 	if active:
 		if _resize_debounce_timer != null:
 			_resize_debounce_timer.stop()
+		_live_resize_anchor_right = anchor_right
+		_live_resize_start_x = position.x
+		_live_resize_start_origin_x = origin.x
 		var extent := max_extent
 		if extent.x <= 1.0 or extent.y <= 1.0:
 			var p := get_parent()
@@ -775,12 +817,13 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO) -> void
 				extent = get_viewport_rect().size
 		extent = extent.max(size)
 		_live_resize_extent = extent
+		var off := Vector2(-position.x if anchor_right else 0.0, 0.0)
 		for n in freeze_nodes:
 			n.anchor_left = 0.0
 			n.anchor_top = 0.0
 			n.anchor_right = 0.0
 			n.anchor_bottom = 0.0
-			n.position = Vector2.ZERO
+			n.position = off
 			n.size = extent
 		if viewport != null:
 			var s := Vector2i(maxi(1, roundi(extent.x)), maxi(1, roundi(extent.y)))
@@ -795,8 +838,16 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO) -> void
 				var vp: SubViewport = entry["vp"]
 				vp.size = vp_sz
 				vp.size_2d_override = s
-			_refresh()
+			if anchor_right:
+				origin.x = _live_resize_start_origin_x - _live_resize_start_x / zoom
+				_refresh()
+				origin.x = _live_resize_start_origin_x
+			else:
+				_refresh()
 	else:
+		if _live_resize_anchor_right:
+			origin.x = _live_resize_start_origin_x + (position.x - _live_resize_start_x) / zoom
+		_live_resize_anchor_right = false
 		_live_resize_extent = Vector2.ZERO
 		for n in freeze_nodes:
 			n.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -836,9 +887,6 @@ func _update_grid_shader() -> void:
 	if _grid_mat == null:
 		return
 	var step := maxf(4.0, grid_spacing)
-	var min_px := 18.0 if grid_type == GridType.DOTS else 12.0
-	while step * zoom < min_px:
-		step *= 2.0
 	_grid_mat.set_shader_parameter("paper_col", paper_color)
 	_grid_mat.set_shader_parameter("grid_col", grid_color)
 	_grid_mat.set_shader_parameter("grid_type_u", int(grid_type))
@@ -1608,6 +1656,27 @@ func _input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			return
 
+	elif selection_drag_mode == 1 and _has_selection():
+		if event is InputEventMouseMotion:
+			if event.device != InputEvent.DEVICE_ID_EMULATION:
+				var gpos: Vector2 = event.global_position if event.global_position != Vector2.ZERO else event.position
+				if not get_global_rect().has_point(gpos):
+					drag_move_moved_global.emit(self, gpos, -1)
+					if selection_drag_mode == 0:
+						get_viewport().set_input_as_handled()
+						return
+		elif event is InputEventScreenDrag:
+			var matches_touch: bool = (
+				(_stylus_touch_idx != -1 and event.index == _stylus_touch_idx)
+				or (_finger_drawing and event.index == _finger_draw_touch_idx)
+				or (touch_drag_selection and active_touches.has(event.index))
+			)
+			if matches_touch and not get_global_rect().has_point(event.position):
+				drag_move_moved_global.emit(self, event.position, event.index)
+				if selection_drag_mode == 0:
+					get_viewport().set_input_as_handled()
+					return
+
 	if event is InputEventScreenTouch:
 		if not event.pressed or event.is_canceled():
 			if _stylus_touch_idx != -1 and event.index == _stylus_touch_idx:
@@ -1754,6 +1823,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			single_touch_dragging = false
 			touch_drag_selection = false
 			touch_drag_handle = -1
+			_text_live_reflow_active = false
 
 			var has_selection := _has_selection()
 			if has_selection:
@@ -1827,6 +1897,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_cancel_touch_hold()
 			touch_drag_selection = false
 			touch_drag_handle = -1
+			_text_live_reflow_active = false
 			var keys = active_touches.keys()
 			var p1: Vector2 = active_touches[keys[0]]
 			var p2: Vector2 = active_touches[keys[1]]
@@ -1849,7 +1920,14 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			return
 
 		if touch_drag_selection or touch_drag_handle != -1:
-			if selection_drag_mode == 4:
+			var tap_edit_txt: NoteText = null
+			if touch_drag_selection and selection_drag_mode == 1 and selection_transform == Transform2D.IDENTITY and not _text_live_reflow_active and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD and _is_only_texts_selected() and selected_texts.size() == 1:
+				tap_edit_txt = selected_texts[0]
+			if _text_live_reflow_active:
+				_text_live_reflow_active = false
+				_recalculate_selection_bounds()
+				_record_transform_undo()
+			elif selection_drag_mode == 4:
 				_recalculate_selection_bounds()
 				_record_transform_undo()
 			elif selection_transform != Transform2D.IDENTITY:
@@ -1860,9 +1938,12 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			selection_drag_handle = -1
 			touch_drag_selection = false
 			touch_drag_handle = -1
+			_text_live_reflow_active = false
 			selection_orig_strokes_data.clear()
 			selection_orig_images_data.clear()
 			selection_orig_texts_data.clear()
+			if tap_edit_txt != null and _register_or_trigger_text_double_tap(tap_edit_txt, e.position):
+				return
 			_refresh()
 			return
 
@@ -2055,6 +2136,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			elif _is_standard_erasing():
 				_finger_erase_pending = true
 				_finger_erase_start = e.position
+				overlay.queue_redraw()
 			else:
 				_begin_stroke(e.position)
 				pen_stroke = true
@@ -2166,6 +2248,8 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 				var m1 := _erase_sweep(last_erase_world, cur_w)
 				last_erase_world = cur_w
 				_refresh_erase_mask(m0 | m1)
+			else:
+				overlay.queue_redraw()
 		elif live_erasing:
 			var cur_w := to_world(e.position)
 			var mask := _erase_sweep(last_erase_world, cur_w)
@@ -2225,8 +2309,8 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 		_begin_lasso(screen_p)
 		overlay.queue_redraw()
 	elif _is_standard_erasing():
-		_stylus_erase_pending = true
-		_stylus_erase_start = screen_p
+		var mask := _begin_erase(screen_p)
+		_refresh_erase_mask(mask)
 	else:
 		_begin_stroke(screen_p)
 		pen_stroke = true
@@ -2266,6 +2350,8 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vect
 			var m1 := _erase_sweep(last_erase_world, cur_w)
 			last_erase_world = cur_w
 			_refresh_erase_mask(m0 | m1)
+		else:
+			overlay.queue_redraw()
 	elif live_erasing:
 		var cur_w := to_world(screen_p)
 		var mask := _erase_sweep(last_erase_world, cur_w)
@@ -3610,7 +3696,23 @@ func _begin_new_text(world_pos: Vector2, wrap_w: float = 0.0) -> void:
 	_open_text_editor()
 
 
-func _begin_edit_text(item: NoteText) -> void:
+func _register_or_trigger_text_double_tap(txt: NoteText, screen_p: Vector2) -> bool:
+	if txt == null or current_tool != Tool.LASSO_SELECT:
+		_last_select_text_tap_item = null
+		return false
+	var now := Time.get_ticks_msec()
+	if _last_select_text_tap_item == txt and (now - _last_select_text_tap_msec <= 400) and screen_p.distance_to(_last_select_text_tap_screen) <= 28.0:
+		_last_select_text_tap_item = null
+		_last_select_text_tap_msec = -10000
+		_begin_edit_text(txt, to_world(screen_p))
+		return true
+	_last_select_text_tap_item = txt
+	_last_select_text_tap_msec = now
+	_last_select_text_tap_screen = screen_p
+	return false
+
+
+func _begin_edit_text(item: NoteText, caret_world_pos: Vector2 = Vector2.INF) -> void:
 	if item == null:
 		return
 	if _is_editing_text():
@@ -3627,15 +3729,15 @@ func _begin_edit_text(item: NoteText) -> void:
 		"max_width": item.max_width
 	}
 	text_size = item.font_size
-	_open_text_editor()
+	_open_text_editor(caret_world_pos)
 	tool_changed.emit()
 
 
-func _open_text_editor() -> void:
+func _open_text_editor(caret_world_pos: Vector2 = Vector2.INF) -> void:
 	if text_editor == null or editing_text == null:
 		return
 	text_editor.paper_color = paper_color
-	text_editor.begin_edit(editing_text, zoom)
+	text_editor.begin_edit(editing_text, zoom, caret_world_pos)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
 	text_editor.show_virtual_keyboard()
@@ -4482,6 +4584,25 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 
 	elif selection_drag_mode == 2:
 		var r0 := selection_initial_rect
+		if _is_only_texts_selected() and selected_texts.size() == 1 and selection_drag_handle in [4, 5, 6, 7] and not selection_orig_texts_data.is_empty():
+			var txt: NoteText = selected_texts[0]
+			if is_zero_approx(txt.rotation):
+				var orig_pos: Vector2 = selection_orig_texts_data[0]["position"]
+				if selection_drag_handle == 5 or selection_drag_handle == 7:
+					var new_w := maxf(24.0, (wp.x - r0.position.x) if selection_drag_handle == 5 else (r0.position.x + r0.size.x - wp.x))
+					txt.max_width = new_w
+					txt.recalculate_size()
+					txt.position = Vector2(r0.position.x, orig_pos.y) if selection_drag_handle == 5 else Vector2(r0.position.x + r0.size.x - txt.size.x, orig_pos.y)
+				else:
+					var target_h := maxf(txt.font_size, (r0.position.y + r0.size.y - wp.y) if selection_drag_handle == 4 else (wp.y - r0.position.y))
+					txt.reflow_to_height(target_h)
+					txt.position = Vector2(orig_pos.x, orig_pos.y) if selection_drag_handle == 6 else Vector2(orig_pos.x, r0.position.y + r0.size.y - txt.size.y)
+				_text_live_reflow_active = true
+				selection_transform = Transform2D.IDENTITY
+				selection_rect = txt.get_bounds()
+				_refresh_selection_edit()
+				return
+
 		var w0 := maxf(1.0, r0.size.x)
 		var h0 := maxf(1.0, r0.size.y)
 		var pivot := Vector2.ZERO
@@ -4661,7 +4782,14 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 			_select_at_click(to_world(screen_p))
 			overlay.queue_redraw()
 			return
-		if selection_drag_mode == 4:
+		var tap_edit_txt: NoteText = null
+		if selection_drag_mode == 1 and selection_transform == Transform2D.IDENTITY and not _text_live_reflow_active and _is_only_texts_selected() and selected_texts.size() == 1 and screen_p.distance_to(to_screen(selection_drag_start)) <= CLICK_DRAG_THRESHOLD:
+			tap_edit_txt = selected_texts[0]
+		if _text_live_reflow_active:
+			_text_live_reflow_active = false
+			_recalculate_selection_bounds()
+			_record_transform_undo()
+		elif selection_drag_mode == 4:
 			_recalculate_selection_bounds()
 			_record_transform_undo()
 		elif selection_transform != Transform2D.IDENTITY:
@@ -4673,6 +4801,8 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 		selection_orig_strokes_data.clear()
 		selection_orig_images_data.clear()
 		selection_orig_texts_data.clear()
+		if tap_edit_txt != null and _register_or_trigger_text_double_tap(tap_edit_txt, screen_p):
+			return
 		_update_selection_menu()
 		_refresh_selection_edit()
 		return
@@ -4952,6 +5082,7 @@ func _recalculate_selection_bounds() -> void:
 
 func _clear_selection() -> void:
 	_hide_touch_context_menu()
+	_text_live_reflow_active = false
 	var re_mask := _reattach_detached_selected_strokes()
 	selected_strokes.clear()
 	selected_images.clear()
@@ -5280,7 +5411,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 	_refresh_selection_edit()
 
 
-func detach_drag_duplicate_payload() -> Dictionary:
+func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	var out_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		if selection_move_offset != Vector2.ZERO:
@@ -5320,11 +5451,18 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		out_texts.append(txt)
 
 	var payload_rect := selection_rect
-	var touch_idx := _drag_dup_touch_index
 	drag_duplicate_active = false
 	_drag_dup_touch_index = -1
 	selection_drag_mode = 0
 	selection_drag_handle = -1
+	touch_drag_selection = false
+	touch_drag_handle = -1
+	_stylus_touch_idx = -1
+	_stylus_erase_pending = false
+	_finger_drawing = false
+	_finger_draw_touch_idx = -1
+	active_touches.clear()
+	touch_last_seen.clear()
 	selection_transform = Transform2D.IDENTITY
 	selection_move_offset = Vector2.ZERO
 	selection_orig_strokes_data.clear()
@@ -5354,6 +5492,40 @@ func detach_drag_duplicate_payload() -> Dictionary:
 		"source_zoom": zoom,
 		"touch_index": touch_idx
 	}
+
+
+func detach_drag_duplicate_payload() -> Dictionary:
+	return _extract_selection_payload(_drag_dup_touch_index)
+
+
+func _snapshot_erase_indices(items: Array, master: Array, clone_fn: Callable) -> Array:
+	var indexed: Array = []
+	for it in items:
+		var idx := master.find(it)
+		if idx != -1:
+			indexed.append([idx, clone_fn.call(it)])
+	indexed.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+	for k in range(indexed.size()):
+		indexed[k][0] = int(indexed[k][0]) - k
+	return indexed
+
+
+func detach_drag_move_payload(touch_idx: int = -1) -> Dictionary:
+	if not _has_selection():
+		return {}
+	_ensure_render_batches()
+	_detach_selected_strokes_for_edit()
+	var erased_strokes := _snapshot_erase_indices(selected_strokes, strokes, _clone_stroke)
+	var erased_imgs := _snapshot_erase_indices(selected_images, images, _clone_image)
+	var erased_texts := _snapshot_erase_indices(selected_texts, texts, _clone_text)
+	undo_stack.append({
+		"type": "lasso_erase",
+		"strokes": erased_strokes,
+		"images": erased_imgs,
+		"texts": erased_texts
+	})
+	redo_stack.clear()
+	return _extract_selection_payload(touch_idx)
 
 
 func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> void:
@@ -5567,6 +5739,7 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.texture = img.texture
 	cloned.rel_path = img.rel_path
 	cloned.is_pdf_page = img.is_pdf_page
+	cloned.pdf_doc_id = img.pdf_doc_id
 	cloned.pdf_page_index = img.pdf_page_index
 	cloned.pdf_base_size = img.pdf_base_size
 	cloned.pdf_thumb = img.pdf_thumb

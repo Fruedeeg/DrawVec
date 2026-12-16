@@ -710,6 +710,36 @@ func rotate_around(pivot: Vector2, angle: float) -> void:
 	rotation = wrapf(rotation + angle, -PI, PI)
 
 
+func reflow_to_height(target_h: float) -> void:
+	_ensure_runs_synced()
+	var min_w := maxf(24.0, font_size)
+	max_width = 0.0
+	recalculate_size()
+	var unwrapped_w := size.x
+	var min_h := size.y
+	if target_h <= min_h + 1.0 or unwrapped_w <= min_w:
+		return
+
+	var lo := min_w
+	var hi := unwrapped_w
+	var best_w := unwrapped_w
+	var best_err := absf(min_h - target_h)
+	for _it in range(12):
+		var mid := (lo + hi) * 0.5
+		max_width = mid
+		recalculate_size()
+		var err := absf(size.y - target_h)
+		if err < best_err - 0.5 or (absf(err - best_err) <= 0.5 and mid > best_w):
+			best_err = err
+			best_w = mid
+		if size.y > target_h:
+			lo = mid
+		else:
+			hi = mid
+	max_width = best_w
+	recalculate_size()
+
+
 func scale_around(pivot: Vector2, factor: Vector2) -> void:
 	_ensure_runs_synced()
 	var fx := absf(factor.x)

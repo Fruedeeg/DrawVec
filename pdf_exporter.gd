@@ -33,7 +33,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var margin_pt := clampf(float(options.get("margin", 28.0)), 0.0, 120.0)
 
 	var bounds := _compute_content_bounds(canvas)
-	var pages := _build_page_specs(canvas, bounds, mode, margin_pt)
+	var pages := _build_page_specs(canvas, bounds, mode, margin_pt, options)
 	if pages.is_empty():
 		return {"ok": false, "pages": 0, "bytes": 0, "error": "No pages generated."}
 
@@ -215,10 +215,12 @@ static func _compute_content_bounds(canvas: InkCanvas) -> Rect2:
 	return r
 
 
-static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: String, margin_pt: float) -> Array[Dictionary]:
+static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: String, margin_pt: float, options: Dictionary = {}) -> Array[Dictionary]:
 	var eff_mode := mode
 	if eff_mode == "auto":
 		eff_mode = "pdf_pages" if canvas.has_pdf_pages() else "fit"
+	var side_pad := clampf(float(options.get("expanded_side_pad", margin_pt)), 0.0, 400.0)
+	var const_width := bool(options.get("expanded_constant_width", false))
 
 	var pages: Array[Dictionary] = []
 	if eff_mode == "pdf_pages" or eff_mode == "pdf_pages_expanded":
@@ -249,6 +251,7 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 						if not nt.text.is_empty():
 							item_boxes.append(nt.get_bounds())
 
+			var orig_pdf_rects: Array[Rect2] = []
 			for p_img in pdf_imgs:
 				var pr := p_img.rect
 				var w_rect := pr
@@ -285,13 +288,14 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 							max_x = minf(right_limit, ib.end.x)
 							has_right = true
 					if has_left:
-						min_x = maxf(left_limit, min_x - margin_pt)
+						min_x = maxf(left_limit, min_x - side_pad)
 					if has_right:
-						max_x = minf(right_limit, max_x + margin_pt)
+						max_x = minf(right_limit, max_x + side_pad)
 					w_rect = Rect2(min_x, pr.position.y, maxf(pr.size.x, max_x - min_x), pr.size.y)
 
 				var pw := maxf(72.0, w_rect.size.x)
 				var ph := maxf(72.0, w_rect.size.y)
+				orig_pdf_rects.append(pr)
 				pages.append({
 					"world_rect": w_rect,
 					"page_w": pw,
@@ -300,6 +304,24 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 					"off_x": 0.0,
 					"off_y": 0.0
 				})
+			if eff_mode == "pdf_pages_expanded" and const_width and pages.size() > 1:
+				var max_w := 0.0
+				var max_left_ext := 0.0
+				for i in range(pages.size()):
+					var w_r: Rect2 = pages[i]["world_rect"]
+					var orig_pr := orig_pdf_rects[i]
+					max_w = maxf(max_w, w_r.size.x)
+					max_left_ext = maxf(max_left_ext, orig_pr.position.x - w_r.position.x)
+				for i in range(pages.size()):
+					var w_r: Rect2 = pages[i]["world_rect"]
+					if w_r.size.x < max_w:
+						var extra := max_w - w_r.size.x
+						var cur_l := orig_pdf_rects[i].position.x - w_r.position.x
+						var extra_l := clampf(max_left_ext - cur_l, 0.0, extra)
+						w_r.position.x -= extra_l
+						w_r.size.x = max_w
+						pages[i]["world_rect"] = w_r
+						pages[i]["page_w"] = maxf(72.0, max_w)
 			return pages
 		eff_mode = "fit"
 
