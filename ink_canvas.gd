@@ -52,6 +52,9 @@ var ink_layer: Node2D
 @export var smoothing_algorithm: int = StrokeSmoother.Algorithm.ONE_EURO
 @export var use_pressure := true
 @export var min_pressure_scale := 0.3
+@export var width_dynamics_mode: int = PenDynamics.Mode.PRESSURE_LINEAR
+@export_range(0.0, 1.0) var width_dynamics_strength: float = 1.0
+@export_range(0.0, 180.0) var nib_angle_deg: float = 45.0
 @export_range(1, 4) var supersample := 2
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
 @export var hide_os_cursor := true
@@ -134,6 +137,12 @@ var live_tip := Vector2.ZERO
 var start_screen := Vector2.ZERO
 var pen_stroke := false
 var pressure := 1.0
+var _stroke_speed_px := 0.0
+var _stroke_angle := 0.0
+var _stroke_has_angle := false
+var _stroke_tilt := Vector2.ZERO
+var _last_motion_screen := Vector2.ZERO
+var _last_motion_usec := 0
 var filter := StrokeSmoother.new()
 var sampler := CurveSampler.new()
 var out_p := PackedVector2Array()
@@ -1127,12 +1136,45 @@ func _zoom_at(screen_p: Vector2, factor: float) -> void:
 
 
 func _target_width() -> float:
-	var base := highlighter_size if current_tool == Tool.HIGHLIGHTER else brush_size
-	if not use_pressure or not pen_stroke:
-		return base
-	if (_stylus_touch_idx != -1 or _finger_drawing or finger_draw_mode) and not _stylus_has_pressure:
-		return base
-	return base * lerpf(min_pressure_scale, 1.0, clampf(pressure, 0.0, 1.0))
+	if current_tool == Tool.HIGHLIGHTER:
+		if not use_pressure or not pen_stroke or not _stylus_has_pressure:
+			return highlighter_size
+		return highlighter_size * lerpf(min_pressure_scale, 1.0, clampf(pressure, 0.0, 1.0))
+	if not pen_stroke:
+		return brush_size
+	return PenDynamics.compute_width(
+		brush_size,
+		width_dynamics_mode,
+		width_dynamics_strength,
+		min_pressure_scale,
+		use_pressure,
+		pressure,
+		_stylus_has_pressure,
+		_stroke_speed_px,
+		_stroke_angle,
+		_stroke_tilt,
+		nib_angle_deg
+	)
+
+
+func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
+	var now := Time.get_ticks_usec()
+	var dt := clampf(float(now - _last_motion_usec) / 1_000_000.0, 0.002, 0.1)
+	_last_motion_usec = now
+	var dvec := raw_screen - _last_motion_screen
+	var dist := dvec.length()
+	var inst_speed := dist / dt
+	_stroke_speed_px = lerpf(_stroke_speed_px, inst_speed, 0.32)
+	if dist > 1.5:
+		var ang := dvec.angle()
+		if not _stroke_has_angle:
+			_stroke_angle = ang
+			_stroke_has_angle = true
+		else:
+			_stroke_angle = lerp_angle(_stroke_angle, ang, 0.35)
+		_last_motion_screen = raw_screen
+	if tilt_vec != Vector2.ZERO:
+		_stroke_tilt = _stroke_tilt.lerp(tilt_vec, 0.4) if _stroke_tilt != Vector2.ZERO else tilt_vec
 
 func _is_standard_erasing() -> bool:
 	return current_tool == Tool.ERASER or pen_inverted
@@ -1740,7 +1782,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 			last_pen_time_msec = Time.get_ticks_msec()
 			var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
 			pen_inverted = e.pen_inverted
-			_drag_stylus_touch(e.position, p)
+			_drag_stylus_touch(e.position, p, e.tilt)
 		return
 
 	if not finger_draw_mode and (e.pressure > 0.0 or e.pen_inverted or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))):
@@ -1758,7 +1800,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		_stylus_touch_idx = e.index
 		var p0 := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
 		_begin_stylus_touch(start_p, p0)
-		_drag_stylus_touch(e.position, p0)
+		_drag_stylus_touch(e.position, p0, e.tilt)
 		_refresh()
 		return
 
@@ -2024,7 +2066,7 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 			_refresh_erase_mask(mask)
 		elif live != null:
 			var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else -1.0)
-			_extend_finger_stroke(e.position, p)
+			_extend_finger_stroke(e.position, p, e.tilt)
 			if live != null:
 				_refresh_live_stroke()
 	elif active_touches.size() >= 2:
@@ -2090,7 +2132,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 		_refresh_live_stroke()
 
 
-func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
+func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vector2 = Vector2.ZERO) -> void:
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
 	cursor_pos = screen_p
@@ -2123,7 +2165,7 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 		last_erase_world = cur_w
 		_refresh_erase_mask(mask)
 	elif live != null:
-		_extend_finger_stroke(screen_p, raw_pressure)
+		_extend_finger_stroke(screen_p, raw_pressure, input_tilt)
 		if live != null:
 			_refresh_live_stroke()
 
@@ -2155,10 +2197,11 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 		_refresh_erase_mask(mask)
 
 
-func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0) -> void:
+func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_tilt: Vector2 = Vector2.ZERO) -> void:
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
+	_update_stroke_kinematics(raw, input_tilt)
 	if input_pressure > 0.0:
 		var norm_p := _normalize_stylus_pressure(input_pressure)
 		if not _stylus_has_pressure:
@@ -2181,7 +2224,8 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0) -> void:
 
 	if not sampler.cp.is_empty() and to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX:
 		var pw := to_world(p)
-		var max_step := WIDTH_SLOPE * brush_size * sampler.last_control().distance_to(pw)
+		var slope := PenDynamics.width_slope_for_mode(width_dynamics_mode)
+		var max_step := slope * brush_size * sampler.last_control().distance_to(pw)
 		var lw := sampler.last_width()
 		_add_control(pw, clampf(_target_width(), lw - max_step, lw + max_step))
 
@@ -2616,6 +2660,12 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	pen_stroke = false
 	_stylus_has_pressure = false
 	pressure = 1.0
+	_stroke_speed_px = 0.0
+	_stroke_angle = 0.0
+	_stroke_has_angle = false
+	_stroke_tilt = Vector2.ZERO
+	_last_motion_screen = screen_p
+	_last_motion_usec = Time.get_ticks_usec()
 	_shape_snapped = false
 	_shape_kind = ""
 	_hold_anchor_screen = screen_p
@@ -2642,6 +2692,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
+	_update_stroke_kinematics(raw, e.tilt)
 
 	if sampler.cp.is_empty():
 		if _is_pen_pressure(e.pressure) or e.pen_inverted or finger_draw_mode:
@@ -2678,7 +2729,8 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 
 	if to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX:
 		var pw := to_world(p)
-		var max_step := WIDTH_SLOPE * brush_size * sampler.last_control().distance_to(pw)
+		var slope := PenDynamics.width_slope_for_mode(width_dynamics_mode)
+		var max_step := slope * brush_size * sampler.last_control().distance_to(pw)
 		var lw := sampler.last_width()
 		_add_control(pw, clampf(_target_width(), lw - max_step, lw + max_step))
 
@@ -2724,8 +2776,8 @@ func _end_stroke(screen_p: Vector2) -> int:
 				var end_gap := raw_end.distance_to(live_tip)
 				if end_gap > 0.0001 and end_gap * zoom < 64.0:
 					live.add_point(live_tip.lerp(raw_end, 0.65), sampler.last_width())
-			if smoothing_algorithm == StrokeSmoother.Algorithm.POST_CHAIKIN and smoothing > 0.01 and live.points.size() >= 3:
-				var smoothed := filter.post_smooth(live.points, live.widths)
+			if filter.is_post_algorithm() and smoothing > 0.01 and live.points.size() >= 3:
+				var smoothed := filter.post_smooth(live.points, live.widths, 1.0 / maxf(zoom, 0.01))
 				live.points = smoothed["points"]
 				live.widths = smoothed["widths"]
 				live._dirty = true

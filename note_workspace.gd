@@ -124,6 +124,12 @@ var lbl_grid_thickness_val: Label
 var chk_pressure: CheckButton
 var slider_min_pressure: HSlider
 var lbl_min_pressure_val: Label
+var opt_width_mode: OptionButton
+var lbl_width_mode_desc: Label
+var slider_width_strength: HSlider
+var lbl_width_strength_val: Label
+var slider_nib_angle: HSlider
+var lbl_nib_angle_val: Label
 var opt_smooth_algo: OptionButton
 var lbl_smooth_algo_desc: Label
 var slider_def_smooth: HSlider
@@ -248,6 +254,9 @@ func _get_default_settings() -> Dictionary:
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
 		"use_pressure": true,
 		"min_pressure_scale": 0.3,
+		"width_dynamics_mode": int(PenDynamics.Mode.PRESSURE_LINEAR),
+		"width_dynamics_strength": 1.0,
+		"nib_angle_deg": 45.0,
 		"smoothing_algorithm": int(StrokeSmoother.Algorithm.ONE_EURO),
 		"smoothing": 0.2,
 		"hold_shape_enabled": true,
@@ -1885,6 +1894,53 @@ func _setup_settings_popup() -> void:
 	slider_min_pressure = r_minp["slider"]
 	lbl_min_pressure_val = r_minp["val"]
 
+	var wm_row := HBoxContainer.new()
+	wm_row.add_theme_constant_override("separation", 6)
+	sec_draw.add_child(wm_row)
+
+	var lbl_wm := Label.new()
+	lbl_wm.text = "Width Mode"
+	lbl_wm.custom_minimum_size = Vector2(96, 0)
+	wm_row.add_child(lbl_wm)
+
+	opt_width_mode = OptionButton.new()
+	opt_width_mode.focus_mode = Control.FOCUS_NONE
+	opt_width_mode.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in range(PenDynamics.MODE_NAMES.size()):
+		opt_width_mode.add_item(PenDynamics.MODE_NAMES[i], i)
+	opt_width_mode.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		workspace_settings["width_dynamics_mode"] = idx
+		_apply_global_setting("width_dynamics_mode", idx)
+		if lbl_width_mode_desc != null:
+			lbl_width_mode_desc.text = PenDynamics.get_description(idx)
+	)
+	wm_row.add_child(opt_width_mode)
+
+	lbl_width_mode_desc = Label.new()
+	lbl_width_mode_desc.add_theme_font_size_override("font_size", 11)
+	lbl_width_mode_desc.modulate = Color(1, 1, 1, 0.65)
+	lbl_width_mode_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_width_mode_desc.text = PenDynamics.get_description(PenDynamics.Mode.PRESSURE_LINEAR)
+	sec_draw.add_child(lbl_width_mode_desc)
+
+	var r_ws := _add_labeled_slider(sec_draw, "Width Strength", 0.0, 1.0, 0.05, 1.0, func(v: float):
+		workspace_settings["width_dynamics_strength"] = v
+		_apply_global_setting("width_dynamics_strength", v)
+		lbl_width_strength_val.text = "%d%%" % roundi(v * 100.0)
+	)
+	slider_width_strength = r_ws["slider"]
+	lbl_width_strength_val = r_ws["val"]
+
+	var r_na := _add_labeled_slider(sec_draw, "Nib Angle", 0.0, 180.0, 5.0, 45.0, func(v: float):
+		workspace_settings["nib_angle_deg"] = v
+		_apply_global_setting("nib_angle_deg", v)
+		lbl_nib_angle_val.text = "%d°" % roundi(v)
+	)
+	slider_nib_angle = r_na["slider"]
+	lbl_nib_angle_val = r_na["val"]
+
 	var algo_row := HBoxContainer.new()
 	algo_row.add_theme_constant_override("separation", 6)
 	sec_draw.add_child(algo_row)
@@ -2357,6 +2413,9 @@ func _apply_global_setting(key: String, val) -> void:
 		match key:
 			"use_pressure": c.use_pressure = bool(val)
 			"min_pressure_scale": c.min_pressure_scale = float(val)
+			"width_dynamics_mode": c.width_dynamics_mode = int(val)
+			"width_dynamics_strength": c.width_dynamics_strength = float(val)
+			"nib_angle_deg": c.nib_angle_deg = float(val)
 			"smoothing_algorithm": c.smoothing_algorithm = int(val)
 			"smoothing": c.smoothing = float(val)
 			"hold_shape_enabled": c.hold_shape_enabled = bool(val)
@@ -2405,6 +2464,9 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 		c.pdf_cover_alone = bool(s.get("pdf_cover_alone", false))
 	c.use_pressure = bool(s.get("use_pressure", true))
 	c.min_pressure_scale = float(s.get("min_pressure_scale", 0.3))
+	c.width_dynamics_mode = int(s.get("width_dynamics_mode", int(PenDynamics.Mode.PRESSURE_LINEAR)))
+	c.width_dynamics_strength = float(s.get("width_dynamics_strength", 1.0))
+	c.nib_angle_deg = float(s.get("nib_angle_deg", 45.0))
 	c.smoothing_algorithm = int(s.get("smoothing_algorithm", int(StrokeSmoother.Algorithm.ONE_EURO)))
 	c.smoothing = float(s.get("smoothing", 0.2))
 	c.hold_shape_enabled = bool(s.get("hold_shape_enabled", true))
@@ -3045,6 +3107,17 @@ func _sync_toolbar() -> void:
 	if slider_min_pressure != null:
 		slider_min_pressure.set_value_no_signal(active_c.min_pressure_scale)
 		lbl_min_pressure_val.text = "%d%%" % roundi(active_c.min_pressure_scale * 100.0)
+	if opt_width_mode != null:
+		var wm := clampi(active_c.width_dynamics_mode, 0, PenDynamics.MODE_NAMES.size() - 1)
+		opt_width_mode.select(wm)
+		if lbl_width_mode_desc != null:
+			lbl_width_mode_desc.text = PenDynamics.get_description(wm)
+	if slider_width_strength != null:
+		slider_width_strength.set_value_no_signal(active_c.width_dynamics_strength)
+		lbl_width_strength_val.text = "%d%%" % roundi(active_c.width_dynamics_strength * 100.0)
+	if slider_nib_angle != null:
+		slider_nib_angle.set_value_no_signal(active_c.nib_angle_deg)
+		lbl_nib_angle_val.text = "%d°" % roundi(active_c.nib_angle_deg)
 	if opt_smooth_algo != null:
 		var sa := clampi(active_c.smoothing_algorithm, 0, StrokeSmoother.ALGO_NAMES.size() - 1)
 		opt_smooth_algo.select(sa)
