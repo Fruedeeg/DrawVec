@@ -12,6 +12,10 @@ static var pencil_pressure: float = 0.0
 static var pencil_norm_pos: Vector2 = Vector2.ZERO
 static var pencil_last_msec: int = -100000
 
+static var hover_active: bool = false
+static var hover_norm_pos: Vector2 = Vector2.ZERO
+static var hover_last_msec: int = -100000
+
 static var _event_queue: Array[Dictionary] = []
 static var _seen_event_ids: Dictionary = {}
 static var _poll_accum: float = 0.0
@@ -78,6 +82,9 @@ static func reset_for_test() -> void:
 	pencil_pressure = 0.0
 	pencil_norm_pos = Vector2.ZERO
 	pencil_last_msec = -100000
+	hover_active = false
+	hover_norm_pos = Vector2.ZERO
+	hover_last_msec = -100000
 	_event_queue.clear()
 	_seen_event_ids.clear()
 	_poll_accum = 0.0
@@ -104,6 +111,11 @@ static func _ingest_event(d: Dictionary) -> void:
 		pencil_pressure = clampf(float(d.get("pressure", 0.0)), 0.0, 1.0)
 		pencil_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		pencil_last_msec = Time.get_ticks_msec()
+		return
+	if ev_name == "pencil_hover":
+		hover_active = bool(d.get("active", false))
+		hover_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
+		hover_last_msec = Time.get_ticks_msec()
 		return
 	if ev_name.is_empty():
 		return
@@ -154,13 +166,15 @@ static func is_pencil_touch_near(global_pos: Vector2, viewport_size: Vector2, to
 static func pdf_page_count(global_path: String) -> int:
 	if not is_available() or global_path.is_empty():
 		return 0
-	var res := _rpc_call({"cmd": "pdf_page_count", "path": global_path}, 5000)
+	var gp := ProjectSettings.globalize_path(global_path)
+	var res := _rpc_call({"cmd": "pdf_page_count", "path": gp}, 5000)
 	return int(res.get("count", 0)) if bool(res.get("ok", false)) else 0
 
 
 static func pdf_render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if not is_available() or global_path.is_empty():
 		return null
+	var gp := ProjectSettings.globalize_path(global_path)
 	var tmp_dir := OS.get_user_data_dir().path_join(".ios_bridge/pdf_tmp")
 	if not DirAccess.dir_exists_absolute(tmp_dir):
 		DirAccess.make_dir_recursive_absolute(tmp_dir)
@@ -168,7 +182,7 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float) 
 	var out_path := tmp_dir.path_join("page_%d_%d.png" % [Time.get_ticks_msec(), _tmp_seq])
 	var res := _rpc_call({
 		"cmd": "pdf_render_page",
-		"path": global_path,
+		"path": gp,
 		"page": page_index,
 		"scale": scale,
 		"out": out_path
@@ -184,7 +198,7 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float) 
 static func pdf_close(global_path: String) -> void:
 	if not is_available() or global_path.is_empty():
 		return
-	_rpc_call({"cmd": "pdf_close", "path": global_path}, 1500)
+	_rpc_call({"cmd": "pdf_close", "path": ProjectSettings.globalize_path(global_path)}, 1500)
 
 
 static func open_photo_picker(tag: String = "insert_image") -> bool:
@@ -204,7 +218,7 @@ static func open_file_picker(types: Array, tag: String = "insert_file") -> bool:
 static func share_file(global_path: String) -> bool:
 	if not is_available() or global_path.is_empty():
 		return false
-	var res := _rpc_call({"cmd": "share_file", "path": global_path}, 2000)
+	var res := _rpc_call({"cmd": "share_file", "path": ProjectSettings.globalize_path(global_path)}, 2000)
 	return bool(res.get("ok", false))
 
 

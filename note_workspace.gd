@@ -172,12 +172,15 @@ var lbl_pdf_col_gap_val: Label
 
 # Display & Navigation controls
 var chk_hide_cursor: CheckButton
+var chk_show_pen_tip: CheckButton
 var ss_buttons: Array[Button] = []
 var msaa_buttons: Array[Button] = []
 var slider_zoom_step: HSlider
 var lbl_zoom_step_val: Label
 var slider_palm_ms: HSlider
 var lbl_palm_ms_val: Label
+var slider_hold_menu_delay: HSlider
+var lbl_hold_menu_delay_val: Label
 var chk_touch_multitap: CheckButton
 var chk_finger_draw: CheckButton
 var slider_ui_scale: HSlider
@@ -279,11 +282,13 @@ func _get_default_settings() -> Dictionary:
 		"pdf_page_gap": 40.0,
 		"pdf_column_gap": 28.0,
 		"hide_os_cursor": true,
+		"show_pen_tip": true,
 		"supersample": 2,
 		"msaa_level": int(Viewport.MSAA_4X),
 		"ui_scale": 1.0,
 		"zoom_step_factor": 1.1,
 		"palm_rejection_ms": 400,
+		"touch_hold_menu_delay": 0.28,
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
 		"touch_multitap_undo_redo": true
 	}
@@ -374,6 +379,22 @@ func _process(delta: float) -> void:
 	if not IOSBridge.is_available():
 		return
 	var evs := IOSBridge.drain_events(delta)
+	var now_ms := Time.get_ticks_msec()
+	var hover_on := IOSBridge.hover_active and (now_ms - IOSBridge.hover_last_msec < 250)
+	if hover_on:
+		var vp_sz := get_viewport().get_visible_rect().size
+		var hpos := Vector2(IOSBridge.hover_norm_pos.x * vp_sz.x, IOSBridge.hover_norm_pos.y * vp_sz.y)
+		for c in canvases:
+			if c != null and c.visible:
+				var grect := c.get_global_rect()
+				if grect.has_point(hpos):
+					c.update_external_hover(true, hpos - grect.position)
+				else:
+					c.update_external_hover(false, Vector2.ZERO)
+	elif IOSBridge.hover_last_msec > 0 and (now_ms - IOSBridge.hover_last_msec < 600):
+		for c in canvases:
+			if c != null and c.visible and c.cursor_inside:
+				c.update_external_hover(false, Vector2.ZERO)
 	if evs.is_empty():
 		return
 	for ev in evs:
@@ -795,9 +816,9 @@ func _setup_floating_toolbox() -> void:
 	btn_insert_plus.pressed.connect(_toggle_insert_popup)
 
 	btn_add_color = Button.new()
-	UiIcons.apply_button_icon(btn_add_color, "plus", 15.0)
+	UiIcons.apply_button_icon(btn_add_color, "plus", 18.0)
 	btn_add_color.focus_mode = Control.FOCUS_NONE
-	btn_add_color.custom_minimum_size = Vector2(26, 26)
+	btn_add_color.custom_minimum_size = Vector2(34, 34)
 	btn_add_color.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_add_color.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	btn_add_color.tooltip_text = "Add New Color Preset"
@@ -838,17 +859,17 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 	for i in range(palette_colors.size()):
 		var cb := Button.new()
 		cb.focus_mode = Control.FOCUS_NONE
-		cb.custom_minimum_size = Vector2(24, 24)
+		cb.custom_minimum_size = Vector2(34, 34)
 		cb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		cb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		cb.tooltip_text = "Select color (click again when active to edit/remove)"
 
 		var c_style := StyleBoxFlat.new()
 		c_style.bg_color = palette_colors[i]
-		c_style.corner_radius_bottom_left = 4
-		c_style.corner_radius_bottom_right = 4
-		c_style.corner_radius_top_left = 4
-		c_style.corner_radius_top_right = 4
+		c_style.corner_radius_bottom_left = 17
+		c_style.corner_radius_bottom_right = 17
+		c_style.corner_radius_top_left = 17
+		c_style.corner_radius_top_right = 17
 		cb.add_theme_stylebox_override("normal", c_style)
 		cb.add_theme_stylebox_override("hover", c_style)
 		cb.add_theme_stylebox_override("pressed", c_style)
@@ -2251,6 +2272,17 @@ func _setup_settings_popup() -> void:
 	)
 	sec_disp.add_child(chk_hide_cursor)
 
+	chk_show_pen_tip = CheckButton.new()
+	chk_show_pen_tip.text = "Show Pen / Brush Tip Cursor"
+	chk_show_pen_tip.focus_mode = Control.FOCUS_NONE
+	chk_show_pen_tip.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["show_pen_tip"] = on
+		_apply_global_setting("show_pen_tip", on)
+	)
+	sec_disp.add_child(chk_show_pen_tip)
+
 	var ss_row := HBoxContainer.new()
 	ss_row.add_theme_constant_override("separation", 4)
 	sec_disp.add_child(ss_row)
@@ -2313,6 +2345,14 @@ func _setup_settings_popup() -> void:
 	)
 	slider_palm_ms = r_palm["slider"]
 	lbl_palm_ms_val = r_palm["val"]
+
+	var r_hm := _add_labeled_slider(sec_disp, "Hold Menu Delay", 0.10, 0.80, 0.02, 0.28, func(v: float):
+		workspace_settings["touch_hold_menu_delay"] = v
+		_apply_global_setting("touch_hold_menu_delay", v)
+		lbl_hold_menu_delay_val.text = "%.2fs" % v
+	)
+	slider_hold_menu_delay = r_hm["slider"]
+	lbl_hold_menu_delay_val = r_hm["val"]
 
 	chk_touch_multitap = CheckButton.new()
 	chk_touch_multitap.text = "2-Finger Undo / 3-Finger Redo"
@@ -2443,8 +2483,10 @@ func _apply_global_setting(key: String, val) -> void:
 			"pdf_page_gap": c.pdf_page_gap = float(val)
 			"pdf_column_gap": c.pdf_column_gap = float(val)
 			"hide_os_cursor": c.hide_os_cursor = bool(val)
+			"show_pen_tip": c.show_pen_tip = bool(val)
 			"zoom_step_factor": c.zoom_step_factor = float(val)
 			"palm_rejection_ms": c.palm_rejection_ms = int(val)
+			"touch_hold_menu_delay": c.touch_hold_menu_delay = float(val)
 			"finger_draw_mode": c.finger_draw_mode = bool(val)
 			"touch_multitap_undo_redo": c.touch_multitap_undo_redo = bool(val)
 		c._refresh()
@@ -2487,8 +2529,10 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.pdf_page_gap = float(s.get("pdf_page_gap", 40.0))
 	c.pdf_column_gap = float(s.get("pdf_column_gap", 28.0))
 	c.hide_os_cursor = bool(s.get("hide_os_cursor", true))
+	c.show_pen_tip = bool(s.get("show_pen_tip", true))
 	c.zoom_step_factor = float(s.get("zoom_step_factor", 1.1))
 	c.palm_rejection_ms = int(s.get("palm_rejection_ms", 400))
+	c.touch_hold_menu_delay = float(s.get("touch_hold_menu_delay", 0.28))
 	var def_finger := (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available()))
 	c.finger_draw_mode = bool(s.get("finger_draw_mode", def_finger))
 	c.touch_multitap_undo_redo = bool(s.get("touch_multitap_undo_redo", true))
@@ -2689,20 +2733,23 @@ func _open_export_pdf_file_dialog() -> void:
 					lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
 		)
 		add_child(export_pdf_dialog)
-	var default_name := (c.current_note if not c.current_note.is_empty() else "note") + ".pdf"
-	if OS.get_name() == "iOS" and IOSBridge.is_available():
-		var inbox := OS.get_user_data_dir().path_join(".ios_bridge/inbox")
-		if not DirAccess.dir_exists_absolute(inbox):
-			DirAccess.make_dir_recursive_absolute(inbox)
-		var out_path := inbox.path_join(default_name)
+	var raw_name := (c.current_note if not c.current_note.is_empty() else "note")
+	var safe_name := raw_name.replace("/", "_").replace("\\", "_").replace(":", "_") + ".pdf"
+	var default_name := safe_name
+	if OS.get_name() == "iOS":
+		var exp_dir := OS.get_user_data_dir().path_join("Exports")
+		if not DirAccess.dir_exists_absolute(exp_dir):
+			DirAccess.make_dir_recursive_absolute(exp_dir)
+		var out_path := exp_dir.path_join(default_name)
 		var res := PDFExporterRes.export_canvas_to_pdf(c, out_path, {
 			"mode": _export_pdf_mode,
 			"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
 		})
 		if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
-			IOSBridge.share_file(out_path)
+			if IOSBridge.is_available():
+				IOSBridge.share_file(out_path)
 			if lbl_export_pdf_status != null:
-				lbl_export_pdf_status.text = "Exported %d page(s) to %s" % [int(res["pages"]), default_name]
+				lbl_export_pdf_status.text = "Exported %d page(s) to Exports/%s" % [int(res["pages"]), default_name]
 		else:
 			if lbl_export_pdf_status != null:
 				lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
@@ -3182,6 +3229,8 @@ func _sync_toolbar() -> void:
 
 	if chk_hide_cursor != null:
 		chk_hide_cursor.set_pressed_no_signal(active_c.hide_os_cursor)
+	if chk_show_pen_tip != null:
+		chk_show_pen_tip.set_pressed_no_signal(active_c.show_pen_tip)
 	for i in range(ss_buttons.size()):
 		ss_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.supersample == (i + 1) else Color(1, 1, 1, 0.65)
 	for i in range(msaa_buttons.size()):
@@ -3192,6 +3241,9 @@ func _sync_toolbar() -> void:
 	if slider_palm_ms != null:
 		slider_palm_ms.set_value_no_signal(float(active_c.palm_rejection_ms))
 		lbl_palm_ms_val.text = "%dms" % active_c.palm_rejection_ms
+	if slider_hold_menu_delay != null:
+		slider_hold_menu_delay.set_value_no_signal(active_c.touch_hold_menu_delay)
+		lbl_hold_menu_delay_val.text = "%.2fs" % active_c.touch_hold_menu_delay
 	if chk_touch_multitap != null:
 		chk_touch_multitap.set_pressed_no_signal(active_c.touch_multitap_undo_redo)
 	if chk_finger_draw != null:
@@ -3302,7 +3354,13 @@ func _on_drag_duplicate_moved_global(src: InkCanvas, gpos: Vector2) -> void:
 				dst.accept_drag_duplicate_payload(payload, gpos)
 				var idx := canvases.find(dst)
 				if idx != -1 and idx != active_tab_idx:
-					_activate_tab(idx)
+					if active_tab_idx >= 0 and active_tab_idx < canvases.size():
+						_recent_tab_idx = active_tab_idx
+						canvases[active_tab_idx].is_active_canvas = false
+					active_tab_idx = idx
+					dst.is_active_canvas = true
+					_rebuild_tabs_ui.call_deferred()
+					_sync_toolbar.call_deferred()
 			return
 
 
@@ -3580,6 +3638,11 @@ func _rebuild_tabs_ui() -> void:
 func _on_split_drag_started() -> void:
 	_split_dragging = true
 	_split_collapse_side = ""
+	if current_mode == ViewMode.SPLIT:
+		if split_left_idx >= 0 and split_left_idx < canvases.size():
+			canvases[split_left_idx].set_live_resizing(true)
+		if split_right_idx >= 0 and split_right_idx < canvases.size():
+			canvases[split_right_idx].set_live_resizing(true)
 
 
 func _get_collapse_threshold_px(total_w: float) -> float:
@@ -3615,6 +3678,10 @@ func _on_split_dragged(offset: int) -> void:
 
 func _on_split_drag_ended() -> void:
 	_split_dragging = false
+	if split_left_idx >= 0 and split_left_idx < canvases.size():
+		canvases[split_left_idx].set_live_resizing(false)
+	if split_right_idx >= 0 and split_right_idx < canvases.size():
+		canvases[split_right_idx].set_live_resizing(false)
 	var collapse := _evaluate_split_collapse(split_container.split_offset)
 	if collapse == "":
 		collapse = _split_collapse_side

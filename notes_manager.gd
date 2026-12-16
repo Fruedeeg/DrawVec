@@ -10,8 +10,8 @@ signal note_moved(old_folder: String, old_title: String, new_folder: String, new
 signal folder_moved(old_folder_path: String, new_folder_path: String)
 signal folder_deleted(folder_path: String)
 
-const PREVIEW_W := 240
-const PREVIEW_H := 160
+const PREVIEW_W := 360
+const PREVIEW_H := 480
 const DEFAULT_FOLDER := "General"
 const SORT_CREATED := "created"
 const SORT_LAST_OPENED := "last_opened"
@@ -1066,7 +1066,7 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 		var cache_mtime := int(FileAccess.get_modified_time(disk_cache))
 		if cache_mtime >= mtime:
 			var loaded := Image.load_from_file(ProjectSettings.globalize_path(disk_cache))
-			if loaded != null and not loaded.is_empty():
+			if loaded != null and not loaded.is_empty() and loaded.get_width() == PREVIEW_W and loaded.get_height() == PREVIEW_H:
 				var ctex := ImageTexture.create_from_image(loaded)
 				_preview_cache[note_p] = {"mtime": mtime, "tex": ctex}
 				return ctex
@@ -1259,7 +1259,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 			var gp := ProjectSettings.globalize_path(base_dir + "/" + rel_p)
 			if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
 				if PDFImporter.is_pdfium_available() and FileAccess.file_exists(gp):
-					loaded_img = PDFImporter.render_page(gp, int(idata.get("page", idata.get("pdf_page", 0))), 0.25)
+					loaded_img = PDFImporter.render_page(gp, int(idata.get("page", idata.get("pdf_page", 0))), 0.5)
 			elif FileAccess.file_exists(gp):
 				loaded_img = Image.load_from_file(gp)
 		if loaded_img != null and not loaded_img.is_empty():
@@ -1700,7 +1700,7 @@ func _build_drag_ghost() -> void:
 	_drag_ghost.add_child(h)
 
 	_drag_ghost_thumb = TextureRect.new()
-	_drag_ghost_thumb.custom_minimum_size = Vector2(36, 24)
+	_drag_ghost_thumb.custom_minimum_size = Vector2(27, 36)
 	_drag_ghost_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_drag_ghost_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_drag_ghost_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2314,7 +2314,7 @@ class _NoteCard:
 
 		# Preview area with overlaid pin & menu buttons
 		var preview_frame := PanelContainer.new()
-		preview_frame.custom_minimum_size = Vector2(194, 134)
+		preview_frame.custom_minimum_size = Vector2(180, 240)
 		preview_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var pf_style := StyleBoxFlat.new()
 		pf_style.bg_color = Color(0.96, 0.96, 0.95, 1.0)

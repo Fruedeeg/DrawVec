@@ -58,6 +58,7 @@ var ink_layer: Node2D
 @export_range(1, 4) var supersample := 2
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
 @export var hide_os_cursor := true
+@export var show_pen_tip := true
 @export var eraser_radius_px := 14.0
 @export var eraser_partial := true
 @export var eraser_affects_highlighters := true
@@ -77,7 +78,11 @@ var ink_layer: Node2D
 @export var zoom_step_factor := 1.1
 @export var palm_rejection_ms := 400
 @export var finger_draw_mode := false
-@export var touch_hold_menu_delay := 0.45
+@export var touch_hold_menu_delay := 0.28:
+	set(v):
+		touch_hold_menu_delay = clampf(v, 0.08, 1.5)
+		if _touch_hold_timer != null:
+			_touch_hold_timer.wait_time = touch_hold_menu_delay
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
 @export var pdf_page_width := 850.0
@@ -329,6 +334,9 @@ var _erase_dynamic_mid_hl: Array[Stroke] = []
 var _batch_build_count := 0
 var _nav_refresh_pending := false
 var _last_nav_msec := -10000
+var _live_resizing := false
+var _resize_debounce_timer: Timer
+var _pending_localize_images: Array[NoteImage] = []
 
 # Standalone Notes Manager reference
 @export var notes_manager: NotesManager
@@ -359,6 +367,14 @@ func _ready() -> void:
 	_touch_hold_timer.wait_time = touch_hold_menu_delay
 	_touch_hold_timer.timeout.connect(_on_touch_hold_timeout)
 	add_child(_touch_hold_timer)
+
+	_resize_debounce_timer = Timer.new()
+	_resize_debounce_timer.one_shot = true
+	_resize_debounce_timer.wait_time = 0.06
+	_resize_debounce_timer.timeout.connect(_commit_viewport_resize)
+	add_child(_resize_debounce_timer)
+
+	clip_contents = true
 	
 	Input.use_accumulated_input = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
@@ -587,8 +603,8 @@ void fragment() {
 
 	if show_internal_toolbar:
 		get_tree().root.files_dropped.connect(_on_files_dropped)
-	resized.connect(_update_viewport_size)
-	_update_viewport_size()
+	resized.connect(_on_canvas_resized)
+	_commit_viewport_resize()
 	if get_viewport() != null:
 		get_viewport().msaa_2d = msaa_level as Viewport.MSAA
 	load_notes()
@@ -720,7 +736,51 @@ func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
 	)
 
 
+func _on_canvas_resized() -> void:
+	if _live_resizing:
+		return
+	if viewport != null and viewport.size.x <= 2:
+		_commit_viewport_resize()
+		return
+	if _resize_debounce_timer != null:
+		_resize_debounce_timer.start()
+
+
+func set_live_resizing(active: bool) -> void:
+	if _live_resizing == active:
+		return
+	_live_resizing = active
+	var freeze_nodes: Array[Control] = []
+	if shown != null:
+		freeze_nodes.append(shown)
+	if hl_composite != null:
+		freeze_nodes.append(hl_composite)
+	if ink_shown != null:
+		freeze_nodes.append(ink_shown)
+	if active:
+		if _resize_debounce_timer != null:
+			_resize_debounce_timer.stop()
+		for n in freeze_nodes:
+			var sz := n.size
+			n.anchor_left = 0.0
+			n.anchor_top = 0.0
+			n.anchor_right = 0.0
+			n.anchor_bottom = 0.0
+			n.position = Vector2.ZERO
+			n.size = sz
+	else:
+		for n in freeze_nodes:
+			n.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_commit_viewport_resize()
+
+
 func _update_viewport_size() -> void:
+	_commit_viewport_resize()
+
+
+func _commit_viewport_resize() -> void:
+	if viewport == null:
+		return
 	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
 	var phys := _get_physical_canvas_size(s)
 	viewport.size = Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
@@ -2407,7 +2467,17 @@ func _wheel(e: InputEventMouseButton, dir: float) -> void:
 		_refresh_navigation()
 
 
+func update_external_hover(active: bool, local_pos: Vector2) -> void:
+	var moved := (cursor_inside != active) or (active and cursor_pos.distance_squared_to(local_pos) > 0.25)
+	cursor_inside = active
+	if active:
+		cursor_pos = local_pos
+	if moved and overlay != null:
+		overlay.queue_redraw()
+
+
 func _on_motion(e: InputEventMouseMotion) -> void:
+	cursor_inside = true
 	cursor_pos = e.position
 	pen_inverted = e.pen_inverted
 
@@ -5069,18 +5139,29 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 	if not _has_selection():
 		return
 
+	_ensure_render_batches()
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		var cloned := _clone_stroke(s)
 		strokes.append(cloned)
 		draw_order.append(cloned)
 		new_strokes.append(cloned)
+		_detached_selected_strokes[cloned] = null
+		if not cloned.is_highlighter:
+			_detached_selected_ink.append(cloned)
+		elif cloned.hl_layer < 0:
+			_bg_hl_strokes.append(cloned)
+		elif cloned.hl_layer > 0:
+			_top_hl_strokes.append(cloned)
+		else:
+			_detached_selected_mid_hl.append(cloned)
 
 	var new_images: Array[NoteImage] = []
 	for img in selected_images:
 		var cloned := _clone_image(img)
 		images.append(cloned)
 		draw_order.append(cloned)
+		_ordered_images.append(cloned)
 		new_images.append(cloned)
 
 	var new_texts: Array[NoteText] = []
@@ -5088,6 +5169,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		var cloned := _clone_text(txt)
 		texts.append(cloned)
 		draw_order.append(cloned)
+		_ink_batches.append({"kind": "text", "text": cloned})
 		new_texts.append(cloned)
 
 	selected_strokes = new_strokes
@@ -5103,10 +5185,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
 	selection_transform = Transform2D.IDENTITY
-	_invalidate_render_batches()
-	_ensure_render_batches()
-	_detach_selected_strokes_for_edit()
-	_refresh()
+	_refresh_selection_edit()
 
 
 func detach_drag_duplicate_payload() -> Dictionary:
@@ -5116,6 +5195,14 @@ func detach_drag_duplicate_payload() -> Dictionary:
 			s.translate(selection_move_offset)
 		strokes.erase(s)
 		draw_order.erase(s)
+		_detached_selected_strokes.erase(s)
+		_detached_selected_ink.erase(s)
+		_detached_selected_mid_hl.erase(s)
+		_erase_dynamic_strokes.erase(s)
+		_erase_dynamic_ink.erase(s)
+		_erase_dynamic_mid_hl.erase(s)
+		_bg_hl_strokes.erase(s)
+		_top_hl_strokes.erase(s)
 		out_strokes.append(s)
 
 	var out_images: Array[NoteImage] = []
@@ -5124,6 +5211,8 @@ func detach_drag_duplicate_payload() -> Dictionary:
 			img.translate(selection_move_offset)
 		images.erase(img)
 		draw_order.erase(img)
+		_ordered_images.erase(img)
+		_pending_localize_images.erase(img)
 		out_images.append(img)
 
 	var out_texts: Array[NoteText] = []
@@ -5132,6 +5221,9 @@ func detach_drag_duplicate_payload() -> Dictionary:
 			txt.translate(selection_move_offset)
 		texts.erase(txt)
 		draw_order.erase(txt)
+		for bi in range(_ink_batches.size() - 1, -1, -1):
+			if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
+				_ink_batches.remove_at(bi)
 		out_texts.append(txt)
 
 	var payload_rect := selection_rect
@@ -5149,8 +5241,16 @@ func detach_drag_duplicate_payload() -> Dictionary:
 	_detached_selected_ink.clear()
 	_detached_selected_mid_hl.clear()
 	_clear_selection()
-	_invalidate_render_batches()
-	_refresh()
+	_refresh_selection_edit()
+	if viewport != null:
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		layer.queue_redraw()
+	if ink_viewport != null:
+		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		ink_layer.queue_redraw()
+	_refresh_highlighters()
+	overlay.queue_redraw()
+	_update_selection_menu()
 	return {
 		"strokes": out_strokes,
 		"images": out_images,
@@ -5163,6 +5263,7 @@ func detach_drag_duplicate_payload() -> Dictionary:
 
 
 func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> void:
+	_ensure_render_batches()
 	var wp := to_world(global_pos - global_position)
 	var payload_rect: Rect2 = payload.get("rect", Rect2())
 	var delta := wp - payload_rect.get_center()
@@ -5182,17 +5283,27 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 		strokes.append(s)
 		draw_order.append(s)
 		new_strokes.append(s)
+		_detached_selected_strokes[s] = null
+		if not s.is_highlighter:
+			_detached_selected_ink.append(s)
+		elif s.hl_layer < 0:
+			_bg_hl_strokes.append(s)
+		elif s.hl_layer > 0:
+			_top_hl_strokes.append(s)
+		else:
+			_detached_selected_mid_hl.append(s)
 
 	var new_images: Array[NoteImage] = []
 	for img: NoteImage in payload.get("images", []):
-		if cross_note:
-			_localize_image(img)
+		if cross_note and not _pending_localize_images.has(img):
+			_pending_localize_images.append(img)
 		if delta != Vector2.ZERO:
 			img.translate(delta)
 		if do_scale:
 			img.scale_around(wp, scale_vec)
 		images.append(img)
 		draw_order.append(img)
+		_ordered_images.append(img)
 		new_images.append(img)
 
 	var new_texts: Array[NoteText] = []
@@ -5203,12 +5314,14 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 			txt.scale_around(wp, scale_vec)
 		texts.append(txt)
 		draw_order.append(txt)
+		_ink_batches.append({"kind": "text", "text": txt})
 		new_texts.append(txt)
 
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
 	current_tool = Tool.LASSO_SELECT
+	_update_selection_maps()
 	_recalculate_selection_bounds()
 
 	drag_duplicate_active = true
@@ -5218,10 +5331,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 	selection_initial_rect = selection_rect
 	selection_move_offset = Vector2.ZERO
 	selection_transform = Transform2D.IDENTITY
-	_invalidate_render_batches()
-	_ensure_render_batches()
-	_detach_selected_strokes_for_edit()
-	_refresh()
+	_refresh_selection_edit()
 
 
 func _finish_drag_duplicate() -> void:
@@ -5232,6 +5342,11 @@ func _finish_drag_duplicate() -> void:
 
 	if selection_transform != Transform2D.IDENTITY:
 		_commit_selection_transform()
+
+	for img in _pending_localize_images:
+		if images.has(img):
+			_localize_image(img)
+	_pending_localize_images.clear()
 
 	undo_stack.append({
 		"type": "paste_selection",
@@ -6324,7 +6439,8 @@ func import_pdf_file(pdf_source_path: String) -> void:
 
 	var pdf_filename := pdf_source_path.get_file()
 	var dest_pdf := assets_dir + "/" + pdf_filename
-	DirAccess.copy_absolute(global_source, dest_pdf)
+	var global_dest_pdf := ProjectSettings.globalize_path(dest_pdf)
+	DirAccess.copy_absolute(global_source, global_dest_pdf)
 
 	var rel_pdf := _get_note_assets_rel_dir() + "/" + pdf_filename
 
@@ -6353,9 +6469,9 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	var doc_id := rel_pdf + "_" + str(Time.get_unix_time_from_system())
 
 	if PDFImporter.is_pdfium_available():
-		var page_count := PDFImporter.page_count(dest_pdf)
+		var page_count := PDFImporter.page_count(global_dest_pdf)
 		for i in range(page_count):
-			var t := PDFImporter.render_thumb(dest_pdf, i)
+			var t := PDFImporter.render_thumb(global_dest_pdf, i)
 			if t.is_empty():
 				continue
 			var psize: Vector2 = t.size
@@ -6366,7 +6482,7 @@ func import_pdf_file(pdf_source_path: String) -> void:
 			item.pdf_page_index = i
 			item.pdf_doc_id = doc_id
 			item.rel_path = rel_pdf
-			item.pdf_global_path = ProjectSettings.globalize_path(dest_pdf)
+			item.pdf_global_path = global_dest_pdf
 			item.pdf_base_size = psize          # new field
 			item.pdf_thumb = t.thumb            # new field
 			item.texture = t.thumb
@@ -7364,15 +7480,18 @@ func _draw_overlay() -> void:
 				overlay.draw_circle(handles[8], 4, Color(0.2, 0.5, 1.0))
 				overlay.draw_circle(handles[8], 2.0, Color.WHITE)
 
-	if cursor_inside and not _is_editing_text() and current_tool == Tool.LASSO_SELECT and (_hover_select_cursor == "rotate" or selection_drag_mode == 3):
+	if (cursor_inside or live != null) and not _is_editing_text() and current_tool == Tool.LASSO_SELECT and (_hover_select_cursor == "rotate" or selection_drag_mode == 3):
 		var rot_pos := cursor_pos if hide_os_cursor else (cursor_pos + Vector2(14.0, -14.0))
 		_draw_rotate_cursor_icon(rot_pos)
-	elif cursor_inside and hide_os_cursor and not _is_editing_text():
+	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
+		var tip_pos := to_screen(live_tip) if live != null else cursor_pos
 		if _is_standard_erasing():
 			overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, Color(0, 0, 0, 0.7), 1.5, true)
 		elif current_tool == Tool.PEN:
-			if live == null:
-				overlay.draw_circle(cursor_pos, brush_size * 0.5 * zoom, _safe_color(color_index))
+			var pen_w := _target_width() if live != null else brush_size
+			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)
+			overlay.draw_circle(tip_pos, tip_r, _safe_color(color_index))
+			overlay.draw_arc(tip_pos, tip_r + 0.5, 0.0, TAU, 24, Color(0, 0, 0, 0.45), 1.0, true)
 		elif current_tool == Tool.LINE:
 			var lc := _safe_color(color_index)
 			var arm := 8.0
@@ -7387,9 +7506,11 @@ func _draw_overlay() -> void:
 			overlay.draw_line(cursor_pos + Vector2(-serif, -hh), cursor_pos + Vector2(serif, -hh), tc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(-serif, hh), cursor_pos + Vector2(serif, hh), tc, 1.5, true)
 		elif current_tool == Tool.HIGHLIGHTER:
-			if live == null:
-				var hc := _safe_color(highlighter_color_index)
-				overlay.draw_circle(cursor_pos, highlighter_size * 0.5 * zoom, Color(hc.r, hc.g, hc.b, 0.45))
+			var hl_w := _target_width() if live != null else highlighter_size
+			var hl_r := maxf(2.0, hl_w * 0.5 * zoom)
+			var hc := _safe_color(highlighter_color_index)
+			overlay.draw_circle(tip_pos, hl_r, Color(hc.r, hc.g, hc.b, 0.45))
+			overlay.draw_arc(tip_pos, hl_r, 0.0, TAU, 24, Color(hc.r * 0.7, hc.g * 0.7, hc.b * 0.7, 0.65), 1.0, true)
 		elif current_tool == Tool.HULL_HIGHLIGHTER:
 			var hc := _safe_color(highlighter_color_index)
 			overlay.draw_circle(cursor_pos, 3.0, Color(hc.r, hc.g, hc.b, 0.85))

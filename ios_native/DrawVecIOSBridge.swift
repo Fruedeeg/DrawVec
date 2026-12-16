@@ -372,7 +372,25 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 			let drop = UIDropInteraction(delegate: self)
 			rootView.addInteraction(drop)
+
+			let hover = UIHoverGestureRecognizer(target: self, action: #selector(handleHoverGesture(_:)))
+			rootView.addGestureRecognizer(hover)
 		}
+	}
+
+	@objc private func handleHoverGesture(_ gr: UIHoverGestureRecognizer) {
+		guard let view = gr.view else { return }
+		let loc = gr.location(in: view)
+		let b = view.bounds
+		let nx = b.width > 0 ? Float(loc.x / b.width) : 0.0
+		let ny = b.height > 0 ? Float(loc.y / b.height) : 0.0
+		let active = (gr.state == .began || gr.state == .changed)
+		pushEvent([
+			"event": "pencil_hover",
+			"active": active,
+			"nx": nx,
+			"ny": ny
+		], queueFallback: false)
 	}
 
 	private func swizzleWindowSendEventIfNeeded() {
@@ -553,8 +571,14 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func presentShareSheet(path: String) {
 		guard let vc = topMostViewController(), FileManager.default.fileExists(atPath: path) else { return }
-		let url = URL(fileURLWithPath: path)
-		let act = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+		let srcURL = URL(fileURLWithPath: path)
+		let shareURL = FileManager.default.temporaryDirectory.appendingPathComponent(srcURL.lastPathComponent)
+		if shareURL.path != srcURL.path {
+			try? FileManager.default.removeItem(at: shareURL)
+			try? FileManager.default.copyItem(at: srcURL, to: shareURL)
+		}
+		let finalURL = FileManager.default.fileExists(atPath: shareURL.path) ? shareURL : srcURL
+		let act = UIActivityViewController(activityItems: [finalURL], applicationActivities: nil)
 		if let pop = act.popoverPresentationController {
 			pop.sourceView = vc.view
 			pop.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
@@ -685,6 +709,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func importURLToInbox(_ srcURL: URL, preferredExt: String?) -> String? {
 		prepareDirectories()
+		let didAccess = srcURL.startAccessingSecurityScopedResource()
+		defer {
+			if didAccess {
+				srcURL.stopAccessingSecurityScopedResource()
+			}
+		}
 		var ext = (preferredExt ?? srcURL.pathExtension).lowercased()
 		let base = srcURL.deletingPathExtension().lastPathComponent
 		let safeBase = base.isEmpty ? "item" : base.replacingOccurrences(of: "/", with: "_")
@@ -783,9 +813,14 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
 
 		ctx.interpolationQuality = .high
-		let targetRect = CGRect(x: 0, y: 0, width: CGFloat(outW), height: CGFloat(outH))
-		let drawTransform = page.getDrawingTransform(.cropBox, rect: targetRect, rotate: 0, preserveAspectRatio: true)
-		ctx.concatenate(drawTransform)
+		let sx = CGFloat(outW) / logicalW
+		let sy = CGFloat(outH) / logicalH
+		ctx.translateBy(x: CGFloat(outW) * 0.5, y: CGFloat(outH) * 0.5)
+		ctx.scaleBy(x: sx, y: sy)
+		if rot != 0 {
+			ctx.rotate(by: -CGFloat(rot) * .pi / 180.0)
+		}
+		ctx.translateBy(x: -box.midX, y: -box.midY)
 		ctx.drawPDFPage(page)
 
 		guard let cgImg = ctx.makeImage(), let pngData = UIImage(cgImage: cgImg).pngData() else {
