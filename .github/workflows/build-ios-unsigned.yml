@@ -109,6 +109,14 @@ jobs:
           ~/godot_macos/Godot.app/Contents/MacOS/Godot --headless --path . \
             --export-release "${IOS_PRESET}" "build/ios/${APP_NAME}.xcodeproj"
 
+      - name: Inject native iOS bridge & enable iPad multitasking
+        run: |
+          cp ios_native/DrawVecIOSBridge.swift "build/ios/${APP_NAME}/dummy.swift"
+          printf '\n' >> "build/ios/${APP_NAME}/dummy.cpp"
+          cat ios_native/DrawVecIOSInit.cpp >> "build/ios/${APP_NAME}/dummy.cpp"
+          plutil -replace UIRequiresFullScreen -bool false "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
+          grep -n -A 1 "UIRequiresFullScreen" "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
+
       - name: Build unsigned Xcode archive
         run: |
           xcodebuild -version

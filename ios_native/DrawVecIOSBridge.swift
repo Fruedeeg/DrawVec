@@ -1,0 +1,811 @@
+import Foundation
+import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
+import CoreGraphics
+import Darwin
+import ObjectiveC
+
+@_cdecl("drawvec_ios_bootstrap")
+public func drawvec_ios_bootstrap() {
+	DrawVecIOSBridge.shared.start()
+}
+
+final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInteractionDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+	static let shared = DrawVecIOSBridge()
+
+	private let lock = NSLock()
+	private var started = false
+	private var rpcSocket: Int32 = -1
+	private var rpcPort: UInt16 = 0
+	private var udpSocket: Int32 = -1
+	private var udpPort: UInt16 = 0
+	private var pendingEvents: [[String: Any]] = []
+	private var nextEventId: Int = 1
+	private var pdfDocs: [String: CGPDFDocument] = [:]
+	private var activePickTag: String = ""
+	private var attachedViews = NSHashTable<UIView>.weakObjects()
+	private weak var observedWindow: UIWindow?
+
+	private static var didSwizzleSendEvent = false
+
+	func start() {
+		lock.lock()
+		if started {
+			lock.unlock()
+			return
+		}
+		started = true
+		lock.unlock()
+
+		prepareDirectories()
+		startUDPClientSocket()
+		startTCPServer()
+
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppDidBecomeActive),
+			name: UIApplication.didBecomeActiveNotification,
+			object: nil
+		)
+
+		DispatchQueue.main.async {
+			self.scheduleAttachRetry(attempts: 25)
+		}
+	}
+
+	@objc private func onAppDidBecomeActive() {
+		attachToMainWindowIfNeeded()
+	}
+
+	private func scheduleAttachRetry(attempts: Int) {
+		attachToMainWindowIfNeeded()
+		if attempts <= 0 {
+			return
+		}
+		lock.lock()
+		let isAttached = (observedWindow != nil && attachedViews.count > 0)
+		lock.unlock()
+		if !isAttached {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+				self.scheduleAttachRetry(attempts: attempts - 1)
+			}
+		}
+	}
+
+	private func documentsDir() -> URL {
+		FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+			?? FileManager.default.temporaryDirectory
+	}
+
+	private func bridgeDir() -> URL {
+		documentsDir().appendingPathComponent(".ios_bridge", isDirectory: true)
+	}
+
+	private func inboxDir() -> URL {
+		bridgeDir().appendingPathComponent("inbox", isDirectory: true)
+	}
+
+	private func prepareDirectories() {
+		let fm = FileManager.default
+		try? fm.createDirectory(at: bridgeDir(), withIntermediateDirectories: true)
+		try? fm.createDirectory(at: inboxDir(), withIntermediateDirectories: true)
+	}
+
+	private func startUDPClientSocket() {
+		let fd = Darwin.socket(AF_INET, SOCK_DGRAM, 0)
+		if fd >= 0 {
+			var one: Int32 = 1
+			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+			lock.lock()
+			udpSocket = fd
+			lock.unlock()
+		}
+	}
+
+	private func startTCPServer() {
+		let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+		guard fd >= 0 else { return }
+
+		var yes: Int32 = 1
+		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+		var addr = sockaddr_in()
+		addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+		addr.sin_family = sa_family_t(AF_INET)
+		addr.sin_port = 0
+		addr.sin_addr = in_addr(s_addr: UInt32(0x7F000001).bigEndian)
+
+		let bindRes = withUnsafePointer(to: &addr) {
+			$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+				Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+			}
+		}
+		guard bindRes == 0 else {
+			Darwin.close(fd)
+			return
+		}
+
+		guard Darwin.listen(fd, 16) == 0 else {
+			Darwin.close(fd)
+			return
+		}
+
+		var boundAddr = sockaddr_in()
+		var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+		_ = withUnsafeMutablePointer(to: &boundAddr) {
+			$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+				getsockname(fd, $0, &len)
+			}
+		}
+		let port = UInt16(bigEndian: boundAddr.sin_port)
+
+		lock.lock()
+		rpcSocket = fd
+		rpcPort = port
+		lock.unlock()
+
+		let portURL = bridgeDir().appendingPathComponent("rpc_port.txt")
+		try? "\(port)\n".write(to: portURL, atomically: true, encoding: .utf8)
+
+		DispatchQueue.global(qos: .userInitiated).async {
+			self.acceptLoop(serverFD: fd)
+		}
+	}
+
+	private func acceptLoop(serverFD: Int32) {
+		while true {
+			var clientAddr = sockaddr_in()
+			var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+			let clientFD = withUnsafeMutablePointer(to: &clientAddr) {
+				$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+					Darwin.accept(serverFD, $0, &addrLen)
+				}
+			}
+			if clientFD < 0 {
+				if errno == EINTR {
+					continue
+				}
+				break
+			}
+			var one: Int32 = 1
+			setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+			DispatchQueue.global(qos: .userInitiated).async {
+				self.handleClient(fd: clientFD)
+			}
+		}
+	}
+
+	private func handleClient(fd: Int32) {
+		defer { Darwin.close(fd) }
+		var buf = [UInt8](repeating: 0, count: 4096)
+		var data = Data()
+		while true {
+			let n = Darwin.recv(fd, &buf, buf.count, 0)
+			if n <= 0 {
+				break
+			}
+			data.append(contentsOf: buf[0..<n])
+			if data.contains(0x0A) {
+				break
+			}
+		}
+		guard let line = String(data: data, encoding: .utf8)?
+			.trimmingCharacters(in: .whitespacesAndNewlines),
+			!line.isEmpty,
+			let reqData = line.data(using: .utf8),
+			let req = (try? JSONSerialization.jsonObject(with: reqData)) as? [String: Any] else {
+			writeJSONResponse(fd: fd, obj: ["ok": false, "error": "invalid_request"])
+			return
+		}
+		let resp = dispatchCommand(req)
+		writeJSONResponse(fd: fd, obj: resp)
+	}
+
+	private func writeJSONResponse(fd: Int32, obj: [String: Any]) {
+		guard var outData = try? JSONSerialization.data(withJSONObject: obj) else { return }
+		outData.append(0x0A)
+		outData.withUnsafeBytes { rawBuf in
+			guard let base = rawBuf.baseAddress else { return }
+			var sent = 0
+			while sent < outData.count {
+				let n = Darwin.send(fd, base.advanced(by: sent), outData.count - sent, 0)
+				if n <= 0 { break }
+				sent += n
+			}
+		}
+	}
+
+	private func dispatchCommand(_ req: [String: Any]) -> [String: Any] {
+		let cmd = req["cmd"] as? String ?? ""
+		switch cmd {
+		case "ping":
+			return ["ok": true, "port": Int(rpcPort)]
+		case "register_udp":
+			let p = req["port"] as? Int ?? 0
+			if p > 0 && p <= 65535 {
+				lock.lock()
+				udpPort = UInt16(p)
+				let queued = pendingEvents
+				lock.unlock()
+				for ev in queued {
+					sendUDP(ev)
+				}
+				return ["ok": true, "port": p]
+			}
+			return ["ok": false, "error": "bad_port"]
+		case "poll_events":
+			lock.lock()
+			let evs = pendingEvents
+			pendingEvents.removeAll()
+			lock.unlock()
+			return ["ok": true, "events": evs]
+		case "pdf_page_count":
+			let path = req["path"] as? String ?? ""
+			guard let doc = getOrOpenPDF(path: path) else {
+				return ["ok": false, "count": 0]
+			}
+			return ["ok": true, "count": doc.numberOfPages]
+		case "pdf_render_page":
+			let path = req["path"] as? String ?? ""
+			let pageIdx = req["page"] as? Int ?? 0
+			let scale = req["scale"] as? Double ?? 1.0
+			let outPath = req["out"] as? String ?? ""
+			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath)
+		case "pdf_close":
+			let path = req["path"] as? String ?? ""
+			lock.lock()
+			pdfDocs.removeValue(forKey: path)
+			lock.unlock()
+			return ["ok": true]
+		case "pick_photo":
+			let tag = req["tag"] as? String ?? "insert_image"
+			DispatchQueue.main.async {
+				self.presentPhotoPicker(tag: tag)
+			}
+			return ["ok": true]
+		case "pick_file":
+			let types = req["types"] as? [String] ?? ["pdf", "image"]
+			let tag = req["tag"] as? String ?? "insert_file"
+			DispatchQueue.main.async {
+				self.presentFilePicker(types: types, tag: tag)
+			}
+			return ["ok": true]
+		case "share_file":
+			let path = req["path"] as? String ?? ""
+			DispatchQueue.main.async {
+				self.presentShareSheet(path: path)
+			}
+			return ["ok": true]
+		default:
+			return ["ok": false, "error": "unknown_command"]
+		}
+	}
+
+	private func pushEvent(_ payload: [String: Any], queueFallback: Bool) {
+		var ev = payload
+		lock.lock()
+		if queueFallback {
+			ev["id"] = nextEventId
+			nextEventId += 1
+			pendingEvents.append(ev)
+			if pendingEvents.count > 64 {
+				pendingEvents.removeFirst(pendingEvents.count - 64)
+			}
+		}
+		let port = udpPort
+		lock.unlock()
+		if port > 0 {
+			sendUDP(ev)
+		}
+	}
+
+	private func sendUDP(_ payload: [String: Any]) {
+		lock.lock()
+		let fd = udpSocket
+		let port = udpPort
+		lock.unlock()
+		guard fd >= 0, port > 0,
+			  let data = try? JSONSerialization.data(withJSONObject: payload) else {
+			return
+		}
+		var dest = sockaddr_in()
+		dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+		dest.sin_family = sa_family_t(AF_INET)
+		dest.sin_port = port.bigEndian
+		dest.sin_addr = in_addr(s_addr: UInt32(0x7F000001).bigEndian)
+		data.withUnsafeBytes { rawBuf in
+			guard let base = rawBuf.baseAddress else { return }
+			_ = withUnsafePointer(to: &dest) {
+				$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+					Darwin.sendto(fd, base, data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+				}
+			}
+		}
+	}
+
+	// MARK: - Window Swizzle, Apple Pencil & Drag/Drop Attachment
+
+	private func activeKeyWindow() -> UIWindow? {
+		let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+		for scene in scenes where scene.activationState == .foregroundActive {
+			if let kw = scene.windows.first(where: { $0.isKeyWindow }) {
+				return kw
+			}
+			if let first = scene.windows.first {
+				return first
+			}
+		}
+		for scene in scenes {
+			if let first = scene.windows.first {
+				return first
+			}
+		}
+		return nil
+	}
+
+	private func topMostViewController() -> UIViewController? {
+		guard var vc = activeKeyWindow()?.rootViewController else { return nil }
+		while let presented = vc.presentedViewController {
+			vc = presented
+		}
+		return vc
+	}
+
+	private func attachToMainWindowIfNeeded() {
+		swizzleWindowSendEventIfNeeded()
+		guard let win = activeKeyWindow(), let rootView = win.rootViewController?.view else { return }
+
+		lock.lock()
+		observedWindow = win
+		let already = attachedViews.contains(rootView)
+		if !already {
+			attachedViews.add(rootView)
+		}
+		lock.unlock()
+
+		if !already {
+			let pencil = UIPencilInteraction()
+			pencil.delegate = self
+			rootView.addInteraction(pencil)
+
+			let drop = UIDropInteraction(delegate: self)
+			rootView.addInteraction(drop)
+		}
+	}
+
+	private func swizzleWindowSendEventIfNeeded() {
+		lock.lock()
+		if DrawVecIOSBridge.didSwizzleSendEvent {
+			lock.unlock()
+			return
+		}
+		DrawVecIOSBridge.didSwizzleSendEvent = true
+		lock.unlock()
+
+		let origSel = #selector(UIWindow.sendEvent(_:))
+		let swizSel = #selector(UIWindow.drawvec_sendEvent(_:))
+		if let origM = class_getInstanceMethod(UIWindow.self, origSel),
+		   let swizM = class_getInstanceMethod(UIWindow.self, swizSel) {
+			method_exchangeImplementations(origM, swizM)
+		}
+	}
+
+	fileprivate func observeWindowEvent(_ event: UIEvent, in window: UIWindow) {
+		guard event.type == .touches, let touches = event.allTouches else { return }
+		guard let pencilTouch = touches.first(where: { $0.type == .pencil }) else { return }
+
+		let targetView = window.rootViewController?.view ?? window
+		let loc = pencilTouch.location(in: targetView)
+		let b = targetView.bounds
+		let nx = b.width > 0 ? Float(loc.x / b.width) : 0.0
+		let ny = b.height > 0 ? Float(loc.y / b.height) : 0.0
+		let pressure: Float
+		if pencilTouch.maximumPossibleForce > 0 {
+			pressure = min(1.0, max(0.0, Float(pencilTouch.force / pencilTouch.maximumPossibleForce)))
+		} else {
+			pressure = 0.5
+		}
+
+		let phaseStr: String
+		let isActive: Bool
+		switch pencilTouch.phase {
+		case .began:
+			phaseStr = "began"
+			isActive = true
+		case .moved, .stationary:
+			phaseStr = "moved"
+			isActive = true
+		case .ended:
+			phaseStr = "ended"
+			isActive = false
+		case .cancelled:
+			phaseStr = "cancelled"
+			isActive = false
+		default:
+			phaseStr = "moved"
+			isActive = true
+		}
+
+		pushEvent([
+			"event": "pencil_state",
+			"active": isActive,
+			"phase": phaseStr,
+			"pressure": pressure,
+			"nx": nx,
+			"ny": ny
+		], queueFallback: false)
+	}
+
+	// MARK: - UIPencilInteractionDelegate
+
+	func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+		let actionStr: String
+		switch UIPencilInteraction.preferredTapAction {
+		case .switchEraser:
+			actionStr = "switch_eraser"
+		case .switchPrevious:
+			actionStr = "switch_previous"
+		case .showColorPalette:
+			actionStr = "show_color_palette"
+		case .ignore:
+			actionStr = "ignore"
+		@unknown default:
+			actionStr = "switch_eraser"
+		}
+		pushEvent(["event": "pencil_double_tap", "action": actionStr], queueFallback: true)
+	}
+
+	// MARK: - Pickers & Share Sheet
+
+	private func presentPhotoPicker(tag: String) {
+		guard let vc = topMostViewController() else { return }
+		activePickTag = tag
+		var config = PHPickerConfiguration(photoLibrary: .shared())
+		config.filter = .images
+		config.selectionLimit = 0
+		config.preferredAssetRepresentationMode = .compatible
+		let picker = PHPickerViewController(configuration: config)
+		picker.delegate = self
+		vc.present(picker, animated: true)
+	}
+
+	func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+		let tag = activePickTag
+		picker.dismiss(animated: true)
+		guard !results.isEmpty else { return }
+
+		let group = DispatchGroup()
+		let pathsLock = NSLock()
+		var outPaths: [String] = []
+
+		for res in results {
+			let prov = res.itemProvider
+			if prov.canLoadObject(ofClass: UIImage.self) {
+				group.enter()
+				prov.loadObject(ofClass: UIImage.self) { object, _ in
+					defer { group.leave() }
+					if let img = object as? UIImage, let saved = self.saveImageToInbox(img, baseName: "photo") {
+						pathsLock.lock()
+						outPaths.append(saved)
+						pathsLock.unlock()
+					}
+				}
+			} else if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+				group.enter()
+				prov.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+					defer { group.leave() }
+					if let url = url, let saved = self.importURLToInbox(url, preferredExt: nil) {
+						pathsLock.lock()
+						outPaths.append(saved)
+						pathsLock.unlock()
+					}
+				}
+			}
+		}
+
+		group.notify(queue: .main) {
+			if !outPaths.isEmpty {
+				self.pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
+			}
+		}
+	}
+
+	private func presentFilePicker(types: [String], tag: String) {
+		guard let vc = topMostViewController() else { return }
+		activePickTag = tag
+		var contentTypes: [UTType] = []
+		for t in types {
+			switch t {
+			case "pdf":
+				contentTypes.append(.pdf)
+			case "image":
+				contentTypes.append(.image)
+			default:
+				break
+			}
+		}
+		if contentTypes.isEmpty {
+			contentTypes = [.pdf, .image]
+		}
+		let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+		picker.delegate = self
+		picker.allowsMultipleSelection = (tag != "import_pdf_note")
+		vc.present(picker, animated: true)
+	}
+
+	func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+		let tag = activePickTag
+		var outPaths: [String] = []
+		for url in urls {
+			if let saved = importURLToInbox(url, preferredExt: nil) {
+				outPaths.append(saved)
+			}
+		}
+		if !outPaths.isEmpty {
+			pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
+		}
+	}
+
+	func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+	}
+
+	private func presentShareSheet(path: String) {
+		guard let vc = topMostViewController(), FileManager.default.fileExists(atPath: path) else { return }
+		let url = URL(fileURLWithPath: path)
+		let act = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+		if let pop = act.popoverPresentationController {
+			pop.sourceView = vc.view
+			pop.sourceRect = CGRect(x: vc.view.bounds.midX, y: vc.view.bounds.midY, width: 1, height: 1)
+			pop.permittedArrowDirections = []
+		}
+		vc.present(act, animated: true)
+	}
+
+	// MARK: - UIDropInteractionDelegate
+
+	func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+		return session.canLoadObjects(ofClass: UIImage.self)
+			|| session.hasItemsConforming(toTypeIdentifiers: [UTType.pdf.identifier, UTType.image.identifier, UTType.fileURL.identifier])
+	}
+
+	func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+		return UIDropProposal(operation: .copy)
+	}
+
+	func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
+		let view = interaction.view
+		let loc = view != nil ? session.location(in: view!) : .zero
+		let b = view?.bounds ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+		let nx = b.width > 0 ? Float(loc.x / b.width) : 0.5
+		let ny = b.height > 0 ? Float(loc.y / b.height) : 0.5
+
+		let group = DispatchGroup()
+		let pathsLock = NSLock()
+		var outPaths: [String] = []
+
+		for item in session.items {
+			let prov = item.itemProvider
+			if prov.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
+				group.enter()
+				prov.loadFileRepresentation(forTypeIdentifier: UTType.pdf.identifier) { url, _ in
+					defer { group.leave() }
+					if let url = url, let saved = self.importURLToInbox(url, preferredExt: "pdf") {
+						pathsLock.lock()
+						outPaths.append(saved)
+						pathsLock.unlock()
+					}
+				}
+			} else if prov.canLoadObject(ofClass: UIImage.self) {
+				group.enter()
+				prov.loadObject(ofClass: UIImage.self) { object, _ in
+					defer { group.leave() }
+					if let img = object as? UIImage, let saved = self.saveImageToInbox(img, baseName: "drop") {
+						pathsLock.lock()
+						outPaths.append(saved)
+						pathsLock.unlock()
+					}
+				}
+			} else if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+				group.enter()
+				prov.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+					defer { group.leave() }
+					if let url = url, let saved = self.importURLToInbox(url, preferredExt: nil) {
+						pathsLock.lock()
+						outPaths.append(saved)
+						pathsLock.unlock()
+					}
+				}
+			} else if prov.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+				group.enter()
+				prov.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { itemObj, _ in
+					defer { group.leave() }
+					var targetURL: URL?
+					if let u = itemObj as? URL {
+						targetURL = u
+					} else if let d = itemObj as? Data, let s = String(data: d, encoding: .utf8) {
+						targetURL = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines))
+					}
+					if let u = targetURL {
+						let sec = u.startAccessingSecurityScopedResource()
+						defer { if sec { u.stopAccessingSecurityScopedResource() } }
+						if let saved = self.importURLToInbox(u, preferredExt: nil) {
+							pathsLock.lock()
+							outPaths.append(saved)
+							pathsLock.unlock()
+						}
+					}
+				}
+			}
+		}
+
+		group.notify(queue: .main) {
+			if !outPaths.isEmpty {
+				self.pushEvent(["event": "files_dropped", "paths": outPaths, "nx": nx, "ny": ny], queueFallback: true)
+			}
+		}
+	}
+
+	// MARK: - Inbox File Helpers
+
+	private func imageHasAlpha(_ image: UIImage) -> Bool {
+		guard let alpha = image.cgImage?.alphaInfo else { return false }
+		switch alpha {
+		case .first, .last, .premultipliedFirst, .premultipliedLast:
+			return true
+		default:
+			return false
+		}
+	}
+
+	private func saveImageToInbox(_ image: UIImage, baseName: String) -> String? {
+		prepareDirectories()
+		let uid = UUID().uuidString.prefix(8)
+		if imageHasAlpha(image), let png = image.pngData() {
+			let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).png")
+			do {
+				try png.write(to: dst, options: .atomic)
+				return dst.path
+			} catch {
+				return nil
+			}
+		}
+		if let jpg = image.jpegData(compressionQuality: 0.92) {
+			let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).jpg")
+			do {
+				try jpg.write(to: dst, options: .atomic)
+				return dst.path
+			} catch {
+				return nil
+			}
+		}
+		return nil
+	}
+
+	private func importURLToInbox(_ srcURL: URL, preferredExt: String?) -> String? {
+		prepareDirectories()
+		var ext = (preferredExt ?? srcURL.pathExtension).lowercased()
+		let base = srcURL.deletingPathExtension().lastPathComponent
+		let safeBase = base.isEmpty ? "item" : base.replacingOccurrences(of: "/", with: "_")
+		let uid = UUID().uuidString.prefix(8)
+
+		if ext == "heic" || ext == "heif" || ext == "tiff" || ext == "tif" {
+			if let data = try? Data(contentsOf: srcURL), let img = UIImage(data: data) {
+				return saveImageToInbox(img, baseName: safeBase)
+			}
+		}
+
+		if ext.isEmpty {
+			if let data = try? Data(contentsOf: srcURL), let img = UIImage(data: data) {
+				return saveImageToInbox(img, baseName: safeBase)
+			}
+			ext = "bin"
+		}
+
+		let dst = inboxDir().appendingPathComponent("\(safeBase)_\(uid).\(ext)")
+		do {
+			if FileManager.default.fileExists(atPath: dst.path) {
+				try FileManager.default.removeItem(at: dst)
+			}
+			try FileManager.default.copyItem(at: srcURL, to: dst)
+			return dst.path
+		} catch {
+			return nil
+		}
+	}
+
+	// MARK: - CoreGraphics PDF Rendering
+
+	private func getOrOpenPDF(path: String) -> CGPDFDocument? {
+		if path.isEmpty { return nil }
+		lock.lock()
+		if let existing = pdfDocs[path] {
+			lock.unlock()
+			return existing
+		}
+		lock.unlock()
+
+		let url = URL(fileURLWithPath: path) as CFURL
+		guard let doc = CGPDFDocument(url) else { return nil }
+
+		lock.lock()
+		if pdfDocs.count >= 16 {
+			pdfDocs.removeAll()
+		}
+		pdfDocs[path] = doc
+		lock.unlock()
+		return doc
+	}
+
+	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String) -> [String: Any] {
+		guard !outPath.isEmpty,
+			  let doc = getOrOpenPDF(path: path),
+			  pageIndex >= 0,
+			  pageIndex < doc.numberOfPages,
+			  let page = doc.page(at: pageIndex + 1) else {
+			return ["ok": false]
+		}
+
+		var box = page.getBoxRect(.cropBox)
+		if box.isEmpty {
+			box = page.getBoxRect(.mediaBox)
+		}
+		guard box.width > 0 && box.height > 0 else {
+			return ["ok": false]
+		}
+
+		let rot = ((page.rotationAngle % 360) + 360) % 360
+		let logicalW = (rot == 90 || rot == 270) ? box.height : box.width
+		let logicalH = (rot == 90 || rot == 270) ? box.width : box.height
+		let maxSide: Double = 4096.0
+		let maxLogical = max(Double(logicalW), Double(logicalH))
+		let effScale = min(max(0.05, scale), maxSide / max(1.0, maxLogical))
+
+		let outW = max(1, Int((Double(logicalW) * effScale).rounded()))
+		let outH = max(1, Int((Double(logicalH) * effScale).rounded()))
+
+		let colorSpace = CGColorSpaceCreateDeviceRGB()
+		let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+		guard let ctx = CGContext(
+			data: nil,
+			width: outW,
+			height: outH,
+			bitsPerComponent: 8,
+			bytesPerRow: outW * 4,
+			space: colorSpace,
+			bitmapInfo: bitmapInfo
+		) else {
+			return ["ok": false]
+		}
+
+		ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+		ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
+
+		ctx.interpolationQuality = .high
+		let targetRect = CGRect(x: 0, y: 0, width: CGFloat(outW), height: CGFloat(outH))
+		let drawTransform = page.getDrawingTransform(.cropBox, rect: targetRect, rotate: 0, preserveAspectRatio: true)
+		ctx.concatenate(drawTransform)
+		ctx.drawPDFPage(page)
+
+		guard let cgImg = ctx.makeImage(), let pngData = UIImage(cgImage: cgImg).pngData() else {
+			return ["ok": false]
+		}
+
+		let outURL = URL(fileURLWithPath: outPath)
+		try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+		do {
+			try pngData.write(to: outURL, options: .atomic)
+			return ["ok": true, "w": outW, "h": outH]
+		} catch {
+			return ["ok": false]
+		}
+	}
+}
+
+extension UIWindow {
+	@objc dynamic func drawvec_sendEvent(_ event: UIEvent) {
+		DrawVecIOSBridge.shared.observeWindowEvent(event, in: self)
+		self.drawvec_sendEvent(event)
+	}
+}

@@ -2076,6 +2076,9 @@ func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
 
 
 func _on_import_pdf_as_note_pressed() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_file_picker(["pdf"], "import_pdf_note")
+		return
 	if pdf_file_dialog == null:
 		pdf_file_dialog = FileDialog.new()
 		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -2085,6 +2088,10 @@ func _on_import_pdf_as_note_pressed() -> void:
 		pdf_file_dialog.file_selected.connect(_on_pdf_file_selected)
 		add_child(pdf_file_dialog)
 	pdf_file_dialog.popup_file_dialog()
+
+
+func import_picked_pdf_as_note(path: String) -> void:
+	_on_pdf_file_selected(path)
 
 
 func _on_pdf_file_selected(path: String) -> void:

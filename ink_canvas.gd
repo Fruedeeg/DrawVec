@@ -49,7 +49,7 @@ var ink_layer: Node2D
 			return
 
 @export_range(0.0, 1.0) var smoothing := 0.2
-@export var use_pressure := false
+@export var use_pressure := true
 @export var min_pressure_scale := 0.3
 @export_range(1, 4) var supersample := 2
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
@@ -250,6 +250,11 @@ var _finger_draw_touch_idx := -1
 var _finger_erase_pending := false
 var _finger_erase_start := Vector2.ZERO
 var _finger_gesture_lock := false
+var _stylus_touch_idx: int = -1
+var _stylus_erase_pending := false
+var _stylus_erase_start := Vector2.ZERO
+var _stylus_has_pressure := false
+var _stylus_pre_pan_origin := Vector2.ZERO
 
 var pen_inverted := false
 var panning := false
@@ -1124,10 +1129,18 @@ func _target_width() -> float:
 	var base := highlighter_size if current_tool == Tool.HIGHLIGHTER else brush_size
 	if not use_pressure or not pen_stroke:
 		return base
+	if (_stylus_touch_idx != -1 or _finger_drawing or finger_draw_mode) and not _stylus_has_pressure:
+		return base
 	return base * lerpf(min_pressure_scale, 1.0, clampf(pressure, 0.0, 1.0))
 
 func _is_standard_erasing() -> bool:
 	return current_tool == Tool.ERASER or pen_inverted
+
+
+func _normalize_stylus_pressure(raw_p: float) -> float:
+	if raw_p <= 0.0:
+		return 0.5
+	return pow(clampf(raw_p, 0.0, 1.0), 0.75)
 
 
 func _is_pen_pressure(p: float) -> bool:
@@ -1463,6 +1476,9 @@ func _gui_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
 
+	if IOSBridge.is_available() and (event is InputEventScreenTouch or event is InputEventScreenDrag):
+		IOSBridge.poll_udp_now()
+
 	if (event is InputEventMouseButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
 		canvas_activated.emit()
 	elif not is_active_canvas and event is InputEventMouseMotion and (_is_pen_pressure(event.pressure) or event.pen_inverted):
@@ -1501,6 +1517,31 @@ func _gui_input(event: InputEvent) -> void:
 
 func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 	last_touch_time_msec = Time.get_ticks_msec()
+
+	if _stylus_touch_idx != -1:
+		if e.index == _stylus_touch_idx:
+			if not e.pressed or e.is_canceled():
+				last_pen_time_msec = Time.get_ticks_msec()
+				_end_stylus_touch(e.position)
+				_stylus_touch_idx = -1
+			return
+		# Active stylus rejects simultaneous palm/finger touches.
+		return
+
+	if e.pressed and not e.is_canceled() and IOSBridge.is_available():
+		var vp_sz := get_viewport_rect().size
+		if IOSBridge.is_pencil_touch_near(global_position + e.position, vp_sz):
+			last_pen_time_msec = Time.get_ticks_msec()
+			_cancel_touch_hold()
+			active_touches.clear()
+			touch_last_seen.clear()
+			_finger_drawing = false
+			_finger_erase_pending = false
+			_finger_gesture_lock = false
+			_stylus_touch_idx = e.index
+			_begin_stylus_touch(e.position, IOSBridge.pencil_pressure)
+			return
+
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
 		_cancel_touch_hold()
 		active_touches.clear()
@@ -1540,6 +1581,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 		if active_touches.size() == 1:
 			single_touch_start_pos = e.position
+			_stylus_pre_pan_origin = origin
 			single_touch_dragging = false
 			touch_drag_selection = false
 			touch_drag_handle = -1
@@ -1691,6 +1733,34 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 	last_touch_time_msec = Time.get_ticks_msec()
+
+	if _stylus_touch_idx != -1:
+		if e.index == _stylus_touch_idx:
+			last_pen_time_msec = Time.get_ticks_msec()
+			var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
+			pen_inverted = e.pen_inverted
+			_drag_stylus_touch(e.position, p)
+		return
+
+	if not finger_draw_mode and (e.pressure > 0.0 or e.pen_inverted or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))):
+		last_pen_time_msec = Time.get_ticks_msec()
+		pen_inverted = e.pen_inverted
+		if active_touches.size() <= 1:
+			origin = _stylus_pre_pan_origin
+		var start_p: Vector2 = _touch_gesture_start_pos.get(e.index, e.position)
+		_cancel_touch_hold()
+		active_touches.clear()
+		touch_last_seen.clear()
+		single_touch_dragging = false
+		touch_drag_selection = false
+		touch_drag_handle = -1
+		_stylus_touch_idx = e.index
+		var p0 := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
+		_begin_stylus_touch(start_p, p0)
+		_drag_stylus_touch(e.position, p0)
+		_refresh()
+		return
+
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
 		_cancel_touch_hold()
 		active_touches.clear()
@@ -1952,7 +2022,8 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 			last_erase_world = cur_w
 			_refresh_erase_mask(mask)
 		elif live != null:
-			_extend_finger_stroke(e.position)
+			var p := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else -1.0)
+			_extend_finger_stroke(e.position, p)
 			if live != null:
 				_refresh_live_stroke()
 	elif active_touches.size() >= 2:
@@ -1976,10 +2047,124 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 			_refresh_navigation()
 
 
-func _extend_finger_stroke(raw: Vector2) -> void:
+func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
+	if touch_context_menu != null and touch_context_menu.visible:
+		_hide_touch_context_menu()
+	if _is_editing_text():
+		_commit_text_edit()
+		if current_tool == Tool.TEXT:
+			var hit_txt := _find_text_at(to_world(screen_p))
+			if hit_txt != null:
+				_begin_edit_text(hit_txt)
+			_refresh()
+			return
+
+	_stylus_erase_pending = false
+	cursor_pos = screen_p
+
+	if current_tool == Tool.LINE:
+		_begin_line(screen_p)
+		overlay.queue_redraw()
+	elif current_tool == Tool.TEXT:
+		_begin_text_drag(screen_p)
+		overlay.queue_redraw()
+	elif current_tool == Tool.LASSO_SELECT:
+		_handle_lasso_select_press(screen_p)
+		overlay.queue_redraw()
+	elif current_tool == Tool.LASSO_ERASER or current_tool == Tool.HULL_HIGHLIGHTER:
+		_begin_lasso(screen_p)
+		overlay.queue_redraw()
+	elif _is_standard_erasing():
+		_stylus_erase_pending = true
+		_stylus_erase_start = screen_p
+	else:
+		_begin_stroke(screen_p)
+		pen_stroke = true
+		_stylus_has_pressure = raw_pressure > 0.0
+		pressure = _normalize_stylus_pressure(raw_pressure)
+		_add_control(to_world(screen_p), _target_width())
+		_hold_anchor_screen = screen_p
+		if hold_shape_enabled and _hold_shape_timer != null:
+			_hold_shape_timer.start()
+		_refresh_live_stroke()
+
+
+func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
+	if touch_context_menu != null and touch_context_menu.visible:
+		_hide_touch_context_menu()
+	cursor_pos = screen_p
+	if line_active:
+		_update_line(screen_p)
+		_refresh_live_stroke()
+	elif text_drag_active:
+		text_drag_cur_world = to_world(screen_p)
+		overlay.queue_redraw()
+	elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
+		_handle_lasso_select_motion(screen_p)
+	elif lasso_active:
+		if not lasso_dragged and screen_p.distance_to(lasso_press_screen_pos) > CLICK_DRAG_THRESHOLD:
+			lasso_dragged = true
+		var wp := to_world(screen_p)
+		if lasso_points.is_empty() or lasso_points[lasso_points.size() - 1].distance_squared_to(wp) * zoom * zoom >= 9.0:
+			lasso_points.append(wp)
+			overlay.queue_redraw()
+	elif _stylus_erase_pending:
+		if screen_p.distance_to(_stylus_erase_start) > 4.0:
+			_stylus_erase_pending = false
+			var m0 := _begin_erase(_stylus_erase_start)
+			var cur_w := to_world(screen_p)
+			var m1 := _erase_sweep(last_erase_world, cur_w)
+			last_erase_world = cur_w
+			_refresh_erase_mask(m0 | m1)
+	elif live_erasing:
+		var cur_w := to_world(screen_p)
+		var mask := _erase_sweep(last_erase_world, cur_w)
+		last_erase_world = cur_w
+		_refresh_erase_mask(mask)
+	elif live != null:
+		_extend_finger_stroke(screen_p, raw_pressure)
+		if live != null:
+			_refresh_live_stroke()
+
+
+func _end_stylus_touch(screen_p: Vector2) -> void:
+	if line_active:
+		var mask := _end_line(screen_p)
+		_refresh_erase_mask(mask)
+	elif text_drag_active:
+		_end_text_drag(screen_p)
+		_refresh()
+	elif current_tool == Tool.LASSO_SELECT:
+		_handle_lasso_select_release(screen_p)
+	elif current_tool == Tool.LASSO_ERASER and lasso_active:
+		_finish_lasso_erase()
+	elif current_tool == Tool.HULL_HIGHLIGHTER and lasso_active:
+		_finish_hull_highlight()
+		_refresh()
+	elif _stylus_erase_pending:
+		_stylus_erase_pending = false
+		var mask := _begin_erase(screen_p)
+		_end_erase()
+		_refresh_erase_mask(mask)
+	elif live_erasing:
+		_end_erase()
+		_refresh()
+	elif live != null:
+		var mask := _end_stroke(screen_p)
+		_refresh_erase_mask(mask)
+
+
+func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0) -> void:
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
+	if input_pressure > 0.0:
+		var norm_p := _normalize_stylus_pressure(input_pressure)
+		if not _stylus_has_pressure:
+			pressure = norm_p
+			_stylus_has_pressure = true
+		else:
+			pressure = lerpf(pressure, norm_p, PRESSURE_SMOOTH)
 	if hold_shape_enabled and _hold_shape_timer != null:
 		if raw.distance_to(_hold_anchor_screen) > HOLD_MOVE_TOLERANCE_PX:
 			_hold_anchor_screen = raw
@@ -2428,6 +2613,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	start_screen = screen_p
 	live_tip = to_world(screen_p)
 	pen_stroke = false
+	_stylus_has_pressure = false
 	pressure = 1.0
 	_shape_snapped = false
 	_shape_kind = ""
@@ -2461,6 +2647,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if sampler.cp.is_empty():
 		if _is_pen_pressure(e.pressure) or e.pen_inverted or finger_draw_mode:
 			pen_stroke = true
+			_stylus_has_pressure = _is_pen_pressure(e.pressure)
 			pressure = e.pressure if e.pressure > 0.0 else 0.75
 			_add_control(to_world(start_screen), _target_width())
 			_hold_anchor_screen = raw
@@ -2474,6 +2661,8 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 			return
 	elif pen_stroke:
 		if e.pressure > 0.0:
+			if _is_pen_pressure(e.pressure):
+				_stylus_has_pressure = true
 			pressure = lerpf(pressure, e.pressure, PRESSURE_SMOOTH)
 		if hold_shape_enabled and _hold_shape_timer != null:
 			if raw.distance_to(_hold_anchor_screen) > HOLD_MOVE_TOLERANCE_PX:

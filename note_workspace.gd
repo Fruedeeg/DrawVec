@@ -198,6 +198,9 @@ var btn_unsplit: Button
 # Tab drag-to-split & split edge-collapse state
 var _tab_drag_idx := -1
 var _tab_drag_start := Vector2.ZERO
+var _prev_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
+var _prev_non_eraser_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
+var _last_tracked_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
 var _tab_dragging := false
 var _tab_drop_zone := ""   # "", "left", "right", "center"
 
@@ -241,7 +244,7 @@ func _get_default_settings() -> Dictionary:
 		"grid_color": Color(0.62, 0.62, 0.66, 0.45).to_html(true),
 		"grid_line_scale": 1.0,
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
-		"use_pressure": false,
+		"use_pressure": true,
 		"min_pressure_scale": 0.3,
 		"smoothing": 0.2,
 		"hold_shape_enabled": true,
@@ -348,10 +351,94 @@ func toggle_fullscreen() -> void:
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	IOSBridge.initialize()
 	_setup_ui()
 	_load_workspace()
 	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
 	get_tree().root.files_dropped.connect(_on_workspace_files_dropped)
+
+
+func _process(delta: float) -> void:
+	if not IOSBridge.is_available():
+		return
+	var evs := IOSBridge.drain_events(delta)
+	if evs.is_empty():
+		return
+	for ev in evs:
+		var ev_name := str(ev.get("event", ""))
+		match ev_name:
+			"pencil_double_tap":
+				_handle_pencil_double_tap(str(ev.get("action", "switch_eraser")))
+			"files_picked":
+				_handle_ios_files_picked(str(ev.get("tag", "")), ev.get("paths", []))
+			"files_dropped":
+				var raw_paths: Variant = ev.get("paths", [])
+				if raw_paths is Array and not (raw_paths as Array).is_empty():
+					var arr := PackedStringArray()
+					for p in (raw_paths as Array):
+						arr.append(str(p))
+					var vp_sz := get_viewport().get_visible_rect().size
+					var drop_pos := Vector2(float(ev.get("nx", 0.5)) * vp_sz.x, float(ev.get("ny", 0.5)) * vp_sz.y)
+					_on_workspace_files_dropped(arr, drop_pos)
+
+
+func _handle_pencil_double_tap(action: String) -> void:
+	if action == "ignore":
+		return
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if action == "show_color_palette":
+		if color_popup != null and color_popup.visible:
+			_hide_all_popups()
+			return
+		var cidx := c.get_active_color_index()
+		if cidx >= 0 and cidx < color_buttons.size():
+			_on_color_button_pressed(cidx)
+		return
+	if action == "switch_previous":
+		var target_tool := _prev_tool
+		if target_tool == c.current_tool:
+			target_tool = _prev_non_eraser_tool if c.current_tool == InkCanvas.Tool.ERASER else InkCanvas.Tool.ERASER
+		_hide_all_popups()
+		c._set_tool(target_tool)
+		_sync_toolbar()
+		return
+	# Default: switch_eraser
+	var is_eraser := (c.current_tool == InkCanvas.Tool.ERASER or c.current_tool == InkCanvas.Tool.LASSO_ERASER)
+	var next_tool: InkCanvas.Tool = _prev_non_eraser_tool if is_eraser else InkCanvas.Tool.ERASER
+	if not is_eraser:
+		_prev_non_eraser_tool = c.current_tool
+	_hide_all_popups()
+	c._set_tool(next_tool)
+	_sync_toolbar()
+
+
+func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
+	if not (raw_paths is Array) or (raw_paths as Array).is_empty():
+		return
+	var paths: Array = raw_paths as Array
+	if tag == "import_pdf_note":
+		if notes_manager != null:
+			notes_manager.import_picked_pdf_as_note(str(paths[0]))
+		return
+	var c := get_active_canvas()
+	if c == null:
+		return
+	for p_var in paths:
+		var p := str(p_var)
+		if p.is_empty():
+			continue
+		var ext := p.get_extension().to_lower()
+		if tag == "insert_image":
+			c.import_image_file(p)
+		elif tag == "insert_pdf":
+			c.import_pdf_file(p)
+		else:
+			if ext == "pdf":
+				c.import_pdf_file(p)
+			elif ext in ["png", "jpg", "jpeg", "webp"]:
+				c.import_image_file(p)
 
 
 func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Variant = null) -> void:
@@ -2281,7 +2368,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 		c.paper_color = Color.html(str(s.get("paper_color", Color(0.98, 0.97, 0.94).to_html(false))))
 		c.pdf_dual_page = bool(s.get("pdf_dual_page", false))
 		c.pdf_cover_alone = bool(s.get("pdf_cover_alone", false))
-	c.use_pressure = bool(s.get("use_pressure", false))
+	c.use_pressure = bool(s.get("use_pressure", true))
 	c.min_pressure_scale = float(s.get("min_pressure_scale", 0.3))
 	c.smoothing = float(s.get("smoothing", 0.2))
 	c.hold_shape_enabled = bool(s.get("hold_shape_enabled", true))
@@ -2505,6 +2592,23 @@ func _open_export_pdf_file_dialog() -> void:
 		)
 		add_child(export_pdf_dialog)
 	var default_name := (c.current_note if not c.current_note.is_empty() else "note") + ".pdf"
+	if OS.get_name() == "iOS" and IOSBridge.is_available():
+		var inbox := OS.get_user_data_dir().path_join(".ios_bridge/inbox")
+		if not DirAccess.dir_exists_absolute(inbox):
+			DirAccess.make_dir_recursive_absolute(inbox)
+		var out_path := inbox.path_join(default_name)
+		var res := PDFExporterRes.export_canvas_to_pdf(c, out_path, {
+			"mode": _export_pdf_mode,
+			"include_background": chk_export_pdf_bg.button_pressed if chk_export_pdf_bg != null else true
+		})
+		if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
+			IOSBridge.share_file(out_path)
+			if lbl_export_pdf_status != null:
+				lbl_export_pdf_status.text = "Exported %d page(s) to %s" % [int(res["pages"]), default_name]
+		else:
+			if lbl_export_pdf_status != null:
+				lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
+		return
 	if OS.get_name() == "Web":
 		var tmp_path := "user://_export_tmp.pdf"
 		var res := PDFExporterRes.export_canvas_to_pdf(c, tmp_path, {
@@ -2846,6 +2950,11 @@ func _sync_toolbar() -> void:
 	var active_c := get_active_canvas()
 	if active_c == null or size_preset_buttons.is_empty():
 		return
+	if active_c.current_tool != _last_tracked_tool:
+		_prev_tool = _last_tracked_tool
+		if _last_tracked_tool != InkCanvas.Tool.ERASER and _last_tracked_tool != InkCanvas.Tool.LASSO_ERASER:
+			_prev_non_eraser_tool = _last_tracked_tool
+		_last_tracked_tool = active_c.current_tool
 	_syncing_toolbar = true
 
 	var current_val := _get_current_tool_size(active_c)
@@ -3658,6 +3767,9 @@ func _on_folder_deleted_in_manager(folder_prefix: String) -> void:
 
 
 func _open_insert_image_dialog() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_photo_picker("insert_image")
+		return
 	if active_note_image_dialog == null:
 		active_note_image_dialog = FileDialog.new()
 		active_note_image_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -3674,6 +3786,9 @@ func _open_insert_image_dialog() -> void:
 
 
 func _on_insert_pdf_into_active_note_pressed() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_file_picker(["pdf"], "insert_pdf")
+		return
 	if active_note_pdf_dialog == null:
 		active_note_pdf_dialog = FileDialog.new()
 		active_note_pdf_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
@@ -3691,6 +3806,9 @@ func _on_insert_pdf_into_active_note_pressed() -> void:
 
 
 func _open_insert_file_dialog() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_file_picker(["pdf", "image"], "insert_file")
+		return
 	if active_note_file_dialog == null:
 		active_note_file_dialog = FileDialog.new()
 		active_note_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE

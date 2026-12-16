@@ -18,18 +18,28 @@ static func _get_doc(global_path: String):
 
 static func close_doc(global_path: String) -> void:
 	_docs.erase(global_path)
+	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
+		IOSBridge.pdf_close(global_path)
 
 static func page_count(global_path: String) -> int:
-	var doc = _get_doc(global_path)
-	return doc.get_page_count() if doc else 0
+	if ClassDB.class_exists("PDFDocument"):
+		var doc = _get_doc(global_path)
+		return doc.get_page_count() if doc else 0
+	if IOSBridge.is_available():
+		return IOSBridge.pdf_page_count(global_path)
+	return 0
 
 ## scale is relative to the page's natural size (1.0 = 1px per PDF point)
 static func render_page(global_path: String, page_index: int, scale: float) -> Image:
-	var doc = _get_doc(global_path)
-	if doc == null or page_index < 0 or page_index >= doc.get_page_count():
-		return null
-	var page = doc.get_page(page_index)
-	return page.render_to_image(scale)
+	if ClassDB.class_exists("PDFDocument"):
+		var doc = _get_doc(global_path)
+		if doc == null or page_index < 0 or page_index >= doc.get_page_count():
+			return null
+		var page = doc.get_page(page_index)
+		return page.render_to_image(scale)
+	if IOSBridge.is_available():
+		return IOSBridge.pdf_render_page(global_path, page_index, scale)
+	return null
 
 ## Returns {"thumb": ImageTexture, "size": Vector2 (page size in points)}
 static func render_thumb(global_path: String, page_index: int) -> Dictionary:
@@ -42,9 +52,9 @@ static func render_thumb(global_path: String, page_index: int) -> Dictionary:
 		"size": Vector2(img.get_width(), img.get_height()) / THUMB_SCALE,
 	}
 	
-## Checks if the native PDFium GDExtension is active in the engine
+## Checks if the native PDFium GDExtension or iOS CoreGraphics PDF renderer is active
 static func is_pdfium_available() -> bool:
-	return ClassDB.class_exists("PDFDocument")
+	return ClassDB.class_exists("PDFDocument") or IOSBridge.is_available()
 
 static func render_pdf_to_images(pdf_global_path: String) -> Array[Image]:
 	return fallback_render_pdf_to_images(pdf_global_path)
@@ -74,13 +84,9 @@ static func render_pdf_to_images(pdf_global_path: String) -> Array[Image]:
 	#return null
 
 
-## Retrieves page count and sizes using PDFium (takes milliseconds)
+## Retrieves page count (takes milliseconds)
 static func get_pdf_page_count(pdf_global_path: String) -> int:
-	if is_pdfium_available():
-		var doc = ClassDB.instantiate("PDFDocument")
-		if doc.load_from_file(pdf_global_path) == OK:
-			return doc.get_page_count()
-	return 0	
+	return page_count(pdf_global_path)
 
 #static func get_pdf_page_info(pdf_global_path: String) -> Array[Vector2]:
 	#var page_sizes: Array[Vector2] = []
