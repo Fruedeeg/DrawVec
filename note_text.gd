@@ -22,15 +22,20 @@ var layout_lines: Array[Dictionary] = []
 
 static var _font_cache: Dictionary = {}
 static var _cached_base_font: Font = null
-static var _use_canvas_italic_shear := false
+static var _italic_needs_shear: Dictionary = {}
+
+
+static func needs_italic_shear(is_bold: bool, is_italic: bool) -> bool:
+	var key := int(is_bold) | (int(is_italic) << 1)
+	return bool(_italic_needs_shear.get(key, false))
 
 
 static func get_styled_font(is_bold: bool, is_italic: bool) -> Font:
 	var base := ThemeDB.fallback_font
 	if _cached_base_font != base:
 		_font_cache.clear()
+		_italic_needs_shear.clear()
 		_cached_base_font = base
-		_use_canvas_italic_shear = false
 
 	var key := int(is_bold) | (int(is_italic) << 1)
 	if _font_cache.has(key):
@@ -38,29 +43,43 @@ static func get_styled_font(is_bold: bool, is_italic: bool) -> Font:
 
 	var sf := SystemFont.new()
 	sf.font_names = PackedStringArray([
-		"sans-serif", "Roboto", "Noto Sans", "DejaVu Sans", "Liberation Sans",
-		"Segoe UI", "Helvetica Neue", "Arial"
+		"Helvetica Neue", "Arial", "Avenir Next", "Roboto", "Noto Sans",
+		"DejaVu Sans", "Liberation Sans", "Segoe UI", "sans-serif"
 	])
 	sf.font_weight = 700 if is_bold else 400
 	sf.font_italic = is_italic
 	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
-	if not sf.get_rids().is_empty():
-		_font_cache[key] = sf
-		return sf
 
-	if base == null:
+	var rids := sf.get_rids()
+	var has_sys := not rids.is_empty()
+	var has_real_bold := false
+	var has_real_italic := false
+	if has_sys:
+		var ts := TextServerManager.get_primary_interface()
+		if ts != null:
+			var rid := rids[0]
+			var actual_style := ts.font_get_style(rid)
+			var actual_weight := ts.font_get_weight(rid)
+			has_real_bold = ((actual_style & TextServer.FONT_BOLD) != 0) or (actual_weight >= 600)
+			has_real_italic = (actual_style & TextServer.FONT_ITALIC) != 0
+
+	var src_font: Font = sf if has_sys else base
+	if src_font == null:
 		return null
-	if not is_bold and not is_italic:
-		_font_cache[key] = base
-		return base
-	var fv := FontVariation.new()
-	fv.base_font = base
-	if is_bold:
-		fv.variation_embolden = 0.55
-	if is_italic:
-		_use_canvas_italic_shear = true
-	_font_cache[key] = fv
-	return fv
+
+	var need_embolden := is_bold and not has_real_bold
+	var need_shear := is_italic and not has_real_italic
+	_italic_needs_shear[key] = need_shear
+
+	if need_embolden:
+		var fv := FontVariation.new()
+		fv.base_font = src_font
+		fv.variation_embolden = 0.65
+		_font_cache[key] = fv
+		return fv
+
+	_font_cache[key] = src_font
+	return src_font
 
 
 static func make_style(f_size: float, col: Color, b: bool = false, it: bool = false, u: bool = false, st: bool = false) -> Dictionary:
@@ -542,7 +561,7 @@ func recalculate_size(font: Font = null) -> void:
 	size = Vector2(final_w, final_h)
 
 
-func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D) -> void:
+func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D, dark_mode: bool = false) -> void:
 	if layout_lines.is_empty():
 		recalculate_size()
 	if text.is_empty():
@@ -557,6 +576,8 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 				continue
 			var seg_size: float = float(seg["size"])
 			var seg_col: Color = seg["color"]
+			if dark_mode:
+				seg_col = InkCanvas.dark_adapt_color(seg_col)
 			var seg_font := get_styled_font(bool(seg["bold"]), bool(seg["italic"]))
 			if seg_font == null:
 				continue
@@ -572,7 +593,7 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 
 			var seg_pos := Vector2(world_origin_offset.x + float(seg["x"]), baseline_y)
 			var seg_xform := base_xform * Transform2D.IDENTITY.translated(seg_pos)
-			if bool(seg["italic"]) and _use_canvas_italic_shear:
+			if bool(seg["italic"]) and needs_italic_shear(bool(seg["bold"]), true):
 				seg_xform = seg_xform * Transform2D(Vector2(1.0, 0.0), Vector2(-0.22, 1.0), Vector2.ZERO)
 			canvas_item.draw_set_transform_matrix(seg_xform * Transform2D.IDENTITY.scaled(Vector2(inv_s, inv_s)))
 			canvas_item.draw_string(
@@ -591,20 +612,16 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 				var line_th := maxf(1.0 / safe_scale, seg_size * 0.065)
 				if bool(seg["underline"]):
 					var uy := baseline_y + seg_size * 0.14
-					canvas_item.draw_line(
-						Vector2(seg_pos.x, uy),
-						Vector2(seg_pos.x + seg_w, uy),
+					canvas_item.draw_rect(
+						Rect2(seg_pos.x, uy - line_th * 0.5, seg_w, line_th),
 						seg_col,
-						line_th,
 						true
 					)
 				if bool(seg["strike"]):
 					var sy := baseline_y - float(seg["ascent"]) * 0.34
-					canvas_item.draw_line(
-						Vector2(seg_pos.x, sy),
-						Vector2(seg_pos.x + seg_w, sy),
+					canvas_item.draw_rect(
+						Rect2(seg_pos.x, sy - line_th * 0.5, seg_w, line_th),
 						seg_col,
-						line_th,
 						true
 					)
 

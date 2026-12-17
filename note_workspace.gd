@@ -115,6 +115,8 @@ var _settings_root_vbox: VBoxContainer
 var _dropdown_sections: Array[Dictionary] = []
 
 # Paper & Grid controls
+var chk_dark_mode: CheckButton
+var chk_dark_mode_invert_images: CheckButton
 var grid_type_buttons: Array[Button] = []
 var picker_paper_color: ColorPickerButton
 var picker_grid_color: ColorPickerButton
@@ -179,6 +181,7 @@ var lbl_pdf_col_gap_val: Label
 # Display & Navigation controls
 var chk_hide_cursor: CheckButton
 var chk_show_pen_tip: CheckButton
+var chk_pan_inertia: CheckButton
 var ss_buttons: Array[Button] = []
 var msaa_buttons: Array[Button] = []
 var slider_zoom_step: HSlider
@@ -266,6 +269,8 @@ func _get_default_settings() -> Dictionary:
 		"grid_color": Color(0.62, 0.62, 0.66, 0.45).to_html(true),
 		"grid_line_scale": 1.0,
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
+		"dark_mode": false,
+		"dark_mode_invert_images": false,
 		"use_pressure": true,
 		"min_pressure_scale": 0.3,
 		"width_dynamics_mode": int(PenDynamics.Mode.PRESSURE_LINEAR),
@@ -299,6 +304,7 @@ func _get_default_settings() -> Dictionary:
 		"msaa_level": int(Viewport.MSAA_4X),
 		"ui_scale": 1.0,
 		"zoom_step_factor": 1.1,
+		"pan_inertia_enabled": true,
 		"palm_rejection_ms": 400,
 		"touch_hold_menu_delay": 0.28,
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
@@ -477,6 +483,7 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
+	var image_paths := PackedStringArray()
 	for p_var in paths:
 		var p := str(p_var)
 		if p.is_empty():
@@ -485,14 +492,16 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 		if ext == "np":
 			_import_np_as_new_note(p)
 		elif tag == "insert_image":
-			c.import_image_file(p)
+			image_paths.append(p)
 		elif tag == "insert_pdf":
 			c.import_pdf_file(p)
 		else:
 			if ext == "pdf":
 				c.import_pdf_file(p)
-			elif ext in ["png", "jpg", "jpeg", "webp"]:
-				c.import_image_file(p)
+			elif ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"]:
+				image_paths.append(p)
+	if not image_paths.is_empty():
+		c.import_image_files(image_paths)
 
 
 func _drop_entry_to_local_path(raw_entry: String) -> String:
@@ -1872,6 +1881,29 @@ func _setup_settings_popup() -> void:
 	# 1. Paper & Grid
 	var sec_paper := _make_settings_dropdown(_settings_root_vbox, "Paper & Grid", true)
 
+	chk_dark_mode = CheckButton.new()
+	chk_dark_mode.text = "Dark Mode (Invert Paper, Ink & PDFs)"
+	chk_dark_mode.focus_mode = Control.FOCUS_NONE
+	chk_dark_mode.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["dark_mode"] = on
+		_apply_global_setting("dark_mode", on)
+		_sync_toolbar()
+	)
+	sec_paper.add_child(chk_dark_mode)
+
+	chk_dark_mode_invert_images = CheckButton.new()
+	chk_dark_mode_invert_images.text = "Darken Non-PDF Images"
+	chk_dark_mode_invert_images.focus_mode = Control.FOCUS_NONE
+	chk_dark_mode_invert_images.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["dark_mode_invert_images"] = on
+		_apply_global_setting("dark_mode_invert_images", on)
+	)
+	sec_paper.add_child(chk_dark_mode_invert_images)
+
 	var grid_row := HBoxContainer.new()
 	grid_row.add_theme_constant_override("separation", 4)
 	sec_paper.add_child(grid_row)
@@ -2410,6 +2442,17 @@ func _setup_settings_popup() -> void:
 	)
 	sec_disp.add_child(chk_show_pen_tip)
 
+	chk_pan_inertia = CheckButton.new()
+	chk_pan_inertia.text = "Pan Inertia (Smooth Glide)"
+	chk_pan_inertia.focus_mode = Control.FOCUS_NONE
+	chk_pan_inertia.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["pan_inertia_enabled"] = on
+		_apply_global_setting("pan_inertia_enabled", on)
+	)
+	sec_disp.add_child(chk_pan_inertia)
+
 	var ss_row := HBoxContainer.new()
 	ss_row.add_theme_constant_override("separation", 4)
 	sec_disp.add_child(ss_row)
@@ -2599,6 +2642,12 @@ func _apply_global_setting(key: String, val) -> void:
 			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
 			"auto_select_inserted": c.auto_select_inserted = bool(val)
 			"selection_fill_enabled": c.selection_fill_enabled = bool(val)
+			"pan_inertia_enabled":
+				c.pan_inertia_enabled = bool(val)
+				if not c.pan_inertia_enabled:
+					c._stop_pan_inertia()
+			"dark_mode": c.set_dark_mode(bool(val))
+			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -2651,6 +2700,8 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
 	c.auto_select_inserted = bool(s.get("auto_select_inserted", true))
 	c.selection_fill_enabled = bool(s.get("selection_fill_enabled", false))
+	c.set_dark_mode(bool(s.get("dark_mode", false)))
+	c.set_dark_mode_invert_images(bool(s.get("dark_mode_invert_images", false)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))
@@ -2660,6 +2711,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.hide_os_cursor = bool(s.get("hide_os_cursor", true))
 	c.show_pen_tip = bool(s.get("show_pen_tip", true))
 	c.zoom_step_factor = float(s.get("zoom_step_factor", 1.1))
+	c.pan_inertia_enabled = bool(s.get("pan_inertia_enabled", true))
 	c.palm_rejection_ms = int(s.get("palm_rejection_ms", 400))
 	c.touch_hold_menu_delay = float(s.get("touch_hold_menu_delay", 0.28))
 	var def_finger := (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available()))
@@ -3383,6 +3435,10 @@ func _sync_toolbar() -> void:
 		chk_auto_select.set_pressed_no_signal(active_c.auto_select_inserted)
 	if chk_selection_fill != null:
 		chk_selection_fill.set_pressed_no_signal(active_c.selection_fill_enabled)
+	if chk_dark_mode != null:
+		chk_dark_mode.set_pressed_no_signal(active_c.dark_mode)
+	if chk_dark_mode_invert_images != null:
+		chk_dark_mode_invert_images.set_pressed_no_signal(active_c.dark_mode_invert_images)
 	for i in range(sel_size_mode_buttons.size()):
 		sel_size_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.selection_size_slider_mode == i else Color(1, 1, 1, 0.65)
 	for i in range(sel_opacity_mode_buttons.size()):
@@ -3409,6 +3465,8 @@ func _sync_toolbar() -> void:
 		chk_hide_cursor.set_pressed_no_signal(active_c.hide_os_cursor)
 	if chk_show_pen_tip != null:
 		chk_show_pen_tip.set_pressed_no_signal(active_c.show_pen_tip)
+	if chk_pan_inertia != null:
+		chk_pan_inertia.set_pressed_no_signal(active_c.pan_inertia_enabled)
 	for i in range(ss_buttons.size()):
 		ss_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.supersample == (i + 1) else Color(1, 1, 1, 0.65)
 	for i in range(msaa_buttons.size()):
@@ -3460,9 +3518,12 @@ func _sync_toolbar() -> void:
 	# Highlight active color button with a white ring border
 	var show_color_ring := _is_color_ring_visible(active_c)
 	var active_col_idx := active_c.get_active_color_index()
+	var adapt_swatches := active_c.dark_mode and active_c.current_tool != InkCanvas.Tool.HIGHLIGHTER and active_c.current_tool != InkCanvas.Tool.HULL_HIGHLIGHTER
 	for i in range(color_buttons.size()):
 		var cb := color_buttons[i]
 		var style: StyleBoxFlat = cb.get_theme_stylebox("normal").duplicate()
+		if i < palette_colors.size():
+			style.bg_color = InkCanvas.dark_adapt_color(palette_colors[i]) if adapt_swatches else palette_colors[i]
 		if show_color_ring and i == active_col_idx:
 			style.border_width_left = 3
 			style.border_width_top = 3
@@ -3866,6 +3927,7 @@ func _on_split_dragged(offset: int) -> void:
 	_split_dragging = true
 	if split_right_idx >= 0 and split_right_idx < canvases.size():
 		canvases[split_right_idx]._sync_live_resize_offset()
+		canvases[split_right_idx]._sync_live_resize_offset.call_deferred()
 	_split_collapse_side = _evaluate_split_collapse(offset)
 	if split_drop_overlay != null:
 		split_drop_overlay.queue_redraw()
@@ -4193,7 +4255,7 @@ func _open_insert_image_dialog() -> void:
 		return
 	if active_note_image_dialog == null:
 		active_note_image_dialog = FileDialog.new()
-		active_note_image_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		active_note_image_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 		active_note_image_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		active_note_image_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		active_note_image_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Image Files"])
@@ -4201,6 +4263,11 @@ func _open_insert_image_dialog() -> void:
 			var c := get_active_canvas()
 			if c != null:
 				c.import_image_file(path)
+		)
+		active_note_image_dialog.files_selected.connect(func(paths: PackedStringArray):
+			var c := get_active_canvas()
+			if c != null and not paths.is_empty():
+				c.import_image_files(paths)
 		)
 		add_child(active_note_image_dialog)
 	active_note_image_dialog.popup_file_dialog()
@@ -4232,7 +4299,7 @@ func _open_insert_file_dialog() -> void:
 		return
 	if active_note_file_dialog == null:
 		active_note_file_dialog = FileDialog.new()
-		active_note_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		active_note_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 		active_note_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		active_note_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		active_note_file_dialog.filters = PackedStringArray([
@@ -4241,18 +4308,24 @@ func _open_insert_file_dialog() -> void:
 			"*.np ; Notein Note Archive (*.np)",
 			"*.png, *.jpg, *.jpeg, *.webp ; Image Files"
 		])
-		active_note_file_dialog.file_selected.connect(func(path: String):
-			var ext := path.get_extension().to_lower()
-			if ext == "np":
-				_import_np_as_new_note(path)
-				return
+		var process_picked_files := func(paths: PackedStringArray):
 			var c := get_active_canvas()
-			if c == null:
-				return
-			if ext == "pdf":
-				c.import_pdf_file(path)
-			elif ext in ["png", "jpg", "jpeg", "webp"]:
-				c.import_image_file(path)
+			var image_paths := PackedStringArray()
+			for path in paths:
+				var ext := path.get_extension().to_lower()
+				if ext == "np":
+					_import_np_as_new_note(path)
+				elif c != null and ext == "pdf":
+					c.import_pdf_file(path)
+				elif c != null and ext in ["png", "jpg", "jpeg", "webp"]:
+					image_paths.append(path)
+			if c != null and not image_paths.is_empty():
+				c.import_image_files(image_paths)
+		active_note_file_dialog.file_selected.connect(func(path: String):
+			process_picked_files.call(PackedStringArray([path]))
+		)
+		active_note_file_dialog.files_selected.connect(func(paths: PackedStringArray):
+			process_picked_files.call(paths)
 		)
 		add_child(active_note_file_dialog)
 	active_note_file_dialog.popup_file_dialog()

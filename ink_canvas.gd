@@ -24,6 +24,8 @@ var ink_layer: Node2D
 			_change_selected_strokes_size(v)
 			
 @export var paper_color := Color(0.98, 0.97, 0.94)
+@export var dark_mode: bool = false
+@export var dark_mode_invert_images: bool = false
 @export var brush_size := 2.5:
 	set(v):
 		if is_equal_approx(brush_size, v):
@@ -77,6 +79,8 @@ var ink_layer: Node2D
 		if _hold_shape_timer != null:
 			_hold_shape_timer.wait_time = hold_shape_delay
 @export var zoom_step_factor := 1.1
+@export var pan_inertia_enabled := true
+@export_range(0.5, 8.0) var pan_inertia_decay := 2.6
 @export var palm_rejection_ms := 400
 @export var finger_draw_mode := false
 @export var touch_hold_menu_delay := 0.28:
@@ -212,6 +216,9 @@ var _fmt_size_dragging := false
 var _sel_slider_dragging := false
 var btn_sel_dashed: Button
 var btn_sel_pdf_dual: Button
+var btn_sel_whole_pdf: Button
+var btn_sel_arrange_grid: Button
+const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
 var _last_select_text_tap_item: NoteText = null
 var _last_select_text_tap_msec: int = -10000
@@ -279,6 +286,15 @@ var _stylus_pre_pan_origin := Vector2.ZERO
 var pen_inverted := false
 var panning := false
 var space_down := false
+const PAN_VEL_WINDOW_USEC := 95000
+const PAN_PAUSE_CUTOFF_USEC := 75000
+const PAN_INERTIA_MIN_START_PX := 85.0
+const PAN_INERTIA_STOP_PX := 12.0
+const PAN_INERTIA_MAX_SPEED_PX := 14000.0
+var _pan_samples: Array[Dictionary] = []
+var _pan_last_sample_usec: int = 0
+var _pan_vel_px := Vector2.ZERO
+var _pan_inertia_active := false
 var cursor_pos := Vector2(-100, -100)
 var cursor_inside := false
 
@@ -307,8 +323,14 @@ var _last_opacity_undo_msec := -10000
 var viewport: SubViewport
 var grid_rect: ColorRect
 var _grid_mat: ShaderMaterial
+var bg_hl_layer: Node2D
+var pdf_layer: Node2D
+var _pdf_dark_mat: ShaderMaterial
 var layer: Node2D
 var shown: TextureRect
+var _ink_light_mat: CanvasItemMaterial
+var _ink_dark_mat: ShaderMaterial
+var _hl_dark_mat: ShaderMaterial
 var overlay: Node2D
 var toolbar_panel: PanelContainer
 var selection_menu: PanelContainer
@@ -450,6 +472,65 @@ void fragment() {
 	grid_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	viewport.add_child(grid_rect)
 
+	const DARK_ADAPT_GLSL := """
+vec3 _hsl_to_rgb_c(float h, float d, float l_dark) {
+	float c = min(d, 1.0 - abs(2.0 * l_dark - 1.0));
+	float hp = mod(h * 6.0, 6.0);
+	float x = c * (1.0 - abs(mod(hp, 2.0) - 1.0));
+	vec3 rgb1 = vec3(0.0);
+	if (hp < 1.0) rgb1 = vec3(c, x, 0.0);
+	else if (hp < 2.0) rgb1 = vec3(x, c, 0.0);
+	else if (hp < 3.0) rgb1 = vec3(0.0, c, x);
+	else if (hp < 4.0) rgb1 = vec3(0.0, x, c);
+	else if (hp < 5.0) rgb1 = vec3(x, 0.0, c);
+	else rgb1 = vec3(c, 0.0, x);
+	return clamp(rgb1 + vec3(l_dark - 0.5 * c), 0.0, 1.0);
+}
+
+vec3 _dark_adapt_rgb(vec3 rgb) {
+	float cmax = max(rgb.r, max(rgb.g, rgb.b));
+	float cmin = min(rgb.r, min(rgb.g, rgb.b));
+	float d = cmax - cmin;
+	float l = 0.5 * (cmax + cmin);
+	float l_inv = 1.0 - l;
+	float l_dark = mix(0.095, 0.935, l_inv);
+	if (d <= 0.0001) {
+		return vec3(l_dark);
+	}
+	float h = 0.0;
+	if (cmax == rgb.r) {
+		h = (rgb.g - rgb.b) / d + (rgb.g < rgb.b ? 6.0 : 0.0);
+	} else if (cmax == rgb.g) {
+		h = (rgb.b - rgb.r) / d + 2.0;
+	} else {
+		h = (rgb.r - rgb.g) / d + 4.0;
+	}
+	h /= 6.0;
+	float lift = d * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
+	l_dark = min(0.94, l_dark + lift);
+	return _hsl_to_rgb_c(h, d, l_dark);
+}
+"""
+
+	var pdf_dark_shader := Shader.new()
+	pdf_dark_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
+void fragment() {
+	vec4 tex = texture(TEXTURE, UV) * COLOR;
+	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
+}
+"""
+	_pdf_dark_mat = ShaderMaterial.new()
+	_pdf_dark_mat.shader = pdf_dark_shader
+
+	bg_hl_layer = Node2D.new()
+	bg_hl_layer.draw.connect(_draw_bg_highlights)
+	viewport.add_child(bg_hl_layer)
+
+	pdf_layer = Node2D.new()
+	pdf_layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	pdf_layer.draw.connect(_draw_pdf_pages)
+	viewport.add_child(pdf_layer)
+
 	layer = Node2D.new()
 	layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	layer.draw.connect(_draw_strokes)
@@ -570,6 +651,30 @@ void fragment() {
 	}
 }
 """
+	var km_dark_shader := Shader.new()
+	km_dark_shader.code = km_shader.code.replace(
+		"render_mode blend_mul;",
+		"render_mode blend_mix;"
+	).replace(
+"""	if (total_w <= 0.001) {
+		COLOR = vec4(1.0);
+	} else {
+		vec3 mixed = _mixbox_latent_to_rgb(latent_sum / total_w);
+		COLOR = vec4(mix(vec3(1.0), mixed, max_op), 1.0);
+	}""",
+"""	if (total_w <= 0.001) {
+		COLOR = vec4(0.0);
+	} else {
+		vec3 mixed = _mixbox_latent_to_rgb(latent_sum / total_w);
+		float lum = dot(mixed, vec3(0.299, 0.587, 0.114));
+		vec3 hl_rgb = mix(mixed, vec3(1.0), clamp((0.35 - lum) * 0.65, 0.0, 0.35));
+		COLOR = vec4(hl_rgb, clamp(max_op * 0.58, 0.0, 0.62));
+	}"""
+	)
+	_hl_dark_mat = ShaderMaterial.new()
+	_hl_dark_mat.shader = km_dark_shader
+	_hl_dark_mat.set_shader_parameter("mixbox_lut", load("res://addons/mixbox/mixbox_lut.png"))
+
 	_hl_mat = ShaderMaterial.new()
 	_hl_mat.shader = km_shader
 	_hl_mat.set_shader_parameter("mixbox_lut", load("res://addons/mixbox/mixbox_lut.png"))
@@ -600,10 +705,26 @@ void fragment() {
 	ink_shown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	ink_shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var ink_mat := CanvasItemMaterial.new()
-	ink_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-	ink_shown.material = ink_mat
+	_ink_light_mat = CanvasItemMaterial.new()
+	_ink_light_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	var ink_dark_shader := Shader.new()
+	ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + DARK_ADAPT_GLSL + """
+void fragment() {
+	vec4 tex = texture(TEXTURE, UV);
+	if (tex.a <= 0.0005) {
+		COLOR = vec4(0.0);
+	} else {
+		vec3 straight = clamp(tex.rgb / tex.a, 0.0, 1.0);
+		vec3 adapted = _dark_adapt_rgb(straight);
+		COLOR = vec4(adapted * tex.a, tex.a);
+	}
+}
+"""
+	_ink_dark_mat = ShaderMaterial.new()
+	_ink_dark_mat.shader = ink_dark_shader
+	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
+	_apply_dark_mode_materials()
 	
 	overlay = Node2D.new()
 	overlay.draw.connect(_draw_overlay)
@@ -791,6 +912,12 @@ func _sync_live_resize_offset() -> void:
 		overlay.queue_redraw()
 
 
+func _render_origin() -> Vector2:
+	if _live_resizing and _live_resize_anchor_right:
+		return Vector2(_live_resize_start_origin_x - _live_resize_start_x / zoom, origin.y)
+	return origin
+
+
 func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_right: bool = false) -> void:
 	if _live_resizing == active:
 		return
@@ -838,12 +965,7 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 				var vp: SubViewport = entry["vp"]
 				vp.size = vp_sz
 				vp.size_2d_override = s
-			if anchor_right:
-				origin.x = _live_resize_start_origin_x - _live_resize_start_x / zoom
-				_refresh()
-				origin.x = _live_resize_start_origin_x
-			else:
-				_refresh()
+			_refresh()
 	else:
 		if _live_resize_anchor_right:
 			origin.x = _live_resize_start_origin_x + (position.x - _live_resize_start_x) / zoom
@@ -883,16 +1005,119 @@ func set_show_internal_toolbar(enable: bool) -> void:
 		
 		
 
+static func _hsl_to_rgb_c(h: float, d: float, l_dark: float) -> Color:
+	var c := minf(d, 1.0 - absf(2.0 * l_dark - 1.0))
+	var hp := fposmod(h * 6.0, 6.0)
+	var x := c * (1.0 - absf(fposmod(hp, 2.0) - 1.0))
+	var r1 := 0.0
+	var g1 := 0.0
+	var b1 := 0.0
+	if hp < 1.0:
+		r1 = c
+		g1 = x
+	elif hp < 2.0:
+		r1 = x
+		g1 = c
+	elif hp < 3.0:
+		g1 = c
+		b1 = x
+	elif hp < 4.0:
+		g1 = x
+		b1 = c
+	elif hp < 5.0:
+		r1 = x
+		b1 = c
+	else:
+		r1 = c
+		b1 = x
+	var m := l_dark - 0.5 * c
+	return Color(clampf(r1 + m, 0.0, 1.0), clampf(g1 + m, 0.0, 1.0), clampf(b1 + m, 0.0, 1.0), 1.0)
+
+
+static func dark_adapt_color(col: Color) -> Color:
+	var cmax := maxf(col.r, maxf(col.g, col.b))
+	var cmin := minf(col.r, minf(col.g, col.b))
+	var d := cmax - cmin
+	var l := 0.5 * (cmax + cmin)
+	var l_dark := lerpf(0.095, 0.935, 1.0 - l)
+	if d <= 0.0001:
+		return Color(l_dark, l_dark, l_dark, col.a)
+	var h := 0.0
+	if cmax == col.r:
+		h = (col.g - col.b) / d + (6.0 if col.g < col.b else 0.0)
+	elif cmax == col.g:
+		h = (col.b - col.r) / d + 2.0
+	else:
+		h = (col.r - col.g) / d + 4.0
+	h /= 6.0
+	var t0 := clampf((l_dark - 0.08) / (0.45 - 0.08), 0.0, 1.0)
+	var s0 := t0 * t0 * (3.0 - 2.0 * t0)
+	var t1 := clampf((l_dark - 0.55) / (0.85 - 0.55), 0.0, 1.0)
+	var s1 := t1 * t1 * (3.0 - 2.0 * t1)
+	l_dark = minf(0.94, l_dark + d * s0 * (1.0 - s1) * 0.14)
+	var out := _hsl_to_rgb_c(h, d, l_dark)
+	return Color(out.r, out.g, out.b, col.a)
+
+
+func _display_color(col: Color) -> Color:
+	return dark_adapt_color(col) if dark_mode else col
+
+
+func _apply_dark_mode_materials() -> void:
+	if pdf_layer != null:
+		pdf_layer.material = _pdf_dark_mat if dark_mode else null
+	if layer != null:
+		layer.material = _pdf_dark_mat if (dark_mode and dark_mode_invert_images) else null
+	if ink_shown != null:
+		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
+	if text_editor != null:
+		text_editor.dark_mode = dark_mode
+		text_editor.queue_redraw()
+
+
+func set_dark_mode(enabled: bool) -> void:
+	if dark_mode == enabled:
+		return
+	dark_mode = enabled
+	_apply_dark_mode_materials()
+	_refresh()
+
+
+func set_dark_mode_invert_images(enabled: bool) -> void:
+	if dark_mode_invert_images == enabled:
+		return
+	dark_mode_invert_images = enabled
+	_apply_dark_mode_materials()
+	_refresh()
+
+
+func _queue_base_layers_redraw() -> void:
+	if bg_hl_layer != null:
+		bg_hl_layer.queue_redraw()
+	if pdf_layer != null:
+		pdf_layer.queue_redraw()
+	if layer != null:
+		layer.queue_redraw()
+
+
 func _update_grid_shader() -> void:
 	if _grid_mat == null:
 		return
 	var step := maxf(4.0, grid_spacing)
-	_grid_mat.set_shader_parameter("paper_col", paper_color)
-	_grid_mat.set_shader_parameter("grid_col", grid_color)
+	var pcol := paper_color
+	var gcol := grid_color
+	if dark_mode:
+		if pcol.get_luminance() > 0.45:
+			pcol = dark_adapt_color(pcol)
+		if gcol.get_luminance() < 0.45:
+			var ag := dark_adapt_color(gcol)
+			gcol = Color(ag.r, ag.g, ag.b, clampf(gcol.a, 0.18, 0.75))
+	_grid_mat.set_shader_parameter("paper_col", pcol)
+	_grid_mat.set_shader_parameter("grid_col", gcol)
 	_grid_mat.set_shader_parameter("grid_type_u", int(grid_type))
 	_grid_mat.set_shader_parameter("step_world", step)
 	_grid_mat.set_shader_parameter("line_scale", grid_line_scale)
-	_grid_mat.set_shader_parameter("view_origin", origin)
+	_grid_mat.set_shader_parameter("view_origin", _render_origin())
 	_grid_mat.set_shader_parameter("view_zoom", zoom)
 	var view_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else size
 	_grid_mat.set_shader_parameter("view_size", view_sz.max(Vector2.ONE))
@@ -907,7 +1132,7 @@ func _refresh() -> void:
 		return
 	_update_grid_shader()
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	layer.queue_redraw()
+	_queue_base_layers_redraw()
 	_refresh_highlighters()
 	if ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -935,7 +1160,7 @@ func _flush_navigation_refresh() -> void:
 		return
 	_update_grid_shader()
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	layer.queue_redraw()
+	_queue_base_layers_redraw()
 	if _batches_dirty or not _mid_hl_strokes.is_empty() or (hl_composite != null and hl_composite.visible):
 		_refresh_highlighters()
 	if ink_viewport != null:
@@ -1026,7 +1251,7 @@ func _refresh_erase_mask(mask: int) -> void:
 		return
 	if (mask & 1) != 0:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		layer.queue_redraw()
+		_queue_base_layers_redraw()
 	if (mask & 2) != 0:
 		_refresh_highlighters()
 	if (mask & 4) != 0 and ink_viewport != null:
@@ -1156,7 +1381,7 @@ func _refresh_selection_edit() -> void:
 			need_ink = true
 	if need_base:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		layer.queue_redraw()
+		_queue_base_layers_redraw()
 	if need_hl:
 		_refresh_highlighters()
 	if need_ink and ink_viewport != null:
@@ -1171,7 +1396,7 @@ func _visible_world_rect() -> Rect2:
 		sz = _live_resize_extent
 	else:
 		sz = size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
-	return Rect2(origin, sz / zoom)
+	return Rect2(_render_origin(), sz / zoom)
 	
 func _on_view_changed() -> void:
 	_pdf_timer.start()
@@ -1232,25 +1457,97 @@ func _update_pdf_pages() -> void:
 			fell_back = true
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		layer.queue_redraw()
+		_queue_base_layers_redraw()
 	# Closest to the view center first
 	var c := view.get_center()
 	_pdf_queue.sort_custom(func(a, b):
 		return a.rect.get_center().distance_squared_to(c) < b.rect.get_center().distance_squared_to(c))
-	set_process(not _pdf_queue.is_empty())
+	_update_process_state()
 
 
-func _process(_delta: float) -> void:
+func _update_process_state() -> void:
+	set_process((not _pdf_queue.is_empty()) or _pan_inertia_active)
+
+
+func _reset_pan_samples() -> void:
+	_pan_samples.clear()
+	_pan_last_sample_usec = Time.get_ticks_usec()
+
+
+func _record_pan_sample(origin_delta_screen_px: Vector2) -> void:
+	var now := Time.get_ticks_usec()
+	var prev_t := _pan_last_sample_usec if _pan_last_sample_usec > 0 else (now - 16000)
+	_pan_last_sample_usec = now
+	_pan_samples.append({"t": now, "prev_t": prev_t, "dp": origin_delta_screen_px})
+	while not _pan_samples.is_empty() and (now - int(_pan_samples[0]["t"]) > PAN_VEL_WINDOW_USEC or _pan_samples.size() > 24):
+		_pan_samples.remove_at(0)
+
+
+func _stop_pan_inertia(clear_samples: bool = true) -> void:
+	_pan_inertia_active = false
+	_pan_vel_px = Vector2.ZERO
+	if clear_samples:
+		_reset_pan_samples()
+	_update_process_state()
+
+
+func _launch_pan_inertia() -> void:
+	if not pan_inertia_enabled or _pan_samples.is_empty():
+		_reset_pan_samples()
+		return
+	var now := Time.get_ticks_usec()
+	var last_t := int(_pan_samples[-1]["t"])
+	if now - last_t > PAN_PAUSE_CUTOFF_USEC:
+		_reset_pan_samples()
+		return
+	while not _pan_samples.is_empty() and (now - int(_pan_samples[0]["t"]) > PAN_VEL_WINDOW_USEC):
+		_pan_samples.remove_at(0)
+	if _pan_samples.is_empty():
+		_reset_pan_samples()
+		return
+	var first_t := int(_pan_samples[0]["t"])
+	var span_start := maxi(int(_pan_samples[0]["prev_t"]), first_t - 20000)
+	var span_sec := maxf(0.012, float(now - span_start) / 1000000.0)
+	var total_dp := Vector2.ZERO
+	for s in _pan_samples:
+		total_dp += s["dp"] as Vector2
+	var vel := total_dp / span_sec
+	var speed := vel.length()
+	if speed > PAN_INERTIA_MAX_SPEED_PX:
+		vel = vel * (PAN_INERTIA_MAX_SPEED_PX / speed)
+		speed = PAN_INERTIA_MAX_SPEED_PX
+	_reset_pan_samples()
+	if speed >= PAN_INERTIA_MIN_START_PX:
+		_pan_vel_px = vel
+		_pan_inertia_active = true
+		_update_process_state()
+
+
+func _process(delta: float) -> void:
+	if _pan_inertia_active:
+		if panning or not active_touches.is_empty() or _stylus_touch_idx != -1 or not pan_inertia_enabled:
+			_stop_pan_inertia()
+		else:
+			var dt := clampf(delta, 0.0001, 0.05)
+			var k := maxf(0.5, pan_inertia_decay)
+			var factor := exp(-k * dt)
+			var step_px := _pan_vel_px * ((1.0 - factor) / k)
+			origin += step_px / zoom
+			_pan_vel_px *= factor
+			_refresh_navigation()
+			if _pan_vel_px.length() < PAN_INERTIA_STOP_PX:
+				_stop_pan_inertia()
+			return
 	if panning or not active_touches.is_empty() or (Time.get_ticks_msec() - _last_nav_msec < 180):
 		return
 	if _pdf_queue.is_empty():
-		set_process(false)
+		_update_process_state()
 		return
 	var item: NoteImage = _pdf_queue.pop_front()
 	var want := _wanted_pdf_scale(item)
 	if want <= 0.0:
 		if _pdf_queue.is_empty():
-			set_process(false)
+			_update_process_state()
 		return
 	var img := PDFImporter.render_page(item.pdf_global_path, item.pdf_page_index, want)
 	if img != null and not img.is_empty():
@@ -1258,7 +1555,7 @@ func _process(_delta: float) -> void:
 		item.pdf_tex_scale = want
 		if viewport != null:
 			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-			layer.queue_redraw()
+			_queue_base_layers_redraw()
 		
 # ---------------------------------------------------------------- Coordinates & Helper
 
@@ -1271,6 +1568,7 @@ func to_screen(p: Vector2) -> Vector2:
 
 
 func _zoom_at(screen_p: Vector2, factor: float) -> void:
+	_stop_pan_inertia(false)
 	var before := to_world(screen_p)
 	zoom = clampf(zoom * factor, 0.05, 90.0)
 	origin = before - screen_p / zoom
@@ -1446,6 +1744,7 @@ func _on_touch_hold_timeout() -> void:
 
 
 func _clear_canvas_for_new_note() -> void:
+	_stop_pan_inertia()
 	_cancel_text_edit()
 	_cancel_live_drawing()
 	strokes.clear()
@@ -1549,6 +1848,7 @@ func load_notes() -> void:
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 
+	_stop_pan_inertia()
 	_cancel_text_edit()
 	_cancel_live_drawing()
 	strokes.clear()
@@ -1724,6 +2024,7 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	elif event is InputEventPanGesture:
+		_stop_pan_inertia(false)
 		origin += event.delta * 8.0 / zoom
 		_refresh_navigation()
 		return
@@ -1744,6 +2045,8 @@ func _gui_input(event: InputEvent) -> void:
 
 func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 	last_touch_time_msec = Time.get_ticks_msec()
+	if e.pressed and not e.is_canceled():
+		_stop_pan_inertia(false)
 
 	if _stylus_touch_idx != -1:
 		if e.index == _stylus_touch_idx:
@@ -1818,6 +2121,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_hide_touch_context_menu()
 
 		if active_touches.size() == 1:
+			_reset_pan_samples()
 			single_touch_start_pos = e.position
 			_stylus_pre_pan_origin = origin
 			single_touch_dragging = false
@@ -1965,6 +2269,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 					return
 			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD:
 				_handle_touch_tap(e.position)
+			elif was_dragging:
+				_launch_pan_inertia()
 
 		if active_touches.size() >= 2:
 			var keys = active_touches.keys()
@@ -2064,6 +2370,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 			_handle_lasso_select_motion(e.position)
 		else:
 			origin -= e.relative / zoom
+			_record_pan_sample(-e.relative)
 			_refresh_navigation()
 
 	elif active_touches.size() >= 2:
@@ -2080,8 +2387,14 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
+			var prev_origin := origin
+			var prev_zoom := zoom
 			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
 			origin = gesture_initial_world_center - current_mid / zoom
+			if absf(zoom - prev_zoom) / maxf(0.01, prev_zoom) > 0.015:
+				_reset_pan_samples()
+			else:
+				_record_pan_sample((origin - prev_origin) * zoom)
 			_refresh_navigation()
 
 
@@ -2191,6 +2504,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			var max_f := _touch_gesture_max_fingers
 			var elapsed := Time.get_ticks_msec() - _touch_gesture_start_msec
 			var moved := _touch_gesture_moved
+			var had_gesture_lock := _finger_gesture_lock
 			_touch_gesture_max_fingers = 0
 			_touch_gesture_start_pos.clear()
 			_touch_gesture_moved = false
@@ -2206,6 +2520,8 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 					gesture_initial_dist = 0.0
 					redo()
 					return
+			if had_gesture_lock:
+				_launch_pan_inertia()
 		elif active_touches.size() >= 2:
 			var keys = active_touches.keys()
 			var p1: Vector2 = active_touches[keys[0]]
@@ -2276,8 +2592,14 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
+			var prev_origin := origin
+			var prev_zoom := zoom
 			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
 			origin = gesture_initial_world_center - current_mid / zoom
+			if absf(zoom - prev_zoom) / maxf(0.01, prev_zoom) > 0.015:
+				_reset_pan_samples()
+			else:
+				_record_pan_sample((origin - prev_origin) * zoom)
 			_refresh_navigation()
 
 
@@ -2561,6 +2883,7 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 func _on_button(e: InputEventMouseButton) -> void:
 	cursor_pos = e.position
 	if e.pressed:
+		_stop_pan_inertia(false)
 		_hide_touch_context_menu()
 	match e.button_index:
 		MOUSE_BUTTON_LEFT:
@@ -2575,6 +2898,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 						return
 				if space_down:
 					panning = true
+					_reset_pan_samples()
 				elif current_tool == Tool.LINE:
 					_begin_line(e.position)
 					overlay.queue_redraw()
@@ -2607,6 +2931,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 			else:
 				if panning:
 					panning = false
+					_launch_pan_inertia()
 				elif line_active:
 					var mask := _end_line(e.position)
 					_refresh_erase_mask(mask)
@@ -2629,6 +2954,10 @@ func _on_button(e: InputEventMouseButton) -> void:
 					return
 		MOUSE_BUTTON_MIDDLE:
 			panning = e.pressed
+			if panning:
+				_reset_pan_samples()
+			else:
+				_launch_pan_inertia()
 		MOUSE_BUTTON_WHEEL_UP:
 			if e.pressed:
 				_wheel(e, 1.0)
@@ -2718,6 +3047,7 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 
 	if panning:
 		origin -= e.relative / zoom
+		_record_pan_sample(-e.relative)
 		_refresh_navigation()
 	elif line_active:
 		_update_line(e.position)
@@ -3749,6 +4079,7 @@ func _open_text_editor(caret_world_pos: Vector2 = Vector2.INF) -> void:
 	if text_editor == null or editing_text == null:
 		return
 	text_editor.paper_color = paper_color
+	text_editor.dark_mode = dark_mode
 	text_editor.begin_edit(editing_text, zoom, caret_world_pos)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
@@ -5487,7 +5818,7 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	_refresh_selection_edit()
 	if viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		layer.queue_redraw()
+		_queue_base_layers_redraw()
 	if ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		ink_layer.queue_redraw()
@@ -6378,10 +6709,10 @@ static func _uri_to_local_path(entry: String) -> String:
 	return s
 
 
-func _import_data_uri(uri: String, world_pos: Vector2) -> bool:
+func _decode_data_uri_bytes(uri: String) -> Dictionary:
 	var comma := uri.find(",")
 	if comma == -1:
-		return false
+		return {}
 	var header := uri.substr(5, comma - 5).to_lower()
 	var payload := uri.substr(comma + 1)
 	var is_base64 := header.contains(";base64")
@@ -6392,11 +6723,18 @@ func _import_data_uri(uri: String, world_pos: Vector2) -> bool:
 		bytes = Marshalls.base64_to_raw(clean_b64)
 	else:
 		bytes = payload.uri_decode().to_utf8_buffer()
-	var img := _decode_image_from_buffer(bytes, mime, "")
-	if img != null and not img.is_empty():
-		_add_image(img, world_pos)
-		return true
-	return false
+	return {"bytes": bytes, "mime": mime}
+
+
+func _import_data_uri(uri: String, world_pos: Vector2) -> bool:
+	var parsed := _decode_data_uri_bytes(uri)
+	if parsed.is_empty():
+		return false
+	var prep := _prepare_decoded_image(parsed["bytes"], "", str(parsed["mime"]))
+	if prep.is_empty():
+		return false
+	_add_image(prep["img"], world_pos, "", bool(prep["resized"]))
+	return true
 
 
 func _import_image_from_url(url: String, world_pos: Vector2, depth: int = 0) -> void:
@@ -6455,50 +6793,278 @@ func _import_image_from_url(url: String, world_pos: Vector2, depth: int = 0) -> 
 		req.queue_free()
 
 
-func import_image_file(img_path: String, override_world_pos: Variant = null) -> void:
-	var gp := ProjectSettings.globalize_path(_uri_to_local_path(img_path))
-	if not FileAccess.file_exists(gp):
-		return
-	var bytes := FileAccess.get_file_as_bytes(gp)
-	var img := _decode_image_from_buffer(bytes, "", gp)
+static func _resize_and_mipmap_image(img: Image) -> bool:
 	if img == null or img.is_empty():
-		img = Image.load_from_file(gp)
-	if img != null and not img.is_empty():
-		var target_w: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
-		_add_image(img, target_w)
+		return false
+	var resized := false
+	if not img.is_compressed():
+		var w := img.get_width()
+		var h := img.get_height()
+		var max_d := maxi(w, h)
+		if max_d > MAX_IMPORT_IMAGE_DIM:
+			var sc := float(MAX_IMPORT_IMAGE_DIM) / float(max_d)
+			img.resize(maxi(1, roundi(float(w) * sc)), maxi(1, roundi(float(h) * sc)), Image.INTERPOLATE_BILINEAR)
+			resized = true
+		if not img.has_mipmaps():
+			img.generate_mipmaps()
+	return resized
+
+
+static func _prepare_decoded_image(bytes: PackedByteArray, path_hint: String, mime: String = "") -> Dictionary:
+	var img := _decode_image_from_buffer(bytes, mime, path_hint)
+	if (img == null or img.is_empty()) and path_hint != "":
+		img = Image.load_from_file(path_hint)
+	if img == null or img.is_empty():
+		return {}
+	var resized := _resize_and_mipmap_image(img)
+	return {"img": img, "resized": resized}
+
+
+func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: bool, seq_idx: int = 0) -> String:
+	var assets_dir := _get_note_assets_dir()
+	if not DirAccess.dir_exists_absolute(assets_dir):
+		DirAccess.make_dir_recursive_absolute(assets_dir)
+	var stamp := "%d_%d_%d" % [Time.get_unix_time_from_system(), Time.get_ticks_usec() % 100000, seq_idx]
+	var src_ext := source_path.get_extension().to_lower()
+	if source_path != "" and not was_resized and src_ext in ["jpg", "jpeg", "png", "webp"] and FileAccess.file_exists(source_path):
+		var fname := "img_%s.%s" % [stamp, src_ext]
+		var full_path := assets_dir + "/" + fname
+		if DirAccess.copy_absolute(source_path, full_path) == OK:
+			return _get_note_assets_rel_dir() + "/" + fname
+	var has_alpha := img.detect_alpha() != Image.ALPHA_NONE
+	var fname := "img_%s.%s" % [stamp, "webp" if has_alpha else "jpg"]
+	var full_path := assets_dir + "/" + fname
+	var img_copy: Image = img.duplicate()
+	var tid := WorkerThreadPool.add_task(func():
+		if has_alpha:
+			img_copy.save_webp(full_path, false, 0.85)
+		else:
+			img_copy.save_jpg(full_path, 0.88)
+	)
+	_bg_save_tasks.append(tid)
+	return _get_note_assets_rel_dir() + "/" + fname
+
+
+func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, seq_idx: int = 0) -> NoteImage:
+	var item := NoteImage.create_from_image(img, world_pos, 400.0 / zoom)
+	item.rel_path = _save_or_copy_image_asset(img, source_path, was_resized, seq_idx)
+	images.append(item)
+
+	var first_stroke_idx := -1
+	for idx in range(draw_order.size()):
+		if draw_order[idx] is Stroke or draw_order[idx] is NoteText:
+			first_stroke_idx = idx
+			break
+	if first_stroke_idx != -1:
+		draw_order.insert(first_stroke_idx, item)
+	else:
+		draw_order.append(item)
+	return item
+
+
+func _arrange_images_in_grid(img_list: Array[NoteImage], anchor_center: Vector2, target_row_h: float, gap: float) -> void:
+	var n := img_list.size()
+	if n == 0:
+		return
+	var row_h_base := maxf(24.0, target_row_h)
+	var ars: Array[float] = []
+	var nat_ws: Array[float] = []
+	var total_w := 0.0
+	for item in img_list:
+		item.rotation = 0.0
+		var ar := item.rect.size.x / maxf(1.0, item.rect.size.y)
+		if (item.rect.size.x <= 1.0 or item.rect.size.y <= 1.0) and item.texture != null:
+			ar = float(item.texture.get_width()) / maxf(1.0, float(item.texture.get_height()))
+		ar = clampf(ar, 0.15, 8.0)
+		ars.append(ar)
+		var nw := row_h_base * ar
+		nat_ws.append(nw)
+		total_w += nw
+
+	if n == 1:
+		var single_sz := Vector2(row_h_base * ars[0], row_h_base)
+		img_list[0].rect = Rect2(anchor_center - single_sz * 0.5, single_sz)
+		return
+
+	var num_rows := maxi(1, mini(n, roundi(sqrt(total_w / maxf(1.0, row_h_base * 1.55)))))
+	var ideal_row_w := total_w / float(num_rows)
+	var rows: Array = []
+	var cur_row: Array[int] = []
+	var cur_w := 0.0
+	for i in range(n):
+		if not cur_row.is_empty() and (cur_w + nat_ws[i] * 0.5 > ideal_row_w) and rows.size() < num_rows - 1:
+			rows.append(cur_row)
+			cur_row = []
+			cur_w = 0.0
+		cur_row.append(i)
+		cur_w += nat_ws[i]
+	if not cur_row.is_empty():
+		rows.append(cur_row)
+
+	var row_heights: Array[float] = []
+	var row_widths: Array[float] = []
+	var total_h := 0.0
+	for r_idx in range(rows.size()):
+		var row: Array[int] = rows[r_idx]
+		var sum_ar := 0.0
+		var sum_nat := 0.0
+		for idx in row:
+			sum_ar += ars[idx]
+			sum_nat += nat_ws[idx]
+		var is_last := (r_idx == rows.size() - 1)
+		var row_h := row_h_base
+		if not is_last or sum_nat >= ideal_row_w * 0.65:
+			var avail_w := maxf(40.0, ideal_row_w - float(maxi(0, row.size() - 1)) * gap)
+			row_h = clampf(avail_w / maxf(0.1, sum_ar), row_h_base * 0.65, row_h_base * 1.45)
+		var rw := sum_ar * row_h + float(maxi(0, row.size() - 1)) * gap
+		row_heights.append(row_h)
+		row_widths.append(rw)
+		total_h += row_h
+	total_h += float(maxi(0, rows.size() - 1)) * gap
+
+	var y_cursor := anchor_center.y - total_h * 0.5
+	for r_idx in range(rows.size()):
+		var row: Array[int] = rows[r_idx]
+		var row_h := row_heights[r_idx]
+		var x_cursor := anchor_center.x - row_widths[r_idx] * 0.5
+		for idx in row:
+			var iw := ars[idx] * row_h
+			img_list[idx].rect = Rect2(Vector2(x_cursor, y_cursor), Vector2(iw, row_h))
+			x_cursor += iw + gap
+		y_cursor += row_h + gap
+
+
+func _commit_added_images_batch(decoded_entries: Array, target_w: Vector2) -> void:
+	if decoded_entries.is_empty():
+		return
+	var added: Array[NoteImage] = []
+	for k in range(decoded_entries.size()):
+		var e: Dictionary = decoded_entries[k]
+		var item := _create_note_image_item(e["img"], target_w, str(e.get("src", "")), bool(e.get("resized", false)), k)
+		added.append(item)
+
+	if added.size() >= 2:
+		_arrange_images_in_grid(added, target_w, 260.0 / zoom, 16.0 / zoom)
+
+	if auto_select_inserted:
+		var re_mask := _reattach_detached_selected_strokes()
+		if re_mask != 0:
+			_refresh_erase_mask(re_mask)
+		selected_strokes.clear()
+		selected_texts.clear()
+		selected_images = added
+		current_tool = Tool.LASSO_SELECT
+		_update_selection_maps()
+		_recalculate_selection_bounds()
+	else:
+		_clear_selection()
+
+	if added.size() == 1:
+		undo_stack.append({"type": "add_image", "image": added[0]})
+	else:
+		undo_stack.append({"type": "paste_selection", "strokes": [], "images": added.duplicate(), "texts": []})
+	redo_stack.clear()
+	_invalidate_render_batches()
+	_refresh()
+
+
+func import_image_file(img_path: String, override_world_pos: Variant = null) -> void:
+	import_image_files(PackedStringArray([img_path]), override_world_pos)
+
+
+func import_image_files(img_paths: PackedStringArray, override_world_pos: Variant = null) -> void:
+	var raw_jobs: Array = []
+	for p in img_paths:
+		var gp := ProjectSettings.globalize_path(_uri_to_local_path(p))
+		if FileAccess.file_exists(gp):
+			var bytes := FileAccess.get_file_as_bytes(gp)
+			raw_jobs.append({"path": gp, "bytes": bytes, "mime": ""})
+	if raw_jobs.is_empty():
+		return
+
+	var decoded_results: Array = []
+	decoded_results.resize(raw_jobs.size())
+	if raw_jobs.size() >= 2:
+		var grp_id := WorkerThreadPool.add_group_task(func(idx: int):
+			var job: Dictionary = raw_jobs[idx]
+			var prep := _prepare_decoded_image(job["bytes"], str(job["path"]), str(job["mime"]))
+			if not prep.is_empty():
+				decoded_results[idx] = {"img": prep["img"], "resized": prep["resized"], "src": str(job["path"])}
+		, raw_jobs.size())
+		WorkerThreadPool.wait_for_group_task_completion(grp_id)
+	else:
+		var job: Dictionary = raw_jobs[0]
+		var prep := _prepare_decoded_image(job["bytes"], str(job["path"]), str(job["mime"]))
+		if not prep.is_empty():
+			decoded_results[0] = {"img": prep["img"], "resized": prep["resized"], "src": str(job["path"])}
+
+	var valid_decoded: Array = []
+	for entry in decoded_results:
+		if entry is Dictionary and not (entry as Dictionary).is_empty():
+			valid_decoded.append(entry)
+	if valid_decoded.is_empty():
+		return
+	var target_w: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
+	_commit_added_images_batch(valid_decoded, target_w)
 
 
 func handle_dropped_entries(files: PackedStringArray, override_world_pos: Variant = null) -> void:
 	var base_world: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
-	var item_idx := 0
+	var raw_image_jobs: Array = []
+	var pdf_paths: Array[String] = []
+	var remote_urls: Array[String] = []
+
 	for raw_entry in files:
 		var s := raw_entry.strip_edges()
 		if s.is_empty() or s.begins_with("#"):
 			continue
-		var target_w := base_world + Vector2(24.0, 24.0) * float(item_idx) / zoom
 		if s.begins_with("data:"):
-			_import_data_uri(s, target_w)
-			item_idx += 1
+			var parsed := _decode_data_uri_bytes(s)
+			if not parsed.is_empty():
+				raw_image_jobs.append({"bytes": parsed["bytes"], "path": "", "mime": str(parsed["mime"])})
 		elif s.begins_with("http://") or s.begins_with("https://"):
-			_import_image_from_url(s, target_w, 0)
-			item_idx += 1
+			remote_urls.append(s)
 		else:
 			var local_path := ProjectSettings.globalize_path(_uri_to_local_path(s))
 			var ext := local_path.get_extension().to_lower()
 			if ext == "pdf":
-				import_pdf_file(local_path)
-				item_idx += 1
+				pdf_paths.append(local_path)
 			elif FileAccess.file_exists(local_path):
 				var bytes := FileAccess.get_file_as_bytes(local_path)
 				if _buffer_is_pdf(bytes):
-					import_pdf_file(local_path)
+					pdf_paths.append(local_path)
 				else:
-					var img := _decode_image_from_buffer(bytes, "", local_path)
-					if img == null or img.is_empty():
-						img = Image.load_from_file(local_path)
-					if img != null and not img.is_empty():
-						_add_image(img, target_w)
-				item_idx += 1
+					raw_image_jobs.append({"bytes": bytes, "path": local_path, "mime": ""})
+
+	for pdf_p in pdf_paths:
+		import_pdf_file(pdf_p)
+
+	if not raw_image_jobs.is_empty():
+		var decoded_results: Array = []
+		decoded_results.resize(raw_image_jobs.size())
+		if raw_image_jobs.size() >= 2:
+			var grp_id := WorkerThreadPool.add_group_task(func(idx: int):
+				var job: Dictionary = raw_image_jobs[idx]
+				var prep := _prepare_decoded_image(job["bytes"], str(job["path"]), str(job["mime"]))
+				if not prep.is_empty():
+					decoded_results[idx] = {"img": prep["img"], "resized": prep["resized"], "src": str(job["path"])}
+			, raw_image_jobs.size())
+			WorkerThreadPool.wait_for_group_task_completion(grp_id)
+		else:
+			var job: Dictionary = raw_image_jobs[0]
+			var prep := _prepare_decoded_image(job["bytes"], str(job["path"]), str(job["mime"]))
+			if not prep.is_empty():
+				decoded_results[0] = {"img": prep["img"], "resized": prep["resized"], "src": str(job["path"])}
+		var valid_decoded: Array = []
+		for entry in decoded_results:
+			if entry is Dictionary and not (entry as Dictionary).is_empty():
+				valid_decoded.append(entry)
+		if not valid_decoded.is_empty():
+			_commit_added_images_batch(valid_decoded, base_world)
+
+	for u_idx in range(remote_urls.size()):
+		var target_w := base_world + Vector2(24.0, 24.0) * float(u_idx) / zoom
+		_import_image_from_url(remote_urls[u_idx], target_w, 0)
 
 
 func _on_files_dropped(files: PackedStringArray) -> void:
@@ -6714,30 +7280,11 @@ func import_pdf_pages(pages: Array[Image]) -> void:
 	_invalidate_render_batches()
 	_refresh()
 	
-func _add_image(img: Image, world_pos: Vector2) -> void:
-	var assets_dir := _get_note_assets_dir()
-	if not DirAccess.dir_exists_absolute(assets_dir):
-		DirAccess.make_dir_recursive_absolute(assets_dir)
-
-	var fname := "img_%d_%d.webp" % [Time.get_unix_time_from_system(), randi() % 10000]
-	var full_path := assets_dir + "/" + fname
-	img.save_webp(full_path, false, 0.85)
-
-	var item := NoteImage.create_from_image(img, world_pos, 400.0 / zoom)
-	item.rel_path = _get_note_assets_rel_dir() + "/" + fname
-
-	images.append(item)
-
-	var first_stroke_idx := -1
-	for idx in range(draw_order.size()):
-		if draw_order[idx] is Stroke or draw_order[idx] is NoteText:
-			first_stroke_idx = idx
-			break
-
-	if first_stroke_idx != -1:
-		draw_order.insert(first_stroke_idx, item)
-	else:
-		draw_order.append(item)
+func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false) -> void:
+	var prep_resized := was_resized
+	if not was_resized and img != null and not img.is_empty():
+		prep_resized = _resize_and_mipmap_image(img)
+	var item := _create_note_image_item(img, world_pos, source_path, prep_resized, 0)
 
 	if auto_select_inserted:
 		selected_strokes.clear()
@@ -6751,6 +7298,73 @@ func _add_image(img: Image, world_pos: Vector2) -> void:
 	redo_stack.clear()
 	_invalidate_render_batches()
 	_refresh()
+
+
+func arrange_selected_images_in_grid() -> void:
+	if selected_images.size() < 2:
+		return
+	var old_images: Array = []
+	var hs: Array[float] = []
+	for img in selected_images:
+		old_images.append({
+			"image": img,
+			"rect": img.rect,
+			"rotation": img.rotation
+		})
+		hs.append(maxf(24.0, img.rect.size.y))
+	hs.sort()
+	var target_h := hs[hs.size() / 2]
+	var anchor := selection_rect.get_center() if selection_rect.has_area() else selected_images[0].rect.get_center()
+	var gap := clampf(target_h * 0.06, 8.0 / zoom, 32.0 / zoom)
+	_arrange_images_in_grid(selected_images, anchor, target_h, gap)
+
+	var new_images: Array = []
+	for img in selected_images:
+		new_images.append({
+			"image": img,
+			"rect": img.rect,
+			"rotation": img.rotation
+		})
+
+	undo_stack.append({
+		"type": "transform",
+		"old_strokes": [],
+		"old_images": old_images,
+		"old_texts": [],
+		"new_strokes": [],
+		"new_images": new_images,
+		"new_texts": []
+	})
+	redo_stack.clear()
+	_recalculate_selection_bounds()
+	_invalidate_render_batches()
+	_refresh()
+
+
+func select_whole_pdf_for_selection() -> void:
+	var doc_keys := {}
+	for img in selected_images:
+		if img.is_pdf_document_page():
+			doc_keys[img.get_pdf_group_key()] = true
+	if doc_keys.is_empty():
+		return
+
+	var re_mask := _reattach_detached_selected_strokes()
+	if re_mask != 0:
+		_refresh_erase_mask(re_mask)
+	selected_strokes.clear()
+	selected_texts.clear()
+	var whole_pdf_images: Array[NoteImage] = []
+	for img in images:
+		if img.is_pdf_document_page() and doc_keys.has(img.get_pdf_group_key()):
+			whole_pdf_images.append(img)
+	selected_images = whole_pdf_images
+	_update_selection_maps()
+	_recalculate_selection_bounds()
+	_update_selection_menu()
+	_refresh_selection_edit()
+	if overlay != null:
+		overlay.queue_redraw()
 
 
 # ---------------------------------------------------------------- Undo / Redo
@@ -7351,26 +7965,64 @@ func _ensure_render_batches() -> void:
 		}
 
 
-func _draw_strokes() -> void:
+func _draw_bg_highlights() -> void:
 	_ensure_render_batches()
-	layer.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-	var view := Rect2(origin, size / zoom)
-
+	var ro := _render_origin()
+	bg_hl_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
-	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
-	world_xform.origin = -origin * zoom
-
-	# 1. Highlights explicitly sent to Bottom (behind images/PDFs)
 	for s: Stroke in _bg_hl_strokes:
 		var is_selected := is_transforming and selected_strokes_map.has(s)
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 		if view.intersects(sb):
 			s.ensure_mesh()
 			var xform := selection_transform if is_selected else Transform2D.IDENTITY
-			layer.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
+			var c := _display_color(s.color) if dark_mode else s.color
+			bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
 
-	# 2. Images & PDFs
+
+func _draw_pdf_pages() -> void:
+	_ensure_render_batches()
+	var ro := _render_origin()
+	pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var view := _visible_world_rect()
+	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
+	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
+	world_xform.origin = -ro * zoom
 	for img: NoteImage in _ordered_images:
+		if not img.is_pdf_document_page():
+			continue
+		var is_selected := is_transforming and selected_images_map.has(img)
+		var raw_bounds := img.get_bounds()
+		var img_bounds := _transform_rect(raw_bounds, selection_transform) if is_selected else raw_bounds
+		if view.intersects(img_bounds) and img.texture != null:
+			if is_selected:
+				var img_xform := Transform2D(img.rotation, img.rect.get_center())
+				pdf_layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
+				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+			elif is_zero_approx(img.rotation):
+				pdf_layer.draw_texture_rect(img.texture, img.rect, false)
+			else:
+				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
+				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+
+
+func _draw_strokes() -> void:
+	_ensure_render_batches()
+	var ro := _render_origin()
+	layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var view := _visible_world_rect()
+
+	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
+	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
+	world_xform.origin = -ro * zoom
+
+	# Non-PDF images (PDF pages render in pdf_layer)
+	for img: NoteImage in _ordered_images:
+		if img.is_pdf_document_page():
+			continue
 		var is_selected := is_transforming and selected_images_map.has(img)
 		var raw_bounds := img.get_bounds()
 		var img_bounds := _transform_rect(raw_bounds, selection_transform) if is_selected else raw_bounds
@@ -7380,13 +8032,13 @@ func _draw_strokes() -> void:
 				var img_xform := Transform2D(img.rotation, img.rect.get_center())
 				layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
 				layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
-				layer.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
+				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
 				layer.draw_texture_rect(img.texture, img.rect, false)
 			else:
-				layer.draw_set_transform(to_screen(img.rect.get_center()), img.rotation, Vector2(zoom, zoom))
+				layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
 				layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
-				layer.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
+				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
 
 func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool) -> void:
@@ -7394,18 +8046,21 @@ func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool)
 		return
 	var item_xform := Transform2D(txt.rotation, txt.get_center())
 	var total_xform := (world_xform * selection_transform * item_xform) if is_selected else (world_xform * item_xform)
-	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length())
+	var win := get_window()
+	var dpi_scale := maxf(1.0, win.content_scale_factor if win != null else 1.0)
+	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length()) * dpi_scale
 	var hs := txt.size * 0.5
 	txt.draw_rich(ink_layer, total_xform, -hs, eff_scale, world_xform)
 
 
 func _draw_ink() -> void:
 	_ensure_render_batches()
-	ink_layer.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-	var view := Rect2(origin, size / zoom)
+	var ro := _render_origin()
+	ink_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
-	world_xform.origin = -origin * zoom
+	world_xform.origin = -ro * zoom
 
 	# 1. Regular ink strokes & text items (in draw_order)
 	for entry in _ink_batches:
@@ -7486,11 +8141,14 @@ func _refresh_highlighters() -> void:
 	if hl_composite == null:
 		return
 	_ensure_render_batches()
-	var view := Rect2(origin, size / zoom)
+	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	var has_live_hl: bool = (live != null and live.is_highlighter)
 	var live_key: String = live.color.to_html(false) if has_live_hl else ""
 	var slot := 0
+	var active_hl_mat: ShaderMaterial = _hl_dark_mat if (dark_mode and _hl_dark_mat != null) else _hl_mat
+	if active_hl_mat != null and hl_composite.material != active_hl_mat:
+		hl_composite.material = active_hl_mat
 
 	var dyn_buckets: Dictionary = {}
 	for s: Stroke in _detached_selected_mid_hl:
@@ -7557,8 +8215,8 @@ func _refresh_highlighters() -> void:
 		entry["layer"].queue_redraw()
 
 		var col: Color = b["color"]
-		_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
-		_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
+		active_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
+		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
 		slot += 1
 
 	for key in dyn_buckets:
@@ -7581,8 +8239,8 @@ func _refresh_highlighters() -> void:
 		entry["layer"].queue_redraw()
 
 		var col: Color = db["color"]
-		_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
-		_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
+		active_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
+		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
 		slot += 1
 
 	if has_live_hl and not live_consumed and slot < 8:
@@ -7594,19 +8252,20 @@ func _refresh_highlighters() -> void:
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		entry["layer"].queue_redraw()
-		_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
-		_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(live.color.r, live.color.g, live.color.b))
+		active_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
+		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(live.color.r, live.color.g, live.color.b))
 		slot += 1
 
-	_hl_mat.set_shader_parameter("active_count", slot)
+	active_hl_mat.set_shader_parameter("active_count", slot)
 	hl_composite.visible = (slot > 0)
 
 
 func _draw_hl_slot(slot: int) -> void:
 	var entry: Dictionary = _hl_pool[slot]
 	var lyr: Node2D = entry["layer"]
-	lyr.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-	var view := Rect2(origin, size / zoom)
+	var ro := _render_origin()
+	lyr.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 
 	var chunks: Array = entry.get("chunks", [])
@@ -7641,7 +8300,7 @@ func _draw_overlay() -> void:
 		live.update_mesh()
 		if live.has_geometry():
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, live.color)
+			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, _display_color(live.color))
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if live != null and not _shape_snapped and smoothing > 0.01 and smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING:
@@ -7811,22 +8470,25 @@ func _draw_overlay() -> void:
 		var rot_pos := cursor_pos if hide_os_cursor else (cursor_pos + Vector2(14.0, -14.0))
 		_draw_rotate_cursor_icon(rot_pos)
 	elif (cursor_inside or live_erasing or _finger_erase_pending) and _is_standard_erasing() and not _is_editing_text():
-		overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, Color(0, 0, 0, 0.7), 1.5, true)
+		var eraser_col := Color(1, 1, 1, 0.8) if dark_mode else Color(0, 0, 0, 0.7)
+		overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, eraser_col, 1.5, true)
 	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
 		var tip_pos := cursor_pos
+		var contrast_col := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
 		if current_tool == Tool.PEN:
 			var pen_w := _target_width() if live != null else brush_size
 			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)
-			overlay.draw_circle(tip_pos, tip_r, _safe_color(color_index))
-			overlay.draw_arc(tip_pos, tip_r + 0.5, 0.0, TAU, 24, Color(0, 0, 0, 0.45), 1.0, true)
+			overlay.draw_circle(tip_pos, tip_r, _display_color(_safe_color(color_index)))
+			overlay.draw_arc(tip_pos, tip_r + 0.5, 0.0, TAU, 24, contrast_col, 1.0, true)
 		elif current_tool == Tool.LINE:
-			var lc := _safe_color(color_index)
+			var lc := _display_color(_safe_color(color_index))
 			var arm := 8.0
-			overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(arm, 0), Color(0, 0, 0, 0.75), 1.5, true)
-			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, arm), Color(0, 0, 0, 0.75), 1.5, true)
+			var cross_col := Color(1, 1, 1, 0.75) if dark_mode else Color(0, 0, 0, 0.75)
+			overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(arm, 0), cross_col, 1.5, true)
+			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, arm), cross_col, 1.5, true)
 			overlay.draw_circle(cursor_pos, maxf(1.5, brush_size * 0.5 * zoom), lc)
 		elif current_tool == Tool.TEXT:
-			var tc := _safe_color(color_index)
+			var tc := _display_color(_safe_color(color_index))
 			var hh := clampf(text_size * 0.45 * zoom, 7.0, 18.0)
 			var serif := 4.0
 			overlay.draw_line(cursor_pos + Vector2(0, -hh), cursor_pos + Vector2(0, hh), tc, 1.5, true)
@@ -7997,14 +8659,22 @@ func _update_selection_menu() -> void:
 			btn_sel_dashed.modulate = Color(1.35, 1.35, 1.35) if selected_strokes[0].is_dashed else Color(1, 1, 1, 0.7)
 	if btn_sel_pdf_dual != null:
 		var has_pdf_sel := false
+		var non_pdf_count := 0
 		for img in selected_images:
 			if img.is_pdf_document_page():
 				has_pdf_sel = true
-				break
+			else:
+				non_pdf_count += 1
 		btn_sel_pdf_dual.visible = has_pdf_sel
 		if has_pdf_sel:
 			UiIcons.apply_button_icon(btn_sel_pdf_dual, "file_text" if pdf_dual_page else "book_open", 16.0, "Single Page" if pdf_dual_page else "Dual Page")
 			btn_sel_pdf_dual.modulate = Color(1.35, 1.35, 1.35) if pdf_dual_page else Color(1, 1, 1, 0.8)
+		if btn_sel_whole_pdf != null:
+			btn_sel_whole_pdf.visible = has_pdf_sel
+		if btn_sel_arrange_grid != null:
+			btn_sel_arrange_grid.visible = (selected_images.size() >= 2 and non_pdf_count > 0)
+	elif btn_sel_arrange_grid != null:
+		btn_sel_arrange_grid.visible = (selected_images.size() >= 2)
 
 	var has_size := _has_resizable_strokes_selected()
 	var only_hl := _is_only_highlights_selected()
@@ -8445,6 +9115,22 @@ func _setup_gui() -> void:
 		tool_changed.emit()
 	)
 	m_hbox.add_child(btn_sel_pdf_dual)
+
+	btn_sel_whole_pdf = Button.new()
+	UiIcons.apply_button_icon(btn_sel_whole_pdf, "select_all_pages", 16.0, "Select PDF")
+	btn_sel_whole_pdf.focus_mode = Control.FOCUS_NONE
+	btn_sel_whole_pdf.tooltip_text = "Select all pages of this PDF"
+	btn_sel_whole_pdf.visible = false
+	btn_sel_whole_pdf.pressed.connect(select_whole_pdf_for_selection)
+	m_hbox.add_child(btn_sel_whole_pdf)
+
+	btn_sel_arrange_grid = Button.new()
+	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")
+	btn_sel_arrange_grid.focus_mode = Control.FOCUS_NONE
+	btn_sel_arrange_grid.tooltip_text = "Arrange Selected Images in a Grid"
+	btn_sel_arrange_grid.visible = false
+	btn_sel_arrange_grid.pressed.connect(arrange_selected_images_in_grid)
+	m_hbox.add_child(btn_sel_arrange_grid)
 
 	# Inline WYSIWYG rich text editor for Text Tool
 	text_editor = RichNoteTextEditor.new()

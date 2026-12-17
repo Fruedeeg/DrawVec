@@ -19,6 +19,7 @@ static var hover_last_msec: int = -100000
 static var _event_queue: Array[Dictionary] = []
 static var _seen_event_ids: Dictionary = {}
 static var _poll_accum: float = 0.0
+static var _force_poll_tcp: bool = false
 static var _tmp_seq: int = 0
 
 
@@ -88,6 +89,7 @@ static func reset_for_test() -> void:
 	_event_queue.clear()
 	_seen_event_ids.clear()
 	_poll_accum = 0.0
+	_force_poll_tcp = false
 
 
 static func poll_udp_now() -> void:
@@ -122,6 +124,9 @@ static func _ingest_event(d: Dictionary) -> void:
 		hover_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		hover_last_msec = Time.get_ticks_msec()
 		return
+	if ev_name == "wake_poll":
+		_force_poll_tcp = true
+		return
 	if ev_name.is_empty():
 		return
 	var ev_id := int(d.get("id", 0))
@@ -140,18 +145,24 @@ static func drain_events(delta: float = 0.016) -> Array[Dictionary]:
 	if not is_available():
 		return []
 	poll_udp_now()
-	if not pencil_active:
+	var should_poll := _force_poll_tcp
+	if _force_poll_tcp:
+		_force_poll_tcp = false
+		_poll_accum = 0.0
+	elif not pencil_active:
 		_poll_accum += delta
 		var tcp_interval := 1.0 if (_udp != null and _udp_port > 0) else 0.45
 		if _poll_accum >= tcp_interval:
 			_poll_accum = 0.0
-			var res := _rpc_call({"cmd": "poll_events"}, 400)
-			if bool(res.get("ok", false)):
-				var evs: Variant = res.get("events", [])
-				if evs is Array:
-					for item in evs:
-						if item is Dictionary:
-							_ingest_event(item)
+			should_poll = true
+	if should_poll:
+		var res := _rpc_call({"cmd": "poll_events"}, 400)
+		if bool(res.get("ok", false)):
+			var evs: Variant = res.get("events", [])
+			if evs is Array:
+				for item in evs:
+					if item is Dictionary:
+						_ingest_event(item)
 	if _event_queue.is_empty():
 		return []
 	var out: Array[Dictionary] = _event_queue.duplicate()

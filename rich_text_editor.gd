@@ -9,6 +9,7 @@ var target: NoteText = null
 var view_zoom: float = 1.0
 var pad := Vector2(6.0, 4.0)
 var paper_color := Color(0.98, 0.97, 0.94)
+var dark_mode: bool = false
 
 var sel_anchor: int = 0
 var sel_caret: int = 0
@@ -762,7 +763,9 @@ func _draw() -> void:
 			draw_rect(scr_r, sel_col, true)
 
 	var base_xform := Transform2D.IDENTITY.translated(pad) * Transform2D.IDENTITY.scaled(Vector2(view_zoom, view_zoom))
-	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom, Transform2D.IDENTITY)
+	var win := get_window()
+	var dpi_scale := maxf(1.0, win.content_scale_factor if win != null else 1.0)
+	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode)
 
 	# Draw touch/pencil selection handle pins when text is selected
 	if has_text_selection():
@@ -787,4 +790,6 @@ func _draw() -> void:
 		var caret_y0 := pad.y + ly * view_zoom + 1.0
 		var caret_y1 := pad.y + (ly + lh) * view_zoom - 1.0
 		var caret_col: Color = typing_style.get("color", target.color)
+		if dark_mode:
+			caret_col = InkCanvas.dark_adapt_color(caret_col)
 		draw_line(Vector2(caret_x, caret_y0), Vector2(caret_x, caret_y1), caret_col, 1.5, true)

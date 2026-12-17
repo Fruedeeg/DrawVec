@@ -3,6 +3,7 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 import CoreGraphics
+import ImageIO
 import Darwin
 import ObjectiveC
 
@@ -297,7 +298,13 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let port = udpPort
 		lock.unlock()
 		if port > 0 {
-			sendUDP(ev)
+			if queueFallback,
+			   let jsonData = try? JSONSerialization.data(withJSONObject: ev),
+			   jsonData.count > 1200 {
+				sendUDP(["event": "wake_poll"])
+			} else {
+				sendUDP(ev)
+			}
 		}
 	}
 
@@ -483,7 +490,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		var config = PHPickerConfiguration(photoLibrary: .shared())
 		config.filter = .images
 		config.selectionLimit = 0
-		config.preferredAssetRepresentationMode = .compatible
+		config.preferredAssetRepresentationMode = .current
 		let picker = PHPickerViewController(configuration: config)
 		picker.delegate = self
 		vc.present(picker, animated: true)
@@ -496,34 +503,23 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 		let group = DispatchGroup()
 		let pathsLock = NSLock()
-		var outPaths: [String] = []
+		var orderedPaths = [String?](repeating: nil, count: results.count)
 
-		for res in results {
+		for (idx, res) in results.enumerated() {
 			let prov = res.itemProvider
-			if prov.canLoadObject(ofClass: UIImage.self) {
-				group.enter()
-				prov.loadObject(ofClass: UIImage.self) { object, _ in
-					defer { group.leave() }
-					if let img = object as? UIImage, let saved = self.saveImageToInbox(img, baseName: "photo") {
-						pathsLock.lock()
-						outPaths.append(saved)
-						pathsLock.unlock()
-					}
+			group.enter()
+			loadImageFromProvider(prov, baseName: "photo") { saved in
+				if let saved = saved {
+					pathsLock.lock()
+					orderedPaths[idx] = saved
+					pathsLock.unlock()
 				}
-			} else if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-				group.enter()
-				prov.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-					defer { group.leave() }
-					if let url = url, let saved = self.importURLToInbox(url, preferredExt: nil) {
-						pathsLock.lock()
-						outPaths.append(saved)
-						pathsLock.unlock()
-					}
-				}
+				group.leave()
 			}
 		}
 
 		group.notify(queue: .main) {
+			let outPaths = orderedPaths.compactMap { $0 }
 			if !outPaths.isEmpty {
 				self.pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
 			}
@@ -540,6 +536,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				contentTypes.append(.pdf)
 			case "image":
 				contentTypes.append(.image)
+			case "np", "public.data":
+				contentTypes.append(.data)
 			default:
 				break
 			}
@@ -607,9 +605,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 		let group = DispatchGroup()
 		let pathsLock = NSLock()
-		var outPaths: [String] = []
+		var orderedPaths = [String?](repeating: nil, count: session.items.count)
 
-		for item in session.items {
+		for (idx, item) in session.items.enumerated() {
 			let prov = item.itemProvider
 			if prov.hasItemConformingToTypeIdentifier(UTType.pdf.identifier) {
 				group.enter()
@@ -617,29 +615,19 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 					defer { group.leave() }
 					if let url = url, let saved = self.importURLToInbox(url, preferredExt: "pdf") {
 						pathsLock.lock()
-						outPaths.append(saved)
+						orderedPaths[idx] = saved
 						pathsLock.unlock()
 					}
 				}
-			} else if prov.canLoadObject(ofClass: UIImage.self) {
+			} else if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) || prov.canLoadObject(ofClass: UIImage.self) {
 				group.enter()
-				prov.loadObject(ofClass: UIImage.self) { object, _ in
-					defer { group.leave() }
-					if let img = object as? UIImage, let saved = self.saveImageToInbox(img, baseName: "drop") {
+				loadImageFromProvider(prov, baseName: "drop") { saved in
+					if let saved = saved {
 						pathsLock.lock()
-						outPaths.append(saved)
+						orderedPaths[idx] = saved
 						pathsLock.unlock()
 					}
-				}
-			} else if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-				group.enter()
-				prov.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
-					defer { group.leave() }
-					if let url = url, let saved = self.importURLToInbox(url, preferredExt: nil) {
-						pathsLock.lock()
-						outPaths.append(saved)
-						pathsLock.unlock()
-					}
+					group.leave()
 				}
 			} else if prov.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
 				group.enter()
@@ -656,7 +644,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 						defer { if sec { u.stopAccessingSecurityScopedResource() } }
 						if let saved = self.importURLToInbox(u, preferredExt: nil) {
 							pathsLock.lock()
-							outPaths.append(saved)
+							orderedPaths[idx] = saved
 							pathsLock.unlock()
 						}
 					}
@@ -665,6 +653,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 
 		group.notify(queue: .main) {
+			let outPaths = orderedPaths.compactMap { $0 }
 			if !outPaths.isEmpty {
 				self.pushEvent(["event": "files_dropped", "paths": outPaths, "nx": nx, "ny": ny], queueFallback: true)
 			}
@@ -673,9 +662,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	// MARK: - Inbox File Helpers
 
-	private func imageHasAlpha(_ image: UIImage) -> Bool {
-		guard let alpha = image.cgImage?.alphaInfo else { return false }
-		switch alpha {
+	private static let maxImportPixelDim: Int = 2048
+
+	private func cgImageHasAlpha(_ cgImage: CGImage) -> Bool {
+		switch cgImage.alphaInfo {
 		case .first, .last, .premultipliedFirst, .premultipliedLast:
 			return true
 		default:
@@ -683,26 +673,132 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 	}
 
-	private func saveImageToInbox(_ image: UIImage, baseName: String) -> String? {
+	private func loadImageFromProvider(_ prov: NSItemProvider, baseName: String, completion: @escaping (String?) -> Void) {
+		if prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+			prov.loadFileRepresentation(forTypeIdentifier: UTType.image.identifier) { url, _ in
+				if let url = url, let saved = self.importImageURLToInbox(url, baseName: baseName) {
+					completion(saved)
+					return
+				}
+				if prov.canLoadObject(ofClass: UIImage.self) {
+					prov.loadObject(ofClass: UIImage.self) { object, _ in
+						if let img = object as? UIImage {
+							completion(self.saveImageToInbox(img, baseName: baseName))
+						} else {
+							completion(nil)
+						}
+					}
+				} else {
+					completion(nil)
+				}
+			}
+			return
+		}
+		if prov.canLoadObject(ofClass: UIImage.self) {
+			prov.loadObject(ofClass: UIImage.self) { object, _ in
+				if let img = object as? UIImage {
+					completion(self.saveImageToInbox(img, baseName: baseName))
+				} else {
+					completion(nil)
+				}
+			}
+			return
+		}
+		completion(nil)
+	}
+
+	private func importImageURLToInbox(_ srcURL: URL, baseName: String) -> String? {
 		prepareDirectories()
-		let uid = UUID().uuidString.prefix(8)
-		if imageHasAlpha(image), let png = image.pngData() {
-			let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).png")
-			do {
-				try png.write(to: dst, options: .atomic)
-				return dst.path
-			} catch {
-				return nil
+		let didAccess = srcURL.startAccessingSecurityScopedResource()
+		defer {
+			if didAccess {
+				srcURL.stopAccessingSecurityScopedResource()
 			}
 		}
-		if let jpg = image.jpegData(compressionQuality: 0.92) {
-			let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).jpg")
-			do {
-				try jpg.write(to: dst, options: .atomic)
-				return dst.path
-			} catch {
-				return nil
+		let ext = srcURL.pathExtension.lowercased()
+		let directExts: Set<String> = ["jpg", "jpeg", "png", "webp"]
+		let uid = UUID().uuidString.prefix(8)
+
+		let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+		if let imgSrc = CGImageSourceCreateWithURL(srcURL as CFURL, srcOpts as CFDictionary) {
+			let props = CGImageSourceCopyPropertiesAtIndex(imgSrc, 0, nil) as? [CFString: Any]
+			let pw = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+			let ph = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+			let orient = (props?[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+			let maxDim = max(pw, ph)
+
+			if directExts.contains(ext) && maxDim > 0 && maxDim <= DrawVecIOSBridge.maxImportPixelDim && orient == 1 {
+				let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).\(ext)")
+				do {
+					if FileManager.default.fileExists(atPath: dst.path) {
+						try FileManager.default.removeItem(at: dst)
+					}
+					try FileManager.default.copyItem(at: srcURL, to: dst)
+					return dst.path
+				} catch {
+					// Fall through to thumbnail transcode
+				}
 			}
+
+			var thumbOpts: [CFString: Any] = [
+				kCGImageSourceCreateThumbnailFromImageAlways: true,
+				kCGImageSourceCreateThumbnailWithTransform: true,
+				kCGImageSourceShouldCacheImmediately: false
+			]
+			if maxDim > DrawVecIOSBridge.maxImportPixelDim || maxDim == 0 {
+				thumbOpts[kCGImageSourceThumbnailMaxPixelSize] = DrawVecIOSBridge.maxImportPixelDim
+			}
+			if let cgThumb = CGImageSourceCreateThumbnailAtIndex(imgSrc, 0, thumbOpts as CFDictionary) {
+				let keepAlphaExts: Set<String> = ["png", "webp", "gif", "heic", "heif"]
+				let usePNG = keepAlphaExts.contains(ext) && cgImageHasAlpha(cgThumb)
+				return writeCGImageToInbox(cgThumb, baseName: baseName, usePNG: usePNG)
+			}
+		}
+
+		if let data = try? Data(contentsOf: srcURL), let img = UIImage(data: data) {
+			return saveImageToInbox(img, baseName: baseName)
+		}
+		return nil
+	}
+
+	private func writeCGImageToInbox(_ cgImage: CGImage, baseName: String, usePNG: Bool) -> String? {
+		prepareDirectories()
+		let uid = UUID().uuidString.prefix(8)
+		let dstExt = usePNG ? "png" : "jpg"
+		let typeID = (usePNG ? UTType.png.identifier : UTType.jpeg.identifier) as CFString
+		let dst = inboxDir().appendingPathComponent("\(baseName)_\(uid).\(dstExt)")
+		guard let dest = CGImageDestinationCreateWithURL(dst as CFURL, typeID, 1, nil) else {
+			return nil
+		}
+		let opts: [CFString: Any]? = usePNG ? nil : [kCGImageDestinationLossyCompressionQuality: 0.86]
+		CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary?)
+		if CGImageDestinationFinalize(dest) {
+			return dst.path
+		}
+		return nil
+	}
+
+	private func saveImageToInbox(_ image: UIImage, baseName: String) -> String? {
+		prepareDirectories()
+		let maxSide = CGFloat(DrawVecIOSBridge.maxImportPixelDim)
+		let pxW = image.size.width * image.scale
+		let pxH = image.size.height * image.scale
+		let needResize = max(pxW, pxH) > maxSide
+		if !needResize, image.imageOrientation == .up, let cg = image.cgImage {
+			return writeCGImageToInbox(cg, baseName: baseName, usePNG: cgImageHasAlpha(cg))
+		}
+		let scaleDown = needResize ? (maxSide / max(1.0, max(pxW, pxH))) : 1.0
+		let outSize = CGSize(width: max(1.0, (pxW * scaleDown).rounded()), height: max(1.0, (pxH * scaleDown).rounded()))
+		let hasAlpha = image.cgImage.map { cgImageHasAlpha($0) } ?? true
+		let fmt = UIGraphicsImageRendererFormat()
+		fmt.scale = 1.0
+		fmt.opaque = !hasAlpha
+		let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
+		let rendered = renderer.image { _ in
+			image.draw(in: CGRect(origin: .zero, size: outSize))
+		}
+		if let cg = rendered.cgImage {
+			return writeCGImageToInbox(cg, baseName: baseName, usePNG: hasAlpha && cgImageHasAlpha(cg))
 		}
 		return nil
 	}
@@ -720,15 +816,14 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let safeBase = base.isEmpty ? "item" : base.replacingOccurrences(of: "/", with: "_")
 		let uid = UUID().uuidString.prefix(8)
 
-		if ext == "heic" || ext == "heif" || ext == "tiff" || ext == "tif" {
-			if let data = try? Data(contentsOf: srcURL), let img = UIImage(data: data) {
-				return saveImageToInbox(img, baseName: safeBase)
-			}
+		let imageExts: Set<String> = ["heic", "heif", "tiff", "tif", "jpg", "jpeg", "png", "webp", "bmp", "gif"]
+		if imageExts.contains(ext) {
+			return importImageURLToInbox(srcURL, baseName: safeBase)
 		}
 
 		if ext.isEmpty {
-			if let data = try? Data(contentsOf: srcURL), let img = UIImage(data: data) {
-				return saveImageToInbox(img, baseName: safeBase)
+			if let saved = importImageURLToInbox(srcURL, baseName: safeBase) {
+				return saved
 			}
 			ext = "bin"
 		}
