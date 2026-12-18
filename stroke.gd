@@ -19,8 +19,9 @@ var points := PackedVector2Array()
 var widths := PackedFloat32Array()
 var color := Color.BLACK
 var bounds := Rect2()
-var mesh := ArrayMesh.new()
+var mesh: ArrayMesh = null
 var cached_tris := PackedVector2Array()
+var _mesh_dirty := false
 
 var _dirty := false
 var _pv := PackedVector2Array()
@@ -55,9 +56,22 @@ var shape_half_size := Vector2.ZERO
 var shape_rotation := 0.0
 var shape_control_points := PackedVector2Array()
 
+func ensure_tris() -> PackedVector2Array:
+	if _stale or _dirty:
+		_dirty = false
+		_stale = false
+		_reset_incremental_bake()
+		cached_tris = _generate_continuous_mesh(points, widths)
+		_recalculate_bounds()
+		_mesh_dirty = true
+	return cached_tris
+
+
 func ensure_mesh() -> void:
-	if _stale:
+	if _stale or _dirty:
 		_rebuild_mesh()
+	elif _mesh_dirty or (mesh == null and not cached_tris.is_empty()):
+		_build(cached_tris)
 
 
 func last_point() -> Vector2:
@@ -69,7 +83,7 @@ func last_width() -> float:
 
 
 func has_geometry() -> bool:
-	return mesh.get_surface_count() > 0
+	return mesh != null and mesh.get_surface_count() > 0
 
 
 func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
@@ -103,7 +117,10 @@ func translate(delta: Vector2) -> void:
 	if not _stale and not cached_tris.is_empty():
 		for i in range(cached_tris.size()):
 			cached_tris[i] += delta
-		_build(cached_tris)
+		if mesh != null:
+			_build(cached_tris)
+		else:
+			_mesh_dirty = true
 	else:
 		_stale = true
 		_reset_incremental_bake()
@@ -184,7 +201,7 @@ static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector
 	if n == 2:
 		return PackedVector2Array([cps[0], cps[1]])
 	if n == 3:
-		var segs := 48
+		var segs := 64
 		out.resize(segs + 1)
 		for i in range(segs + 1):
 			out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
@@ -195,7 +212,7 @@ static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector
 		var p2 := cps[s_i + 1]
 		var p0 := cps[s_i - 1] if s_i > 0 else (2.0 * p1 - p2)
 		var p3 := cps[s_i + 2] if (s_i + 2 < n) else (2.0 * p2 - p1)
-		var span_segs := clampi(roundi(p1.distance_to(p2) * 0.25), 12, 28)
+		var span_segs := clampi(roundi(p1.distance_to(p2) * 0.4), 20, 40)
 		for k in range(1, span_segs + 1):
 			out.append(eval_catmull_rom(p0, p1, p2, p3, float(k) / float(span_segs)))
 	return out
@@ -690,9 +707,15 @@ func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, fro
 
 func _build(v: PackedVector2Array) -> void:
 	cached_tris = v
-	mesh.clear_surfaces()
+	_mesh_dirty = false
 	if v.is_empty():
+		if mesh != null:
+			mesh.clear_surfaces()
 		return
+	if mesh == null:
+		mesh = ArrayMesh.new()
+	else:
+		mesh.clear_surfaces()
 	var arrays := []
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v
@@ -1051,11 +1074,15 @@ func erase_circle(center: Vector2, radius: float) -> Dictionary:
 
 # ---------------------------------------------------------------- Serialization
 func to_dict() -> Dictionary:
-	var flat: Array[float] = []
-	for i in points.size():
-		flat.append(snappedf(points[i].x, 0.01))
-		flat.append(snappedf(points[i].y, 0.01))
-		flat.append(snappedf(widths[i], 0.01))
+	var n := points.size()
+	var flat := []
+	flat.resize(n * 3)
+	for i in range(n):
+		var p := points[i]
+		var bi := i * 3
+		flat[bi] = snappedf(p.x, 0.01)
+		flat[bi + 1] = snappedf(p.y, 0.01)
+		flat[bi + 2] = snappedf(widths[i], 0.01)
 	var d := {"color": color.to_html(false), "pts": flat}
 	if is_highlighter:
 		d["hl"] = true
@@ -1077,10 +1104,127 @@ func to_dict() -> Dictionary:
 		if not is_zero_approx(shape_rotation):
 			d["sr"] = snappedf(shape_rotation, 0.0001)
 		if not shape_control_points.is_empty():
-			var scp: Array[float] = []
-			for cp in shape_control_points:
-				scp.append(snappedf(cp.x, 0.01))
-				scp.append(snappedf(cp.y, 0.01))
+			var cp_n := shape_control_points.size()
+			var scp := []
+			scp.resize(cp_n * 2)
+			for i in range(cp_n):
+				var cp := shape_control_points[i]
+				scp[i * 2] = snappedf(cp.x, 0.01)
+				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
+			d["scp"] = scp
+	return d
+
+
+func to_fast_dict() -> Dictionary:
+	var fd := {
+		"c": color,
+		"p": points.duplicate(),
+		"w": widths.duplicate(),
+		"b": bounds
+	}
+	if is_highlighter:
+		fd["hl"] = true
+		fd["op"] = opacity
+	if hl_layer != 0:
+		fd["hll"] = hl_layer
+	if is_hull:
+		fd["hu"] = true
+	if is_dashed:
+		fd["da"] = true
+	if not is_equal_approx(dash_scale, 1.0):
+		fd["ds"] = dash_scale
+	if not is_equal_approx(gap_scale, 1.0):
+		fd["gs"] = gap_scale
+	if shape_type != "":
+		fd["st"] = shape_type
+		fd["sc"] = shape_center
+		fd["sh"] = shape_half_size
+		if not is_zero_approx(shape_rotation):
+			fd["sr"] = shape_rotation
+		if not shape_control_points.is_empty():
+			fd["scp"] = shape_control_points.duplicate()
+	return fd
+
+
+static func from_fast_dict(fd: Dictionary) -> Stroke:
+	var s := Stroke.new()
+	s.color = fd.get("c", Color.BLACK)
+	s.points = fd.get("p", PackedVector2Array())
+	s.widths = fd.get("w", PackedFloat32Array())
+	if s.points.is_empty():
+		return null
+	if s.widths.size() != s.points.size():
+		s.widths.resize(s.points.size())
+	s.is_highlighter = bool(fd.get("hl", false))
+	s.opacity = float(fd.get("op", 0.48))
+	s.hl_layer = int(fd.get("hll", 0))
+	s.is_hull = bool(fd.get("hu", false))
+	s.is_dashed = bool(fd.get("da", false))
+	s.dash_scale = float(fd.get("ds", 1.0))
+	s.gap_scale = float(fd.get("gs", 1.0))
+	s.shape_type = str(fd.get("st", ""))
+	if s.shape_type != "":
+		s.shape_center = fd.get("sc", Vector2.ZERO)
+		s.shape_half_size = fd.get("sh", Vector2.ZERO)
+		s.shape_rotation = float(fd.get("sr", 0.0))
+		s.shape_control_points = fd.get("scp", PackedVector2Array())
+	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
+		s.bounds = fd["b"]
+	else:
+		s._recalculate_bounds()
+	s._stale = true
+	return s
+
+
+static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
+	var pts: PackedVector2Array = fd.get("p", PackedVector2Array())
+	var ws: PackedFloat32Array = fd.get("w", PackedFloat32Array())
+	var n := pts.size()
+	var flat := []
+	flat.resize(n * 3)
+	for i in range(n):
+		var p := pts[i]
+		var bi := i * 3
+		flat[bi] = snappedf(p.x, 0.01)
+		flat[bi + 1] = snappedf(p.y, 0.01)
+		flat[bi + 2] = snappedf(ws[i], 0.01)
+	var col: Color = fd.get("c", Color.BLACK)
+	var d := {"color": col.to_html(false), "pts": flat}
+	if bool(fd.get("hl", false)):
+		d["hl"] = true
+		d["op"] = snappedf(float(fd.get("op", 0.48)), 0.01)
+	var hll := int(fd.get("hll", 0))
+	if hll != 0:
+		d["hl_layer"] = hll
+	if bool(fd.get("hu", false)):
+		d["hull"] = true
+	if bool(fd.get("da", false)):
+		d["dashed"] = true
+	var ds := float(fd.get("ds", 1.0))
+	if not is_equal_approx(ds, 1.0):
+		d["ds"] = snappedf(ds, 0.01)
+	var gs := float(fd.get("gs", 1.0))
+	if not is_equal_approx(gs, 1.0):
+		d["gs"] = snappedf(gs, 0.01)
+	var st := str(fd.get("st", ""))
+	if st != "":
+		d["shape"] = st
+		var sc: Vector2 = fd.get("sc", Vector2.ZERO)
+		var sh: Vector2 = fd.get("sh", Vector2.ZERO)
+		d["sc"] = [snappedf(sc.x, 0.01), snappedf(sc.y, 0.01)]
+		d["sh"] = [snappedf(sh.x, 0.01), snappedf(sh.y, 0.01)]
+		var sr := float(fd.get("sr", 0.0))
+		if not is_zero_approx(sr):
+			d["sr"] = snappedf(sr, 0.0001)
+		var scps: PackedVector2Array = fd.get("scp", PackedVector2Array())
+		if not scps.is_empty():
+			var cp_n := scps.size()
+			var scp := []
+			scp.resize(cp_n * 2)
+			for i in range(cp_n):
+				var cp := scps[i]
+				scp[i * 2] = snappedf(cp.x, 0.01)
+				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
 			d["scp"] = scp
 	return d
 

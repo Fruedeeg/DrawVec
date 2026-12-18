@@ -318,6 +318,8 @@ static func import_np_note_from_zip(
 
 	res["content_bounds"] = content_bounds
 	res["ok"] = (int(res["pages"]) > 0 or int(res["pdf_pages"]) > 0)
+	if int(res["strokes"]) > 0 or int(res["images"]) > 0 or int(res["pdf_pages"]) > 0 or int(res["pages"]) > 0:
+		canvas.mark_content_dirty()
 	return res
 
 

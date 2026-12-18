@@ -3698,9 +3698,10 @@ func _close_tab(idx: int, save_before_close: bool = true) -> void:
 		_renaming_tab_idx -= 1
 
 	var target := canvases[idx]
-	if save_before_close and target != null:
-		target.save_notes()
 	if target != null:
+		target._suppress_exit_save = true
+		if save_before_close:
+			target.save_notes(true)
 		if target.get_parent() != null:
 			target.get_parent().remove_child(target)
 		target.queue_free()

@@ -268,6 +268,61 @@ func _previews_dir() -> String:
 	return notebooks_root + "/.previews"
 
 
+func _note_cache_dir() -> String:
+	return notebooks_root + "/.note_cache"
+
+
+func get_note_cache_path(note_path: String) -> String:
+	return "%s/%s.dvbin" % [_note_cache_dir(), note_path.md5_text()]
+
+
+static func _get_file_length(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return -1
+	var len_b := int(f.get_length())
+	f.close()
+	return len_b
+
+
+func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoom: float) -> void:
+	_load_meta()
+	ensure_note_created(folder, title)
+	var key := _note_key(folder, title)
+	var entry: Dictionary = _meta["notes"][key]
+	entry["view"] = {
+		"x": view_origin.x,
+		"y": view_origin.y,
+		"z": view_zoom,
+		"ts": Time.get_unix_time_from_system()
+	}
+	_meta["notes"][key] = entry
+	_save_meta()
+
+
+func get_note_view(folder: String, title: String) -> Dictionary:
+	_load_meta()
+	var key := _note_key(folder, title)
+	var notes_dict: Dictionary = _meta["notes"]
+	if not notes_dict.has(key):
+		return {}
+	var v = (notes_dict[key] as Dictionary).get("view", null)
+	return v if typeof(v) == TYPE_DICTIONARY else {}
+
+
+func clear_note_view(folder: String, title: String) -> void:
+	_load_meta()
+	var key := _note_key(folder, title)
+	var notes_dict: Dictionary = _meta["notes"]
+	if not notes_dict.has(key):
+		return
+	var entry: Dictionary = notes_dict[key]
+	if entry.has("view"):
+		entry.erase("view")
+		notes_dict[key] = entry
+		_save_meta()
+
+
 func _load_meta() -> void:
 	if _meta_loaded and _meta_loaded_root == notebooks_root:
 		return
@@ -862,6 +917,7 @@ func delete_folder(folder_path: String) -> bool:
 	var notes_dict: Dictionary = _meta["notes"]
 	var prefix := clean + "/"
 	var pdir := _previews_dir()
+	var ncdir := _note_cache_dir()
 	for k in notes_dict.keys():
 		var ks := str(k)
 		if ks.begins_with(prefix):
@@ -870,6 +926,9 @@ func delete_folder(folder_path: String) -> bool:
 			var disk_c := "%s/%s.png" % [pdir, note_p.md5_text()]
 			if FileAccess.file_exists(disk_c):
 				DirAccess.remove_absolute(disk_c)
+			var bin_c := "%s/%s.dvbin" % [ncdir, note_p.md5_text()]
+			if FileAccess.file_exists(bin_c):
+				DirAccess.remove_absolute(bin_c)
 			notes_dict.erase(k)
 	var abs_slash := abs_dir + "/"
 	for pk in _preview_cache.keys():
@@ -945,12 +1004,14 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 				continue
 
 		var has_assets := DirAccess.dir_exists_absolute(old_assets)
+		var rewrote_json := false
 		if has_assets:
 			_move_dir(old_assets, new_assets)
 			var old_rel := title_clean.validate_filename() + "_assets"
 			var new_rel := final_title.validate_filename() + "_assets"
 			if old_rel != new_rel:
 				_rewrite_note_json_metadata(dst_p, dst_clean, title_clean, final_title)
+				rewrote_json = true
 
 		var old_key := _note_key(src_clean, title_clean)
 		var new_key := _note_key(dst_clean, final_title)
@@ -968,6 +1029,8 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 			}
 
 		_relocate_preview(src_p, dst_p)
+		if rewrote_json:
+			_invalidate_note_cache(dst_p)
 
 		if current_notebook == src_clean and current_note == title_clean:
 			current_notebook = dst_clean
@@ -1130,9 +1193,11 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 		var new_assets := get_note_assets_dir(clean_folder, new_clean)
 		_close_open_pdfs_under(old_assets)
 		DirAccess.rename_absolute(old_p, new_p)
+		var rewrote_json := false
 		if old_assets != new_assets and DirAccess.dir_exists_absolute(old_assets) and not DirAccess.dir_exists_absolute(new_assets):
 			DirAccess.rename_absolute(old_assets, new_assets)
 			_rewrite_note_json_metadata(new_p, clean_folder, old_clean, new_clean)
+			rewrote_json = true
 
 		var notes_dict: Dictionary = _meta["notes"]
 		var old_key := _note_key(clean_folder, old_clean)
@@ -1143,6 +1208,8 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 			_save_meta()
 
 		_relocate_preview(old_p, new_p)
+		if rewrote_json:
+			_invalidate_note_cache(new_p)
 
 		if current_notebook == clean_folder and current_note == old_clean:
 			current_note = new_clean
@@ -1216,6 +1283,120 @@ func schedule_note_write(note_path: String, payload: Dictionary, folder: String,
 		state["done"] = true
 		_write_mutex.unlock()
 		call_deferred("_on_async_note_write_done", note_path, folder, title)
+	)
+	_write_mutex.lock()
+	state["tid"] = tid
+	_write_mutex.unlock()
+
+
+static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
+	var items_in: Array = snap.get("items", [])
+	var items_out := []
+	items_out.resize(items_in.size())
+	for i in range(items_in.size()):
+		var entry: Dictionary = items_in[i]
+		var t: String = str(entry.get("t", ""))
+		if t == "s":
+			items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
+		else:
+			items_out[i] = {"t": t, "d": entry["d"]}
+	var v_origin: Vector2 = snap.get("view_origin", Vector2.ZERO)
+	var gcol: Color = snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
+	var pcol: Color = snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
+	return {
+		"version": 4,
+		"notebook": str(snap.get("notebook", DEFAULT_FOLDER)),
+		"title": str(snap.get("title", "Quick Note")),
+		"view": {
+			"origin_x": v_origin.x,
+			"origin_y": v_origin.y,
+			"zoom": float(snap.get("view_zoom", 1.0))
+		},
+		"items": items_out,
+		"grid_type": int(snap.get("grid_type", 0)),
+		"grid_spacing": float(snap.get("grid_spacing", 32.0)),
+		"grid_opacity": gcol.a,
+		"grid_color": gcol.to_html(true),
+		"grid_line_scale": float(snap.get("grid_line_scale", 1.0)),
+		"paper_color": pcol.to_html(false),
+		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
+		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true))
+	}
+
+
+static func write_note_files_from_snapshot(note_path: String, cache_path: String, snap: Dictionary) -> void:
+	var jdict := build_json_dict_from_fast_snapshot(snap)
+	var json_str := JSON.stringify(jdict)
+	var f := FileAccess.open(note_path, FileAccess.WRITE)
+	if f != null:
+		f.store_string(json_str)
+		f.close()
+	var mtime := int(FileAccess.get_modified_time(note_path))
+	var flen := _get_file_length(note_path)
+	if cache_path != "" and flen >= 0:
+		var bin_snap := snap.duplicate()
+		bin_snap["magic"] = "DVBIN1"
+		bin_snap["json_mtime"] = mtime
+		bin_snap["json_size"] = flen
+		var tmp_p := cache_path + ".tmp"
+		var cf := FileAccess.open(tmp_p, FileAccess.WRITE)
+		if cf != null:
+			cf.store_var(bin_snap, false)
+			cf.close()
+			if FileAccess.file_exists(cache_path):
+				DirAccess.remove_absolute(cache_path)
+			DirAccess.rename_absolute(tmp_p, cache_path)
+
+
+func schedule_note_write_from_snapshot(note_path: String, snap: Dictionary, folder: String, title: String) -> void:
+	wait_pending_writes(note_path)
+	_reap_completed_write_tasks()
+	var ncdir := _note_cache_dir()
+	if not DirAccess.dir_exists_absolute(ncdir):
+		DirAccess.make_dir_recursive_absolute(ncdir)
+	var cache_path := get_note_cache_path(note_path)
+	mark_preview_stale(folder, title)
+	var state := {"path": note_path, "tid": -1, "done": false}
+	_write_mutex.lock()
+	_active_write_entries.append(state)
+	_write_mutex.unlock()
+	var tid := WorkerThreadPool.add_task(func():
+		NotesManager.write_note_files_from_snapshot(note_path, cache_path, snap)
+		_write_mutex.lock()
+		state["done"] = true
+		_write_mutex.unlock()
+		call_deferred("_on_async_note_write_done", note_path, folder, title)
+	)
+	_write_mutex.lock()
+	state["tid"] = tid
+	_write_mutex.unlock()
+
+
+func schedule_note_cache_write(note_path: String, snap: Dictionary) -> void:
+	if _has_pending_write(note_path) or not FileAccess.file_exists(note_path):
+		return
+	_reap_completed_write_tasks()
+	var ncdir := _note_cache_dir()
+	if not DirAccess.dir_exists_absolute(ncdir):
+		DirAccess.make_dir_recursive_absolute(ncdir)
+	var cache_path := get_note_cache_path(note_path)
+	var state := {"path": note_path, "tid": -1, "done": false}
+	_write_mutex.lock()
+	_active_write_entries.append(state)
+	_write_mutex.unlock()
+	var tid := WorkerThreadPool.add_task(func():
+		var bin_snap := snap.duplicate()
+		var tmp_p := cache_path + ".tmp"
+		var cf := FileAccess.open(tmp_p, FileAccess.WRITE)
+		if cf != null:
+			cf.store_var(bin_snap, false)
+			cf.close()
+			if FileAccess.file_exists(cache_path):
+				DirAccess.remove_absolute(cache_path)
+			DirAccess.rename_absolute(tmp_p, cache_path)
+		_write_mutex.lock()
+		state["done"] = true
+		_write_mutex.unlock()
 	)
 	_write_mutex.lock()
 	state["tid"] = tid
@@ -1387,9 +1568,29 @@ func mark_preview_stale(folder: String, title: String) -> void:
 		_preview_cache[note_p] = cached
 
 
+func _invalidate_note_cache(note_p: String) -> void:
+	var bin_c := get_note_cache_path(note_p)
+	if FileAccess.file_exists(bin_c):
+		DirAccess.remove_absolute(bin_c)
+
+
+func _relocate_note_cache(old_note_p: String, new_note_p: String) -> void:
+	if old_note_p == new_note_p:
+		return
+	var old_bin := get_note_cache_path(old_note_p)
+	var new_bin := get_note_cache_path(new_note_p)
+	if FileAccess.file_exists(old_bin):
+		if FileAccess.file_exists(new_bin):
+			DirAccess.remove_absolute(new_bin)
+		if DirAccess.rename_absolute(old_bin, new_bin) != OK:
+			if DirAccess.copy_absolute(old_bin, new_bin) == OK:
+				DirAccess.remove_absolute(old_bin)
+
+
 func _relocate_preview(old_note_p: String, new_note_p: String) -> void:
 	if old_note_p == new_note_p:
 		return
+	_relocate_note_cache(old_note_p, new_note_p)
 	if _preview_cache.has(old_note_p):
 		var cached: Dictionary = (_preview_cache[old_note_p] as Dictionary).duplicate()
 		_preview_cache.erase(old_note_p)
@@ -1449,6 +1650,7 @@ func invalidate_preview(folder: String, title: String) -> void:
 	var disk_cache := "%s/%s.png" % [_previews_dir(), note_p.md5_text()]
 	if FileAccess.file_exists(disk_cache):
 		DirAccess.remove_absolute(disk_cache)
+	_invalidate_note_cache(note_p)
 
 
 func get_note_preview_texture(folder: String, title: String) -> ImageTexture:

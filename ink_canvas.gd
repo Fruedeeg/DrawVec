@@ -318,6 +318,11 @@ var _syncing_sel_sliders := false
 var _hover_select_cursor: String = ""
 var _prox_rotate_press_screen := Vector2.ZERO
 var _last_opacity_undo_msec := -10000
+var _content_dirty := false
+var _suppress_exit_save := false
+var _saved_state_sig: Dictionary = {}
+var _last_saved_origin := Vector2.ZERO
+var _last_saved_zoom := 1.0
 
 # Node references
 var viewport: SubViewport
@@ -872,7 +877,8 @@ func _select_at_click(wp: Vector2) -> void:
 	_clear_selection()
 
 func _exit_tree() -> void:
-	save_notes()
+	if not _suppress_exit_save:
+		save_notes()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
@@ -1299,17 +1305,23 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 						added = true
 				if not added:
 					_append_merged_stroke_chunks([s], chunks, true)
+				else:
+					var tail_b: Rect2 = chunks[-1]["bounds"]
+					chunks[-1]["bounds"] = s.bounds if tail_b.size == Vector2.ZERO else tail_b.merge(s.bounds)
 				var u_b: Rect2 = b["bounds"]
 				b["bounds"] = s.bounds if u_b.size == Vector2.ZERO else u_b.merge(s.bounds)
 		return mask
 
 	if not _ink_batches.is_empty() and _ink_batches[-1]["kind"] == "mesh":
 		var tail: Dictionary = _ink_batches[-1]
-		if int(tail.get("vert_count", 0)) + s.cached_tris.size() <= 8000:
+		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
+		if int(tail.get("vert_count", 0)) + est_v <= 8000:
 			(tail["strokes"] as Array).append(s)
 			_stroke_to_chunk[s] = tail
 			tail["dirty"] = true
-			tail["vert_count"] = int(tail.get("vert_count", 0)) + s.cached_tris.size()
+			tail["vert_count"] = int(tail.get("vert_count", 0)) + est_v
+			var tb: Rect2 = tail["bounds"]
+			tail["bounds"] = s.bounds if tb.size == Vector2.ZERO else tb.merge(s.bounds)
 			return mask
 	_append_merged_stroke_chunks([s], _ink_batches, false)
 	return mask
@@ -1772,9 +1784,68 @@ func _clear_canvas_for_new_note() -> void:
 	_clear_selection()
 	origin = Vector2.ZERO
 	zoom = 1.0
+	_content_dirty = true
+	_saved_state_sig.clear()
+	_last_saved_origin = Vector2.ZERO
+	_last_saved_zoom = 1.0
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
+
+
+func mark_content_dirty() -> void:
+	_content_dirty = true
+
+
+func _capture_state_sig() -> Dictionary:
+	return {
+		"undo_sz": undo_stack.size(),
+		"redo_sz": redo_stack.size(),
+		"undo_top": undo_stack[-1] if not undo_stack.is_empty() else null,
+		"order_sz": draw_order.size(),
+		"st_sz": strokes.size(),
+		"im_sz": images.size(),
+		"tx_sz": texts.size(),
+		"gt": int(grid_type),
+		"gs": grid_spacing,
+		"gc": grid_color,
+		"gls": grid_line_scale,
+		"pc": paper_color,
+		"pdp": pdf_dual_page,
+		"pca": pdf_cover_alone
+	}
+
+
+func _is_content_dirty() -> bool:
+	return _content_dirty or _capture_state_sig() != _saved_state_sig
+
+
+func _build_fast_snapshot() -> Dictionary:
+	var items_out := []
+	items_out.resize(draw_order.size())
+	for i in range(draw_order.size()):
+		var item = draw_order[i]
+		if item is Stroke:
+			items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
+		elif item is NoteImage:
+			items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
+		elif item is NoteText:
+			items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
+	return {
+		"version": 4,
+		"notebook": current_notebook,
+		"title": current_note,
+		"view_origin": origin,
+		"view_zoom": zoom,
+		"items": items_out,
+		"grid_type": int(grid_type),
+		"grid_spacing": grid_spacing,
+		"grid_color": grid_color,
+		"grid_line_scale": grid_line_scale,
+		"paper_color": paper_color,
+		"pdf_dual_page": pdf_dual_page,
+		"pdf_cover_alone": pdf_cover_alone
+	}
 
 
 func _update_title_label() -> void:
@@ -1796,44 +1867,29 @@ func save_notes(async_write: bool = false) -> void:
 	if not DirAccess.dir_exists_absolute(dir_path):
 		DirAccess.make_dir_recursive_absolute(dir_path)
 
-	var items_out := []
-	for item in draw_order:
-		if item is Stroke:
-			items_out.append({"t": "s", "d": item.to_dict()})
-		elif item is NoteImage:
-			items_out.append({"t": "i", "d": item.to_dict()})
-		elif item is NoteText:
-			items_out.append({"t": "t", "d": item.to_dict()})
-
-	var payload := {
-		"version": 4,
-		"notebook": current_notebook,
-		"title": current_note,
-		"view": {
-			"origin_x": origin.x,
-			"origin_y": origin.y,
-			"zoom": zoom
-		},
-		"items": items_out,
-		"grid_type": int(grid_type),
-		"grid_spacing": grid_spacing,
-		"grid_opacity": grid_color.a,
-		"grid_color": grid_color.to_html(true),
-		"grid_line_scale": grid_line_scale,
-		"paper_color": paper_color.to_html(false),
-		"pdf_dual_page": pdf_dual_page,
-		"pdf_cover_alone": pdf_cover_alone
-	}
 	notes_manager.ensure_note_created(current_notebook, current_note)
+	if not _is_content_dirty() and FileAccess.file_exists(path) and not notes_manager._has_pending_write(path):
+		if origin != _last_saved_origin or not is_equal_approx(zoom, _last_saved_zoom):
+			notes_manager.set_note_view(current_notebook, current_note, origin, zoom)
+			_last_saved_origin = origin
+			_last_saved_zoom = zoom
+		return
+
+	var fast_snap := _build_fast_snapshot()
+	_content_dirty = false
+	_saved_state_sig = _capture_state_sig()
+	_last_saved_origin = origin
+	_last_saved_zoom = zoom
+	notes_manager.clear_note_view(current_notebook, current_note)
+
 	if async_write:
-		notes_manager.schedule_note_write(path, payload, current_notebook, current_note)
+		notes_manager.schedule_note_write_from_snapshot(path, fast_snap, current_notebook, current_note)
 		return
 	notes_manager.wait_pending_writes(path)
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		return
-	f.store_string(JSON.stringify(payload))
-	f.close()
+	var ncdir := notes_manager._note_cache_dir()
+	if not DirAccess.dir_exists_absolute(ncdir):
+		DirAccess.make_dir_recursive_absolute(ncdir)
+	NotesManager.write_note_files_from_snapshot(path, notes_manager.get_note_cache_path(path), fast_snap)
 	notes_manager.mark_preview_stale(current_notebook, current_note)
 	
 func open_note(nb_name: String, note_title: String) -> void:
@@ -1852,9 +1908,28 @@ func load_notes() -> void:
 		_clear_canvas_for_new_note()
 		return
 
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(path))
-	if typeof(parsed) != TYPE_DICTIONARY:
-		return
+	var json_mtime := int(FileAccess.get_modified_time(path))
+	var json_size := NotesManager._get_file_length(path)
+	var cache_path := notes_manager.get_note_cache_path(path)
+	var cached_snap: Dictionary = {}
+	var cache_hit := false
+	if FileAccess.file_exists(cache_path):
+		var cf := FileAccess.open(cache_path, FileAccess.READ)
+		if cf != null:
+			var raw_var = cf.get_var(false)
+			cf.close()
+			if typeof(raw_var) == TYPE_DICTIONARY:
+				var cd: Dictionary = raw_var
+				if str(cd.get("magic", "")) == "DVBIN1" and int(cd.get("json_mtime", -1)) == json_mtime and int(cd.get("json_size", -1)) == json_size:
+					cached_snap = cd
+					cache_hit = true
+
+	var parsed: Dictionary = {}
+	if not cache_hit:
+		var parsed_raw = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if typeof(parsed_raw) != TYPE_DICTIONARY:
+			return
+		parsed = parsed_raw
 
 	_stop_pan_inertia()
 	_cancel_text_edit()
@@ -1868,34 +1943,30 @@ func load_notes() -> void:
 	_clear_selection()
 
 	var base_dir := _get_note_base_dir()
-	
-	grid_type = int(parsed.get("grid_type", GridType.NONE)) as GridType
-	grid_spacing = clampf(float(parsed.get("grid_spacing", 32.0)), 10.0, 120.0)
-	if parsed.has("grid_color"):
-		grid_color = Color.html(str(parsed.get("grid_color")))
-	else:
-		grid_color.a = clampf(float(parsed.get("grid_opacity", 0.45)), 0.05, 1.0)
-	grid_line_scale = clampf(float(parsed.get("grid_line_scale", 1.0)), 0.4, 4.0)
-	if parsed.has("paper_color"):
-		paper_color = Color.html(str(parsed.get("paper_color")))
-	pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
-	pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
-	
-	if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
-		var v: Dictionary = parsed["view"]
-		origin = Vector2(float(v.get("origin_x", 0.0)), float(v.get("origin_y", 0.0)))
-		zoom = clampf(float(v.get("zoom", 1.0)), 0.05, 30.0)
-	
 	var pending_imgs: Array[Dictionary] = []
 	var has_pdf_pages := false
-	if parsed.has("items"):
-		for it in parsed["items"]:
-			if it["t"] == "s":
-				var s := Stroke.from_dict(it["d"])
+
+	if cache_hit:
+		grid_type = int(cached_snap.get("grid_type", GridType.NONE)) as GridType
+		grid_spacing = clampf(float(cached_snap.get("grid_spacing", 32.0)), 10.0, 120.0)
+		var gc_val = cached_snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
+		grid_color = gc_val if gc_val is Color else Color.html(str(gc_val))
+		grid_line_scale = clampf(float(cached_snap.get("grid_line_scale", 1.0)), 0.4, 4.0)
+		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
+		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
+		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
+		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
+		origin = cached_snap.get("view_origin", Vector2.ZERO)
+		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
+
+		for it in cached_snap.get("items", []):
+			var t := str(it.get("t", ""))
+			if t == "s":
+				var s := Stroke.from_fast_dict(it["d"])
 				if s != null:
 					strokes.append(s)
 					draw_order.append(s)
-			elif it["t"] == "i":
+			elif t == "i":
 				var img := NoteImage.from_dict(it["d"], base_dir, true)
 				if img != null:
 					images.append(img)
@@ -1904,11 +1975,62 @@ func load_notes() -> void:
 						has_pdf_pages = true
 					elif img.texture == null and img.rel_path != "":
 						pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
-			elif it["t"] == "t":
+			elif t == "t":
 				var txt := NoteText.from_dict(it["d"])
 				if txt != null:
 					texts.append(txt)
 					draw_order.append(txt)
+	else:
+		grid_type = int(parsed.get("grid_type", GridType.NONE)) as GridType
+		grid_spacing = clampf(float(parsed.get("grid_spacing", 32.0)), 10.0, 120.0)
+		if parsed.has("grid_color"):
+			grid_color = Color.html(str(parsed.get("grid_color")))
+		else:
+			grid_color.a = clampf(float(parsed.get("grid_opacity", 0.45)), 0.05, 1.0)
+		grid_line_scale = clampf(float(parsed.get("grid_line_scale", 1.0)), 0.4, 4.0)
+		if parsed.has("paper_color"):
+			paper_color = Color.html(str(parsed.get("paper_color")))
+		pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
+		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
+
+		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
+			var v: Dictionary = parsed["view"]
+			origin = Vector2(float(v.get("origin_x", 0.0)), float(v.get("origin_y", 0.0)))
+			zoom = clampf(float(v.get("zoom", 1.0)), 0.05, 30.0)
+
+		if parsed.has("items"):
+			for it in parsed["items"]:
+				if it["t"] == "s":
+					var s := Stroke.from_dict(it["d"])
+					if s != null:
+						strokes.append(s)
+						draw_order.append(s)
+				elif it["t"] == "i":
+					var img := NoteImage.from_dict(it["d"], base_dir, true)
+					if img != null:
+						images.append(img)
+						draw_order.append(img)
+						if img.is_pdf_page:
+							has_pdf_pages = true
+						elif img.texture == null and img.rel_path != "":
+							pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
+				elif it["t"] == "t":
+					var txt := NoteText.from_dict(it["d"])
+					if txt != null:
+						texts.append(txt)
+						draw_order.append(txt)
+
+		if json_size >= 0:
+			var warm_snap := _build_fast_snapshot()
+			warm_snap["magic"] = "DVBIN1"
+			warm_snap["json_mtime"] = json_mtime
+			warm_snap["json_size"] = json_size
+			notes_manager.schedule_note_cache_write(path, warm_snap)
+
+	var saved_view := notes_manager.get_note_view(current_notebook, current_note)
+	if not saved_view.is_empty():
+		origin = Vector2(float(saved_view.get("x", origin.x)), float(saved_view.get("y", origin.y)))
+		zoom = clampf(float(saved_view.get("z", zoom)), 0.05, 30.0)
 
 	if not pending_imgs.is_empty():
 		if pending_imgs.size() == 1:
@@ -1942,6 +2064,10 @@ func load_notes() -> void:
 					images.erase(item)
 					draw_order.erase(item)
 
+	_content_dirty = false
+	_saved_state_sig = _capture_state_sig()
+	_last_saved_origin = origin
+	_last_saved_zoom = zoom
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
@@ -3822,22 +3948,46 @@ func _recognize_and_snap_shape() -> void:
 		_refresh()
 
 
-func _smooth_polyline_preserve_ends(pts: PackedVector2Array, passes: int = 2) -> PackedVector2Array:
+func _smooth_polyline_preserve_ends(pts: PackedVector2Array, passes: int = 6) -> PackedVector2Array:
 	var n := pts.size()
 	if n < 3 or passes <= 0:
 		return pts.duplicate()
 	var cur := pts.duplicate()
 	var nxt := PackedVector2Array()
 	nxt.resize(n)
+	const LAMBDA := 0.5
+	const MU := -0.52
 	for _p in range(passes):
 		nxt[0] = cur[0]
 		nxt[n - 1] = cur[n - 1]
 		for i in range(1, n - 1):
-			nxt[i] = cur[i - 1] * 0.25 + cur[i] * 0.5 + cur[i + 1] * 0.25
-		var tmp := cur
-		cur = nxt
-		nxt = tmp
+			var mid := 0.5 * (cur[i - 1] + cur[i + 1])
+			nxt[i] = cur[i] + LAMBDA * (mid - cur[i])
+		cur[0] = nxt[0]
+		cur[n - 1] = nxt[n - 1]
+		for i in range(1, n - 1):
+			var mid := 0.5 * (nxt[i - 1] + nxt[i + 1])
+			cur[i] = nxt[i] + MU * (mid - nxt[i])
 	return cur
+
+
+func _make_uniform_knot_indices(n_res: int, count: int) -> PackedInt32Array:
+	var c := clampi(count, 2, n_res)
+	var out := PackedInt32Array()
+	out.resize(c)
+	out[0] = 0
+	for i in range(1, c - 1):
+		out[i] = roundi(float(i) * float(n_res - 1) / float(c - 1))
+	out[c - 1] = n_res - 1
+	return out
+
+
+func _max_spline_error(res_pts: PackedVector2Array, indices: PackedInt32Array, min_idx_gap: int) -> float:
+	var max_d := 0.0
+	for s in range(indices.size() - 1):
+		var ev := _eval_spline_span_error(res_pts, indices, s, min_idx_gap)
+		max_d = maxf(max_d, float(ev["max_dist"]))
+	return max_d
 
 
 func _eval_spline_span_error(res_pts: PackedVector2Array, indices: PackedInt32Array, span_idx: int, min_idx_gap: int) -> Dictionary:
@@ -3904,14 +4054,14 @@ func _insert_sorted_index(indices: PackedInt32Array, val: int) -> PackedInt32Arr
 func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: float, diag: float, path_len: float, chord: float) -> PackedVector2Array:
 	var n_res := clampi(roundi(path_len / maxf(2.0, avg_w * 0.6)), 64, 240)
 	var res_raw := _resample_path(raw_pts, n_res)
-	var res_smooth := _smooth_polyline_preserve_ends(res_raw, 2)
+	var res_smooth := _smooth_polyline_preserve_ends(res_raw, 6)
 	n_res = res_smooth.size()
 	if n_res < 4:
 		return PackedVector2Array()
 
 	var curve_scale := maxf(diag, path_len * 0.25)
 
-	# 1. Compact 3-point quadratic Bezier only when it fits tightly across the entire path
+	# 1. Compact 3-point quadratic Bezier evaluated geometrically along its sampled curve
 	if chord >= diag * 0.25:
 		var q_p0 := raw_pts[0]
 		var q_p2 := raw_pts[raw_pts.size() - 1]
@@ -3921,84 +4071,111 @@ func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: floa
 			var t := float(ri) / float(n_res - 1)
 			var u_q := 1.0 - t
 			var w_q := 2.0 * u_q * t
-			q_num += w_q * (res_raw[ri] - (u_q * u_q) * q_p0 - (t * t) * q_p2)
+			q_num += w_q * (res_smooth[ri] - (u_q * u_q) * q_p0 - (t * t) * q_p2)
 			q_den += w_q * w_q
 		if q_den > 1e-6 and curve_scale > 1e-3:
 			var q_p1 := q_num / q_den
 			if q_p1.distance_to(0.5 * (q_p0 + q_p2)) <= maxf(diag * 2.0, path_len * 0.9):
+				const Q_SUBDIV := 32
+				var q_poly := PackedVector2Array()
+				q_poly.resize(Q_SUBDIV + 1)
+				for qi in range(Q_SUBDIV + 1):
+					q_poly[qi] = Stroke.eval_quad_bezier(q_p0, q_p1, q_p2, float(qi) / float(Q_SUBDIV))
 				var q_sq := 0.0
 				var max_quad_dev := 0.0
 				for ri in range(n_res):
-					var t := float(ri) / float(n_res - 1)
-					var bp := Stroke.eval_quad_bezier(q_p0, q_p1, q_p2, t)
-					var d := res_raw[ri].distance_to(bp)
-					q_sq += d * d
+					var pt := res_smooth[ri]
+					var best_sq := INF
+					for qi in range(Q_SUBDIV):
+						var cp := Geometry2D.get_closest_point_to_segment(pt, q_poly[qi], q_poly[qi + 1])
+						best_sq = minf(best_sq, pt.distance_squared_to(cp))
+					var d := sqrt(best_sq)
+					q_sq += best_sq
 					max_quad_dev = maxf(max_quad_dev, d)
 				var err_quad := sqrt(q_sq / float(n_res)) / curve_scale
-				var quad_max_cap := maxf(curve_scale * 0.06, maxf(avg_w * 1.4, 5.5 / zoom))
-				if err_quad <= 0.045 and max_quad_dev <= quad_max_cap:
+				var quad_max_cap := maxf(curve_scale * 0.075, maxf(avg_w * 2.0, 9.0 / zoom))
+				if err_quad <= 0.055 and max_quad_dev <= quad_max_cap:
 					return PackedVector2Array([q_p0, q_p1, q_p2])
 
-	# 2. Adaptive multi-knot Centripetal Catmull-Rom fit
-	var tol := clampf(curve_scale * 0.016, maxf(avg_w * 0.5, 2.2 / zoom), maxf(avg_w * 2.0, 10.0 / zoom))
-	var max_cps := clampi(roundi(path_len / maxf(24.0 / zoom, avg_w * 6.0)) + 4, 8, 28)
-	var min_idx_gap := maxi(2, int(n_res / (max_cps * 2)))
+	# 2. Balanced Centripetal Catmull-Rom fit (beautifies tremor, avoids over-segmentation)
+	var tol := clampf(curve_scale * 0.026, maxf(avg_w * 1.0, 5.0 / zoom), maxf(avg_w * 2.8, 12.0 / zoom))
+	var max_cps := clampi(roundi(path_len / maxf(65.0 / zoom, avg_w * 15.0)) + 4, 6, 16)
+	var min_idx_gap := clampi(roundi(float(n_res) / float(max_cps * 3)), 3, 7)
 
-	# Seed 4 initial knots on main path bends via furthest chord deviation
-	var indices := PackedInt32Array([0, n_res - 1])
-	for _seed in range(2):
-		var best_j := -1
-		var best_d := -1.0
-		var widest_s := -1
-		var widest_span := 0
-		for s in range(indices.size() - 1):
-			var i_a := indices[s]
-			var i_b := indices[s + 1]
-			if i_b - i_a > widest_span:
-				widest_span = i_b - i_a
-				widest_s = s
-			var pa := res_smooth[i_a]
-			var pb := res_smooth[i_b]
-			for j in range(i_a + min_idx_gap, i_b - min_idx_gap + 1):
-				var cp := Geometry2D.get_closest_point_to_segment(res_smooth[j], pa, pb)
-				var d := res_smooth[j].distance_squared_to(cp)
-				if d > best_d:
-					best_d = d
-					best_j = j
-		if best_j == -1 and widest_s != -1 and widest_span >= min_idx_gap * 2:
-			best_j = int((indices[widest_s] + indices[widest_s + 1]) / 2)
-		if best_j != -1:
-			indices = _insert_sorted_index(indices, best_j)
+	# Prefer clean evenly spaced 4-point or 5-point splines whenever within tolerance
+	var indices := PackedInt32Array()
+	for u_count in [4, 5]:
+		if u_count <= max_cps and u_count <= n_res:
+			var u_idx := _make_uniform_knot_indices(n_res, u_count)
+			if _max_spline_error(res_smooth, u_idx, min_idx_gap) <= tol:
+				indices = u_idx
+				break
 
-	# Iterative worst-span knot insertion until within error tolerance or max_cps reached
-	while indices.size() < max_cps:
-		var best_err := 0.0
-		var best_idx := -1
-		for s in range(indices.size() - 1):
-			var ev := _eval_spline_span_error(res_smooth, indices, s, min_idx_gap)
-			var sd := float(ev["split_dist"])
-			var wi := int(ev["worst_idx"])
-			if wi != -1 and sd > best_err:
-				best_err = sd
-				best_idx = wi
-		if best_idx == -1 or best_err <= tol:
-			break
-		indices = _insert_sorted_index(indices, best_idx)
+	if indices.is_empty():
+		# Seed 4 initial knots on main path bends via furthest chord deviation
+		indices = PackedInt32Array([0, n_res - 1])
+		for _seed in range(2):
+			var best_j := -1
+			var best_d := -1.0
+			var widest_s := -1
+			var widest_span := 0
+			for s in range(indices.size() - 1):
+				var i_a := indices[s]
+				var i_b := indices[s + 1]
+				if i_b - i_a > widest_span:
+					widest_span = i_b - i_a
+					widest_s = s
+				var pa := res_smooth[i_a]
+				var pb := res_smooth[i_b]
+				for j in range(i_a + min_idx_gap, i_b - min_idx_gap + 1):
+					var cp := Geometry2D.get_closest_point_to_segment(res_smooth[j], pa, pb)
+					var d := res_smooth[j].distance_squared_to(cp)
+					if d > best_d:
+						best_d = d
+						best_j = j
+			if best_j == -1 and widest_s != -1 and widest_span >= min_idx_gap * 2:
+				best_j = int((indices[widest_s] + indices[widest_s + 1]) / 2)
+			if best_j != -1:
+				indices = _insert_sorted_index(indices, best_j)
 
-	# Local redundant-knot pruning to keep control handles minimal and clean
-	var k := indices.size() - 2
-	while k >= 1 and indices.size() > 4:
-		var trial := indices.duplicate()
-		trial.remove_at(k)
-		var local_max := 0.0
-		var s_from := maxi(0, k - 2)
-		var s_to := mini(trial.size() - 2, k)
-		for s in range(s_from, s_to + 1):
-			var ev := _eval_spline_span_error(res_smooth, trial, s, min_idx_gap)
-			local_max = maxf(local_max, float(ev["max_dist"]))
-		if local_max <= tol * 1.05:
-			indices = trial
-		k -= 1
+		# Iterative worst-span knot insertion until within error tolerance or max_cps reached
+		while indices.size() < max_cps:
+			var best_err := 0.0
+			var best_idx := -1
+			for s in range(indices.size() - 1):
+				var ev := _eval_spline_span_error(res_smooth, indices, s, min_idx_gap)
+				var sd := float(ev["split_dist"])
+				var wi := int(ev["worst_idx"])
+				if wi != -1 and sd > best_err:
+					best_err = sd
+					best_idx = wi
+			if best_idx == -1 or best_err <= tol:
+				break
+			indices = _insert_sorted_index(indices, best_idx)
+
+		# Local redundant-knot pruning to keep control handles minimal and smooth
+		var k := indices.size() - 2
+		while k >= 1 and indices.size() > 4:
+			var trial := indices.duplicate()
+			trial.remove_at(k)
+			var local_max := 0.0
+			var s_from := maxi(0, k - 2)
+			var s_to := mini(trial.size() - 2, k)
+			for s in range(s_from, s_to + 1):
+				var ev := _eval_spline_span_error(res_smooth, trial, s, min_idx_gap)
+				local_max = maxf(local_max, float(ev["max_dist"]))
+			if local_max <= tol * 1.15:
+				indices = trial
+			k -= 1
+
+		# Prefer uniform spacing for superior roundness if equal/fewer knots also stay accurate
+		if indices.size() >= 6:
+			for u_cnt in [indices.size() - 1, indices.size()]:
+				if u_cnt >= 4 and u_cnt <= n_res:
+					var u_idx := _make_uniform_knot_indices(n_res, u_cnt)
+					if _max_spline_error(res_smooth, u_idx, min_idx_gap) <= tol * 1.1:
+						indices = u_idx
+						break
 
 	var total_sq := 0.0
 	var total_cnt := 0
@@ -4007,7 +4184,7 @@ func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: floa
 		total_sq += float(ev["sum_sq"])
 		total_cnt += int(ev["count"])
 	var rms := sqrt(total_sq / float(maxi(1, total_cnt)))
-	if rms > maxf(tol * 2.0, curve_scale * 0.09):
+	if rms > maxf(tol * 2.0, curve_scale * 0.10):
 		return PackedVector2Array()
 
 	var cps := PackedVector2Array()
@@ -5823,6 +6000,7 @@ func _change_selected_texts_size(new_size: float) -> void:
 
 	if coalesce:
 		undo_stack[-1]["new_size"] = clamped_size
+		mark_content_dirty()
 	else:
 		undo_stack.append({
 			"type": "text_size_change",
@@ -5898,6 +6076,7 @@ func _change_selected_strokes_size(new_size: float) -> void:
 
 	if coalesce:
 		undo_stack[-1]["new_widths"] = new_widths
+		mark_content_dirty()
 	else:
 		undo_stack.append({
 			"type": "size_change",
@@ -6279,6 +6458,7 @@ func _change_selected_highlights_opacity(new_op: float) -> void:
 
 	if coalesce:
 		undo_stack[-1]["new_opacity"] = clamped
+		mark_content_dirty()
 	else:
 		undo_stack.append({
 			"type": "opacity_change",
@@ -7833,6 +8013,7 @@ func undo() -> void:
 			_recalculate_selection_bounds()
 
 	redo_stack.append(a)
+	mark_content_dirty()
 	_invalidate_render_batches()
 	_refresh()
 
@@ -7981,6 +8162,7 @@ func redo() -> void:
 			_recalculate_selection_bounds()
 			
 	undo_stack.append(a)
+	mark_content_dirty()
 	_invalidate_render_batches()
 	_refresh()
 
@@ -8001,50 +8183,38 @@ func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray)
 func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opacity_rgb: bool, max_verts: int = 24000) -> Rect2:
 	var total_bounds := Rect2()
 	var has_total := false
-	var chunk_verts := PackedVector2Array()
-	var chunk_cols := PackedColorArray()
+	var chunk_est_verts := 0
 	var chunk_bounds := Rect2()
 	var chunk_strokes: Array = []
 	var has_chunk := false
 
 	for s_var in stroke_list:
 		var s: Stroke = s_var
-		s.ensure_mesh()
-		var tris := s.cached_tris
-		if tris.is_empty() and s.has_geometry():
-			var arr := s.mesh.surface_get_arrays(0)
-			if not arr.is_empty() and arr[Mesh.ARRAY_VERTEX] is PackedVector2Array:
-				tris = arr[Mesh.ARRAY_VERTEX]
-		if tris.is_empty():
+		if s.points.is_empty():
 			continue
+		if s.bounds.size == Vector2.ZERO:
+			s._recalculate_bounds()
+		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
 
-		if not chunk_verts.is_empty() and chunk_verts.size() + tris.size() > max_verts:
+		if not chunk_strokes.is_empty() and chunk_est_verts + est_v > max_verts:
 			var ch := {
 				"kind": "mesh",
-				"mesh": _make_colored_batch_mesh(chunk_verts, chunk_cols),
+				"mesh": null,
 				"bounds": chunk_bounds,
 				"strokes": chunk_strokes,
-				"dirty": false,
+				"dirty": true,
 				"use_opacity_rgb": use_opacity_rgb,
-				"vert_count": chunk_verts.size()
+				"vert_count": chunk_est_verts
 			}
 			for cs in chunk_strokes:
 				_stroke_to_chunk[cs] = ch
 			out_chunks.append(ch)
-			chunk_verts = PackedVector2Array()
-			chunk_cols = PackedColorArray()
+			chunk_est_verts = 0
 			chunk_bounds = Rect2()
 			chunk_strokes = []
 			has_chunk = false
 
-		var col := Color(s.opacity, s.opacity, s.opacity, 1.0) if use_opacity_rgb else s.color
-		var old_sz := chunk_verts.size()
-		var add_sz := tris.size()
-		chunk_verts.resize(old_sz + add_sz)
-		chunk_cols.resize(old_sz + add_sz)
-		for i in range(add_sz):
-			chunk_verts[old_sz + i] = tris[i]
-			chunk_cols[old_sz + i] = col
+		chunk_est_verts += est_v
 		chunk_strokes.append(s)
 
 		if not has_chunk:
@@ -8059,15 +8229,15 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 		else:
 			total_bounds = total_bounds.merge(s.bounds)
 
-	if not chunk_verts.is_empty():
+	if not chunk_strokes.is_empty():
 		var ch := {
 			"kind": "mesh",
-			"mesh": _make_colored_batch_mesh(chunk_verts, chunk_cols),
+			"mesh": null,
 			"bounds": chunk_bounds,
 			"strokes": chunk_strokes,
-			"dirty": false,
+			"dirty": true,
 			"use_opacity_rgb": use_opacity_rgb,
-			"vert_count": chunk_verts.size()
+			"vert_count": chunk_est_verts
 		}
 		for cs in chunk_strokes:
 			_stroke_to_chunk[cs] = ch
@@ -8081,16 +8251,32 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	if st_list.is_empty():
 		chunk["mesh"] = null
 		chunk["bounds"] = Rect2()
+		chunk["vert_count"] = 0
 		return
+
+	var stale_strokes: Array[Stroke] = []
+	for s_var in st_list:
+		var s: Stroke = s_var
+		if s._stale or s._dirty or (s.cached_tris.is_empty() and not s.points.is_empty()):
+			stale_strokes.append(s)
+	if stale_strokes.size() >= 6:
+		var gid := WorkerThreadPool.add_group_task(func(ti: int):
+			stale_strokes[ti].ensure_tris()
+		, stale_strokes.size(), -1, true)
+		WorkerThreadPool.wait_for_group_task_completion(gid)
+	else:
+		for s in stale_strokes:
+			s.ensure_tris()
+
 	var use_op: bool = bool(chunk.get("use_opacity_rgb", false))
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
+	var col_buf := PackedColorArray()
 	var u_bounds := Rect2()
 	var has_b := false
 	for s_var in st_list:
 		var s: Stroke = s_var
-		s.ensure_mesh()
-		var tris := s.cached_tris
+		var tris := s.ensure_tris()
 		if tris.is_empty() and s.has_geometry():
 			var arr := s.mesh.surface_get_arrays(0)
 			if not arr.is_empty() and arr[Mesh.ARRAY_VERTEX] is PackedVector2Array:
@@ -8098,13 +8284,11 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 		if tris.is_empty():
 			continue
 		var col := Color(s.opacity, s.opacity, s.opacity, 1.0) if use_op else s.color
-		var old_sz := verts.size()
 		var add_sz := tris.size()
-		verts.resize(old_sz + add_sz)
-		cols.resize(old_sz + add_sz)
-		for i in range(add_sz):
-			verts[old_sz + i] = tris[i]
-			cols[old_sz + i] = col
+		verts.append_array(tris)
+		col_buf.resize(add_sz)
+		col_buf.fill(col)
+		cols.append_array(col_buf)
 		_stroke_to_chunk[s] = chunk
 		if not has_b:
 			u_bounds = s.bounds
@@ -8190,9 +8374,10 @@ func _draw_bg_highlights() -> void:
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 		if view.intersects(sb):
 			s.ensure_mesh()
-			var xform := selection_transform if is_selected else Transform2D.IDENTITY
-			var c := _display_color(s.color) if dark_mode else s.color
-			bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
+			if s.has_geometry():
+				var xform := selection_transform if is_selected else Transform2D.IDENTITY
+				var c := _display_color(s.color) if dark_mode else s.color
+				bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
 
 
 func _draw_pdf_pages() -> void:
@@ -8280,9 +8465,12 @@ func _draw_ink() -> void:
 	for entry in _ink_batches:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
+			var b: Rect2 = entry["bounds"]
+			if not view.intersects(b):
+				continue
 			if entry.get("dirty", false):
 				_rebuild_single_chunk(entry)
-			var b: Rect2 = entry["bounds"]
+				b = entry["bounds"]
 			if entry["mesh"] != null and view.intersects(b):
 				ink_layer.draw_mesh(entry["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
 		elif kind == "dynamic_stroke":
@@ -8325,8 +8513,9 @@ func _draw_ink() -> void:
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 		if view.intersects(sb):
 			s.ensure_mesh()
-			var xform := selection_transform if is_selected else Transform2D.IDENTITY
-			ink_layer.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
+			if s.has_geometry():
+				var xform := selection_transform if is_selected else Transform2D.IDENTITY
+				ink_layer.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
 
 
 func _ensure_hl_pool_slot(slot: int) -> void:
@@ -8390,23 +8579,6 @@ func _refresh_highlighters() -> void:
 	for key in _hl_color_batches:
 		var b: Dictionary = _hl_color_batches[key]
 		var chunks: Array = b["chunks"]
-		var any_dirty := false
-		for ch in chunks:
-			if ch.get("dirty", false):
-				_rebuild_single_chunk(ch)
-				any_dirty = true
-		if any_dirty:
-			var new_ub := Rect2()
-			var has_ub := false
-			for ch in chunks:
-				if ch["mesh"] != null:
-					var cb: Rect2 = ch["bounds"]
-					if not has_ub:
-						new_ub = cb
-						has_ub = true
-					else:
-						new_ub = new_ub.merge(cb)
-			b["bounds"] = new_ub
 		var u_bounds: Rect2 = b["bounds"]
 		var matches_dyn: bool = dyn_buckets.has(key)
 		var matches_live: bool = has_live_hl and key == live_key
@@ -8485,6 +8657,11 @@ func _draw_hl_slot(slot: int) -> void:
 	var chunks: Array = entry.get("chunks", [])
 	for c in chunks:
 		var cb: Rect2 = c["bounds"]
+		if not view.intersects(cb):
+			continue
+		if c.get("dirty", false):
+			_rebuild_single_chunk(c)
+			cb = c["bounds"]
 		if c["mesh"] != null and view.intersects(cb):
 			lyr.draw_mesh(c["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
 
