@@ -22,6 +22,9 @@ var tab_scroll: ScrollContainer
 var tab_strip: HBoxContainer
 var btn_new_tab: Button
 var _top_menus_docked := false
+var _single_tab_chip: PanelContainer
+var _single_tab_label: Label
+var _single_tab_edit: LineEdit
 var _top_menu_style_floating: StyleBoxFlat
 var _top_menu_style_docked: StyleBoxEmpty
 var _tab_pill_map: Array[PanelContainer] = []
@@ -921,13 +924,13 @@ func _setup_top_right_menu() -> void:
 
 
 func _setup_floating_toolbox() -> void:
-	_toolbox_style_floating = _make_hud_style(12, 10, 7)
+	_toolbox_style_floating = _make_hud_style(12, 5, 3)
 	_toolbox_style_docked = StyleBoxFlat.new()
 	_toolbox_style_docked.bg_color = Color(0.11, 0.13, 0.17, 0.98)
-	_toolbox_style_docked.content_margin_left = 10
-	_toolbox_style_docked.content_margin_right = 10
-	_toolbox_style_docked.content_margin_top = 5
-	_toolbox_style_docked.content_margin_bottom = 5
+	_toolbox_style_docked.content_margin_left = 5
+	_toolbox_style_docked.content_margin_right = 5
+	_toolbox_style_docked.content_margin_top = 2
+	_toolbox_style_docked.content_margin_bottom = 2
 	_toolbox_style_docked.border_color = Color(1, 1, 1, 0.14)
 
 	floating_toolbox = PanelContainer.new()
@@ -1140,6 +1143,10 @@ func _rebuild_toolbox_layout() -> void:
 	for n in persistent:
 		_detach_node(n)
 
+	# Docked toolbars use square preset buttons (not wider than tall)
+	var preset_min := Vector2(30, 30) if _toolbox_dock_edge != "" else Vector2(44, 26)
+	for pb in size_preset_buttons:
+		pb.custom_minimum_size = preset_min
 	if _toolbox_root_box != null:
 		floating_toolbox.remove_child(_toolbox_root_box)
 		_toolbox_root_box.queue_free()
@@ -1159,13 +1166,13 @@ func _rebuild_toolbox_layout() -> void:
 	if not vert:
 		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
 		var root_v := VBoxContainer.new()
-		root_v.add_theme_constant_override("separation", 6)
+		root_v.add_theme_constant_override("separation", 2)
 		floating_toolbox.add_child(root_v)
 		_toolbox_root_box = root_v
 
 		var row1 := HBoxContainer.new()
 		row1.alignment = BoxContainer.ALIGNMENT_CENTER
-		row1.add_theme_constant_override("separation", 5)
+		row1.add_theme_constant_override("separation", 3)
 		root_v.add_child(row1)
 
 		row1.add_child(btn_drag_grip)
@@ -1184,7 +1191,7 @@ func _rebuild_toolbox_layout() -> void:
 		if not is_single:
 			var row2 := HBoxContainer.new()
 			row2.alignment = BoxContainer.ALIGNMENT_CENTER
-			row2.add_theme_constant_override("separation", 6)
+			row2.add_theme_constant_override("separation", 3)
 			root_v.add_child(row2)
 			target_palette = row2
 		else:
@@ -1199,13 +1206,13 @@ func _rebuild_toolbox_layout() -> void:
 	else:
 		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_horizontal", 16.0)
 		var root_h := HBoxContainer.new()
-		root_h.add_theme_constant_override("separation", 6)
+		root_h.add_theme_constant_override("separation", 2)
 		floating_toolbox.add_child(root_h)
 		_toolbox_root_box = root_h
 
 		var col1 := VBoxContainer.new()
 		col1.alignment = BoxContainer.ALIGNMENT_CENTER
-		col1.add_theme_constant_override("separation", 4)
+		col1.add_theme_constant_override("separation", 2)
 		root_h.add_child(col1)
 
 		col1.add_child(btn_drag_grip)
@@ -1224,7 +1231,7 @@ func _rebuild_toolbox_layout() -> void:
 		if not is_single:
 			var col2 := VBoxContainer.new()
 			col2.alignment = BoxContainer.ALIGNMENT_CENTER
-			col2.add_theme_constant_override("separation", 6)
+			col2.add_theme_constant_override("separation", 3)
 			root_h.add_child(col2)
 			target_palette = col2
 		else:
@@ -1337,6 +1344,7 @@ func _on_canvas_area_resized() -> void:
 func _update_top_menus_docking() -> void:
 	if tab_panel == null or tab_bar_row == null or tab_center_box == null or canvas_area == null or top_left_menu == null or top_right_menu == null:
 		return
+	var single_tab := canvases.size() <= 1
 	var bar_w := tab_panel.size.x - 16.0
 	if bar_w <= 1.0:
 		bar_w = canvas_area.size.x - 16.0
@@ -1349,6 +1357,8 @@ func _update_top_menus_docking() -> void:
 	var new_btn_w := btn_new_tab.get_combined_minimum_size().x
 	var needed := left_w + right_w + strip_w + new_btn_w + 36.0
 	var should_dock := (needed <= bar_w + 4.0) if _top_menus_docked else (needed <= bar_w - 12.0)
+	if single_tab:
+		should_dock = false
 
 	if should_dock != _top_menus_docked:
 		_top_menus_docked = should_dock
@@ -1385,6 +1395,124 @@ func _update_top_menus_docking() -> void:
 		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), 42.0)
 
 
+func _top_safe_inset() -> float:
+	var needs := (
+		(OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)))
+		or (OS.get_name() == "Android" and not bool(workspace_settings.get("android_fullscreen", true)))
+	)
+	if not needs:
+		return 0.0
+	var win := get_window()
+	var sf := win.content_scale_factor if win != null else 1.0
+	var inset := float(DisplayServer.get_display_safe_area().position.y) / maxf(1.0, sf)
+	return inset if inset > 0.0 else 24.0
+
+
+func _make_single_tab_chip_style() -> StyleBoxFlat:
+	var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	ps.bg_color = Color(0.22, 0.28, 0.38, 0.98)
+	ps.border_color = Color(0.45, 0.72, 1.0, 0.9)
+	ps.border_width_left = 1
+	ps.border_width_top = 1
+	ps.border_width_right = 1
+	ps.border_width_bottom = 2
+	ps.corner_radius_top_left = 7
+	ps.corner_radius_top_right = 7
+	ps.corner_radius_bottom_left = 4
+	ps.corner_radius_bottom_right = 4
+	ps.content_margin_left = 12
+	ps.content_margin_right = 6
+	ps.content_margin_top = 3
+	ps.content_margin_bottom = 2
+	return ps
+
+
+func _update_single_tab_mode() -> void:
+	if tab_panel == null or canvas_area == null:
+		return
+	var single := canvases.size() == 1
+	if tab_panel.visible == single:
+		tab_panel.visible = not single
+	if not single:
+		if _single_tab_chip != null:
+			_single_tab_chip.visible = false
+		return
+	if _single_tab_chip == null:
+		var chip := PanelContainer.new()
+		chip.mouse_filter = Control.MOUSE_FILTER_STOP
+		chip.add_theme_stylebox_override("panel", _make_single_tab_chip_style())
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 2)
+		chip.add_child(hb)
+		_single_tab_label = Label.new()
+		_single_tab_label.add_theme_font_size_override("font_size", 12)
+		_single_tab_label.custom_minimum_size = Vector2(0, 30)
+		_single_tab_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		_single_tab_label.clip_text = true
+		_single_tab_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_single_tab_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hb.add_child(_single_tab_label)
+		_single_tab_edit = LineEdit.new()
+		_single_tab_edit.visible = false
+		_single_tab_edit.custom_minimum_size = Vector2(140, 30)
+		_single_tab_edit.add_theme_font_size_override("font_size", 12)
+		_single_tab_edit.text_submitted.connect(func(t: String):
+			_single_tab_edit.visible = false
+			_single_tab_label.visible = true
+			_renaming_tab_idx = 0
+			_commit_inline_rename(t)
+		)
+		_single_tab_edit.focus_exited.connect(func():
+			if _single_tab_edit.visible:
+				_single_tab_edit.visible = false
+				_single_tab_label.visible = true
+				_single_tab_chip.reset_size()
+		)
+		hb.add_child(_single_tab_edit)
+		var b_ren := Button.new()
+		UiIcons.apply_button_icon(b_ren, "pen", 12.0)
+		b_ren.flat = true
+		b_ren.focus_mode = Control.FOCUS_NONE
+		b_ren.custom_minimum_size = Vector2(26, 30)
+		b_ren.tooltip_text = "Rename Note"
+		b_ren.pressed.connect(func():
+			if canvases.size() != 1:
+				return
+			_hide_all_popups()
+			_single_tab_label.visible = false
+			_single_tab_edit.text = canvases[0].current_note
+			_single_tab_edit.visible = true
+			_single_tab_chip.reset_size()
+			_single_tab_edit.grab_focus()
+			_single_tab_edit.select_all()
+		)
+		hb.add_child(b_ren)
+		var b_plus := Button.new()
+		b_plus.text = "+"
+		b_plus.flat = true
+		b_plus.focus_mode = Control.FOCUS_NONE
+		b_plus.custom_minimum_size = Vector2(26, 30)
+		b_plus.tooltip_text = "Open New Note Tab"
+		b_plus.pressed.connect(_on_new_tab_pressed)
+		hb.add_child(b_plus)
+		var b_x := Button.new()
+		UiIcons.apply_button_icon(b_x, "close", 12.0)
+		b_x.flat = true
+		b_x.focus_mode = Control.FOCUS_NONE
+		b_x.custom_minimum_size = Vector2(26, 30)
+		b_x.tooltip_text = "Close Tab"
+		b_x.pressed.connect(func(): _close_tab(0, true))
+		hb.add_child(b_x)
+		canvas_area.add_child(chip)
+		_single_tab_chip = chip
+	var c := canvases[0]
+	_single_tab_label.text = c.current_note
+	_single_tab_label.custom_minimum_size.x = minf(110.0, _single_tab_label.get_theme_font("font").get_string_size(c.current_note, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 2.0)
+	_single_tab_chip.tooltip_text = "%s / %s" % [c.current_notebook, c.current_note]
+	_single_tab_chip.visible = true
+	_single_tab_chip.reset_size()
+
+
 func _layout_floating_hud() -> void:
 	if canvas_area == null:
 		return
@@ -1393,11 +1521,22 @@ func _layout_floating_hud() -> void:
 	if cw <= 1.0 or ch <= 1.0:
 		return
 
+	_update_single_tab_mode()
 	_update_top_menus_docking()
 
 	var top_clearance := 12.0
+	if canvases.size() == 1:
+		top_clearance += _top_safe_inset()
 	if _toolbox_dock_edge == "top" and floating_toolbox != null:
 		top_clearance = floating_toolbox.get_combined_minimum_size().y + 8.0
+
+	if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
+		_single_tab_chip.reset_size()
+		var chip_x := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0
+		var menu_sz := top_left_menu.get_combined_minimum_size()
+		_single_tab_chip.custom_minimum_size.y = menu_sz.y
+		_single_tab_chip.reset_size()
+		_single_tab_chip.position = Vector2(chip_x + menu_sz.x + 6.0, top_clearance)
 
 	if not _top_menus_docked:
 		if top_left_menu != null:
@@ -3668,8 +3807,9 @@ func _draw_preset_preview(ctrl: Control, idx: int) -> void:
 	var t := clampf((pv - float(spec["min"])) / maxf(0.01, float(spec["max"]) - float(spec["min"])), 0.0, 1.0)
 	var th := minf(lerpf(1.5, 16.0, t), maxf(2.0, ctrl.size.y - 8.0))
 	var r := th * 0.5
-	var x0 := 9.0 + r
-	var x1 := maxf(x0, ctrl.size.x - 9.0 - r)
+	var pad_x := 9.0 if ctrl.size.x > 36.0 else 6.0
+	var x0 := pad_x + r
+	var x1 := maxf(x0, ctrl.size.x - pad_x - r)
 	var cy := ctrl.size.y * 0.5
 
 	var line_col := Color(0.92, 0.94, 0.98)
@@ -4301,6 +4441,7 @@ func _rebuild_tabs_ui() -> void:
 		tab_strip.add_child(pill)
 		_tab_pill_map.append(pill)
 	_rebuilding_tabs = false
+	_update_single_tab_mode()
 	call_deferred("_layout_floating_hud")
 
 
