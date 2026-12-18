@@ -16,6 +16,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	static let shared = DrawVecIOSBridge()
 
 	private let lock = NSLock()
+	private let pdfRenderLock = NSLock()
 	private var started = false
 	private var rpcSocket: Int32 = -1
 	private var rpcPort: UInt16 = 0
@@ -29,6 +30,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private weak var observedWindow: UIWindow?
 
 	private static var didSwizzleSendEvent = false
+	fileprivate static var statusBarHidden: Bool = true
+	private static var swizzledStatusBarClasses: Set<ObjectIdentifier> = []
 
 	func start() {
 		lock.lock()
@@ -51,6 +54,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		)
 
 		DispatchQueue.main.async {
+			self.swizzleStatusBarIfNeeded(for: nil)
 			self.scheduleAttachRetry(attempts: 25)
 		}
 	}
@@ -248,18 +252,28 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				return ["ok": false, "count": 0]
 			}
 			return ["ok": true, "count": doc.numberOfPages]
+		case "pdf_page_sizes":
+			let path = req["path"] as? String ?? ""
+			return getPDFPageSizes(path: path)
 		case "pdf_render_page":
 			let path = req["path"] as? String ?? ""
 			let pageIdx = req["page"] as? Int ?? 0
 			let scale = req["scale"] as? Double ?? 1.0
 			let outPath = req["out"] as? String ?? ""
-			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath)
+			let rawMode = req["raw"] as? Bool ?? false
+			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath, rawMode: rawMode)
 		case "pdf_close":
 			let path = req["path"] as? String ?? ""
 			lock.lock()
 			pdfDocs.removeValue(forKey: path)
 			lock.unlock()
 			return ["ok": true]
+		case "set_status_bar_hidden":
+			let hidden = req["hidden"] as? Bool ?? true
+			setStatusBarHidden(hidden)
+			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
+		case "get_status_bar_hidden":
+			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
 		case "pick_photo":
 			let tag = req["tag"] as? String ?? "insert_image"
 			DispatchQueue.main.async {
@@ -398,6 +412,49 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			"nx": nx,
 			"ny": ny
 		], queueFallback: false)
+	}
+
+	private func swizzleStatusBarIfNeeded(for vc: UIViewController?) {
+		let origSel = #selector(getter: UIViewController.prefersStatusBarHidden)
+		let swizSel = #selector(getter: UIViewController.drawvec_prefersStatusBarHidden)
+		guard let swizM = class_getInstanceMethod(UIViewController.self, swizSel) else { return }
+		let imp = method_getImplementation(swizM)
+		let enc = method_getTypeEncoding(swizM)
+
+		var classes: [AnyClass] = [UIViewController.self]
+		if let targetVC = vc {
+			classes.append(type(of: targetVC))
+		}
+		lock.lock()
+		for cls in classes {
+			let oid = ObjectIdentifier(cls)
+			if !DrawVecIOSBridge.swizzledStatusBarClasses.contains(oid) {
+				DrawVecIOSBridge.swizzledStatusBarClasses.insert(oid)
+				class_replaceMethod(cls, origSel, imp, enc)
+			}
+		}
+		lock.unlock()
+	}
+
+	private func setStatusBarHidden(_ hidden: Bool) {
+		DrawVecIOSBridge.statusBarHidden = hidden
+		DispatchQueue.main.async {
+			for scene in UIApplication.shared.connectedScenes {
+				guard let ws = scene as? UIWindowScene else { continue }
+				for win in ws.windows {
+					if let rootVC = win.rootViewController {
+						self.swizzleStatusBarIfNeeded(for: rootVC)
+						if let pres = rootVC.presentedViewController {
+							self.swizzleStatusBarIfNeeded(for: pres)
+						}
+						UIView.animate(withDuration: 0.2) {
+							rootVC.setNeedsStatusBarAppearanceUpdate()
+							rootVC.presentedViewController?.setNeedsStatusBarAppearanceUpdate()
+						}
+					}
+				}
+			}
+		}
 	}
 
 	private func swizzleWindowSendEventIfNeeded() {
@@ -863,12 +920,46 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		return doc
 	}
 
-	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String) -> [String: Any] {
+	private func getPDFPageSizes(path: String) -> [String: Any] {
+		guard let doc = getOrOpenPDF(path: path) else {
+			return ["ok": false, "sizes": []]
+		}
+		pdfRenderLock.lock()
+		let count = doc.numberOfPages
+		var sizes: [Double] = []
+		sizes.reserveCapacity(count * 2)
+		for i in 1...max(1, count) {
+			if i > count { break }
+			if let page = doc.page(at: i) {
+				var box = page.getBoxRect(.cropBox)
+				if box.isEmpty {
+					box = page.getBoxRect(.mediaBox)
+				}
+				let rot = ((page.rotationAngle % 360) + 360) % 360
+				let logicalW = (rot == 90 || rot == 270) ? box.height : box.width
+				let logicalH = (rot == 90 || rot == 270) ? box.width : box.height
+				sizes.append(Double(logicalW))
+				sizes.append(Double(logicalH))
+			} else {
+				sizes.append(0.0)
+				sizes.append(0.0)
+			}
+		}
+		pdfRenderLock.unlock()
+		return ["ok": true, "sizes": sizes]
+	}
+
+	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String, rawMode: Bool = false) -> [String: Any] {
 		guard !outPath.isEmpty,
 			  let doc = getOrOpenPDF(path: path),
 			  pageIndex >= 0,
-			  pageIndex < doc.numberOfPages,
-			  let page = doc.page(at: pageIndex + 1) else {
+			  pageIndex < doc.numberOfPages else {
+			return ["ok": false]
+		}
+
+		pdfRenderLock.lock()
+		guard let page = doc.page(at: pageIndex + 1) else {
+			pdfRenderLock.unlock()
 			return ["ok": false]
 		}
 
@@ -877,6 +968,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			box = page.getBoxRect(.mediaBox)
 		}
 		guard box.width > 0 && box.height > 0 else {
+			pdfRenderLock.unlock()
 			return ["ok": false]
 		}
 
@@ -901,6 +993,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			space: colorSpace,
 			bitmapInfo: bitmapInfo
 		) else {
+			pdfRenderLock.unlock()
 			return ["ok": false]
 		}
 
@@ -917,13 +1010,25 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 		ctx.translateBy(x: -box.midX, y: -box.midY)
 		ctx.drawPDFPage(page)
+		pdfRenderLock.unlock()
+
+		let outURL = URL(fileURLWithPath: outPath)
+		try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+		if rawMode, let ptr = ctx.data {
+			let rawData = Data(bytes: ptr, count: outW * outH * 4)
+			do {
+				try rawData.write(to: outURL)
+				return ["ok": true, "w": outW, "h": outH, "raw": true]
+			} catch {
+				return ["ok": false]
+			}
+		}
 
 		guard let cgImg = ctx.makeImage(), let pngData = UIImage(cgImage: cgImg).pngData() else {
 			return ["ok": false]
 		}
 
-		let outURL = URL(fileURLWithPath: outPath)
-		try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 		do {
 			try pngData.write(to: outURL, options: .atomic)
 			return ["ok": true, "w": outW, "h": outH]
@@ -937,5 +1042,11 @@ extension UIWindow {
 	@objc dynamic func drawvec_sendEvent(_ event: UIEvent) {
 		DrawVecIOSBridge.shared.observeWindowEvent(event, in: self)
 		self.drawvec_sendEvent(event)
+	}
+}
+
+extension UIViewController {
+	@objc dynamic var drawvec_prefersStatusBarHidden: Bool {
+		return DrawVecIOSBridge.statusBarHidden
 	}
 }

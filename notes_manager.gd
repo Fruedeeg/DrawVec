@@ -44,9 +44,19 @@ var _preview_results: Array[Dictionary] = []
 var _preview_inflight: Dictionary = {}      # note_path -> true
 var _preview_task_ids: Array[int] = []
 var _preview_active_workers: int = 0
-const MAX_PREVIEW_WORKERS := 3
+const MAX_PREVIEW_WORKERS := 4
+const INITIAL_CARD_BATCH := 16
+const FRAME_CARD_BATCH := 10
 var _preview_card_map: Dictionary = {}      # note_path -> _NoteCard
 var _preview_placeholder_tex: ImageTexture = null
+var _preview_queued_set: Dictionary = {}
+var _previews_dir_ready: bool = false
+var _pending_card_infos: Array[Dictionary] = []
+var _rendered_folder: String = ""
+var _rendered_titles := PackedStringArray()
+var _rendered_sort_mode: String = ""
+var can_close_to_canvas: bool = true
+var _btn_close_manager: Button
 
 # Multi-select & bulk actions state
 var _multi_select_mode: bool = false
@@ -110,6 +120,7 @@ func _ready() -> void:
 func _exit_tree() -> void:
 	_bump_preview_gen()
 	wait_pending_writes()
+	InkCanvas.wait_all_detached_tasks()
 	for tid in _preview_task_ids:
 		WorkerThreadPool.wait_for_task_completion(tid)
 	_preview_task_ids.clear()
@@ -178,15 +189,24 @@ func open_manager() -> void:
 		var all_f := get_all_folders()
 		selected_manager_notebook = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
 	_clear_multi_selection(true)
-	refresh_dialog(true)
+	if _btn_close_manager != null:
+		_btn_close_manager.visible = can_close_to_canvas
 	visible = true
+	refresh_dialog(true)
+	_update_preview_process_state()
 
 
-func close_manager() -> void:
+func close_manager(force: bool = false) -> void:
+	if not force and not can_close_to_canvas:
+		return
 	_clear_browser_drag()
 	_clear_multi_selection(true)
 	_bump_preview_gen()
 	_preview_job_queue.clear()
+	_preview_queued_set.clear()
+	if not _pending_card_infos.is_empty():
+		_pending_card_infos.clear()
+		_rendered_folder = ""
 	_preview_card_map.clear()
 	visible = false
 	if prompt_popup != null:
@@ -420,6 +440,7 @@ func toggle_note_pin(folder: String, title: String) -> bool:
 	entry["pinned"] = next_pinned
 	_meta["notes"][key] = entry
 	_save_meta()
+	_rendered_folder = ""
 	refresh_dialog(false)
 	return next_pinned
 
@@ -432,6 +453,7 @@ func set_note_pin(folder: String, title: String, pinned: bool) -> void:
 	entry["pinned"] = pinned
 	_meta["notes"][key] = entry
 	_save_meta()
+	_rendered_folder = ""
 	refresh_dialog(false)
 
 
@@ -1291,15 +1313,32 @@ func schedule_note_write(note_path: String, payload: Dictionary, folder: String,
 
 static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 	var items_in: Array = snap.get("items", [])
+	var n_items := items_in.size()
 	var items_out := []
-	items_out.resize(items_in.size())
-	for i in range(items_in.size()):
-		var entry: Dictionary = items_in[i]
-		var t: String = str(entry.get("t", ""))
-		if t == "s":
-			items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
-		else:
-			items_out[i] = {"t": t, "d": entry["d"]}
+	items_out.resize(n_items)
+	if n_items >= 1024:
+		var chunk := 512
+		var nchunks := (n_items + chunk - 1) / chunk
+		var gid := WorkerThreadPool.add_group_task(func(ci: int):
+			var a := ci * chunk
+			var b := mini(n_items, a + chunk)
+			for i in range(a, b):
+				var entry: Dictionary = items_in[i]
+				var t: String = str(entry.get("t", ""))
+				if t == "s":
+					items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
+				else:
+					items_out[i] = {"t": t, "d": entry["d"]}
+		, nchunks, -1, true)
+		WorkerThreadPool.wait_for_group_task_completion(gid)
+	else:
+		for i in range(n_items):
+			var entry: Dictionary = items_in[i]
+			var t: String = str(entry.get("t", ""))
+			if t == "s":
+				items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
+			else:
+				items_out[i] = {"t": t, "d": entry["d"]}
 	var v_origin: Vector2 = snap.get("view_origin", Vector2.ZERO)
 	var gcol: Color = snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
 	var pcol: Color = snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
@@ -1320,7 +1359,132 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		"grid_line_scale": float(snap.get("grid_line_scale", 1.0)),
 		"paper_color": pcol.to_html(false),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
-		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true))
+		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_locked": bool(snap.get("pdf_locked", false))
+	}
+
+
+static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: int) -> Dictionary:
+	var items_in: Array = snap.get("items", [])
+	var n_items := items_in.size()
+	var n_strokes := 0
+	var total_pts := 0
+	for it in items_in:
+		if str(it.get("t", "")) == "s":
+			n_strokes += 1
+			total_pts += (it["d"].get("p", PackedVector2Array()) as PackedVector2Array).size()
+
+	var s_pts := PackedVector2Array()
+	var s_ws := PackedFloat32Array()
+	var s_offs := PackedInt32Array()
+	var s_cnts := PackedInt32Array()
+	var s_cols := PackedColorArray()
+	var s_bnds := PackedFloat32Array()
+	var s_flags := PackedInt32Array()
+	var s_ops := PackedFloat32Array()
+	s_offs.resize(n_strokes)
+	s_cnts.resize(n_strokes)
+	s_cols.resize(n_strokes)
+	s_bnds.resize(n_strokes * 4)
+	s_flags.resize(n_strokes)
+	s_ops.resize(n_strokes)
+
+	var s_extras := {}
+	var imgs: Array = []
+	var txts: Array = []
+	var order_t := PackedByteArray()
+	order_t.resize(n_items)
+
+	var si := 0
+	var pt_cursor := 0
+	for i in range(n_items):
+		var it: Dictionary = items_in[i]
+		var t: String = str(it.get("t", ""))
+		if t == "s":
+			order_t[i] = 0
+			var fd: Dictionary = it["d"]
+			var p_arr: PackedVector2Array = fd.get("p", PackedVector2Array())
+			var w_arr: PackedFloat32Array = fd.get("w", PackedFloat32Array())
+			var cnt := p_arr.size()
+			s_offs[si] = pt_cursor
+			s_cnts[si] = cnt
+			if cnt > 0:
+				s_pts.append_array(p_arr)
+				if w_arr.size() == cnt:
+					s_ws.append_array(w_arr)
+				else:
+					for pi in range(cnt):
+						s_ws.append(w_arr[pi] if pi < w_arr.size() else 2.5)
+			pt_cursor += cnt
+			s_cols[si] = fd.get("c", Color.BLACK)
+			var b: Rect2 = fd.get("b", Rect2())
+			var bi := si * 4
+			s_bnds[bi] = b.position.x
+			s_bnds[bi + 1] = b.position.y
+			s_bnds[bi + 2] = b.size.x
+			s_bnds[bi + 3] = b.size.y
+
+			var hll := clampi(int(fd.get("hll", 0)), -1, 1) + 1
+			var st := str(fd.get("st", ""))
+			var is_da := bool(fd.get("da", false))
+			var has_ex := (st != "") or is_da
+			var flg := (1 if bool(fd.get("hl", false)) else 0) \
+				| (2 if bool(fd.get("hu", false)) else 0) \
+				| (4 if is_da else 0) \
+				| (8 if has_ex else 0) \
+				| ((hll & 3) << 4)
+			s_flags[si] = flg
+			s_ops[si] = float(fd.get("op", 0.48))
+			if has_ex:
+				var ex := {}
+				if is_da:
+					if fd.has("ds"):
+						ex["ds"] = fd["ds"]
+					if fd.has("gs"):
+						ex["gs"] = fd["gs"]
+				if st != "":
+					ex["st"] = st
+					ex["sc"] = fd.get("sc", Vector2.ZERO)
+					ex["sh"] = fd.get("sh", Vector2.ZERO)
+					if fd.has("sr"):
+						ex["sr"] = fd["sr"]
+					if fd.has("scp"):
+						ex["scp"] = fd["scp"]
+				s_extras[si] = ex
+			si += 1
+		elif t == "i":
+			order_t[i] = 1
+			imgs.append(it["d"])
+		elif t == "t":
+			order_t[i] = 2
+			txts.append(it["d"])
+
+	return {
+		"magic": "DVBIN2",
+		"json_mtime": json_mtime,
+		"json_size": json_size,
+		"view_origin": snap.get("view_origin", Vector2.ZERO),
+		"view_zoom": float(snap.get("view_zoom", 1.0)),
+		"grid_type": int(snap.get("grid_type", 0)),
+		"grid_spacing": float(snap.get("grid_spacing", 32.0)),
+		"grid_color": snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45)),
+		"grid_line_scale": float(snap.get("grid_line_scale", 1.0)),
+		"paper_color": snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0)),
+		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
+		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_locked": bool(snap.get("pdf_locked", false)),
+		"s_pts": s_pts,
+		"s_ws": s_ws,
+		"s_offs": s_offs,
+		"s_cnts": s_cnts,
+		"s_cols": s_cols,
+		"s_bnds": s_bnds,
+		"s_flags": s_flags,
+		"s_ops": s_ops,
+		"s_extras": s_extras,
+		"imgs": imgs,
+		"txts": txts,
+		"order_t": order_t
 	}
 
 
@@ -1334,11 +1498,8 @@ static func write_note_files_from_snapshot(note_path: String, cache_path: String
 	var mtime := int(FileAccess.get_modified_time(note_path))
 	var flen := _get_file_length(note_path)
 	if cache_path != "" and flen >= 0:
-		var bin_snap := snap.duplicate()
-		bin_snap["magic"] = "DVBIN1"
-		bin_snap["json_mtime"] = mtime
-		bin_snap["json_size"] = flen
-		var tmp_p := cache_path + ".tmp"
+		var bin_snap := pack_fast_snapshot_v2(snap, mtime, flen)
+		var tmp_p := "%s.%d.tmp" % [cache_path, OS.get_thread_caller_id()]
 		var cf := FileAccess.open(tmp_p, FileAccess.WRITE)
 		if cf != null:
 			cf.store_var(bin_snap, false)
@@ -1380,13 +1541,17 @@ func schedule_note_cache_write(note_path: String, snap: Dictionary) -> void:
 	if not DirAccess.dir_exists_absolute(ncdir):
 		DirAccess.make_dir_recursive_absolute(ncdir)
 	var cache_path := get_note_cache_path(note_path)
+	var mtime := int(FileAccess.get_modified_time(note_path))
+	var flen := _get_file_length(note_path)
+	if flen < 0:
+		return
 	var state := {"path": note_path, "tid": -1, "done": false}
 	_write_mutex.lock()
 	_active_write_entries.append(state)
 	_write_mutex.unlock()
 	var tid := WorkerThreadPool.add_task(func():
-		var bin_snap := snap.duplicate()
-		var tmp_p := cache_path + ".tmp"
+		var bin_snap := pack_fast_snapshot_v2(snap, mtime, flen)
+		var tmp_p := "%s.%d.tmp" % [cache_path, OS.get_thread_caller_id()]
 		var cf := FileAccess.open(tmp_p, FileAccess.WRITE)
 		if cf != null:
 			cf.store_var(bin_snap, false)
@@ -1451,34 +1616,53 @@ func _update_preview_process_state() -> void:
 	_preview_mutex.lock()
 	var busy := (not _preview_results.is_empty()) or (_preview_active_workers > 0)
 	_preview_mutex.unlock()
-	set_process(visible and (busy or not _preview_job_queue.is_empty()))
+	set_process(visible and (busy or not _preview_job_queue.is_empty() or not _pending_card_infos.is_empty()))
 
 
-func _enqueue_preview_job(note_p: String, force_rerender: bool = false) -> void:
+func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_process_update: bool = false) -> void:
 	if note_p.is_empty():
 		return
-	var pdir := _previews_dir()
-	if not DirAccess.dir_exists_absolute(pdir):
-		DirAccess.make_dir_recursive_absolute(pdir)
-	for existing in _preview_job_queue:
-		if str(existing["note_path"]) == note_p:
-			if force_rerender:
-				existing["force"] = true
-			return
+	if not _previews_dir_ready:
+		var pdir := _previews_dir()
+		if not DirAccess.dir_exists_absolute(pdir):
+			DirAccess.make_dir_recursive_absolute(pdir)
+		_previews_dir_ready = true
+	if _preview_queued_set.has(note_p):
+		if force_rerender:
+			for existing in _preview_job_queue:
+				if str(existing["note_path"]) == note_p:
+					existing["force"] = true
+					break
+		return
+	_preview_queued_set[note_p] = true
 	_preview_job_queue.append({
 		"note_path": note_p,
 		"gen": _preview_gen,
 		"force": force_rerender
 	})
-	_update_preview_process_state()
+	if not defer_process_update:
+		_update_preview_process_state()
 
 
 func _process(_delta: float) -> void:
 	_reap_completed_preview_tasks()
 	_reap_completed_write_tasks()
+
+	# Append deferred _NoteCard batches so huge folders open instantly
+	if visible and not _pending_card_infos.is_empty() and notes_grid != null:
+		var batch_n := mini(FRAME_CARD_BATCH, _pending_card_infos.size())
+		for _bi in range(batch_n):
+			var info: Dictionary = _pending_card_infos.pop_front()
+			var t := str(info["title"])
+			var card := _NoteCard.new(self, selected_manager_notebook, info, true)
+			_card_by_title[t] = card
+			if _selected_notes.has(t):
+				card.set_selected(true)
+			notes_grid.add_child(card)
+
 	var completed: Array[Dictionary] = []
 	_preview_mutex.lock()
-	var take := mini(4, _preview_results.size())
+	var take := mini(6, _preview_results.size())
 	for _i in range(take):
 		completed.append(_preview_results.pop_front())
 	var active_w := _preview_active_workers
@@ -1516,6 +1700,7 @@ func _process(_delta: float) -> void:
 		var job: Dictionary = _preview_job_queue[pick_idx]
 		_preview_job_queue.remove_at(pick_idx)
 		var jpath := str(job["note_path"])
+		_preview_queued_set.erase(jpath)
 		var gen_id := int(job["gen"])
 		if gen_id != cur_gen:
 			continue
@@ -1623,24 +1808,24 @@ func _copy_preview(src_note_p: String, dst_note_p: String) -> void:
 		DirAccess.copy_absolute(src_disk, dst_disk)
 
 
-func request_card_preview(folder: String, title: String, card: _NoteCard) -> Texture2D:
+func request_card_preview(folder: String, title: String, card: _NoteCard, defer_process_update: bool = false) -> Texture2D:
 	var note_p := get_note_path(folder, title)
 	_preview_card_map[note_p] = card
 	var pending_w := _has_pending_write(note_p)
-	var mtime := int(FileAccess.get_modified_time(note_p)) if FileAccess.file_exists(note_p) else 0
 
 	if _preview_cache.has(note_p):
 		var cached: Dictionary = _preview_cache[note_p]
 		var stale := bool(cached.get("stale", false))
 		var tex: Texture2D = cached.get("tex", null)
 		if tex != null:
+			var mtime := int(FileAccess.get_modified_time(note_p)) if FileAccess.file_exists(note_p) else 0
 			if not stale and not pending_w and int(cached.get("mtime", -1)) == mtime:
 				return tex
 			if not pending_w:
-				_enqueue_preview_job(note_p, stale)
+				_enqueue_preview_job(note_p, stale, defer_process_update)
 			return tex
 
-	_enqueue_preview_job(note_p, false)
+	_enqueue_preview_job(note_p, false, defer_process_update)
 	return _get_preview_placeholder()
 
 
@@ -1691,19 +1876,41 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 		img.fill(paper)
 		return img
 
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(note_path))
-	if typeof(parsed) != TYPE_DICTIONARY:
-		img.fill(paper)
-		return img
+	var json_mtime := int(FileAccess.get_modified_time(note_path))
+	var json_size := _get_file_length(note_path)
+	var bin_path := get_note_cache_path(note_path)
+	var bin_d: Dictionary = {}
+	var has_bin := false
+	if FileAccess.file_exists(bin_path):
+		var cf := FileAccess.open(bin_path, FileAccess.READ)
+		if cf != null:
+			var raw_v = cf.get_var(false)
+			cf.close()
+			if typeof(raw_v) == TYPE_DICTIONARY and str((raw_v as Dictionary).get("magic", "")) == "DVBIN2":
+				var bd: Dictionary = raw_v
+				if int(bd.get("json_mtime", -1)) == json_mtime and int(bd.get("json_size", -1)) == json_size:
+					bin_d = bd
+					has_bin = true
 
-	var d: Dictionary = parsed
-	if d.has("paper_color"):
+	var d: Dictionary = {}
+	if not has_bin:
+		var parsed = JSON.parse_string(FileAccess.get_file_as_string(note_path))
+		if typeof(parsed) != TYPE_DICTIONARY:
+			img.fill(paper)
+			return img
+		d = parsed
+
+	if has_bin:
+		var pc = bin_d.get("paper_color", paper)
+		paper = pc if pc is Color else Color.html(str(pc))
+		paper.a = 1.0
+	elif d.has("paper_color"):
 		paper = Color.html(str(d.get("paper_color")))
 		paper.a = 1.0
 	img.fill(paper)
 
 	# Draw subtle background pattern
-	var grid_type := int(d.get("grid_type", 0))
+	var grid_type := int(bin_d.get("grid_type", 0)) if has_bin else int(d.get("grid_type", 0))
 	if grid_type != 0:
 		var lum := paper.r * 0.299 + paper.g * 0.587 + paper.b * 0.114
 		var gcol := Color(0.65, 0.68, 0.72, 1.0) if lum > 0.5 else Color(0.32, 0.35, 0.42, 1.0)
@@ -1729,92 +1936,112 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 	var ink_dicts: Array[Dictionary] = []
 	var txt_dicts: Array[Dictionary] = []
 
-	if d.has("items") and typeof(d["items"]) == TYPE_ARRAY:
-		for it in d["items"]:
-			if typeof(it) != TYPE_DICTIONARY:
-				continue
-			var t := str(it.get("t", ""))
-			var idata = it.get("d", null)
-			if typeof(idata) != TYPE_DICTIONARY:
-				continue
-			if t == "i":
-				img_dicts.append(idata)
-			elif t == "s":
-				if bool(idata.get("hl", idata.get("is_highlighter", false))):
-					hl_dicts.append(idata)
-				else:
-					ink_dicts.append(idata)
-			elif t == "t":
-				txt_dicts.append(idata)
-	else:
-		if d.has("images") and typeof(d["images"]) == TYPE_ARRAY:
-			for idata in d["images"]:
-				if typeof(idata) == TYPE_DICTIONARY:
-					img_dicts.append(idata)
-		if d.has("strokes") and typeof(d["strokes"]) == TYPE_ARRAY:
-			for sdata in d["strokes"]:
-				if typeof(sdata) == TYPE_DICTIONARY:
-					if bool(sdata.get("hl", sdata.get("is_highlighter", false))):
-						hl_dicts.append(sdata)
-					else:
-						ink_dicts.append(sdata)
-		if d.has("texts") and typeof(d["texts"]) == TYPE_ARRAY:
-			for tdata in d["texts"]:
-				if typeof(tdata) == TYPE_DICTIONARY:
-					txt_dicts.append(tdata)
-
-	# Compute combined world bounding box
 	var has_bounds := false
 	var bbox := Rect2()
 
-	for idata in img_dicts:
-		var r := Rect2(
-			float(idata.get("x", 0.0)), float(idata.get("y", 0.0)),
-			maxf(1.0, float(idata.get("w", 100.0))), maxf(1.0, float(idata.get("h", 100.0)))
-		)
-		bbox = r if not has_bounds else bbox.merge(r)
-		has_bounds = true
+	if has_bin:
+		for idata in bin_d.get("imgs", []):
+			if typeof(idata) == TYPE_DICTIONARY:
+				img_dicts.append(idata)
+				var r := Rect2(
+					float(idata.get("x", 0.0)), float(idata.get("y", 0.0)),
+					maxf(1.0, float(idata.get("w", 100.0))), maxf(1.0, float(idata.get("h", 100.0)))
+				)
+				bbox = r if not has_bounds else bbox.merge(r)
+				has_bounds = true
+		for tdata in bin_d.get("txts", []):
+			if typeof(tdata) == TYPE_DICTIONARY:
+				txt_dicts.append(tdata)
+		var b_bnds: PackedFloat32Array = bin_d.get("s_bnds", PackedFloat32Array())
+		var n_bs := int(b_bnds.size() / 4)
+		for si in range(n_bs):
+			var bi := si * 4
+			var sb := Rect2(b_bnds[bi], b_bnds[bi + 1], b_bnds[bi + 2], b_bnds[bi + 3])
+			bbox = sb if not has_bounds else bbox.merge(sb)
+			has_bounds = true
+	else:
+		if d.has("items") and typeof(d["items"]) == TYPE_ARRAY:
+			for it in d["items"]:
+				if typeof(it) != TYPE_DICTIONARY:
+					continue
+				var t := str(it.get("t", ""))
+				var idata = it.get("d", null)
+				if typeof(idata) != TYPE_DICTIONARY:
+					continue
+				if t == "i":
+					img_dicts.append(idata)
+				elif t == "s":
+					if bool(idata.get("hl", idata.get("is_highlighter", false))):
+						hl_dicts.append(idata)
+					else:
+						ink_dicts.append(idata)
+				elif t == "t":
+					txt_dicts.append(idata)
+		else:
+			if d.has("images") and typeof(d["images"]) == TYPE_ARRAY:
+				for idata in d["images"]:
+					if typeof(idata) == TYPE_DICTIONARY:
+						img_dicts.append(idata)
+			if d.has("strokes") and typeof(d["strokes"]) == TYPE_ARRAY:
+				for sdata in d["strokes"]:
+					if typeof(sdata) == TYPE_DICTIONARY:
+						if bool(sdata.get("hl", sdata.get("is_highlighter", false))):
+							hl_dicts.append(sdata)
+						else:
+							ink_dicts.append(sdata)
+			if d.has("texts") and typeof(d["texts"]) == TYPE_ARRAY:
+				for tdata in d["texts"]:
+					if typeof(tdata) == TYPE_DICTIONARY:
+						txt_dicts.append(tdata)
 
-	for s_arr in [hl_dicts, ink_dicts]:
-		for sdata in s_arr:
-			var pts: Array = sdata.get("pts", [])
-			if pts.is_empty():
-				continue
-			var min_p := Vector2(INF, INF)
-			var max_p := Vector2(-INF, -INF)
-			var max_w := 3.0
-			if pts[0] is Array:
-				var step := maxi(1, pts.size() / 48)
-				for i in range(0, pts.size(), step):
-					var p = pts[i]
-					if p is Array and p.size() >= 2:
-						var vx := float(p[0])
-						var vy := float(p[1])
+		for idata in img_dicts:
+			var r := Rect2(
+				float(idata.get("x", 0.0)), float(idata.get("y", 0.0)),
+				maxf(1.0, float(idata.get("w", 100.0))), maxf(1.0, float(idata.get("h", 100.0)))
+			)
+			bbox = r if not has_bounds else bbox.merge(r)
+			has_bounds = true
+
+		for s_arr in [hl_dicts, ink_dicts]:
+			for sdata in s_arr:
+				var pts: Array = sdata.get("pts", [])
+				if pts.is_empty():
+					continue
+				var min_p := Vector2(INF, INF)
+				var max_p := Vector2(-INF, -INF)
+				var max_w := 3.0
+				if pts[0] is Array:
+					var step := maxi(1, pts.size() / 48)
+					for i in range(0, pts.size(), step):
+						var p = pts[i]
+						if p is Array and p.size() >= 2:
+							var vx := float(p[0])
+							var vy := float(p[1])
+							min_p.x = minf(min_p.x, vx)
+							min_p.y = minf(min_p.y, vy)
+							max_p.x = maxf(max_p.x, vx)
+							max_p.y = maxf(max_p.y, vy)
+				else:
+					var pt_count := int(pts.size() / 3)
+					var step := maxi(1, pt_count / 48)
+					var idx := 0
+					while idx < pt_count:
+						var base := idx * 3
+						var vx := float(pts[base])
+						var vy := float(pts[base + 1])
+						max_w = maxf(max_w, float(pts[base + 2]))
 						min_p.x = minf(min_p.x, vx)
 						min_p.y = minf(min_p.y, vy)
 						max_p.x = maxf(max_p.x, vx)
 						max_p.y = maxf(max_p.y, vy)
-			else:
-				var pt_count := int(pts.size() / 3)
-				var step := maxi(1, pt_count / 48)
-				var idx := 0
-				while idx < pt_count:
-					var base := idx * 3
-					var vx := float(pts[base])
-					var vy := float(pts[base + 1])
-					max_w = maxf(max_w, float(pts[base + 2]))
-					min_p.x = minf(min_p.x, vx)
-					min_p.y = minf(min_p.y, vy)
-					max_p.x = maxf(max_p.x, vx)
-					max_p.y = maxf(max_p.y, vy)
-					if idx == pt_count - 1:
-						break
-					idx = mini(pt_count - 1, idx + step)
-			if min_p.x < INF:
-				var pad := maxf(2.0, max_w * 0.5)
-				var sb := Rect2(min_p - Vector2(pad, pad), (max_p - min_p) + Vector2(pad * 2.0, pad * 2.0))
-				bbox = sb if not has_bounds else bbox.merge(sb)
-				has_bounds = true
+						if idx == pt_count - 1:
+							break
+						idx = mini(pt_count - 1, idx + step)
+				if min_p.x < INF:
+					var pad := maxf(2.0, max_w * 0.5)
+					var sb := Rect2(min_p - Vector2(pad, pad), (max_p - min_p) + Vector2(pad * 2.0, pad * 2.0))
+					bbox = sb if not has_bounds else bbox.merge(sb)
+					has_bounds = true
 
 	for tdata in txt_dicts:
 		var txt_s := str(tdata.get("text", ""))
@@ -1862,7 +2089,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 			var gp := ProjectSettings.globalize_path(base_dir + "/" + rel_p)
 			if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
 				if PDFImporter.is_pdfium_available() and FileAccess.file_exists(gp):
-					loaded_img = PDFImporter.render_page(gp, int(idata.get("page", idata.get("pdf_page", 0))), 0.5)
+					loaded_img = PDFImporter.load_or_render_thumb_image(gp, int(idata.get("page", idata.get("pdf_page", 0))))
 			elif FileAccess.file_exists(gp):
 				loaded_img = Image.load_from_file(gp)
 		if loaded_img != null and not loaded_img.is_empty():
@@ -1886,13 +2113,26 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 					var is_b := (px == x0 or px == x1 - 1 or py == y0 or py == y1 - 1)
 					img.set_pixel(px, py, page_border if is_b else page_fill)
 
-	# 2. Draw highlighters
-	for sdata in hl_dicts:
-		_preview_draw_stroke(img, sdata, scale, off_x, off_y, true)
-
-	# 3. Draw solid ink strokes
-	for sdata in ink_dicts:
-		_preview_draw_stroke(img, sdata, scale, off_x, off_y, false)
+	# 2. Draw highlighters & solid ink strokes
+	if has_bin:
+		var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
+		var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
+		var s_offs: PackedInt32Array = bin_d.get("s_offs", PackedInt32Array())
+		var s_cnts: PackedInt32Array = bin_d.get("s_cnts", PackedInt32Array())
+		var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
+		var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
+		var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
+		for pass_hl in [true, false]:
+			for si in range(s_offs.size()):
+				var is_hl := (s_flags[si] & 1) != 0
+				if is_hl != pass_hl:
+					continue
+				_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], s_ops[si], is_hl, scale, off_x, off_y)
+	else:
+		for sdata in hl_dicts:
+			_preview_draw_stroke(img, sdata, scale, off_x, off_y, true)
+		for sdata in ink_dicts:
+			_preview_draw_stroke(img, sdata, scale, off_x, off_y, false)
 
 	# 4. Draw text representations
 	for tdata in txt_dicts:
@@ -1917,6 +2157,33 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 			_preview_draw_segment(img, Vector2i(lx0, ly0), Vector2i(lx0 + lw, ly0), tcol, thick, false)
 
 	return img
+
+
+func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, op: float, is_hl: bool, scale: float, off_x: float, off_y: float) -> void:
+	if cnt <= 0 or off + cnt > pts.size():
+		return
+	var col := base_col
+	col.a = clampf(op, 0.15, 0.65) if is_hl else 1.0
+	var step := maxi(1, cnt / 64)
+	var prev_set := false
+	var prev_pt := Vector2i.ZERO
+	var idx := 0
+	while idx < cnt:
+		var p := pts[off + idx]
+		var w_val := ws[off + idx] if (off + idx < ws.size()) else 3.0
+		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
+		var radius := maxi(0, roundi(w_val * scale * 0.45))
+		if is_hl:
+			radius = maxi(1, radius)
+		if prev_set:
+			_preview_draw_segment(img, prev_pt, sp, col, radius, is_hl)
+		else:
+			_preview_draw_disc(img, sp.x, sp.y, radius, col, is_hl)
+			prev_set = true
+		prev_pt = sp
+		if idx == cnt - 1:
+			break
+		idx = mini(cnt - 1, idx + step)
 
 
 func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: float, off_y: float, is_hl: bool) -> void:
@@ -2114,7 +2381,7 @@ func _build_ui() -> void:
 			var clean := sanitize_name(nname)
 			var dst_nb := selected_manager_notebook
 			ensure_note_created(dst_nb, clean)
-			close_manager()
+			close_manager(true)
 			new_note_created.emit(dst_nb, clean)
 		)
 	)
@@ -2127,6 +2394,7 @@ func _build_ui() -> void:
 	b_close.custom_minimum_size = Vector2(36, 32)
 	b_close.pressed.connect(close_manager)
 	header.add_child(b_close)
+	_btn_close_manager = b_close
 
 	vbox.add_child(HSeparator.new())
 
@@ -2531,7 +2799,7 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 				return
 			if not _selected_notes.is_empty():
 				_clear_multi_selection(true)
-			close_manager()
+			close_manager(true)
 			mark_note_opened(f, t)
 			note_opened.emit(f, t)
 		elif dtype == "folder":
@@ -2590,7 +2858,7 @@ func _on_note_context_id(id: int) -> void:
 		return
 	match id:
 		0:
-			close_manager()
+			close_manager(true)
 			mark_note_opened(f, t)
 			note_opened.emit(f, t)
 		1:
@@ -2614,7 +2882,7 @@ func _on_grid_context_id(id: int) -> void:
 				var clean := sanitize_name(nname)
 				var dst_nb := selected_manager_notebook
 				ensure_note_created(dst_nb, clean)
-				close_manager()
+				close_manager(true)
 				new_note_created.emit(dst_nb, clean)
 			)
 		1:
@@ -2892,19 +3160,56 @@ func _update_folder_tree_selection() -> void:
 func _rebuild_notes_grid() -> void:
 	if notes_grid == null:
 		return
+	var notes := get_notes_in_notebook(selected_manager_notebook)
+	var sort_mode := get_sort_mode()
+	lbl_notes_section_title.text = "%s (%d)" % [selected_manager_notebook.replace("/", " / "), notes.size()]
+	_update_grid_columns()
+
+	var cur_titles := PackedStringArray()
+	cur_titles.resize(notes.size())
+	var valid_sel: Dictionary = {}
+	for i in range(notes.size()):
+		var t := str(notes[i]["title"])
+		cur_titles[i] = t
+		if _selected_notes.has(t):
+			valid_sel[t] = true
+
+	# Fast path: reuse existing _NoteCard children when folder, sort mode, and note list are unchanged
+	if (
+		not notes.is_empty()
+		and _pending_card_infos.is_empty()
+		and _rendered_folder == selected_manager_notebook
+		and _rendered_sort_mode == sort_mode
+		and _rendered_titles == cur_titles
+		and _card_by_title.size() == notes.size()
+	):
+		lbl_empty_state.visible = false
+		_selected_notes = valid_sel
+		for t in cur_titles:
+			var card: _NoteCard = _card_by_title[t]
+			if is_instance_valid(card):
+				card.set_active(card.folder_path == current_notebook and card.note_title == current_note)
+				card.set_selected(valid_sel.has(t))
+				var tex := request_card_preview(selected_manager_notebook, t, card, true)
+				card.set_preview_texture(tex)
+		_update_bulk_action_bar()
+		_update_preview_process_state()
+		return
+
 	_bump_preview_gen()
 	_preview_job_queue.clear()
+	_preview_queued_set.clear()
+	_pending_card_infos.clear()
 	_preview_card_map.clear()
 	_card_by_title.clear()
 	_displayed_note_titles.clear()
+	_rendered_folder = selected_manager_notebook
+	_rendered_titles = cur_titles
+	_rendered_sort_mode = sort_mode
 
 	for c in notes_grid.get_children():
 		notes_grid.remove_child(c)
 		c.queue_free()
-
-	var notes := get_notes_in_notebook(selected_manager_notebook)
-	lbl_notes_section_title.text = "%s (%d)" % [selected_manager_notebook.replace("/", " / "), notes.size()]
-	_update_grid_columns()
 
 	if notes.is_empty():
 		lbl_empty_state.visible = true
@@ -2914,19 +3219,22 @@ func _rebuild_notes_grid() -> void:
 		return
 	lbl_empty_state.visible = false
 
-	# Keep only still-existing titles selected
-	var valid_sel: Dictionary = {}
 	for n in notes:
+		_displayed_note_titles.append(str(n["title"]))
+	_selected_notes = valid_sel
+
+	var init_cnt := mini(INITIAL_CARD_BATCH, notes.size())
+	for i in range(init_cnt):
+		var n: Dictionary = notes[i]
 		var t := str(n["title"])
-		_displayed_note_titles.append(t)
-		if _selected_notes.has(t):
-			valid_sel[t] = true
-		var card := _NoteCard.new(self, selected_manager_notebook, n)
+		var card := _NoteCard.new(self, selected_manager_notebook, n, true)
 		_card_by_title[t] = card
 		if valid_sel.has(t):
 			card.set_selected(true)
 		notes_grid.add_child(card)
-	_selected_notes = valid_sel
+	for i in range(init_cnt, notes.size()):
+		_pending_card_infos.append(notes[i])
+
 	_update_bulk_action_bar()
 	_update_preview_process_state()
 
@@ -2978,7 +3286,7 @@ func _on_pdf_file_selected(path: String) -> void:
 	var note_title := sanitize_name(raw_name)
 	var dst_nb := selected_manager_notebook
 	ensure_note_created(dst_nb, note_title)
-	close_manager()
+	close_manager(true)
 	pdf_note_imported.emit(dst_nb, note_title, path)
 
 
@@ -3169,12 +3477,58 @@ class _FolderRow:
 
 class _NoteCard:
 	extends PanelContainer
+	static var _shared_ready := false
+	static var _sb_normal: StyleBoxFlat
+	static var _sb_pinned: StyleBoxFlat
+	static var _sb_active: StyleBoxFlat
+	static var _sb_active_pinned: StyleBoxFlat
+	static var _sb_selected: StyleBoxFlat
+	static var _sb_preview_frame: StyleBoxFlat
+	static var _sb_check_badge: StyleBoxFlat
+
+	static func _ensure_shared_styles() -> void:
+		if _shared_ready:
+			return
+		_shared_ready = true
+
+		_sb_normal = StyleBoxFlat.new()
+		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.95)
+		_sb_normal.border_color = Color(0.24, 0.27, 0.33, 0.85)
+		_sb_normal.set_border_width_all(1)
+		_sb_normal.set_corner_radius_all(10)
+		_sb_normal.set_content_margin_all(8)
+
+		_sb_pinned = _sb_normal.duplicate()
+		_sb_pinned.border_color = Color(0.95, 0.78, 0.25, 0.95)
+		_sb_pinned.set_border_width_all(2)
+
+		_sb_active = _sb_normal.duplicate()
+		_sb_active.bg_color = Color(0.18, 0.22, 0.29, 0.96)
+		_sb_active.border_color = Color(0.45, 0.68, 1.0, 0.9)
+		_sb_active.set_border_width_all(2)
+
+		_sb_active_pinned = _sb_active.duplicate()
+		_sb_active_pinned.border_color = Color(0.95, 0.78, 0.25, 0.95)
+
+		_sb_selected = _sb_normal.duplicate()
+		_sb_selected.bg_color = Color(0.20, 0.27, 0.38, 0.98)
+		_sb_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
+		_sb_selected.set_border_width_all(2)
+
+		_sb_preview_frame = StyleBoxFlat.new()
+		_sb_preview_frame.bg_color = Color(0.96, 0.96, 0.95, 1.0)
+		_sb_preview_frame.set_corner_radius_all(6)
+
+		_sb_check_badge = StyleBoxFlat.new()
+		_sb_check_badge.bg_color = Color(0.22, 0.56, 0.98, 0.95)
+		_sb_check_badge.set_corner_radius_all(10)
+		_sb_check_badge.set_content_margin_all(4)
+
 	var manager: NotesManager
 	var folder_path: String
 	var note_title: String
 	var _thumb_tex: Texture2D
 	var _thumb_rect: TextureRect
-	var _card_style: StyleBoxFlat
 	var _check_badge: PanelContainer
 	var _lbl_sub: Label
 	var _mod_str: String = ""
@@ -3182,7 +3536,8 @@ class _NoteCard:
 	var _is_active: bool = false
 	var _is_selected: bool = false
 
-	func _init(p_mgr: NotesManager, p_folder: String, info: Dictionary) -> void:
+	func _init(p_mgr: NotesManager, p_folder: String, info: Dictionary, defer_preview_process: bool = false) -> void:
+		_ensure_shared_styles()
 		manager = p_mgr
 		folder_path = p_folder
 		note_title = str(info.get("title", ""))
@@ -3194,17 +3549,7 @@ class _NoteCard:
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		tooltip_text = "%s\n%s" % [note_title, _mod_str]
 
-		_card_style = StyleBoxFlat.new()
-		_card_style.corner_radius_top_left = 10
-		_card_style.corner_radius_top_right = 10
-		_card_style.corner_radius_bottom_left = 10
-		_card_style.corner_radius_bottom_right = 10
-		_card_style.content_margin_left = 8
-		_card_style.content_margin_right = 8
-		_card_style.content_margin_top = 8
-		_card_style.content_margin_bottom = 8
 		_apply_card_style()
-		add_theme_stylebox_override("panel", _card_style)
 
 		var vbox := VBoxContainer.new()
 		vbox.add_theme_constant_override("separation", 6)
@@ -3215,13 +3560,7 @@ class _NoteCard:
 		var preview_frame := PanelContainer.new()
 		preview_frame.custom_minimum_size = Vector2(180, 240)
 		preview_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var pf_style := StyleBoxFlat.new()
-		pf_style.bg_color = Color(0.96, 0.96, 0.95, 1.0)
-		pf_style.corner_radius_top_left = 6
-		pf_style.corner_radius_top_right = 6
-		pf_style.corner_radius_bottom_left = 6
-		pf_style.corner_radius_bottom_right = 6
-		preview_frame.add_theme_stylebox_override("panel", pf_style)
+		preview_frame.add_theme_stylebox_override("panel", _sb_preview_frame)
 		vbox.add_child(preview_frame)
 
 		_thumb_rect = TextureRect.new()
@@ -3229,7 +3568,7 @@ class _NoteCard:
 		_thumb_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		_thumb_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_thumb_tex = manager.request_card_preview(folder_path, note_title, self)
+		_thumb_tex = manager.request_card_preview(folder_path, note_title, self, defer_preview_process)
 		_thumb_rect.texture = _thumb_tex
 		preview_frame.add_child(_thumb_rect)
 
@@ -3243,17 +3582,7 @@ class _NoteCard:
 		_check_badge.visible = false
 		_check_badge.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var cb_style := StyleBoxFlat.new()
-		cb_style.bg_color = Color(0.22, 0.56, 0.98, 0.95)
-		cb_style.corner_radius_top_left = 10
-		cb_style.corner_radius_top_right = 10
-		cb_style.corner_radius_bottom_left = 10
-		cb_style.corner_radius_bottom_right = 10
-		cb_style.content_margin_left = 4
-		cb_style.content_margin_right = 4
-		cb_style.content_margin_top = 4
-		cb_style.content_margin_bottom = 4
-		_check_badge.add_theme_stylebox_override("panel", cb_style)
+		_check_badge.add_theme_stylebox_override("panel", _sb_check_badge)
 		var cb_lbl := Label.new()
 		cb_lbl.text = "✓"
 		cb_lbl.add_theme_font_size_override("font_size", 12)
@@ -3322,23 +3651,16 @@ class _NoteCard:
 		vbox.add_child(_lbl_sub)
 
 	func _apply_card_style() -> void:
-		if _card_style == null:
-			return
 		if _is_selected:
-			_card_style.bg_color = Color(0.20, 0.27, 0.38, 0.98)
-			_card_style.border_color = Color(0.35, 0.72, 1.0, 1.0)
-			_card_style.border_width_left = 2
-			_card_style.border_width_right = 2
-			_card_style.border_width_top = 2
-			_card_style.border_width_bottom = 2
+			add_theme_stylebox_override("panel", _sb_selected)
+		elif _is_active and _pinned:
+			add_theme_stylebox_override("panel", _sb_active_pinned)
+		elif _pinned:
+			add_theme_stylebox_override("panel", _sb_pinned)
+		elif _is_active:
+			add_theme_stylebox_override("panel", _sb_active)
 		else:
-			_card_style.bg_color = Color(0.18, 0.22, 0.29, 0.96) if _is_active else Color(0.15, 0.165, 0.20, 0.95)
-			_card_style.border_color = Color(0.95, 0.78, 0.25, 0.95) if _pinned else (Color(0.45, 0.68, 1.0, 0.9) if _is_active else Color(0.24, 0.27, 0.33, 0.85))
-			var bw := 2 if (_pinned or _is_active) else 1
-			_card_style.border_width_left = bw
-			_card_style.border_width_right = bw
-			_card_style.border_width_top = bw
-			_card_style.border_width_bottom = bw
+			add_theme_stylebox_override("panel", _sb_normal)
 
 	func set_preview_texture(tex: Texture2D) -> void:
 		_thumb_tex = tex

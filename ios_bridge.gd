@@ -21,6 +21,7 @@ static var _seen_event_ids: Dictionary = {}
 static var _poll_accum: float = 0.0
 static var _force_poll_tcp: bool = false
 static var _tmp_seq: int = 0
+static var _tmp_mutex: Mutex = Mutex.new()
 
 
 static func initialize(override_port: int = 0) -> bool:
@@ -189,25 +190,53 @@ static func pdf_page_count(global_path: String) -> int:
 	return int(res.get("count", 0)) if bool(res.get("ok", false)) else 0
 
 
+static func pdf_page_sizes(global_path: String) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if not is_available() or global_path.is_empty():
+		return out
+	var gp := ProjectSettings.globalize_path(global_path)
+	var res := _rpc_call({"cmd": "pdf_page_sizes", "path": gp}, 10000)
+	if not bool(res.get("ok", false)):
+		return out
+	var flat: Array = res.get("sizes", [])
+	var cnt := flat.size() / 2
+	out.resize(cnt)
+	for i in range(cnt):
+		var bi := i * 2
+		out[i] = Vector2(float(flat[bi]), float(flat[bi + 1]))
+	return out
+
+
 static func pdf_render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if not is_available() or global_path.is_empty():
 		return null
 	var gp := ProjectSettings.globalize_path(global_path)
 	var tmp_dir := OS.get_user_data_dir().path_join(".ios_bridge/pdf_tmp")
+	_tmp_mutex.lock()
 	if not DirAccess.dir_exists_absolute(tmp_dir):
 		DirAccess.make_dir_recursive_absolute(tmp_dir)
 	_tmp_seq += 1
-	var out_path := tmp_dir.path_join("page_%d_%d.png" % [Time.get_ticks_msec(), _tmp_seq])
+	var seq := _tmp_seq
+	_tmp_mutex.unlock()
+	var out_path := tmp_dir.path_join("page_%d_%d.rgba" % [Time.get_ticks_usec(), seq])
 	var res := _rpc_call({
 		"cmd": "pdf_render_page",
 		"path": gp,
 		"page": page_index,
 		"scale": scale,
-		"out": out_path
+		"out": out_path,
+		"raw": true
 	}, 15000)
 	var img: Image = null
 	if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
-		img = Image.load_from_file(out_path)
+		if bool(res.get("raw", false)):
+			var rw := int(res.get("w", 0))
+			var rh := int(res.get("h", 0))
+			var raw := FileAccess.get_file_as_bytes(out_path)
+			if rw > 0 and rh > 0 and raw.size() == rw * rh * 4:
+				img = Image.create_from_data(rw, rh, false, Image.FORMAT_RGBA8, raw)
+		else:
+			img = Image.load_from_file(out_path)
 	if FileAccess.file_exists(out_path):
 		DirAccess.remove_absolute(out_path)
 	return img
@@ -237,6 +266,13 @@ static func share_file(global_path: String) -> bool:
 	if not is_available() or global_path.is_empty():
 		return false
 	var res := _rpc_call({"cmd": "share_file", "path": ProjectSettings.globalize_path(global_path)}, 2000)
+	return bool(res.get("ok", false))
+
+
+static func set_status_bar_hidden(hidden: bool) -> bool:
+	if not is_available():
+		return false
+	var res := _rpc_call({"cmd": "set_status_bar_hidden", "hidden": hidden}, 3000)
 	return bool(res.get("ok", false))
 
 

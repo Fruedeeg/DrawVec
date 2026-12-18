@@ -90,6 +90,7 @@ var ink_layer: Node2D
 			_touch_hold_timer.wait_time = touch_hold_menu_delay
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
+@export var pdf_locked := false
 @export var pdf_page_width := 850.0
 @export var pdf_page_gap := 40.0
 @export var pdf_column_gap := 28.0
@@ -175,6 +176,20 @@ var lasso_press_world_pos := Vector2.ZERO
 var lasso_dragged := false
 var _pdf_queue: Array[NoteImage] = []
 var _pdf_timer: Timer
+var _pdf_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
+var _pdf_inflight: Dictionary = {}
+var _pdf_task_ids: Array[int] = []
+const MAX_PDF_WORKERS := 3
+
+var _img_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
+var _img_load_queue: Array[Dictionary] = []
+var _img_task_ids: Array[int] = []
+const MAX_IMG_WORKERS := 2
+static var _detached_asset_tids: Array[int] = []
+static var _detached_tids_mutex: Mutex = Mutex.new()
+var _skip_ready_load := false
+var _is_disposed := false
+var _note_initialized := false
 
 # Line tool state
 var line_active := false
@@ -217,6 +232,7 @@ var _sel_slider_dragging := false
 var btn_sel_dashed: Button
 var btn_sel_pdf_dual: Button
 var btn_sel_whole_pdf: Button
+var btn_sel_lock_pdf: Button
 var btn_sel_arrange_grid: Button
 const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
@@ -387,6 +403,14 @@ var is_active_canvas: bool = true
 #var _pdf_timer: Timer
 
 
+static var _shared_grid_shader: Shader = null
+static var _shared_pdf_dark_shader: Shader = null
+static var _shared_km_shader: Shader = null
+static var _shared_km_dark_shader: Shader = null
+static var _shared_ink_dark_shader: Shader = null
+static var _shared_mixbox_lut: Texture2D = null
+
+
 func _ready() -> void:
 	
 	_pdf_timer = Timer.new()
@@ -427,8 +451,9 @@ func _ready() -> void:
 	viewport.msaa_2d = msaa_level as Viewport.MSAA
 	add_child(viewport)
 
-	var grid_shader := Shader.new()
-	grid_shader.code = """
+	if _shared_grid_shader == null:
+		_shared_grid_shader = Shader.new()
+		_shared_grid_shader.code = """
 shader_type canvas_item;
 
 uniform vec4 paper_col = vec4(0.98, 0.97, 0.94, 1.0);
@@ -468,7 +493,7 @@ void fragment() {
 }
 """
 	_grid_mat = ShaderMaterial.new()
-	_grid_mat.shader = grid_shader
+	_grid_mat.shader = _shared_grid_shader
 
 	grid_rect = ColorRect.new()
 	grid_rect.color = Color.WHITE
@@ -517,15 +542,16 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 }
 """
 
-	var pdf_dark_shader := Shader.new()
-	pdf_dark_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
+	if _shared_pdf_dark_shader == null:
+		_shared_pdf_dark_shader = Shader.new()
+		_shared_pdf_dark_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
 void fragment() {
 	vec4 tex = texture(TEXTURE, UV) * COLOR;
 	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
 }
 """
 	_pdf_dark_mat = ShaderMaterial.new()
-	_pdf_dark_mat.shader = pdf_dark_shader
+	_pdf_dark_mat.shader = _shared_pdf_dark_shader
 
 	bg_hl_layer = Node2D.new()
 	bg_hl_layer.draw.connect(_draw_bg_highlights)
@@ -555,8 +581,7 @@ void fragment() {
 
 	# --- Highlighter SubViewport (transparent background, full-opacity strokes) ---
 	# --- Kubelka-Munk Spectral Pigment Mixing Highlighter Composite ---
-	var km_shader := Shader.new()
-	km_shader.code = """
+	const KM_CODE := """
 shader_type canvas_item;
 render_mode blend_mul;
 
@@ -656,11 +681,17 @@ void fragment() {
 	}
 }
 """
-	var km_dark_shader := Shader.new()
-	km_dark_shader.code = km_shader.code.replace(
-		"render_mode blend_mul;",
-		"render_mode blend_mix;"
-	).replace(
+	if _shared_mixbox_lut == null:
+		_shared_mixbox_lut = load("res://addons/mixbox/mixbox_lut.png")
+	if _shared_km_shader == null:
+		_shared_km_shader = Shader.new()
+		_shared_km_shader.code = KM_CODE
+	if _shared_km_dark_shader == null:
+		_shared_km_dark_shader = Shader.new()
+		_shared_km_dark_shader.code = KM_CODE.replace(
+			"render_mode blend_mul;",
+			"render_mode blend_mix;"
+		).replace(
 """	if (total_w <= 0.001) {
 		COLOR = vec4(1.0);
 	} else {
@@ -675,14 +706,14 @@ void fragment() {
 		vec3 hl_rgb = mix(mixed, vec3(1.0), clamp((0.35 - lum) * 0.65, 0.0, 0.35));
 		COLOR = vec4(hl_rgb, clamp(max_op * 0.58, 0.0, 0.62));
 	}"""
-	)
+		)
 	_hl_dark_mat = ShaderMaterial.new()
-	_hl_dark_mat.shader = km_dark_shader
-	_hl_dark_mat.set_shader_parameter("mixbox_lut", load("res://addons/mixbox/mixbox_lut.png"))
+	_hl_dark_mat.shader = _shared_km_dark_shader
+	_hl_dark_mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
 
 	_hl_mat = ShaderMaterial.new()
-	_hl_mat.shader = km_shader
-	_hl_mat.set_shader_parameter("mixbox_lut", load("res://addons/mixbox/mixbox_lut.png"))
+	_hl_mat.shader = _shared_km_shader
+	_hl_mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
 
 	hl_composite = ColorRect.new()
 	hl_composite.color = Color.WHITE
@@ -712,8 +743,9 @@ void fragment() {
 	ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_ink_light_mat = CanvasItemMaterial.new()
 	_ink_light_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
-	var ink_dark_shader := Shader.new()
-	ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + DARK_ADAPT_GLSL + """
+	if _shared_ink_dark_shader == null:
+		_shared_ink_dark_shader = Shader.new()
+		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + DARK_ADAPT_GLSL + """
 void fragment() {
 	vec4 tex = texture(TEXTURE, UV);
 	if (tex.a <= 0.0005) {
@@ -726,7 +758,7 @@ void fragment() {
 }
 """
 	_ink_dark_mat = ShaderMaterial.new()
-	_ink_dark_mat.shader = ink_dark_shader
+	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
 	_apply_dark_mode_materials()
@@ -751,7 +783,8 @@ void fragment() {
 	_commit_viewport_resize()
 	if get_viewport() != null:
 		get_viewport().msaa_2d = msaa_level as Viewport.MSAA
-	load_notes()
+	if not _skip_ready_load:
+		load_notes()
 	
 
 func _insert_highlight_in_draw_order(s: Stroke) -> void:
@@ -876,9 +909,95 @@ func _select_at_click(wp: Vector2) -> void:
 	_last_select_text_tap_item = null
 	_clear_selection()
 
+static func _dispose_ref_arrays_async(old_strokes: Array[Stroke], old_order: Array, old_undo: Array, old_redo: Array, extra_refs: Array = []) -> void:
+	if old_strokes.size() >= 1024:
+		var tid := WorkerThreadPool.add_task(func():
+			old_strokes.clear()
+			old_order.clear()
+			old_undo.clear()
+			old_redo.clear()
+			for ex in extra_refs:
+				ex.clear()
+		)
+		_detached_tids_mutex.lock()
+		_detached_asset_tids.append(tid)
+		_detached_tids_mutex.unlock()
+	else:
+		old_strokes.clear()
+		old_order.clear()
+		old_undo.clear()
+		old_redo.clear()
+		for ex in extra_refs:
+			ex.clear()
+
+
+static func wait_all_detached_tasks() -> void:
+	while true:
+		_detached_tids_mutex.lock()
+		if _detached_asset_tids.is_empty():
+			_detached_tids_mutex.unlock()
+			return
+		var tids := _detached_asset_tids.duplicate()
+		_detached_asset_tids.clear()
+		_detached_tids_mutex.unlock()
+		for tid in tids:
+			WorkerThreadPool.wait_for_task_completion(tid)
+
+
+func _detach_and_dispose_heavy_arrays() -> void:
+	selected_strokes.clear()
+	selected_images.clear()
+	selected_texts.clear()
+	for b in _ink_batches:
+		if b is Dictionary and b.has("mesh"):
+			b["mesh"] = null
+	var old_st := strokes
+	var old_do := draw_order
+	var old_u := undo_stack
+	var old_r := redo_stack
+	var extras: Array = [
+		_ink_batches, _bg_hl_strokes, _mid_hl_strokes, _top_hl_strokes,
+		_ordered_images, _hl_color_batches, _detached_selected_strokes,
+		_detached_selected_ink, _detached_selected_mid_hl, _stroke_to_chunk,
+		_erase_dynamic_strokes, _erase_dynamic_ink, _erase_dynamic_mid_hl,
+	]
+	strokes = []
+	draw_order = []
+	undo_stack = []
+	redo_stack = []
+	_ink_batches = []
+	_bg_hl_strokes = []
+	_mid_hl_strokes = []
+	_top_hl_strokes = []
+	_ordered_images = []
+	_hl_color_batches = {}
+	_detached_selected_strokes = {}
+	_detached_selected_ink = []
+	_detached_selected_mid_hl = []
+	_stroke_to_chunk = {}
+	_erase_dynamic_strokes = {}
+	_erase_dynamic_ink = []
+	_erase_dynamic_mid_hl = []
+	_batches_dirty = true
+	_dispose_ref_arrays_async(old_st, old_do, old_u, old_r, extras)
+
+
 func _exit_tree() -> void:
-	if not _suppress_exit_save:
+	if not _suppress_exit_save and not _is_disposed:
 		save_notes()
+	_suppress_exit_save = true
+	_is_disposed = true
+	_cancel_async_asset_tasks(false)
+	if not _pdf_task_ids.is_empty() or not _img_task_ids.is_empty():
+		_detached_tids_mutex.lock()
+		_detached_asset_tids.append_array(_pdf_task_ids)
+		_detached_asset_tids.append_array(_img_task_ids)
+		_detached_tids_mutex.unlock()
+		_pdf_task_ids.clear()
+		_img_task_ids.clear()
+	_detach_and_dispose_heavy_arrays()
+	if notes_manager == null or not notes_manager.is_inside_tree():
+		wait_all_detached_tasks()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
@@ -1426,16 +1545,75 @@ func _on_mouse_exited() -> void:
 	overlay.queue_redraw()
 
 
+func _cancel_async_asset_tasks(wait_all: bool = false) -> void:
+	var p_mtx: Mutex = _pdf_state["mutex"]
+	p_mtx.lock()
+	_pdf_state["gen"] = int(_pdf_state["gen"]) + 1
+	if wait_all:
+		(_pdf_state["results"] as Array).clear()
+	p_mtx.unlock()
+	_pdf_queue.clear()
+	_pdf_inflight.clear()
+
+	var i_mtx: Mutex = _img_state["mutex"]
+	i_mtx.lock()
+	_img_state["gen"] = int(_img_state["gen"]) + 1
+	if wait_all:
+		(_img_state["results"] as Array).clear()
+	i_mtx.unlock()
+	_img_load_queue.clear()
+
+	if wait_all:
+		for tid in _pdf_task_ids:
+			WorkerThreadPool.wait_for_task_completion(tid)
+		_pdf_task_ids.clear()
+		for tid in _img_task_ids:
+			WorkerThreadPool.wait_for_task_completion(tid)
+		_img_task_ids.clear()
+		p_mtx.lock()
+		(_pdf_state["results"] as Array).clear()
+		_pdf_state["active"] = 0
+		p_mtx.unlock()
+		i_mtx.lock()
+		(_img_state["results"] as Array).clear()
+		_img_state["active"] = 0
+		i_mtx.unlock()
+	else:
+		_reap_async_asset_tasks()
+
+
+func _reap_async_asset_tasks() -> void:
+	for i in range(_pdf_task_ids.size() - 1, -1, -1):
+		var tid := _pdf_task_ids[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			_pdf_task_ids.remove_at(i)
+			WorkerThreadPool.wait_for_task_completion(tid)
+	for i in range(_img_task_ids.size() - 1, -1, -1):
+		var tid := _img_task_ids[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			_img_task_ids.remove_at(i)
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_detached_tids_mutex.lock()
+	for i in range(_detached_asset_tids.size() - 1, -1, -1):
+		var tid := _detached_asset_tids[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			_detached_asset_tids.remove_at(i)
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_detached_tids_mutex.unlock()
+
+
 func _wanted_pdf_scale(item: NoteImage) -> float:
-	var px_per_world := 2.0 * zoom * get_window().content_scale_factor
+	var win := get_window()
+	var content_sc := win.content_scale_factor if win != null else 1.0
+	var px_per_world := 1.25 * zoom * content_sc
 	var needed_px := item.rect.size.x * px_per_world
 	var scale := needed_px / maxf(1.0, item.pdf_base_size.x)
 	if scale <= 0.35:
 		if item.pdf_thumb != null:
 			return 0.0
-		return 0.3
-	# Quantize up to 0.5, 1.0, 1.5, 2, 3, 4... so small zoom changes don't re-render
-	var steps := [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
+		return PDFImporter.THUMB_SCALE
+	# Quantize up cleanly so small zoom changes don't re-render
+	var steps := [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
 	var q: float = steps[-1]
 	for s in steps:
 		if s >= scale:
@@ -1448,9 +1626,13 @@ func _wanted_pdf_scale(item: NoteImage) -> float:
 
 func _update_pdf_pages() -> void:
 	var view := _visible_world_rect()
-	var margin := minf(maxf(view.size.x, view.size.y) * 0.25, 1200.0)
+	var margin := minf(maxf(view.size.x, view.size.y) * 0.35, 1600.0)
 	var near := view.grow(margin)
+	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * 0.75)
 	_pdf_queue.clear()
+	var thumb_q: Array[NoteImage] = []
+	var hires_q: Array[NoteImage] = []
+	var warm_q: Array[NoteImage] = []
 	var fell_back := false
 	for item in images:
 		if not item.is_pdf_page or item.pdf_base_size == Vector2.ZERO:
@@ -1462,25 +1644,51 @@ func _update_pdf_pages() -> void:
 					item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
 					item.pdf_tex_scale = 0.0
 					fell_back = true
+			elif item.pdf_thumb == null:
+				thumb_q.append(item)
 			elif not is_equal_approx(item.pdf_tex_scale, want):
-				_pdf_queue.append(item)
-		elif item.pdf_tex_scale > 0.0:
-			# Off-screen: free the big texture, fall back to the thumbnail
-			item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
-			item.pdf_tex_scale = 0.0
-			fell_back = true
+				hires_q.append(item)
+		else:
+			if item.pdf_tex_scale > 0.0 and not item.rect.intersects(keep_rect):
+				# Far off-screen: free the big texture, fall back to the thumbnail
+				item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
+				item.pdf_tex_scale = 0.0
+				fell_back = true
+			if item.pdf_thumb == null:
+				warm_q.append(item)
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_queue_base_layers_redraw()
-	# Closest to the view center first
 	var c := view.get_center()
-	_pdf_queue.sort_custom(func(a, b):
-		return a.rect.get_center().distance_squared_to(c) < b.rect.get_center().distance_squared_to(c))
+	var sort_by_dist := func(a: NoteImage, b: NoteImage) -> bool:
+		return a.rect.get_center().distance_squared_to(c) < b.rect.get_center().distance_squared_to(c)
+	thumb_q.sort_custom(sort_by_dist)
+	hires_q.sort_custom(sort_by_dist)
+	warm_q.sort_custom(sort_by_dist)
+	_pdf_queue.append_array(thumb_q)
+	_pdf_queue.append_array(hires_q)
+	var warm_cap := mini(12, warm_q.size())
+	for wi in range(warm_cap):
+		_pdf_queue.append(warm_q[wi])
 	_update_process_state()
 
 
 func _update_process_state() -> void:
-	set_process((not _pdf_queue.is_empty()) or _pan_inertia_active)
+	var p_mtx: Mutex = _pdf_state["mutex"]
+	p_mtx.lock()
+	var pdf_busy := (int(_pdf_state["active"]) > 0) or (not (_pdf_state["results"] as Array).is_empty())
+	p_mtx.unlock()
+	var i_mtx: Mutex = _img_state["mutex"]
+	i_mtx.lock()
+	var img_busy := (int(_img_state["active"]) > 0) or (not (_img_state["results"] as Array).is_empty())
+	i_mtx.unlock()
+	set_process(
+		(not _pdf_queue.is_empty())
+		or pdf_busy
+		or (not _img_load_queue.is_empty())
+		or img_busy
+		or _pan_inertia_active
+	)
 
 
 func _reset_pan_samples() -> void:
@@ -1551,39 +1759,178 @@ func _process(delta: float) -> void:
 			_refresh_navigation()
 			if _pan_vel_px.length() < PAN_INERTIA_STOP_PX:
 				_stop_pan_inertia()
-			return
-	if _pdf_queue.is_empty():
-		_update_process_state()
-		return
-	var next_item: NoteImage = _pdf_queue[0]
-	var is_initial_thumb := (next_item.pdf_tex_scale <= 0.0)
-	if not is_initial_thumb and (panning or not active_touches.is_empty() or (Time.get_ticks_msec() - _last_nav_msec < 180)):
-		return
-	var item: NoteImage = _pdf_queue.pop_front()
-	var want := _wanted_pdf_scale(item)
-	if want <= 0.0:
-		if _pdf_queue.is_empty():
-			_update_process_state()
-		return
-	var img := PDFImporter.render_page(item.pdf_global_path, item.pdf_page_index, want)
-	if img != null and not img.is_empty():
-		var tex := NoteImage.make_mipmapped_texture(img)
-		item.texture = tex
-		item.pdf_tex_scale = want
-		if item.pdf_thumb == null:
-			if want <= 0.55:
-				item.pdf_thumb = tex
-			else:
-				var tw := maxi(16, roundi(float(img.get_width()) * (0.3 / want)))
-				var th := maxi(16, roundi(float(img.get_height()) * (0.3 / want)))
-				var timg := img.duplicate() as Image
-				if timg.is_compressed():
-					timg.decompress()
-				timg.resize(tw, th, Image.INTERPOLATE_BILINEAR)
-				item.pdf_thumb = NoteImage.make_mipmapped_texture(timg)
-		if viewport != null:
-			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-			_queue_base_layers_redraw()
+
+	_reap_async_asset_tasks()
+	var uploaded_any := false
+
+	# 1. Drain completed PDF renders (up to 3 per frame)
+	var pdf_done: Array[Dictionary] = []
+	var p_mtx: Mutex = _pdf_state["mutex"]
+	p_mtx.lock()
+	var p_res_arr: Array = _pdf_state["results"]
+	var take_pdf := mini(3, p_res_arr.size())
+	for _i in range(take_pdf):
+		pdf_done.append(p_res_arr.pop_front())
+	var cur_pdf_gen := int(_pdf_state["gen"])
+	var active_pdf_w := int(_pdf_state["active"])
+	p_mtx.unlock()
+
+	for res in pdf_done:
+		var item: NoteImage = res["item"]
+		_pdf_inflight.erase(item)
+		if int(res["gen"]) != cur_pdf_gen or not images.has(item):
+			continue
+		var res_img = res.get("img", null)
+		if res_img is Image and not (res_img as Image).is_empty():
+			var tex := ImageTexture.create_from_image(res_img as Image)
+			var rscale := float(res["scale"])
+			item.texture = tex
+			item.pdf_tex_scale = rscale if rscale > PDFImporter.THUMB_SCALE + 0.02 else 0.0
+			var thumb_img = res.get("thumb_img", null)
+			if item.pdf_thumb == null:
+				if rscale <= 0.55:
+					item.pdf_thumb = tex
+				elif thumb_img is Image and not (thumb_img as Image).is_empty():
+					item.pdf_thumb = ImageTexture.create_from_image(thumb_img as Image)
+			uploaded_any = true
+
+	# 2. Drain completed deferred non-PDF images (up to 3 per frame)
+	var img_done: Array[Dictionary] = []
+	var i_mtx: Mutex = _img_state["mutex"]
+	i_mtx.lock()
+	var i_res_arr: Array = _img_state["results"]
+	var take_img := mini(3, i_res_arr.size())
+	for _i in range(take_img):
+		img_done.append(i_res_arr.pop_front())
+	var cur_img_gen := int(_img_state["gen"])
+	var active_img_w := int(_img_state["active"])
+	i_mtx.unlock()
+
+	for res in img_done:
+		var item: NoteImage = res["item"]
+		if int(res["gen"]) != cur_img_gen or not images.has(item):
+			continue
+		var im = res.get("img", null)
+		if im is Image and not (im as Image).is_empty():
+			item.texture = ImageTexture.create_from_image(im as Image)
+			uploaded_any = true
+		else:
+			images.erase(item)
+			draw_order.erase(item)
+
+	if uploaded_any and viewport != null:
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_queue_base_layers_redraw()
+
+	# 3. Dispatch new PDF render tasks to WorkerThreadPool
+	var view := _visible_world_rect()
+	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 120)
+	while active_pdf_w < MAX_PDF_WORKERS and not _pdf_queue.is_empty():
+		var cand: NoteImage = _pdf_queue.pop_front()
+		if not images.has(cand) or _pdf_inflight.has(cand):
+			continue
+		var want := _wanted_pdf_scale(cand)
+		if cand.pdf_thumb == null and want <= 0.0:
+			want = PDFImporter.THUMB_SCALE
+		if want <= 0.0:
+			continue
+		if is_navigating and cand.pdf_thumb != null and want > PDFImporter.THUMB_SCALE + 0.02:
+			_pdf_queue.push_back(cand)
+			break
+		_pdf_inflight[cand] = want
+		p_mtx.lock()
+		_pdf_state["active"] = int(_pdf_state["active"]) + 1
+		active_pdf_w = int(_pdf_state["active"])
+		var g_id := int(_pdf_state["gen"])
+		p_mtx.unlock()
+		var pst := _pdf_state
+		var gp := cand.pdf_global_path
+		var page_i := cand.pdf_page_index
+		var need_thumb := (cand.pdf_thumb == null)
+		var ptid := WorkerThreadPool.add_task(func():
+			var pmtx: Mutex = pst["mutex"]
+			var out_img: Image = null
+			var out_thumb: Image = null
+			pmtx.lock()
+			var live_gen := int(pst["gen"])
+			pmtx.unlock()
+			if g_id == live_gen:
+				if want <= PDFImporter.THUMB_SCALE + 0.02:
+					out_img = PDFImporter.load_or_render_thumb_image(gp, page_i)
+				else:
+					out_img = PDFImporter.render_page(gp, page_i, want)
+					if need_thumb:
+						out_thumb = PDFImporter.load_cached_thumb_image(gp, page_i)
+						if out_thumb == null and out_img != null and not out_img.is_empty():
+							out_thumb = out_img.duplicate() as Image
+							if out_thumb.is_compressed():
+								out_thumb.decompress()
+							var tw := maxi(16, roundi(float(out_img.get_width()) * (PDFImporter.THUMB_SCALE / want)))
+							var th := maxi(16, roundi(float(out_img.get_height()) * (PDFImporter.THUMB_SCALE / want)))
+							out_thumb.resize(tw, th, Image.INTERPOLATE_BILINEAR)
+							if not out_thumb.has_mipmaps():
+								out_thumb.generate_mipmaps()
+				if out_img != null and not out_img.is_empty():
+					if not out_img.is_compressed() and not out_img.has_mipmaps():
+						out_img.generate_mipmaps()
+			pmtx.lock()
+			if g_id == int(pst["gen"]):
+				(pst["results"] as Array).append({
+					"item": cand,
+					"img": out_img,
+					"thumb_img": out_thumb,
+					"scale": want,
+					"gen": g_id
+				})
+			pst["active"] = maxi(0, int(pst["active"]) - 1)
+			pmtx.unlock()
+		)
+		_pdf_task_ids.append(ptid)
+
+	# 4. Dispatch deferred off-screen image loads (prioritize newly visible ones)
+	while active_img_w < MAX_IMG_WORKERS and not _img_load_queue.is_empty():
+		var pick_i := 0
+		for ji in range(_img_load_queue.size()):
+			var jitem: NoteImage = _img_load_queue[ji]["item"]
+			if view.intersects(jitem.get_bounds()):
+				pick_i = ji
+				break
+		var ijob: Dictionary = _img_load_queue[pick_i]
+		_img_load_queue.remove_at(pick_i)
+		var iitem: NoteImage = ijob["item"]
+		var ipath := str(ijob["path"])
+		if not images.has(iitem):
+			continue
+		i_mtx.lock()
+		_img_state["active"] = int(_img_state["active"]) + 1
+		active_img_w = int(_img_state["active"])
+		var ig_id := int(_img_state["gen"])
+		i_mtx.unlock()
+		var ist := _img_state
+		var itid := WorkerThreadPool.add_task(func():
+			var imtx: Mutex = ist["mutex"]
+			var loaded: Image = null
+			imtx.lock()
+			var live_igen := int(ist["gen"])
+			imtx.unlock()
+			if ig_id == live_igen:
+				loaded = Image.load_from_file(ipath)
+				if loaded != null and not loaded.is_empty():
+					if not loaded.is_compressed() and not loaded.has_mipmaps():
+						loaded.generate_mipmaps()
+			imtx.lock()
+			if ig_id == int(ist["gen"]):
+				(ist["results"] as Array).append({
+					"item": iitem,
+					"img": loaded,
+					"gen": ig_id
+				})
+			ist["active"] = maxi(0, int(ist["active"]) - 1)
+			imtx.unlock()
+		)
+		_img_task_ids.append(itid)
+
+	_update_process_state()
 		
 # ---------------------------------------------------------------- Coordinates & Helper
 
@@ -1772,16 +2119,16 @@ func _on_touch_hold_timeout() -> void:
 
 
 func _clear_canvas_for_new_note() -> void:
+	_cancel_async_asset_tasks(false)
 	_stop_pan_inertia()
 	_cancel_text_edit()
 	_cancel_live_drawing()
-	strokes.clear()
+	_clear_selection()
+	_detach_and_dispose_heavy_arrays()
 	images.clear()
 	texts.clear()
-	draw_order.clear()
-	undo_stack.clear()
-	redo_stack.clear()
-	_clear_selection()
+	_note_initialized = true
+	pdf_locked = false
 	origin = Vector2.ZERO
 	zoom = 1.0
 	_content_dirty = true
@@ -1791,10 +2138,12 @@ func _clear_canvas_for_new_note() -> void:
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
+	_update_process_state()
 
 
 func mark_content_dirty() -> void:
 	_content_dirty = true
+	_note_initialized = true
 
 
 func _capture_state_sig() -> Dictionary:
@@ -1812,7 +2161,8 @@ func _capture_state_sig() -> Dictionary:
 		"gls": grid_line_scale,
 		"pc": paper_color,
 		"pdp": pdf_dual_page,
-		"pca": pdf_cover_alone
+		"pca": pdf_cover_alone,
+		"plk": pdf_locked
 	}
 
 
@@ -1821,16 +2171,34 @@ func _is_content_dirty() -> bool:
 
 
 func _build_fast_snapshot() -> Dictionary:
+	var n_items := draw_order.size()
 	var items_out := []
-	items_out.resize(draw_order.size())
-	for i in range(draw_order.size()):
-		var item = draw_order[i]
-		if item is Stroke:
-			items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
-		elif item is NoteImage:
-			items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
-		elif item is NoteText:
-			items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
+	items_out.resize(n_items)
+	if n_items >= 1024:
+		var chunk := 512
+		var nchunks := (n_items + chunk - 1) / chunk
+		var gid := WorkerThreadPool.add_group_task(func(ci: int):
+			var a := ci * chunk
+			var b := mini(n_items, a + chunk)
+			for i in range(a, b):
+				var item = draw_order[i]
+				if item is Stroke:
+					items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
+				elif item is NoteImage:
+					items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
+				elif item is NoteText:
+					items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
+		, nchunks, -1, true)
+		WorkerThreadPool.wait_for_group_task_completion(gid)
+	else:
+		for i in range(n_items):
+			var item = draw_order[i]
+			if item is Stroke:
+				items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
+			elif item is NoteImage:
+				items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
+			elif item is NoteText:
+				items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
 	return {
 		"version": 4,
 		"notebook": current_notebook,
@@ -1844,7 +2212,8 @@ func _build_fast_snapshot() -> Dictionary:
 		"grid_line_scale": grid_line_scale,
 		"paper_color": paper_color,
 		"pdf_dual_page": pdf_dual_page,
-		"pdf_cover_alone": pdf_cover_alone
+		"pdf_cover_alone": pdf_cover_alone,
+		"pdf_locked": pdf_locked
 	}
 
 
@@ -1856,6 +2225,8 @@ func _update_title_label() -> void:
 
 
 func save_notes(async_write: bool = false) -> void:
+	if _is_disposed:
+		return
 	if _is_editing_text():
 		_commit_text_edit()
 	_flush_pending_localize_images()
@@ -1863,6 +2234,8 @@ func save_notes(async_write: bool = false) -> void:
 	if notes_manager == null:
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
+	if not _note_initialized and FileAccess.file_exists(path):
+		return
 	var dir_path := path.get_base_dir()
 	if not DirAccess.dir_exists_absolute(dir_path):
 		DirAccess.make_dir_recursive_absolute(dir_path)
@@ -1875,6 +2248,7 @@ func save_notes(async_write: bool = false) -> void:
 			_last_saved_zoom = zoom
 		return
 
+	_note_initialized = true
 	var fast_snap := _build_fast_snapshot()
 	_content_dirty = false
 	_saved_state_sig = _capture_state_sig()
@@ -1912,7 +2286,7 @@ func load_notes() -> void:
 	var json_size := NotesManager._get_file_length(path)
 	var cache_path := notes_manager.get_note_cache_path(path)
 	var cached_snap: Dictionary = {}
-	var cache_hit := false
+	var cache_ver := 0
 	if FileAccess.file_exists(cache_path):
 		var cf := FileAccess.open(cache_path, FileAccess.READ)
 		if cf != null:
@@ -1920,33 +2294,33 @@ func load_notes() -> void:
 			cf.close()
 			if typeof(raw_var) == TYPE_DICTIONARY:
 				var cd: Dictionary = raw_var
-				if str(cd.get("magic", "")) == "DVBIN1" and int(cd.get("json_mtime", -1)) == json_mtime and int(cd.get("json_size", -1)) == json_size:
+				var magic := str(cd.get("magic", ""))
+				if (magic == "DVBIN2" or magic == "DVBIN1") and int(cd.get("json_mtime", -1)) == json_mtime and int(cd.get("json_size", -1)) == json_size:
 					cached_snap = cd
-					cache_hit = true
+					cache_ver = 2 if magic == "DVBIN2" else 1
 
 	var parsed: Dictionary = {}
-	if not cache_hit:
+	if cache_ver == 0:
 		var parsed_raw = JSON.parse_string(FileAccess.get_file_as_string(path))
 		if typeof(parsed_raw) != TYPE_DICTIONARY:
 			return
 		parsed = parsed_raw
 
+	_cancel_async_asset_tasks(false)
 	_stop_pan_inertia()
 	_cancel_text_edit()
 	_cancel_live_drawing()
-	strokes.clear()
+	_clear_selection()
+	_detach_and_dispose_heavy_arrays()
 	images.clear()
 	texts.clear()
-	draw_order.clear()
-	undo_stack.clear()
-	redo_stack.clear()
-	_clear_selection()
+	_note_initialized = true
 
 	var base_dir := _get_note_base_dir()
 	var pending_imgs: Array[Dictionary] = []
-	var has_pdf_pages := false
+	var pdf_pages_list: Array[NoteImage] = []
 
-	if cache_hit:
+	if cache_ver == 2:
 		grid_type = int(cached_snap.get("grid_type", GridType.NONE)) as GridType
 		grid_spacing = clampf(float(cached_snap.get("grid_spacing", 32.0)), 10.0, 120.0)
 		var gc_val = cached_snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
@@ -1956,6 +2330,107 @@ func load_notes() -> void:
 		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
+		pdf_locked = bool(cached_snap.get("pdf_locked", false))
+		origin = cached_snap.get("view_origin", Vector2.ZERO)
+		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
+
+		var s_pts: PackedVector2Array = cached_snap.get("s_pts", PackedVector2Array())
+		var s_ws: PackedFloat32Array = cached_snap.get("s_ws", PackedFloat32Array())
+		var s_offs: PackedInt32Array = cached_snap.get("s_offs", PackedInt32Array())
+		var s_cnts: PackedInt32Array = cached_snap.get("s_cnts", PackedInt32Array())
+		var s_cols: PackedColorArray = cached_snap.get("s_cols", PackedColorArray())
+		var s_bnds: PackedFloat32Array = cached_snap.get("s_bnds", PackedFloat32Array())
+		var s_flags: PackedInt32Array = cached_snap.get("s_flags", PackedInt32Array())
+		var s_ops: PackedFloat32Array = cached_snap.get("s_ops", PackedFloat32Array())
+		var s_extras: Dictionary = cached_snap.get("s_extras", {})
+		var img_arr: Array = cached_snap.get("imgs", [])
+		var txt_arr: Array = cached_snap.get("txts", [])
+		var order_t: PackedByteArray = cached_snap.get("order_t", PackedByteArray())
+
+		var n_st := s_offs.size()
+		var decoded_strokes: Array = []
+		decoded_strokes.resize(n_st)
+		var decode_dvbin2_range := func(a: int, b: int):
+			for si in range(a, b):
+				var cnt := s_cnts[si]
+				if cnt <= 0:
+					continue
+				var off := s_offs[si]
+				var s := Stroke.new()
+				s.points = s_pts.slice(off, off + cnt)
+				s.widths = s_ws.slice(off, off + cnt)
+				s.color = s_cols[si]
+				var bi := si * 4
+				s.bounds = Rect2(s_bnds[bi], s_bnds[bi + 1], s_bnds[bi + 2], s_bnds[bi + 3])
+				var flg := s_flags[si]
+				s.is_highlighter = (flg & 1) != 0
+				s.is_hull = (flg & 2) != 0
+				s.is_dashed = (flg & 4) != 0
+				s.hl_layer = ((flg >> 4) & 3) - 1
+				s.opacity = s_ops[si]
+				if (flg & 8) != 0:
+					var ex: Dictionary = s_extras.get(si, {})
+					s.dash_scale = float(ex.get("ds", 1.0))
+					s.gap_scale = float(ex.get("gs", 1.0))
+					s.shape_type = str(ex.get("st", ""))
+					if s.shape_type != "":
+						s.shape_center = ex.get("sc", Vector2.ZERO)
+						s.shape_half_size = ex.get("sh", Vector2.ZERO)
+						s.shape_rotation = float(ex.get("sr", 0.0))
+						s.shape_control_points = ex.get("scp", PackedVector2Array())
+				s._stale = true
+				decoded_strokes[si] = s
+		if n_st >= 1024:
+			var chunk := 512
+			var nchunks := (n_st + chunk - 1) / chunk
+			var gid := WorkerThreadPool.add_group_task(func(ci: int):
+				var a := ci * chunk
+				decode_dvbin2_range.call(a, mini(n_st, a + chunk))
+			, nchunks, -1, true)
+			WorkerThreadPool.wait_for_group_task_completion(gid)
+		else:
+			decode_dvbin2_range.call(0, n_st)
+
+		var si_cur := 0
+		var ii_cur := 0
+		var ti_cur := 0
+		for ot in order_t:
+			if ot == 0:
+				if si_cur < n_st:
+					var s_obj = decoded_strokes[si_cur]
+					if s_obj is Stroke:
+						strokes.append(s_obj)
+						draw_order.append(s_obj)
+				si_cur += 1
+			elif ot == 1:
+				if ii_cur < img_arr.size():
+					var img := NoteImage.from_dict(img_arr[ii_cur], base_dir, true)
+					if img != null:
+						images.append(img)
+						draw_order.append(img)
+						if img.is_pdf_page:
+							pdf_pages_list.append(img)
+						elif img.texture == null and img.rel_path != "":
+							pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
+				ii_cur += 1
+			elif ot == 2:
+				if ti_cur < txt_arr.size():
+					var txt := NoteText.from_dict(txt_arr[ti_cur])
+					if txt != null:
+						texts.append(txt)
+						draw_order.append(txt)
+				ti_cur += 1
+	elif cache_ver == 1:
+		grid_type = int(cached_snap.get("grid_type", GridType.NONE)) as GridType
+		grid_spacing = clampf(float(cached_snap.get("grid_spacing", 32.0)), 10.0, 120.0)
+		var gc_val = cached_snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
+		grid_color = gc_val if gc_val is Color else Color.html(str(gc_val))
+		grid_line_scale = clampf(float(cached_snap.get("grid_line_scale", 1.0)), 0.4, 4.0)
+		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
+		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
+		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
+		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
+		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
 
@@ -1972,7 +2447,7 @@ func load_notes() -> void:
 					images.append(img)
 					draw_order.append(img)
 					if img.is_pdf_page:
-						has_pdf_pages = true
+						pdf_pages_list.append(img)
 					elif img.texture == null and img.rel_path != "":
 						pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
 			elif t == "t":
@@ -1992,6 +2467,7 @@ func load_notes() -> void:
 			paper_color = Color.html(str(parsed.get("paper_color")))
 		pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
 		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
+		pdf_locked = bool(parsed.get("pdf_locked", false))
 
 		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
 			var v: Dictionary = parsed["view"]
@@ -1999,9 +2475,27 @@ func load_notes() -> void:
 			zoom = clampf(float(v.get("zoom", 1.0)), 0.05, 30.0)
 
 		if parsed.has("items"):
-			for it in parsed["items"]:
+			var items_arr: Array = parsed["items"]
+			var stroke_jobs: Array[Dictionary] = []
+			for it in items_arr:
 				if it["t"] == "s":
-					var s := Stroke.from_dict(it["d"])
+					stroke_jobs.append(it["d"])
+			var decoded_strokes: Array = []
+			decoded_strokes.resize(stroke_jobs.size())
+			if stroke_jobs.size() >= 200:
+				var sgid := WorkerThreadPool.add_group_task(func(si: int):
+					decoded_strokes[si] = Stroke.from_dict(stroke_jobs[si])
+				, stroke_jobs.size(), -1, true)
+				WorkerThreadPool.wait_for_group_task_completion(sgid)
+			else:
+				for si in range(stroke_jobs.size()):
+					decoded_strokes[si] = Stroke.from_dict(stroke_jobs[si])
+
+			var si_cur := 0
+			for it in items_arr:
+				if it["t"] == "s":
+					var s = decoded_strokes[si_cur]
+					si_cur += 1
 					if s != null:
 						strokes.append(s)
 						draw_order.append(s)
@@ -2011,7 +2505,7 @@ func load_notes() -> void:
 						images.append(img)
 						draw_order.append(img)
 						if img.is_pdf_page:
-							has_pdf_pages = true
+							pdf_pages_list.append(img)
 						elif img.texture == null and img.rel_path != "":
 							pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
 				elif it["t"] == "t":
@@ -2022,9 +2516,6 @@ func load_notes() -> void:
 
 		if json_size >= 0:
 			var warm_snap := _build_fast_snapshot()
-			warm_snap["magic"] = "DVBIN1"
-			warm_snap["json_mtime"] = json_mtime
-			warm_snap["json_size"] = json_size
 			notes_manager.schedule_note_cache_write(path, warm_snap)
 
 	var saved_view := notes_manager.get_note_view(current_notebook, current_note)
@@ -2032,9 +2523,65 @@ func load_notes() -> void:
 		origin = Vector2(float(saved_view.get("x", origin.x)), float(saved_view.get("y", origin.y)))
 		zoom = clampf(float(saved_view.get("z", zoom)), 0.05, 30.0)
 
+	var init_view := _visible_world_rect().grow(600.0)
+
+	# 1. Pre-load cached PDF disk thumbnails only for initially nearby pages (cap 16); rest stream via _update_pdf_pages()
+	if not pdf_pages_list.is_empty():
+		var thumb_view := init_view.grow(maxf(init_view.size.x, init_view.size.y) * 1.0)
+		var vis_pdf: Array[NoteImage] = []
+		var mtime_by_pdf := {}
+		for pitem in pdf_pages_list:
+			if thumb_view.intersects(pitem.get_bounds()):
+				vis_pdf.append(pitem)
+				var gp := pitem.pdf_global_path
+				if not mtime_by_pdf.has(gp):
+					var gp_abs := ProjectSettings.globalize_path(gp)
+					mtime_by_pdf[gp] = int(FileAccess.get_modified_time(gp_abs)) if FileAccess.file_exists(gp_abs) else 0
+				if vis_pdf.size() >= 16:
+					break
+		var npdf := vis_pdf.size()
+		if npdf > 0:
+			var cached_thumbs: Array = []
+			cached_thumbs.resize(npdf)
+			if npdf >= 2:
+				var pgid := WorkerThreadPool.add_group_task(func(pi: int):
+					var pitem := vis_pdf[pi]
+					var mt := int(mtime_by_pdf.get(pitem.pdf_global_path, -1))
+					var im := PDFImporter.load_cached_thumb_image(pitem.pdf_global_path, pitem.pdf_page_index, mt)
+					if im != null and not im.is_empty():
+						if not im.is_compressed() and not im.has_mipmaps():
+							im.generate_mipmaps()
+						cached_thumbs[pi] = im
+				, npdf, -1, true)
+				WorkerThreadPool.wait_for_group_task_completion(pgid)
+			else:
+				var pitem0 := vis_pdf[0]
+				var mt0 := int(mtime_by_pdf.get(pitem0.pdf_global_path, -1))
+				var im0 := PDFImporter.load_cached_thumb_image(pitem0.pdf_global_path, pitem0.pdf_page_index, mt0)
+				if im0 != null and not im0.is_empty():
+					if not im0.is_compressed() and not im0.has_mipmaps():
+						im0.generate_mipmaps()
+					cached_thumbs[0] = im0
+			for pi in range(npdf):
+				var cim = cached_thumbs[pi]
+				if cim is Image and not (cim as Image).is_empty():
+					var ttex := ImageTexture.create_from_image(cim as Image)
+					vis_pdf[pi].pdf_thumb = ttex
+					vis_pdf[pi].texture = ttex
+
+	# 2. Decode initially visible non-PDF images now, defer off-screen ones to background queue
 	if not pending_imgs.is_empty():
-		if pending_imgs.size() == 1:
-			var entry: Dictionary = pending_imgs[0]
+		var vis_imgs: Array[Dictionary] = []
+		for entry in pending_imgs:
+			var pitem: NoteImage = entry["item"]
+			if init_view.intersects(pitem.get_bounds()):
+				vis_imgs.append(entry)
+			else:
+				pitem.texture = NoteImage.get_pdf_placeholder_texture()
+				_img_load_queue.append(entry)
+
+		if vis_imgs.size() == 1:
+			var entry: Dictionary = vis_imgs[0]
 			var item: NoteImage = entry["item"]
 			var im := Image.load_from_file(str(entry["path"]))
 			if im != null and not im.is_empty():
@@ -2042,12 +2589,12 @@ func load_notes() -> void:
 			else:
 				images.erase(item)
 				draw_order.erase(item)
-		else:
-			var n_imgs := pending_imgs.size()
+		elif vis_imgs.size() >= 2:
+			var n_imgs := vis_imgs.size()
 			var decoded: Array = []
 			decoded.resize(n_imgs)
 			var gid := WorkerThreadPool.add_group_task(func(ti: int):
-				var p_str: String = pending_imgs[ti]["path"]
+				var p_str: String = vis_imgs[ti]["path"]
 				var im := Image.load_from_file(p_str)
 				if im != null and not im.is_empty():
 					if not im.is_compressed() and not im.has_mipmaps():
@@ -2056,7 +2603,7 @@ func load_notes() -> void:
 			, n_imgs, -1, true)
 			WorkerThreadPool.wait_for_group_task_completion(gid)
 			for ii in range(n_imgs):
-				var item: NoteImage = pending_imgs[ii]["item"]
+				var item: NoteImage = vis_imgs[ii]["item"]
 				var im = decoded[ii]
 				if im is Image and not (im as Image).is_empty():
 					item.texture = ImageTexture.create_from_image(im as Image)
@@ -2071,8 +2618,10 @@ func load_notes() -> void:
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
-	if has_pdf_pages:
+	if not pdf_pages_list.is_empty():
 		_update_pdf_pages()
+	else:
+		_update_process_state()
 
 
 # ---------------------------------------------------------------- Input & Gestures
@@ -5579,6 +6128,8 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 
 	var cand_images: Array[NoteImage] = []
 	for img in images:
+		if pdf_locked and img.is_pdf_document_page():
+			continue
 		if _image_interacts_with_lasso(img, sel_poly, lasso_bounds):
 			cand_images.append(img)
 
@@ -7526,6 +8077,33 @@ func set_pdf_dual_page(enabled: bool, reflow_existing: bool = true) -> void:
 		_refresh()
 
 
+func set_pdf_locked(locked: bool) -> void:
+	if pdf_locked == locked:
+		return
+	pdf_locked = locked
+	if locked and not selected_images.is_empty():
+		var kept: Array[NoteImage] = []
+		var removed := false
+		for img in selected_images:
+			if img.is_pdf_document_page():
+				removed = true
+			else:
+				kept.append(img)
+		if removed:
+			if kept.is_empty() and selected_strokes.is_empty() and selected_texts.is_empty():
+				_clear_selection()
+			else:
+				selected_images = kept
+				_update_selection_maps()
+				_recalculate_selection_bounds()
+				_update_selection_menu()
+				_refresh_selection_edit()
+				if overlay != null:
+					overlay.queue_redraw()
+	mark_content_dirty()
+	tool_changed.emit()
+
+
 func reflow_pdf_pages(record_undo: bool = true) -> void:
 	var groups: Dictionary = {}
 	var group_order: Array[String] = []
@@ -7656,7 +8234,7 @@ func import_pdf_pages(pages: Array[Image]) -> void:
 
 	_layout_pdf_group(new_page_items, start_y, 0.0)
 
-	if auto_select_inserted:
+	if auto_select_inserted and not pdf_locked:
 		selected_strokes.clear()
 		selected_texts.clear()
 		selected_images = new_page_items
@@ -7736,6 +8314,8 @@ func arrange_selected_images_in_grid() -> void:
 
 
 func select_whole_pdf_for_selection() -> void:
+	if pdf_locked:
+		return
 	var doc_keys := {}
 	for img in selected_images:
 		if img.is_pdf_document_page():
@@ -7774,7 +8354,8 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	var pdf_filename := pdf_source_path.get_file()
 	var dest_pdf := assets_dir + "/" + pdf_filename
 	var global_dest_pdf := ProjectSettings.globalize_path(dest_pdf)
-	DirAccess.copy_absolute(global_source, global_dest_pdf)
+	if global_source.simplify_path() != global_dest_pdf.simplify_path():
+		DirAccess.copy_absolute(global_source, global_dest_pdf)
 
 	var rel_pdf := _get_note_assets_rel_dir() + "/" + pdf_filename
 
@@ -7803,12 +8384,12 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	var doc_id := rel_pdf + "_" + str(Time.get_unix_time_from_system())
 
 	if PDFImporter.is_pdfium_available():
-		var page_count := PDFImporter.page_count(global_dest_pdf)
-		for i in range(page_count):
-			var t := PDFImporter.render_thumb(global_dest_pdf, i)
-			if t.is_empty():
+		var sizes := PDFImporter.get_all_page_sizes(global_dest_pdf)
+		var placeholder_tex := NoteImage.get_pdf_placeholder_texture()
+		for i in range(sizes.size()):
+			var psize: Vector2 = sizes[i]
+			if psize.x <= 0.0 or psize.y <= 0.0:
 				continue
-			var psize: Vector2 = t.size
 			var page_h := target_w * psize.y / maxf(1.0, psize.x)
 
 			var item := NoteImage.new()
@@ -7817,9 +8398,9 @@ func import_pdf_file(pdf_source_path: String) -> void:
 			item.pdf_doc_id = doc_id
 			item.rel_path = rel_pdf
 			item.pdf_global_path = global_dest_pdf
-			item.pdf_base_size = psize          # new field
-			item.pdf_thumb = t.thumb            # new field
-			item.texture = t.thumb
+			item.pdf_base_size = psize
+			item.pdf_thumb = null
+			item.texture = placeholder_tex
 			item.rect = Rect2(0.0, 0.0, target_w, page_h)
 
 			images.append(item)
@@ -7850,7 +8431,7 @@ func import_pdf_file(pdf_source_path: String) -> void:
 
 	_layout_pdf_group(new_page_items, start_y, 0.0)
 
-	if auto_select_inserted:
+	if auto_select_inserted and not pdf_locked:
 		selected_strokes.clear()
 		selected_texts.clear()
 		selected_images = new_page_items
@@ -7862,6 +8443,8 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	redo_stack.clear()
 	_invalidate_render_batches()
 	_refresh()
+	if is_inside_tree() and not new_page_items.is_empty():
+		_update_pdf_pages()
 
 func undo() -> void:
 	if _is_editing_text():
@@ -9062,6 +9645,8 @@ func _update_selection_menu() -> void:
 			btn_sel_pdf_dual.modulate = Color(1.35, 1.35, 1.35) if pdf_dual_page else Color(1, 1, 1, 0.8)
 		if btn_sel_whole_pdf != null:
 			btn_sel_whole_pdf.visible = has_pdf_sel
+		if btn_sel_lock_pdf != null:
+			btn_sel_lock_pdf.visible = has_pdf_sel and not pdf_locked
 		if btn_sel_arrange_grid != null:
 			btn_sel_arrange_grid.visible = (selected_images.size() >= 2 and non_pdf_count > 0)
 	elif btn_sel_arrange_grid != null:
@@ -9514,6 +10099,14 @@ func _setup_gui() -> void:
 	btn_sel_whole_pdf.visible = false
 	btn_sel_whole_pdf.pressed.connect(select_whole_pdf_for_selection)
 	m_hbox.add_child(btn_sel_whole_pdf)
+
+	btn_sel_lock_pdf = Button.new()
+	UiIcons.apply_button_icon(btn_sel_lock_pdf, "lock", 16.0, "Lock PDF")
+	btn_sel_lock_pdf.focus_mode = Control.FOCUS_NONE
+	btn_sel_lock_pdf.tooltip_text = "Lock PDFs in this note (unlock in Settings)"
+	btn_sel_lock_pdf.visible = false
+	btn_sel_lock_pdf.pressed.connect(func(): set_pdf_locked(true))
+	m_hbox.add_child(btn_sel_lock_pdf)
 
 	btn_sel_arrange_grid = Button.new()
 	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")

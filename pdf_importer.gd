@@ -3,7 +3,9 @@ extends RefCounted
 
 static var _docs := {}  # global_path -> PDFDocument
 static var _pdf_mutex: Mutex = Mutex.new()
+static var _thumb_dir_ready := false
 const MAX_TEX_SIDE := 4096
+const THUMB_SCALE := 0.35
 
 
 static func _get_doc_unlocked(global_path: String):
@@ -63,6 +65,24 @@ static func page_count(global_path: String) -> int:
 		return IOSBridge.pdf_page_count(global_path)
 	return 0
 
+
+static func get_all_page_sizes(global_path: String) -> PackedVector2Array:
+	if ClassDB.class_exists("PDFDocument"):
+		_pdf_mutex.lock()
+		var doc = _get_doc_unlocked(global_path)
+		var out := PackedVector2Array()
+		if doc != null:
+			var cnt: int = doc.get_page_count()
+			out.resize(cnt)
+			for i in range(cnt):
+				var page = doc.get_page(i)
+				out[i] = page.get_page_size() if page != null else Vector2.ZERO
+		_pdf_mutex.unlock()
+		return out
+	if IOSBridge.is_available():
+		return IOSBridge.pdf_page_sizes(global_path)
+	return PackedVector2Array()
+
 ## scale is relative to the page's natural size (1.0 = 1px per PDF point)
 static func render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if ClassDB.class_exists("PDFDocument"):
@@ -78,10 +98,59 @@ static func render_page(global_path: String, page_index: int, scale: float) -> I
 		return IOSBridge.pdf_render_page(global_path, page_index, scale)
 	return null
 
+static func _pdf_thumbs_dir() -> String:
+	return "user://.pdf_thumbs"
+
+
+static func _ensure_pdf_thumbs_dir() -> String:
+	var tdir := _pdf_thumbs_dir()
+	if not _thumb_dir_ready:
+		_pdf_mutex.lock()
+		if not DirAccess.dir_exists_absolute(tdir):
+			DirAccess.make_dir_recursive_absolute(tdir)
+		_thumb_dir_ready = true
+		_pdf_mutex.unlock()
+	return tdir
+
+
+static func get_thumb_cache_path(global_path: String, page_index: int, mtime_override: int = -1) -> String:
+	var gp := ProjectSettings.globalize_path(global_path)
+	var mtime := mtime_override if mtime_override >= 0 else (int(FileAccess.get_modified_time(gp)) if FileAccess.file_exists(gp) else 0)
+	var key := ("%s|%d|%d" % [gp, mtime, page_index]).md5_text()
+	return "%s/%s.jpg" % [_pdf_thumbs_dir(), key]
+
+
+static func load_cached_thumb_image(global_path: String, page_index: int, mtime_override: int = -1) -> Image:
+	var cp := get_thumb_cache_path(global_path, page_index, mtime_override)
+	if not FileAccess.file_exists(cp):
+		return null
+	var img := Image.load_from_file(ProjectSettings.globalize_path(cp))
+	if img != null and not img.is_empty():
+		return img
+	return null
+
+
+static func load_or_render_thumb_image(global_path: String, page_index: int) -> Image:
+	var cached := load_cached_thumb_image(global_path, page_index)
+	if cached != null:
+		return cached
+	var img := render_page(global_path, page_index, THUMB_SCALE)
+	if img != null and not img.is_empty():
+		var tdir := _ensure_pdf_thumbs_dir()
+		var cp := get_thumb_cache_path(global_path, page_index)
+		var cp_gp := ProjectSettings.globalize_path(cp)
+		var tmp_gp := ProjectSettings.globalize_path("%s/.tmp_%d_%d.jpg" % [tdir, page_index, OS.get_thread_caller_id()])
+		if img.save_jpg(tmp_gp, 0.80) == OK:
+			if FileAccess.file_exists(cp_gp):
+				DirAccess.remove_absolute(cp_gp)
+			if DirAccess.rename_absolute(tmp_gp, cp_gp) != OK:
+				DirAccess.remove_absolute(tmp_gp)
+	return img
+
+
 ## Returns {"thumb": ImageTexture, "size": Vector2 (page size in points)}
 static func render_thumb(global_path: String, page_index: int) -> Dictionary:
-	const THUMB_SCALE := 0.3
-	var img := render_page(global_path, page_index, THUMB_SCALE)
+	var img := load_or_render_thumb_image(global_path, page_index)
 	if img == null or img.is_empty():
 		return {}
 	return {

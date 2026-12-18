@@ -185,30 +185,35 @@ static func import_np_note_from_zip(
 					res["title"] = b
 					break
 
+	var assets_dir := canvas._get_note_assets_dir()
+	var assets_rel := canvas._get_note_assets_rel_dir()
+	if not DirAccess.dir_exists_absolute(assets_dir):
+		DirAccess.make_dir_recursive_absolute(assets_dir)
+
+	var file_stamp := "%d_%d" % [Time.get_unix_time_from_system(), Time.get_ticks_usec() % 100000]
+
 	# 1. Import embedded PDF if present so docIndex pages align with rendered PDF pages
 	var pdf_pages_by_doc_idx := {}
+	var pdf_rects_by_doc_idx := {}
 	var pdf_entry := _find_pdf_entry(note_entries, res_prefix, str(ncc_info.get("pdf", "")))
 	if pdf_entry != "":
 		var pdf_bytes := zip.read_file(pdf_entry)
 		if not pdf_bytes.is_empty():
-			var tmp_name := "_np_import_%d_%d.pdf" % [Time.get_ticks_msec(), Time.get_ticks_usec() % 100000]
-			var tmp_dir := OS.get_cache_dir()
-			if tmp_dir.is_empty():
-				tmp_dir = ProjectSettings.globalize_path("user://")
-			var tmp_pdf_path := tmp_dir.path_join(tmp_name)
-			var f := FileAccess.open(tmp_pdf_path, FileAccess.WRITE)
+			var pdf_name := "_np_import_%s.pdf" % file_stamp
+			var dest_pdf := assets_dir.path_join(pdf_name)
+			var f := FileAccess.open(ProjectSettings.globalize_path(dest_pdf), FileAccess.WRITE)
 			if f != null:
 				f.store_buffer(pdf_bytes)
 				f.close()
 				var before_count := canvas.images.size()
-				canvas.import_pdf_file(tmp_pdf_path)
-				DirAccess.remove_absolute(tmp_pdf_path)
+				canvas.import_pdf_file(dest_pdf)
 				for i in range(before_count, canvas.images.size()):
 					var item: NoteImage = canvas.images[i]
 					pdf_pages_by_doc_idx[item.pdf_page_index] = item
+					pdf_rects_by_doc_idx[item.pdf_page_index] = item.rect
 					res["pdf_pages"] = int(res["pdf_pages"]) + 1
 
-	# 2. Gather ordered .p page entries scoped strictly to this note
+	# 2. Gather ordered .p page entries scoped strictly to this note & decode in parallel
 	var page_entries := _collect_ordered_page_entries(note_entries, res_prefix, ncc_info.get("pageList", []))
 	var applied_paper_style := false
 	var standalone_y_cursor := 0.0
@@ -221,86 +226,83 @@ static func import_np_note_from_zip(
 		content_bounds = pb if not has_bounds else content_bounds.merge(pb)
 		has_bounds = true
 
-	var assets_dir := canvas._get_note_assets_dir()
-	var assets_rel := canvas._get_note_assets_rel_dir()
-	if not DirAccess.dir_exists_absolute(assets_dir):
-		DirAccess.make_dir_recursive_absolute(assets_dir)
+	var num_pages := page_entries.size()
+	var raw_pages: Array[PackedByteArray] = []
+	raw_pages.resize(num_pages)
+	var page_ids := PackedStringArray()
+	page_ids.resize(num_pages)
+	for pi in range(num_pages):
+		var pe: String = page_entries[pi]
+		raw_pages[pi] = zip.read_file(pe)
+		page_ids[pi] = pe.get_file().get_basename()
 
-	var file_stamp := "%d_%d" % [Time.get_unix_time_from_system(), Time.get_ticks_usec() % 100000]
+	var decoded_pages: Array = []
+	decoded_pages.resize(num_pages)
+	if num_pages >= 2:
+		var gid := WorkerThreadPool.add_group_task(func(pi: int):
+			decoded_pages[pi] = _decode_np_page_worker(raw_pages[pi], page_ids[pi], pdf_rects_by_doc_idx)
+		, num_pages, -1, true)
+		WorkerThreadPool.wait_for_group_task_completion(gid)
+	elif num_pages == 1:
+		decoded_pages[0] = _decode_np_page_worker(raw_pages[0], page_ids[0], pdf_rects_by_doc_idx)
+
 	var img_counter := 0
-
-	for pe in page_entries:
-		var p_bytes := zip.read_file(pe)
-		var parsed := _parse_page_file(p_bytes)
-		if parsed.is_empty():
+	for pi in range(num_pages):
+		var dp_var = decoded_pages[pi]
+		if not (dp_var is Dictionary) or (dp_var as Dictionary).is_empty():
 			continue
+		var dp: Dictionary = dp_var
 		res["pages"] = int(res["pages"]) + 1
 
-		var meta: Dictionary = parsed["meta"]
-		var idx_dict: Dictionary = parsed["idx"]
-		var pw := maxf(1.0, float(meta.get("width", 1000.0)))
-		var ph := maxf(1.0, float(meta.get("height", 1000.0)))
-
+		var meta: Dictionary = dp["meta"]
 		if not applied_paper_style:
 			_apply_page_background(canvas, meta)
 			applied_paper_style = true
 
-		# Determine page-to-world transform
-		var tx_offset := Vector2.ZERO
-		var sx := 1.0
-		var sy := 1.0
-		var doc_idx_val = meta.get("docIndex", null)
-		var matched_pdf_page: NoteImage = null
-		if doc_idx_val != null and pdf_pages_by_doc_idx.has(int(doc_idx_val)):
-			matched_pdf_page = pdf_pages_by_doc_idx[int(doc_idx_val)]
-			tx_offset = matched_pdf_page.rect.position
-			sx = matched_pdf_page.rect.size.x / pw
-			sy = matched_pdf_page.rect.size.y / ph
-		else:
+		var matched_pdf := bool(dp["matched_pdf"])
+		var tx_offset: Vector2 = dp["tx_offset"]
+		var sx: float = float(dp["sx"])
+		var sy: float = float(dp["sy"])
+		var pw: float = float(dp["pw"])
+		var ph: float = float(dp["ph"])
+		var page_max_y: float = float(dp["local_max_y"])
+
+		if not matched_pdf:
 			if standalone_pages_seen > 0:
 				standalone_y_cursor += ph + 80.0
 			tx_offset = Vector2(0.0, standalone_y_cursor)
 			standalone_pages_seen += 1
+			page_max_y = tx_offset.y + ph
 
-		var w_scale := (sx + sy) * 0.5
-		var hidden_indices := _build_hidden_index_set(meta.get("layerInfos", []))
-		var page_id := pe.get_file().get_basename()
-		var page_max_y := tx_offset.y + ph
+		var page_strokes: Array = dp["strokes"]
+		var image_jobs: Array = dp["image_jobs"]
+		var order: PackedByteArray = dp["order"]
+		var page_id := page_ids[pi]
 
-		var ms: Array = idx_dict.get("ms", [])
-		for obj_i in range(ms.size()):
-			if hidden_indices.has(obj_i):
-				continue
-			var entry: Dictionary = ms[obj_i]
-			var kind := str(entry.get("n", ""))
-			var chunk_start := int(entry.get("s", 0))
-			var chunk_len := int(entry.get("c", 0))
-			if chunk_start < 0 or chunk_len <= 0 or chunk_start + chunk_len > p_bytes.size():
-				continue
-			var chunk := p_bytes.slice(chunk_start, chunk_start + chunk_len)
+		if not matched_pdf and not is_zero_approx(tx_offset.y):
+			var delta := Vector2(0.0, tx_offset.y)
+			for st_var in page_strokes:
+				var st_obj: Stroke = st_var
+				st_obj.translate(delta)
 
-			if kind == "Pen":
-				var st := _decode_pen_chunk(chunk, tx_offset, sx, sy, w_scale)
-				if st != null:
-					canvas.strokes.append(st)
-					canvas.draw_order.append(st)
-					res["strokes"] = int(res["strokes"]) + 1
-					content_bounds = st.bounds if not has_bounds else content_bounds.merge(st.bounds)
-					has_bounds = true
-					page_max_y = maxf(page_max_y, st.bounds.position.y + st.bounds.size.y)
-			elif kind == "FunPen":
-				var st := _decode_funpen_chunk(chunk, tx_offset, sx, sy, w_scale)
-				if st != null:
-					canvas.strokes.append(st)
-					canvas.draw_order.append(st)
-					res["strokes"] = int(res["strokes"]) + 1
-					content_bounds = st.bounds if not has_bounds else content_bounds.merge(st.bounds)
-					has_bounds = true
-					page_max_y = maxf(page_max_y, st.bounds.position.y + st.bounds.size.y)
-			elif kind == "Image":
+		var si_cur := 0
+		var ii_cur := 0
+		for ot in order:
+			if ot == 0:
+				var st_obj: Stroke = page_strokes[si_cur]
+				si_cur += 1
+				canvas.strokes.append(st_obj)
+				canvas.draw_order.append(st_obj)
+				res["strokes"] = int(res["strokes"]) + 1
+				content_bounds = st_obj.bounds if not has_bounds else content_bounds.merge(st_obj.bounds)
+				has_bounds = true
+				page_max_y = maxf(page_max_y, st_obj.bounds.position.y + st_obj.bounds.size.y)
+			elif ot == 1:
+				var job: Dictionary = image_jobs[ii_cur]
+				ii_cur += 1
 				img_counter += 1
 				var img_item := _decode_image_chunk(
-					chunk, zip, note_entries, entry_set, res_prefix, page_id,
+					job["chunk"], zip, note_entries, entry_set, res_prefix, page_id,
 					assets_dir, assets_rel, "%s_%d" % [file_stamp, img_counter],
 					tx_offset, sx, sy
 				)
@@ -313,7 +315,7 @@ static func import_np_note_from_zip(
 					has_bounds = true
 					page_max_y = maxf(page_max_y, ib.position.y + ib.size.y)
 
-		if matched_pdf_page == null and page_entries.size() > 1:
+		if not matched_pdf and num_pages > 1:
 			standalone_y_cursor = page_max_y
 
 	res["content_bounds"] = content_bounds
@@ -739,51 +741,252 @@ static func _build_hidden_index_set(layer_infos_var: Variant) -> Dictionary:
 	return hidden
 
 
-static func _decode_pen_chunk(chunk: PackedByteArray, tx_offset: Vector2, sx: float, sy: float, w_scale: float) -> Stroke:
-	if chunk.size() < 12:
-		return null
+static func _decode_np_page_worker(p_bytes: PackedByteArray, page_id: String, pdf_rects_by_doc_idx: Dictionary) -> Dictionary:
+	var parsed := _parse_page_file(p_bytes)
+	if parsed.is_empty():
+		return {}
+	var meta: Dictionary = parsed["meta"]
+	var idx_dict: Dictionary = parsed["idx"]
+	var pw := maxf(1.0, float(meta.get("width", 1000.0)))
+	var ph := maxf(1.0, float(meta.get("height", 1000.0)))
+
+	var tx_offset := Vector2.ZERO
+	var sx := 1.0
+	var sy := 1.0
+	var matched_pdf := false
+	var doc_idx_val = meta.get("docIndex", null)
+	if doc_idx_val != null and pdf_rects_by_doc_idx.has(int(doc_idx_val)):
+		var pdf_rect: Rect2 = pdf_rects_by_doc_idx[int(doc_idx_val)]
+		tx_offset = pdf_rect.position
+		sx = pdf_rect.size.x / pw
+		sy = pdf_rect.size.y / ph
+		matched_pdf = true
+
+	var w_scale := (sx + sy) * 0.5
+	var hidden_indices := _build_hidden_index_set(meta.get("layerInfos", []))
+
 	var sp := StreamPeerBuffer.new()
 	sp.big_endian = true
-	sp.data_array = chunk
+	sp.data_array = p_bytes
+	var pj_cache := {}
+
+	var page_strokes: Array = []
+	var image_jobs: Array = []
+	var order := PackedByteArray()
+	var local_max_y := tx_offset.y + ph
+
+	var ms: Array = idx_dict.get("ms", [])
+	for obj_i in range(ms.size()):
+		if hidden_indices.has(obj_i):
+			continue
+		var entry: Dictionary = ms[obj_i]
+		var kind := str(entry.get("n", ""))
+		var chunk_start := int(entry.get("s", 0))
+		var chunk_len := int(entry.get("c", 0))
+		if chunk_start < 0 or chunk_len <= 0 or chunk_start + chunk_len > p_bytes.size():
+			continue
+
+		if kind == "Pen":
+			var st := _decode_pen_chunk_sp(sp, chunk_start, chunk_len, tx_offset, sx, sy, w_scale, pj_cache)
+			if st != null:
+				page_strokes.append(st)
+				order.append(0)
+				local_max_y = maxf(local_max_y, st.bounds.position.y + st.bounds.size.y)
+		elif kind == "FunPen":
+			var st := _decode_funpen_chunk_sp(sp, chunk_start, chunk_len, tx_offset, sx, sy, w_scale)
+			if st != null:
+				page_strokes.append(st)
+				order.append(0)
+				local_max_y = maxf(local_max_y, st.bounds.position.y + st.bounds.size.y)
+		elif kind == "Image":
+			image_jobs.append({"chunk": p_bytes.slice(chunk_start, chunk_start + chunk_len), "page_id": page_id})
+			order.append(1)
+
+	return {
+		"meta": meta,
+		"pw": pw,
+		"ph": ph,
+		"matched_pdf": matched_pdf,
+		"tx_offset": tx_offset,
+		"sx": sx,
+		"sy": sy,
+		"local_max_y": local_max_y,
+		"strokes": page_strokes,
+		"image_jobs": image_jobs,
+		"order": order,
+	}
+
+
+static func _smooth_np_stroke(pts: PackedVector2Array, ws: PackedFloat32Array, stroke_w: float, is_variable_w: bool) -> Dictionary:
+	var n := pts.size()
+	if n < 3:
+		return {"points": pts, "widths": ws}
+
+	# Step A: drop tiny duplicate samples below ~8% of stroke width (preserve endpoints)
+	var min_d_sq := maxf(0.0025, stroke_w * stroke_w * 0.0064)
+	var d_pts := PackedVector2Array()
+	var d_ws := PackedFloat32Array()
+	d_pts.append(pts[0])
+	d_ws.append(ws[0] if not ws.is_empty() else stroke_w)
+	var last_p := pts[0]
+	for i in range(1, n - 1):
+		var p := pts[i]
+		if p.distance_squared_to(last_p) >= min_d_sq:
+			d_pts.append(p)
+			d_ws.append(ws[i] if i < ws.size() else stroke_w)
+			last_p = p
+	d_pts.append(pts[n - 1])
+	d_ws.append(ws[n - 1] if n - 1 < ws.size() else stroke_w)
+
+	var m := d_pts.size()
+	if m < 3:
+		return {"points": pts, "widths": ws}
+
+	# Step B: corner-preserving shrinkage-free Taubin smoothing (2 cycles)
+	var cw := PackedFloat32Array()
+	cw.resize(m)
+	cw[0] = 0.0
+	cw[m - 1] = 0.0
+	for i in range(1, m - 1):
+		var d0 := d_pts[i] - d_pts[i - 1]
+		var d1 := d_pts[i + 1] - d_pts[i]
+		var l0 := d0.length()
+		var l1 := d1.length()
+		if l0 > 1e-5 and l1 > 1e-5:
+			var dot := (d0 / l0).dot(d1 / l1)
+			cw[i] = clampf((dot + 0.35) / 0.85, 0.15, 1.0)
+		else:
+			cw[i] = 0.15
+
+	var cur := d_pts
+	var buf := cur.duplicate()
+	const LAM := 0.42
+	const MU := -0.44
+	for _cyc in range(2):
+		for i in range(1, m - 1):
+			var avg := (cur[i - 1] + cur[i + 1]) * 0.5
+			buf[i] = cur[i] + (avg - cur[i]) * (LAM * cw[i])
+		for i in range(1, m - 1):
+			var avg2 := (buf[i - 1] + buf[i + 1]) * 0.5
+			cur[i] = buf[i] + (avg2 - buf[i]) * (MU * cw[i])
+
+	if is_variable_w and d_ws.size() == m:
+		var w_tmp := d_ws.duplicate()
+		for i in range(1, m - 1):
+			d_ws[i] = w_tmp[i - 1] * 0.25 + w_tmp[i] * 0.5 + w_tmp[i + 1] * 0.25
+
+	# Step C: selective corner-cutting subdivision on coarse curved bends (> ~15 deg, not sharp)
+	var coarse_thresh := maxf(stroke_w * 0.85, 0.85)
+	var out_p := PackedVector2Array()
+	var out_w := PackedFloat32Array()
+	out_p.append(cur[0])
+	out_w.append(d_ws[0])
+	for i in range(1, m - 1):
+		var v0 := cur[i - 1] - cur[i]
+		var v1 := cur[i + 1] - cur[i]
+		var l0 := v0.length()
+		var l1 := v1.length()
+		var do_sub := false
+		if l0 > 1e-5 and l1 > 1e-5 and maxf(l0, l1) > coarse_thresh:
+			var dir0 := -v0 / l0
+			var dir1 := v1 / l1
+			var dot := dir0.dot(dir1)
+			if dot < 0.966 and dot > -0.25:
+				do_sub = true
+		if do_sub:
+			out_p.append(cur[i] * 0.75 + cur[i - 1] * 0.25)
+			out_p.append(cur[i] * 0.75 + cur[i + 1] * 0.25)
+			if is_variable_w:
+				out_w.append(d_ws[i] * 0.75 + d_ws[i - 1] * 0.25)
+				out_w.append(d_ws[i] * 0.75 + d_ws[i + 1] * 0.25)
+			else:
+				out_w.append(stroke_w)
+				out_w.append(stroke_w)
+		else:
+			out_p.append(cur[i])
+			out_w.append(d_ws[i])
+	out_p.append(cur[m - 1])
+	out_w.append(d_ws[m - 1])
+	return {"points": out_p, "widths": out_w}
+
+
+static func _compute_stroke_bounds(pts: PackedVector2Array, ws: PackedFloat32Array) -> Rect2:
+	if pts.is_empty():
+		return Rect2()
+	var mn := pts[0]
+	var mx := pts[0]
+	var wmax := 0.0
+	for i in range(pts.size()):
+		mn = mn.min(pts[i])
+		mx = mx.max(pts[i])
+		if i < ws.size():
+			wmax = maxf(wmax, ws[i])
+	return Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
+
+
+static func _decode_pen_chunk_sp(
+	sp: StreamPeerBuffer,
+	chunk_start: int,
+	chunk_len: int,
+	tx_offset: Vector2,
+	sx: float,
+	sy: float,
+	w_scale: float,
+	pj_cache: Dictionary
+) -> Stroke:
+	if chunk_len < 12:
+		return null
+	sp.seek(chunk_start)
 	var tag := sp.get_u32()
 	if tag != TAG_PEN:
 		return null
 	var jlen := sp.get_u32()
-	if jlen <= 0 or 8 + jlen + 4 > chunk.size():
+	if jlen <= 0 or 8 + jlen + 4 > chunk_len:
 		return null
 	var jraw := sp.get_data(jlen)
 	if int(jraw[0]) != OK:
 		return null
-	var pj_var = JSON.parse_string((jraw[1] as PackedByteArray).get_string_from_utf8())
-	if not (pj_var is Dictionary):
-		return null
-	var pj: Dictionary = pj_var
+	var jstr := (jraw[1] as PackedByteArray).get_string_from_utf8()
+	var pj: Dictionary
+	if pj_cache.has(jstr):
+		pj = pj_cache[jstr]
+	else:
+		var pj_var = JSON.parse_string(jstr)
+		if not (pj_var is Dictionary):
+			return null
+		pj = pj_var
+		pj_cache[jstr] = pj
 
 	var npts := sp.get_u32()
-	if npts <= 0 or 12 + jlen + npts * 8 > chunk.size():
+	if npts <= 0 or 12 + jlen + npts * 8 > chunk_len:
 		return null
 
+	var stroke_w := maxf(0.25, float(pj.get("width", 2.0)) * w_scale)
+	var out_cnt := 2 if npts == 1 else npts
 	var pts := PackedVector2Array()
 	var ws := PackedFloat32Array()
-	var stroke_w := maxf(0.25, float(pj.get("width", 2.0)) * w_scale)
+	pts.resize(out_cnt)
+	ws.resize(out_cnt)
+	ws.fill(stroke_w)
 
-	for _i in range(npts):
+	for i in range(npts):
 		var px := sp.get_float()
 		var py := sp.get_float()
-		pts.append(tx_offset + Vector2(px * sx, py * sy))
-		ws.append(stroke_w)
+		pts[i] = tx_offset + Vector2(px * sx, py * sy)
+	if npts == 1:
+		pts[1] = pts[0]
 
-	if pts.size() == 1:
-		pts.append(pts[0])
-		ws.append(ws[0])
+	var sm := _smooth_np_stroke(pts, ws, stroke_w, false)
+	var final_pts: PackedVector2Array = sm["points"]
+	var final_ws: PackedFloat32Array = sm["widths"]
 
 	var alpha_i := clampi(int(pj.get("alpha", 255)), 0, 255)
 	var bottom := bool(pj.get("bottom", false))
 	var col := _argb_int_to_color(int(pj.get("color", -16777216)))
 
 	var st := Stroke.new()
-	st.points = pts
-	st.widths = ws
+	st.points = final_pts
+	st.widths = final_ws
 	st.color = Color(col.r, col.g, col.b, 1.0)
 	if bottom or alpha_i < 250:
 		st.is_highlighter = true
@@ -792,41 +995,59 @@ static func _decode_pen_chunk(chunk: PackedByteArray, tx_offset: Vector2, sx: fl
 	else:
 		st.is_highlighter = false
 		st.opacity = clampf(float(alpha_i) / 255.0, 0.05, 1.0)
-	st.finalize()
+	st.bounds = _compute_stroke_bounds(final_pts, final_ws)
+	st._stale = true
+	st._dirty = false
+	st.mesh = null
 	return st
 
 
-static func _decode_funpen_chunk(chunk: PackedByteArray, tx_offset: Vector2, sx: float, sy: float, w_scale: float) -> Stroke:
-	if chunk.size() < 16:
+static func _decode_funpen_chunk_sp(
+	sp: StreamPeerBuffer,
+	chunk_start: int,
+	chunk_len: int,
+	tx_offset: Vector2,
+	sx: float,
+	sy: float,
+	w_scale: float
+) -> Stroke:
+	if chunk_len < 16:
 		return null
-	var sp := StreamPeerBuffer.new()
-	sp.big_endian = true
-	sp.data_array = chunk
+	sp.seek(chunk_start)
 	var alpha_i := clampi(sp.get_u32(), 0, 255)
 	var base_w := maxf(0.25, sp.get_float())
 	var argb := sp.get_u32()
 	var npts := sp.get_u32()
-	if npts <= 0 or 16 + npts * 12 > chunk.size():
+	if npts <= 0 or 16 + npts * 12 > chunk_len:
 		return null
 
+	var out_cnt := 2 if npts == 1 else npts
 	var pts := PackedVector2Array()
 	var ws := PackedFloat32Array()
-	for _i in range(npts):
+	pts.resize(out_cnt)
+	ws.resize(out_cnt)
+	var w_sum := 0.0
+	for i in range(npts):
 		var px := sp.get_float()
 		var py := sp.get_float()
 		var pw := sp.get_float()
 		var final_w := maxf(0.2, (pw if pw > 0.0 else base_w) * w_scale)
-		pts.append(tx_offset + Vector2(px * sx, py * sy))
-		ws.append(final_w)
+		pts[i] = tx_offset + Vector2(px * sx, py * sy)
+		ws[i] = final_w
+		w_sum += final_w
+	if npts == 1:
+		pts[1] = pts[0]
+		ws[1] = ws[0]
 
-	if pts.size() == 1:
-		pts.append(pts[0])
-		ws.append(ws[0])
+	var avg_w := w_sum / float(npts)
+	var sm := _smooth_np_stroke(pts, ws, avg_w, true)
+	var final_pts: PackedVector2Array = sm["points"]
+	var final_ws: PackedFloat32Array = sm["widths"]
 
 	var col := _argb_int_to_color(argb)
 	var st := Stroke.new()
-	st.points = pts
-	st.widths = ws
+	st.points = final_pts
+	st.widths = final_ws
 	st.color = Color(col.r, col.g, col.b, 1.0)
 	if alpha_i < 250:
 		st.is_highlighter = true
@@ -834,7 +1055,10 @@ static func _decode_funpen_chunk(chunk: PackedByteArray, tx_offset: Vector2, sx:
 	else:
 		st.is_highlighter = false
 		st.opacity = clampf(float(alpha_i) / 255.0, 0.05, 1.0)
-	st.finalize()
+	st.bounds = _compute_stroke_bounds(final_pts, final_ws)
+	st._stale = true
+	st._dirty = false
+	st.mesh = null
 	return st
 
 

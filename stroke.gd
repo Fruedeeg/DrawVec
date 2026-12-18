@@ -1118,8 +1118,8 @@ func to_dict() -> Dictionary:
 func to_fast_dict() -> Dictionary:
 	var fd := {
 		"c": color,
-		"p": points.duplicate(),
-		"w": widths.duplicate(),
+		"p": points,
+		"w": widths,
 		"b": bounds
 	}
 	if is_highlighter:

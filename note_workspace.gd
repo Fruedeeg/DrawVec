@@ -55,9 +55,13 @@ var btn_drag_grip: Button
 var btn_flip_toolbox: Button
 var btn_insert_plus: Button
 var toolbox_vertical := false
+var _toolbox_dock_edge: String = ""   # "", "top", "bottom", "left", "right"
+var _toolbox_style_floating: StyleBoxFlat
+var _toolbox_style_docked: StyleBoxFlat
 var _toolbox_has_custom_pos := false
 var _toolbox_dragging := false
 var _toolbox_drag_offset := Vector2.ZERO
+var _tab_panel_style: StyleBoxFlat
 
 # Tool / Preset Popup
 var tool_popup: PanelContainer
@@ -171,6 +175,7 @@ var lbl_rotate_zone_val: Label
 # PDF & Import controls
 var chk_pdf_dual: CheckButton
 var chk_pdf_cover: CheckButton
+var chk_pdf_locked: CheckButton
 var slider_pdf_width: HSlider
 var lbl_pdf_width_val: Label
 var slider_pdf_row_gap: HSlider
@@ -219,8 +224,10 @@ var export_pdf_dialog: FileDialog
 
 # Workspace controls
 var btn_unsplit: Button
+var opt_toolbar_lines: OptionButton
+var _btn_fullscreen: Button
 
-# Tab drag-to-split & split edge-collapse state
+# Tab drag-to-split, hold-to-drag, drag-scroll & reorder state
 var _tab_drag_idx := -1
 var _tab_drag_start := Vector2.ZERO
 var _prev_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
@@ -228,6 +235,12 @@ var _prev_non_eraser_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
 var _last_tracked_tool: InkCanvas.Tool = InkCanvas.Tool.PEN
 var _tab_dragging := false
 var _tab_drop_zone := ""   # "", "left", "right", "center"
+var _tab_hold_timer: Timer
+var _tab_bar_scrolling := false
+var _tab_bar_scroll_start_x := 0.0
+var _tab_bar_scroll_start_val := 0
+var _tab_reorder_target_idx := -1
+var _tab_drop_indicator: ColorRect
 
 var _split_dragging := false
 var _split_collapse_side := ""   # "", "left", "right"
@@ -308,7 +321,9 @@ func _get_default_settings() -> Dictionary:
 		"palm_rejection_ms": 400,
 		"touch_hold_menu_delay": 0.28,
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
-		"touch_multitap_undo_redo": true
+		"touch_multitap_undo_redo": true,
+		"ios_fullscreen": true,
+		"toolbar_line_mode": 0
 	}
 
 
@@ -317,40 +332,75 @@ func _init() -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _tab_drag_idx != -1:
+	if _tab_drag_idx != -1 or _tab_bar_scrolling:
 		if event is InputEventMouseMotion:
 			var gpos := get_global_mouse_position()
-			if not _tab_dragging and gpos.distance_to(_tab_drag_start) > 12.0:
-				_tab_dragging = true
-			if _tab_dragging and canvas_area != null:
-				var lp := canvas_area.get_local_mouse_position()
-				if Rect2(Vector2.ZERO, canvas_area.size).has_point(lp):
-					var rx := lp.x / maxf(1.0, canvas_area.size.x)
-					if rx < 0.35 and canvases.size() >= 2:
-						_tab_drop_zone = "left"
-					elif rx > 0.65 and canvases.size() >= 2:
-						_tab_drop_zone = "right"
-					elif current_mode == ViewMode.SPLIT:
-						_tab_drop_zone = "center"
-					else:
-						_tab_drop_zone = ""
-				else:
+			if _tab_dragging:
+				if tab_panel != null and tab_panel.get_global_rect().grow(18.0).has_point(gpos):
 					_tab_drop_zone = ""
+					_update_tab_reorder_indicator(gpos)
+				else:
+					_tab_reorder_target_idx = -1
+					if _tab_drop_indicator != null:
+						_tab_drop_indicator.visible = false
+					if canvas_area != null:
+						var lp := canvas_area.get_local_mouse_position()
+						if Rect2(Vector2.ZERO, canvas_area.size).has_point(lp):
+							var rx := lp.x / maxf(1.0, canvas_area.size.x)
+							if rx < 0.35 and canvases.size() >= 2:
+								_tab_drop_zone = "left"
+							elif rx > 0.65 and canvases.size() >= 2:
+								_tab_drop_zone = "right"
+							elif current_mode == ViewMode.SPLIT:
+								_tab_drop_zone = "center"
+							else:
+								_tab_drop_zone = ""
+						else:
+							_tab_drop_zone = ""
 				if split_drop_overlay != null:
 					split_drop_overlay.queue_redraw()
+				get_viewport().set_input_as_handled()
+				return
+			else:
+				if not _tab_bar_scrolling and absf(gpos.x - _tab_drag_start.x) > 8.0:
+					if _tab_hold_timer != null:
+						_tab_hold_timer.stop()
+					_tab_bar_scrolling = true
+				elif not _tab_bar_scrolling and absf(gpos.y - _tab_drag_start.y) > 12.0:
+					if _tab_hold_timer != null:
+						_tab_hold_timer.stop()
+				if _tab_bar_scrolling and tab_scroll != null:
+					tab_scroll.scroll_horizontal = maxi(0, _tab_bar_scroll_start_val - roundi(gpos.x - _tab_drag_start.x))
+					get_viewport().set_input_as_handled()
+					return
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			if _tab_hold_timer != null:
+				_tab_hold_timer.stop()
+			if _tab_drop_indicator != null:
+				_tab_drop_indicator.visible = false
+			var was_scrolling := _tab_bar_scrolling
 			var was_dragging := _tab_dragging
 			var drag_idx := _tab_drag_idx
 			var drop_zone := _tab_drop_zone
+			var reorder_idx := _tab_reorder_target_idx
 			_tab_drag_idx = -1
 			_tab_dragging = false
+			_tab_bar_scrolling = false
 			_tab_drop_zone = ""
+			_tab_reorder_target_idx = -1
+			if drag_idx >= 0 and drag_idx < _tab_pill_map.size() and is_instance_valid(_tab_pill_map[drag_idx]):
+				_tab_pill_map[drag_idx].modulate.a = 1.0
 			if split_drop_overlay != null:
 				split_drop_overlay.queue_redraw()
+			if was_scrolling:
+				get_viewport().set_input_as_handled()
+				return
 			if was_dragging:
-				if drop_zone != "":
+				if reorder_idx != -1:
+					_reorder_tab(drag_idx, reorder_idx)
+				elif drop_zone != "":
 					_apply_tab_drop(drag_idx, drop_zone)
-			else:
+			elif drag_idx >= 0:
 				_activate_tab(drag_idx)
 			get_viewport().set_input_as_handled()
 			return
@@ -378,13 +428,37 @@ func _input(event: InputEvent) -> void:
 
 
 func toggle_fullscreen() -> void:
-	if OS.get_name() in ["Android", "iOS"]:
+	if OS.get_name() == "iOS":
+		var next_fs := not bool(workspace_settings.get("ios_fullscreen", true))
+		workspace_settings["ios_fullscreen"] = next_fs
+		IOSBridge.set_status_bar_hidden(next_fs)
+		_update_safe_area_top_padding()
+		_sync_toolbar()
+		return
+	if OS.get_name() == "Android":
 		return
 	var mode := DisplayServer.window_get_mode()
 	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
 	else:
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
+
+func _update_safe_area_top_padding() -> void:
+	if _tab_panel_style == null:
+		return
+	var pad := 4.0
+	if OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)):
+		var win := get_window()
+		var sf := win.content_scale_factor if win != null else 1.0
+		var safe := DisplayServer.get_display_safe_area()
+		var inset := float(safe.position.y) / maxf(1.0, sf)
+		if inset <= 0.0:
+			inset = 24.0
+		pad += inset
+	if not is_equal_approx(_tab_panel_style.content_margin_top, pad):
+		_tab_panel_style.content_margin_top = pad
+		call_deferred("_layout_floating_hud")
 
 
 func _ready() -> void:
@@ -553,6 +627,7 @@ func _exit_tree() -> void:
 	_save_workspace()
 	if notes_manager != null:
 		notes_manager.wait_pending_writes()
+	InkCanvas.wait_all_detached_tasks()
 
 
 func _notification(what: int) -> void:
@@ -599,6 +674,7 @@ func _setup_ui() -> void:
 	tp_style.content_margin_right = 8
 	tp_style.content_margin_top = 4
 	tp_style.content_margin_bottom = 4
+	_tab_panel_style = tp_style
 	tab_panel.add_theme_stylebox_override("panel", tp_style)
 	vbox.add_child(tab_panel)
 
@@ -616,23 +692,47 @@ func _setup_ui() -> void:
 	tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_scroll.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
-	tab_scroll.custom_minimum_size = Vector2(0, 32)
+	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	tab_scroll.custom_minimum_size = Vector2(0, 42)
+	tab_scroll.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
+			if ev.device == InputEvent.DEVICE_ID_EMULATION:
+				return
+			_tab_drag_idx = -2
+			_tab_drag_start = get_global_mouse_position()
+			_tab_bar_scroll_start_x = _tab_drag_start.x
+			_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal
+			_tab_bar_scrolling = true
+	)
 	tab_center_box.add_child(tab_scroll)
 
 	tab_strip = HBoxContainer.new()
-	tab_strip.add_theme_constant_override("separation", 6)
+	tab_strip.add_theme_constant_override("separation", 8)
 	tab_strip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tab_scroll.add_child(tab_strip)
 
 	btn_new_tab = Button.new()
 	btn_new_tab.text = "+"
 	btn_new_tab.focus_mode = Control.FOCUS_NONE
-	btn_new_tab.custom_minimum_size = Vector2(30, 28)
+	btn_new_tab.custom_minimum_size = Vector2(38, 36)
 	btn_new_tab.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	btn_new_tab.tooltip_text = "Open New Note Tab"
 	btn_new_tab.pressed.connect(_on_new_tab_pressed)
 	tab_center_box.add_child(btn_new_tab)
+
+	_tab_hold_timer = Timer.new()
+	_tab_hold_timer.one_shot = true
+	_tab_hold_timer.wait_time = 0.25
+	_tab_hold_timer.timeout.connect(_on_tab_hold_timeout)
+	add_child(_tab_hold_timer)
+
+	_tab_drop_indicator = ColorRect.new()
+	_tab_drop_indicator.color = Color(0.35, 0.72, 1.0, 0.95)
+	_tab_drop_indicator.size = Vector2(3, 34)
+	_tab_drop_indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_tab_drop_indicator.top_level = true
+	_tab_drop_indicator.visible = false
+	add_child(_tab_drop_indicator)
 
 	# --- Canvas Area + Floating HUD Overlay ---
 	canvas_area = Control.new()
@@ -797,9 +897,18 @@ func _setup_top_right_menu() -> void:
 
 
 func _setup_floating_toolbox() -> void:
+	_toolbox_style_floating = _make_hud_style(12, 10, 7)
+	_toolbox_style_docked = StyleBoxFlat.new()
+	_toolbox_style_docked.bg_color = Color(0.11, 0.13, 0.17, 0.98)
+	_toolbox_style_docked.content_margin_left = 10
+	_toolbox_style_docked.content_margin_right = 10
+	_toolbox_style_docked.content_margin_top = 5
+	_toolbox_style_docked.content_margin_bottom = 5
+	_toolbox_style_docked.border_color = Color(1, 1, 1, 0.14)
+
 	floating_toolbox = PanelContainer.new()
 	floating_toolbox.mouse_filter = Control.MOUSE_FILTER_STOP
-	floating_toolbox.add_theme_stylebox_override("panel", _make_hud_style(12, 10, 7))
+	floating_toolbox.add_theme_stylebox_override("panel", _toolbox_style_floating)
 	floating_toolbox.gui_input.connect(_on_toolbox_drag_input)
 	canvas_area.add_child(floating_toolbox)
 
@@ -968,6 +1077,31 @@ func _detach_node(n: Control) -> void:
 		n.get_parent().remove_child(n)
 
 
+func _is_toolbox_single_line() -> bool:
+	var mode := int(workspace_settings.get("toolbar_line_mode", 0))
+	if mode == 1:
+		return true
+	if mode == 2:
+		return false
+	return _toolbox_dock_edge != ""
+
+
+func _apply_toolbox_style() -> void:
+	if floating_toolbox == null:
+		return
+	if _toolbox_dock_edge == "":
+		if _toolbox_style_floating != null:
+			floating_toolbox.add_theme_stylebox_override("panel", _toolbox_style_floating)
+		return
+	if _toolbox_style_docked == null:
+		return
+	_toolbox_style_docked.border_width_left = 1 if _toolbox_dock_edge == "right" else 0
+	_toolbox_style_docked.border_width_right = 1 if _toolbox_dock_edge == "left" else 0
+	_toolbox_style_docked.border_width_top = 1 if _toolbox_dock_edge == "bottom" else 0
+	_toolbox_style_docked.border_width_bottom = 1 if _toolbox_dock_edge == "top" else 0
+	floating_toolbox.add_theme_stylebox_override("panel", _toolbox_style_docked)
+
+
 func _rebuild_toolbox_layout() -> void:
 	var persistent: Array[Control] = [
 		btn_drag_grip, btn_flip_toolbox,
@@ -987,7 +1121,18 @@ func _rebuild_toolbox_layout() -> void:
 		_toolbox_root_box.queue_free()
 		_toolbox_root_box = null
 
-	if not toolbox_vertical:
+	if btn_flip_toolbox != null:
+		btn_flip_toolbox.visible = (_toolbox_dock_edge == "")
+	_apply_toolbox_style()
+
+	var is_single := _is_toolbox_single_line()
+	var vert := (_toolbox_dock_edge == "left" or _toolbox_dock_edge == "right") if _toolbox_dock_edge != "" else toolbox_vertical
+	toolbox_vertical = vert
+
+	var primary_tools: Array[Button] = [btn_pen, btn_highlighter, btn_hull_highlighter, btn_eraser, btn_lasso_eraser]
+	var secondary_tools: Array[Button] = [btn_select, btn_text, btn_dashed, btn_line]
+
+	if not vert:
 		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
 		var root_v := VBoxContainer.new()
 		root_v.add_theme_constant_override("separation", 6)
@@ -995,35 +1140,38 @@ func _rebuild_toolbox_layout() -> void:
 		_toolbox_root_box = root_v
 
 		var row1 := HBoxContainer.new()
+		row1.alignment = BoxContainer.ALIGNMENT_CENTER
 		row1.add_theme_constant_override("separation", 5)
 		root_v.add_child(row1)
 
 		row1.add_child(btn_drag_grip)
-		row1.add_child(btn_flip_toolbox)
+		if btn_flip_toolbox.visible:
+			row1.add_child(btn_flip_toolbox)
 		row1.add_child(VSeparator.new())
-		row1.add_child(btn_pen)
-		row1.add_child(btn_line)
-		row1.add_child(btn_dashed)
-		row1.add_child(btn_text)
-		row1.add_child(btn_highlighter)
-		row1.add_child(btn_hull_highlighter)
-		row1.add_child(btn_select)
-		row1.add_child(btn_eraser)
-		row1.add_child(btn_lasso_eraser)
+		for b in primary_tools:
+			row1.add_child(b)
+		row1.add_child(VSeparator.new())
+		for b in secondary_tools:
+			row1.add_child(b)
 		row1.add_child(VSeparator.new())
 		row1.add_child(btn_insert_plus)
 
-		var row2 := HBoxContainer.new()
-		row2.alignment = BoxContainer.ALIGNMENT_CENTER
-		row2.add_theme_constant_override("separation", 6)
-		root_v.add_child(row2)
+		var target_palette := row1 if is_single else null
+		if not is_single:
+			var row2 := HBoxContainer.new()
+			row2.alignment = BoxContainer.ALIGNMENT_CENTER
+			row2.add_theme_constant_override("separation", 6)
+			root_v.add_child(row2)
+			target_palette = row2
+		else:
+			row1.add_child(VSeparator.new())
 
 		for cb in color_buttons:
-			row2.add_child(cb)
-		row2.add_child(btn_add_color)
-		row2.add_child(VSeparator.new())
+			target_palette.add_child(cb)
+		target_palette.add_child(btn_add_color)
+		target_palette.add_child(VSeparator.new())
 		for pb in size_preset_buttons:
-			row2.add_child(pb)
+			target_palette.add_child(pb)
 	else:
 		UiIcons.apply_button_icon(btn_flip_toolbox, "flip_horizontal", 16.0)
 		var root_h := HBoxContainer.new()
@@ -1032,35 +1180,38 @@ func _rebuild_toolbox_layout() -> void:
 		_toolbox_root_box = root_h
 
 		var col1 := VBoxContainer.new()
+		col1.alignment = BoxContainer.ALIGNMENT_CENTER
 		col1.add_theme_constant_override("separation", 4)
 		root_h.add_child(col1)
 
 		col1.add_child(btn_drag_grip)
-		col1.add_child(btn_flip_toolbox)
+		if btn_flip_toolbox.visible:
+			col1.add_child(btn_flip_toolbox)
 		col1.add_child(HSeparator.new())
-		col1.add_child(btn_pen)
-		col1.add_child(btn_line)
-		col1.add_child(btn_dashed)
-		col1.add_child(btn_text)
-		col1.add_child(btn_highlighter)
-		col1.add_child(btn_hull_highlighter)
-		col1.add_child(btn_select)
-		col1.add_child(btn_eraser)
-		col1.add_child(btn_lasso_eraser)
+		for b in primary_tools:
+			col1.add_child(b)
+		col1.add_child(HSeparator.new())
+		for b in secondary_tools:
+			col1.add_child(b)
 		col1.add_child(HSeparator.new())
 		col1.add_child(btn_insert_plus)
 
-		var col2 := VBoxContainer.new()
-		col2.alignment = BoxContainer.ALIGNMENT_CENTER
-		col2.add_theme_constant_override("separation", 6)
-		root_h.add_child(col2)
+		var target_palette := col1 if is_single else null
+		if not is_single:
+			var col2 := VBoxContainer.new()
+			col2.alignment = BoxContainer.ALIGNMENT_CENTER
+			col2.add_theme_constant_override("separation", 6)
+			root_h.add_child(col2)
+			target_palette = col2
+		else:
+			col1.add_child(HSeparator.new())
 
 		for cb in color_buttons:
-			col2.add_child(cb)
-		col2.add_child(btn_add_color)
-		col2.add_child(HSeparator.new())
+			target_palette.add_child(cb)
+		target_palette.add_child(btn_add_color)
+		target_palette.add_child(HSeparator.new())
 		for pb in size_preset_buttons:
-			col2.add_child(pb)
+			target_palette.add_child(pb)
 
 	floating_toolbox.reset_size()
 	call_deferred("_layout_floating_hud")
@@ -1084,23 +1235,69 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 	if floating_toolbox == null or canvas_area == null:
 		return
 	_toolbox_has_custom_pos = true
+	var lp := canvas_area.get_local_mouse_position()
+	var cw := canvas_area.size.x
+	var ch := canvas_area.size.y
+
+	if _toolbox_dock_edge != "":
+		var tb_r := Rect2(floating_toolbox.position, floating_toolbox.size)
+		var undock := false
+		match _toolbox_dock_edge:
+			"top":
+				undock = lp.y > tb_r.end.y + 36.0
+			"bottom":
+				undock = lp.y < tb_r.position.y - 36.0
+			"left":
+				undock = lp.x > tb_r.end.x + 36.0
+			"right":
+				undock = lp.x < tb_r.position.x - 36.0
+		if not undock:
+			return
+		_toolbox_dock_edge = ""
+		_rebuild_toolbox_layout()
+		var fl_sz := floating_toolbox.get_combined_minimum_size()
+		_toolbox_drag_offset = fl_sz * 0.5
+		target_pos = lp - _toolbox_drag_offset
+
 	var tb_sz := floating_toolbox.size
 	if tb_sz.x <= 1.0:
 		tb_sz = floating_toolbox.get_combined_minimum_size()
-	var max_x := maxf(8.0, canvas_area.size.x - tb_sz.x - 8.0)
-	var max_y := maxf(8.0, canvas_area.size.y - tb_sz.y - 8.0)
+
+	var snap_edge := ""
+	if target_pos.y <= 18.0:
+		snap_edge = "top"
+	elif target_pos.y + tb_sz.y >= ch - 18.0:
+		snap_edge = "bottom"
+	elif target_pos.x <= 18.0:
+		snap_edge = "left"
+	elif target_pos.x + tb_sz.x >= cw - 18.0:
+		snap_edge = "right"
+
+	if snap_edge != "":
+		_toolbox_dock_edge = snap_edge
+		toolbox_vertical = (snap_edge == "left" or snap_edge == "right")
+		_rebuild_toolbox_layout()
+		_layout_floating_hud()
+		return
+
+	var max_x := maxf(8.0, cw - tb_sz.x - 8.0)
+	var max_y := maxf(8.0, ch - tb_sz.y - 8.0)
 	floating_toolbox.position = Vector2(clampf(target_pos.x, 8.0, max_x), clampf(target_pos.y, 8.0, max_y))
 	_update_canvas_top_bar_offsets()
 
 
 func _toggle_toolbox_orientation() -> void:
 	_hide_all_popups()
+	if _toolbox_dock_edge != "":
+		return
 	toolbox_vertical = not toolbox_vertical
 	_rebuild_toolbox_layout()
 	_sync_toolbar()
 
 
 func _on_canvas_area_resized() -> void:
+	if OS.get_name() == "iOS":
+		_update_safe_area_top_padding()
 	_layout_floating_hud()
 	_clamp_settings_popup_size()
 	_hide_all_popups()
@@ -1149,12 +1346,12 @@ func _update_top_menus_docking() -> void:
 				top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
 			tab_center_box.alignment = BoxContainer.ALIGNMENT_BEGIN
 			tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			tab_scroll.custom_minimum_size = Vector2(0, 32)
+			tab_scroll.custom_minimum_size = Vector2(0, 42)
 
 	if _top_menus_docked:
 		var max_scroll_w := maxf(40.0, bar_w - left_w - right_w - new_btn_w - 32.0)
 		tab_scroll.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), 32.0)
+		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), 42.0)
 
 
 func _layout_floating_hud() -> void:
@@ -1167,24 +1364,40 @@ func _layout_floating_hud() -> void:
 
 	_update_top_menus_docking()
 
+	var top_clearance := 12.0
+	if _toolbox_dock_edge == "top" and floating_toolbox != null:
+		top_clearance = floating_toolbox.get_combined_minimum_size().y + 8.0
+
 	if not _top_menus_docked:
 		if top_left_menu != null:
 			top_left_menu.reset_size()
-			top_left_menu.position = Vector2(12, 12)
+			var lx := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0
+			top_left_menu.position = Vector2(lx, top_clearance)
 
 		if top_right_menu != null:
 			top_right_menu.reset_size()
 			var tr_sz := top_right_menu.size
 			if tr_sz.x <= 1.0:
 				tr_sz = top_right_menu.get_combined_minimum_size()
-			top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - 12.0), 12.0)
+			var rpad := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "right" and floating_toolbox != null else 12.0
+			top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - rpad), top_clearance)
 
 	if floating_toolbox != null:
 		floating_toolbox.reset_size()
-		var tb_sz := floating_toolbox.size
-		if tb_sz.x <= 1.0:
-			tb_sz = floating_toolbox.get_combined_minimum_size()
-		if _toolbox_has_custom_pos:
+		var tb_sz := floating_toolbox.get_combined_minimum_size()
+		if _toolbox_dock_edge == "top":
+			floating_toolbox.position = Vector2.ZERO
+			floating_toolbox.size = Vector2(cw, tb_sz.y)
+		elif _toolbox_dock_edge == "bottom":
+			floating_toolbox.position = Vector2(0.0, maxf(0.0, ch - tb_sz.y))
+			floating_toolbox.size = Vector2(cw, tb_sz.y)
+		elif _toolbox_dock_edge == "left":
+			floating_toolbox.position = Vector2.ZERO
+			floating_toolbox.size = Vector2(tb_sz.x, ch)
+		elif _toolbox_dock_edge == "right":
+			floating_toolbox.position = Vector2(maxf(0.0, cw - tb_sz.x), 0.0)
+			floating_toolbox.size = Vector2(tb_sz.x, ch)
+		elif _toolbox_has_custom_pos:
 			var px := clampf(floating_toolbox.position.x, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
 			var py := clampf(floating_toolbox.position.y, 8.0, maxf(8.0, ch - tb_sz.y - 8.0))
 			floating_toolbox.position = Vector2(px, py)
@@ -2392,6 +2605,18 @@ func _setup_settings_popup() -> void:
 	)
 	sec_pdf.add_child(chk_pdf_cover)
 
+	chk_pdf_locked = CheckButton.new()
+	chk_pdf_locked.text = "Lock PDFs (This Note)"
+	chk_pdf_locked.focus_mode = Control.FOCUS_NONE
+	chk_pdf_locked.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		var c := get_active_canvas()
+		if c != null:
+			c.set_pdf_locked(on)
+	)
+	sec_pdf.add_child(chk_pdf_locked)
+
 	var r_pw := _add_labeled_slider(sec_pdf, "Page Width", 500.0, 1400.0, 25.0, 850.0, func(v: float):
 		workspace_settings["pdf_page_width"] = v
 		_apply_global_setting("pdf_page_width", v)
@@ -2591,12 +2816,37 @@ func _setup_settings_popup() -> void:
 	b_flip_tb.pressed.connect(_toggle_toolbox_orientation)
 	sec_ws.add_child(b_flip_tb)
 
+	var line_row := HBoxContainer.new()
+	line_row.add_theme_constant_override("separation", 8)
+	var line_lbl := Label.new()
+	line_lbl.text = "Toolbar Lines"
+	line_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line_lbl.add_theme_font_size_override("font_size", 12)
+	line_row.add_child(line_lbl)
+	opt_toolbar_lines = OptionButton.new()
+	opt_toolbar_lines.focus_mode = Control.FOCUS_NONE
+	opt_toolbar_lines.add_item("Auto (1 Line Docked)", 0)
+	opt_toolbar_lines.add_item("1 Line", 1)
+	opt_toolbar_lines.add_item("2 Lines", 2)
+	opt_toolbar_lines.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		workspace_settings["toolbar_line_mode"] = idx
+		_rebuild_toolbox_layout()
+		_sync_toolbar()
+	)
+	line_row.add_child(opt_toolbar_lines)
+	sec_ws.add_child(line_row)
+
 	var b_reset_tb := Button.new()
 	b_reset_tb.text = "Reset Toolbox Position"
 	b_reset_tb.focus_mode = Control.FOCUS_NONE
 	b_reset_tb.pressed.connect(func():
+		_toolbox_dock_edge = ""
+		toolbox_vertical = false
 		_toolbox_has_custom_pos = false
-		_layout_floating_hud()
+		_rebuild_toolbox_layout()
+		_sync_toolbar()
 	)
 	sec_ws.add_child(b_reset_tb)
 
@@ -2605,6 +2855,7 @@ func _setup_settings_popup() -> void:
 	b_fs.focus_mode = Control.FOCUS_NONE
 	b_fs.pressed.connect(toggle_fullscreen)
 	sec_ws.add_child(b_fs)
+	_btn_fullscreen = b_fs
 
 	btn_unsplit = Button.new()
 	btn_unsplit.text = "Exit Split View"
@@ -3329,6 +3580,16 @@ func _is_color_ring_visible(active_c: InkCanvas) -> bool:
 
 
 func _sync_toolbar() -> void:
+	if opt_toolbar_lines != null:
+		opt_toolbar_lines.select(clampi(int(workspace_settings.get("toolbar_line_mode", 0)), 0, 2))
+	if _btn_fullscreen != null:
+		if OS.get_name() == "iOS":
+			var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
+			_btn_fullscreen.text = "Fullscreen (Hide Status Bar)" if not fs_on else "Exit Fullscreen (Show Status Bar)"
+		else:
+			_btn_fullscreen.text = "Toggle Fullscreen (Ctrl+F)"
+	if btn_unsplit != null:
+		btn_unsplit.visible = (current_mode == ViewMode.SPLIT)
 	var active_c := get_active_canvas()
 	if active_c == null or size_preset_buttons.is_empty():
 		return
@@ -3460,6 +3721,8 @@ func _sync_toolbar() -> void:
 		chk_pdf_dual.set_pressed_no_signal(active_c.pdf_dual_page)
 	if chk_pdf_cover != null:
 		chk_pdf_cover.set_pressed_no_signal(active_c.pdf_cover_alone)
+	if chk_pdf_locked != null:
+		chk_pdf_locked.set_pressed_no_signal(active_c.pdf_locked)
 	if slider_pdf_width != null:
 		slider_pdf_width.set_value_no_signal(active_c.pdf_page_width)
 		lbl_pdf_width_val.text = "%d" % roundi(active_c.pdf_page_width)
@@ -3563,6 +3826,7 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) 
 	c.current_note = title
 	c.set_palette(palette_colors)
 	_apply_all_settings_to_canvas(c, true)
+	c._skip_ready_load = true
 
 	c.canvas_activated.connect(func():
 		if _any_popup_visible():
@@ -3712,9 +3976,13 @@ func _close_tab(idx: int, save_before_close: bool = true) -> void:
 		split_left_idx = -1
 		split_right_idx = -1
 		_recent_tab_idx = -1
-		_create_canvas_tab(default_notebook, _generate_unique_quick_note_title(default_notebook), false)
-		active_tab_idx = 0
-		_update_view_mode_layout()
+		active_tab_idx = -1
+		_hide_all_popups()
+		_rebuild_tabs_ui()
+		_sync_toolbar()
+		if notes_manager != null:
+			notes_manager.can_close_to_canvas = false
+			notes_manager.open_manager()
 		return
 
 	# Remap recent_tab_idx
@@ -3821,23 +4089,23 @@ func _rebuild_tabs_ui() -> void:
 		ps.corner_radius_top_right = 7
 		ps.corner_radius_bottom_left = 4
 		ps.corner_radius_bottom_right = 4
-		ps.content_margin_left = 8
-		ps.content_margin_right = 4
-		ps.content_margin_top = 3
-		ps.content_margin_bottom = 3
+		ps.content_margin_left = 14
+		ps.content_margin_right = 8
+		ps.content_margin_top = 7
+		ps.content_margin_bottom = 7
 		pill.add_theme_stylebox_override("panel", ps)
 
 		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override("separation", 4)
+		hb.add_theme_constant_override("separation", 6)
 		pill.add_child(hb)
 
 		if is_left or is_right:
-			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 13.0, Color(0.55, 0.80, 1.0)))
+			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 14.0, Color(0.55, 0.80, 1.0)))
 
 		if _renaming_tab_idx == idx:
 			var le := LineEdit.new()
 			le.text = c.current_note
-			le.custom_minimum_size = Vector2(120, 22)
+			le.custom_minimum_size = Vector2(130, 26)
 			le.expand_to_text_length = true
 			le.text_submitted.connect(func(txt: String): _commit_inline_rename.call_deferred(txt))
 			le.focus_exited.connect(func():
@@ -3849,25 +4117,25 @@ func _rebuild_tabs_ui() -> void:
 		else:
 			var lbl_t := Label.new()
 			lbl_t.text = c.current_note
-			lbl_t.add_theme_font_size_override("font_size", 13)
+			lbl_t.add_theme_font_size_override("font_size", 15)
 			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(0.82, 0.85, 0.90)
 			hb.add_child(lbl_t)
 
 		var b_ren := Button.new()
-		UiIcons.apply_button_icon(b_ren, "pen", 13.0)
+		UiIcons.apply_button_icon(b_ren, "pen", 15.0)
 		b_ren.flat = true
 		b_ren.focus_mode = Control.FOCUS_NONE
-		b_ren.custom_minimum_size = Vector2(22, 22)
+		b_ren.custom_minimum_size = Vector2(28, 28)
 		b_ren.tooltip_text = "Rename Note"
 		b_ren.modulate = Color(0.8, 0.85, 0.92, 0.75)
 		b_ren.pressed.connect(func(): _start_inline_rename(idx))
 		hb.add_child(b_ren)
 
 		var b_close := Button.new()
-		UiIcons.apply_button_icon(b_close, "close", 13.0)
+		UiIcons.apply_button_icon(b_close, "close", 15.0)
 		b_close.flat = true
 		b_close.focus_mode = Control.FOCUS_NONE
-		b_close.custom_minimum_size = Vector2(22, 22)
+		b_close.custom_minimum_size = Vector2(28, 28)
 		b_close.tooltip_text = "Close Tab"
 		b_close.modulate = Color(0.95, 0.7, 0.7, 0.85)
 		b_close.pressed.connect(func(): _close_tab(idx, true))
@@ -3878,6 +4146,8 @@ func _rebuild_tabs_ui() -> void:
 				return
 			if ev is InputEventMouseButton:
 				var mb := ev as InputEventMouseButton
+				if mb.device == InputEvent.DEVICE_ID_EMULATION:
+					return
 				if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
 					if mb.double_click:
 						_start_inline_rename(idx)
@@ -3885,7 +4155,13 @@ func _rebuild_tabs_ui() -> void:
 					_tab_drag_idx = idx
 					_tab_drag_start = get_global_mouse_position()
 					_tab_dragging = false
+					_tab_bar_scrolling = false
+					_tab_bar_scroll_start_x = _tab_drag_start.x
+					_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal if tab_scroll != null else 0
 					_tab_drop_zone = ""
+					_tab_reorder_target_idx = -1
+					if _tab_hold_timer != null:
+						_tab_hold_timer.start()
 				elif mb.button_index == MOUSE_BUTTON_MIDDLE and mb.pressed:
 					_close_tab(idx, true)
 		)
@@ -3894,6 +4170,79 @@ func _rebuild_tabs_ui() -> void:
 		_tab_pill_map.append(pill)
 	_rebuilding_tabs = false
 	call_deferred("_layout_floating_hud")
+
+
+func _on_tab_hold_timeout() -> void:
+	if _tab_drag_idx < 0 or _tab_bar_scrolling or _tab_dragging:
+		return
+	var gpos := get_global_mouse_position()
+	if gpos.distance_to(_tab_drag_start) > 10.0:
+		return
+	_tab_dragging = true
+	if _tab_drag_idx < _tab_pill_map.size() and is_instance_valid(_tab_pill_map[_tab_drag_idx]):
+		_tab_pill_map[_tab_drag_idx].modulate.a = 0.55
+	if tab_panel != null and tab_panel.get_global_rect().grow(18.0).has_point(gpos):
+		_update_tab_reorder_indicator(gpos)
+	if split_drop_overlay != null:
+		split_drop_overlay.queue_redraw()
+
+
+func _update_tab_reorder_indicator(gpos: Vector2) -> void:
+	if _tab_drop_indicator == null or _tab_pill_map.is_empty():
+		_tab_reorder_target_idx = -1
+		if _tab_drop_indicator != null:
+			_tab_drop_indicator.visible = false
+		return
+	var insert_i := _tab_pill_map.size()
+	var line_x := 0.0
+	var line_y := 0.0
+	var line_h := 34.0
+	for i in range(_tab_pill_map.size()):
+		var p := _tab_pill_map[i]
+		if not is_instance_valid(p):
+			continue
+		var pr := p.get_global_rect()
+		line_y = pr.position.y
+		line_h = maxf(24.0, pr.size.y)
+		if gpos.x < pr.get_center().x:
+			insert_i = i
+			line_x = pr.position.x - 4.0
+			break
+		line_x = pr.end.x + 2.0
+	_tab_reorder_target_idx = insert_i
+	if tab_scroll != null:
+		var sr := tab_scroll.get_global_rect()
+		line_x = clampf(line_x, sr.position.x, sr.end.x - 3.0)
+	_tab_drop_indicator.position = Vector2(line_x, line_y)
+	_tab_drop_indicator.size = Vector2(3.0, line_h)
+	_tab_drop_indicator.visible = true
+
+
+func _reorder_tab(from_idx: int, insert_idx: int) -> void:
+	if from_idx < 0 or from_idx >= canvases.size():
+		return
+	var clamped_ins := clampi(insert_idx, 0, canvases.size())
+	var to_idx := clamped_ins if clamped_ins <= from_idx else clamped_ins - 1
+	if to_idx == from_idx or to_idx < 0 or to_idx >= canvases.size():
+		return
+	var active_c := canvases[active_tab_idx] if (active_tab_idx >= 0 and active_tab_idx < canvases.size()) else null
+	var left_c := canvases[split_left_idx] if (split_left_idx >= 0 and split_left_idx < canvases.size()) else null
+	var right_c := canvases[split_right_idx] if (split_right_idx >= 0 and split_right_idx < canvases.size()) else null
+	var recent_c := canvases[_recent_tab_idx] if (_recent_tab_idx >= 0 and _recent_tab_idx < canvases.size()) else null
+
+	var moved := canvases[from_idx]
+	canvases.remove_at(from_idx)
+	canvases.insert(to_idx, moved)
+
+	if active_c != null:
+		active_tab_idx = canvases.find(active_c)
+	if left_c != null:
+		split_left_idx = canvases.find(left_c)
+	if right_c != null:
+		split_right_idx = canvases.find(right_c)
+	if recent_c != null:
+		_recent_tab_idx = canvases.find(recent_c)
+	_update_view_mode_layout()
 
 
 # ---------------------------------------------------------------- Split Layout, Drag-to-Split & Edge-Collapse
@@ -4076,7 +4425,11 @@ func _draw_split_drop_overlay() -> void:
 
 
 func _update_view_mode_layout() -> void:
+	if notes_manager != null:
+		notes_manager.can_close_to_canvas = not canvases.is_empty()
 	if canvases.is_empty():
+		_rebuild_tabs_ui()
+		_sync_toolbar()
 		return
 	active_tab_idx = clampi(active_tab_idx, 0, canvases.size() - 1)
 
@@ -4125,7 +4478,9 @@ func _on_open_manager_pressed() -> void:
 	if active_c != null:
 		active_c.save_notes(true)
 		notes_manager.set_current_active(active_c.current_notebook, active_c.current_note)
-	notes_manager.open_manager()
+	if notes_manager != null:
+		notes_manager.can_close_to_canvas = not canvases.is_empty()
+		notes_manager.open_manager()
 
 
 func _on_note_opened_from_manager(nb: String, title: String) -> void:
@@ -4211,7 +4566,7 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 		c.origin = Vector2.ZERO
 		c.zoom = 0.8
 	c._refresh()
-	c.save_notes()
+	c.save_notes(true)
 	if notes_manager != null:
 		notes_manager.mark_note_opened(nb, final_title)
 	_activate_tab(idx)
@@ -4352,8 +4707,10 @@ func _open_insert_file_dialog() -> void:
 func _save_workspace() -> void:
 	var tabs_out: Array = []
 	for c in canvases:
-		c.save_notes()
-		tabs_out.append({"nb": c.current_notebook, "note": c.current_note})
+		if c != null and is_instance_valid(c):
+			if not c._is_disposed and c.is_inside_tree():
+				c.save_notes()
+			tabs_out.append({"nb": c.current_notebook, "note": c.current_note})
 
 	var pal_out: Array = []
 	for col in palette_colors:
@@ -4365,6 +4722,7 @@ func _save_workspace() -> void:
 		"split_left_idx": split_left_idx,
 		"split_right_idx": split_right_idx,
 		"toolbox_vertical": toolbox_vertical,
+		"toolbox_dock_edge": _toolbox_dock_edge,
 		"toolbox_custom_pos": _toolbox_has_custom_pos,
 		"toolbox_x": floating_toolbox.position.x if floating_toolbox != null else 0.0,
 		"toolbox_y": floating_toolbox.position.y if floating_toolbox != null else 12.0,
@@ -4425,13 +4783,21 @@ func _load_workspace() -> void:
 			_load_preset_array(pr["eraser"], eraser_presets)
 
 	toolbox_vertical = bool(parsed.get("toolbox_vertical", false))
+	_toolbox_dock_edge = str(parsed.get("toolbox_dock_edge", ""))
+	if not (_toolbox_dock_edge in ["", "top", "bottom", "left", "right"]):
+		_toolbox_dock_edge = ""
 	_toolbox_has_custom_pos = bool(parsed.get("toolbox_custom_pos", false))
-	if _toolbox_has_custom_pos and floating_toolbox != null:
+	if _toolbox_has_custom_pos and _toolbox_dock_edge == "" and floating_toolbox != null:
 		floating_toolbox.position = Vector2(float(parsed.get("toolbox_x", 0.0)), float(parsed.get("toolbox_y", 12.0)))
 	_rebuild_toolbox_layout()
+	if OS.get_name() == "iOS":
+		IOSBridge.set_status_bar_hidden(bool(workspace_settings.get("ios_fullscreen", true)))
+		_update_safe_area_top_padding()
 
 	# Clear initial placeholder canvases before loading saved tabs
 	for c in canvases:
+		c._suppress_exit_save = true
+		c._is_disposed = true
 		if c.get_parent() != null:
 			c.get_parent().remove_child(c)
 		c.queue_free()
@@ -4451,6 +4817,17 @@ func _load_workspace() -> void:
 			_create_canvas_tab(str(parsed["slot_1"].get("nb", default_notebook)), str(parsed["slot_1"].get("note", "Quick Note 2")), true)
 
 	if canvases.is_empty():
+		if parsed.has("tabs"):
+			current_mode = ViewMode.TABS
+			split_left_idx = -1
+			split_right_idx = -1
+			active_tab_idx = -1
+			_rebuild_tabs_ui()
+			_sync_toolbar()
+			if notes_manager != null:
+				notes_manager.can_close_to_canvas = false
+				notes_manager.open_manager()
+			return
 		_create_canvas_tab(default_notebook, "Quick Note 1", false)
 
 	_sync_palette_to_canvases()
