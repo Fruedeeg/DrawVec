@@ -22,6 +22,7 @@ var pdf_file_dialog: FileDialog
 var current_notebook: String = DEFAULT_FOLDER
 var current_note: String = "Quick Note"
 var selected_manager_notebook: String = DEFAULT_FOLDER
+var _manager_opened_once := false
 
 # Metadata & caches
 var _meta_loaded := false
@@ -29,6 +30,7 @@ var _meta_loaded_root := ""
 var _meta: Dictionary = {
 	"sort_mode": SORT_CREATED,
 	"collapsed_folders": {},
+	"last_folder": "",
 	"notes": {}
 }
 var _clipboard_note: Dictionary = {}   # {"folder": String, "title": String}
@@ -99,6 +101,8 @@ var _ctx_title: String = ""
 
 # Unified Mouse/Touch Drag-and-Drop State
 var _folder_rows: Array = []
+var _folder_cards: Array = []
+var _rendered_subfolders := PackedStringArray()
 var _drag_candidate: Dictionary = {}
 var _drag_active := false
 var _drag_ghost: PanelContainer
@@ -162,7 +166,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if prompt_popup != null and prompt_popup.visible:
 			if event.keycode == KEY_ESCAPE:
-				prompt_popup.visible = false
+				_hide_prompt_popup()
 				get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_ESCAPE:
@@ -179,15 +183,37 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 # ---------------------------------------------------------------- Public API
 
+func _set_selected_folder(folder_path: String, persist: bool = true) -> void:
+	var clean := sanitize_folder_path(folder_path)
+	if clean == "":
+		clean = DEFAULT_FOLDER
+	selected_manager_notebook = clean
+	if str(_meta.get("last_folder", "")) != clean:
+		_meta["last_folder"] = clean
+		if persist:
+			_save_meta()
+
+
 func open_manager() -> void:
 	_load_meta()
 	ensure_notebooks_structure()
-	var clean_curr := sanitize_folder_path(current_notebook)
-	if DirAccess.dir_exists_absolute(get_folder_dir(clean_curr)):
-		selected_manager_notebook = clean_curr
+	var chosen := ""
+	var cur_sel := sanitize_folder_path(selected_manager_notebook)
+	if cur_sel != "" and (_manager_opened_once or cur_sel != DEFAULT_FOLDER) and DirAccess.dir_exists_absolute(get_folder_dir(cur_sel)):
+		chosen = cur_sel
 	else:
-		var all_f := get_all_folders()
-		selected_manager_notebook = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+		var last_f := sanitize_folder_path(str(_meta.get("last_folder", "")))
+		if last_f != "" and DirAccess.dir_exists_absolute(get_folder_dir(last_f)):
+			chosen = last_f
+		else:
+			var clean_curr := sanitize_folder_path(current_notebook)
+			if clean_curr != "" and DirAccess.dir_exists_absolute(get_folder_dir(clean_curr)):
+				chosen = clean_curr
+			else:
+				var all_f := get_all_folders()
+				chosen = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+	_manager_opened_once = true
+	_set_selected_folder(chosen, true)
 	_clear_multi_selection(true)
 	if _btn_close_manager != null:
 		_btn_close_manager.visible = can_close_to_canvas
@@ -209,8 +235,7 @@ func close_manager(force: bool = false) -> void:
 		_rendered_folder = ""
 	_preview_card_map.clear()
 	visible = false
-	if prompt_popup != null:
-		prompt_popup.visible = false
+	_hide_prompt_popup()
 	if note_context_menu != null:
 		note_context_menu.hide()
 	if grid_context_menu != null:
@@ -351,6 +376,7 @@ func _load_meta() -> void:
 	_meta = {
 		"sort_mode": SORT_CREATED,
 		"collapsed_folders": {},
+		"last_folder": "",
 		"notes": {}
 	}
 	var p := _meta_path()
@@ -363,6 +389,8 @@ func _load_meta() -> void:
 	_meta["sort_mode"] = sm if (sm == SORT_CREATED or sm == SORT_LAST_OPENED) else SORT_CREATED
 	if parsed.has("collapsed_folders") and typeof(parsed["collapsed_folders"]) == TYPE_DICTIONARY:
 		_meta["collapsed_folders"] = (parsed["collapsed_folders"] as Dictionary).duplicate()
+	if parsed.has("last_folder"):
+		_meta["last_folder"] = sanitize_folder_path(str(parsed.get("last_folder", "")))
 	if parsed.has("notes") and typeof(parsed["notes"]) == TYPE_DICTIONARY:
 		_meta["notes"] = (parsed["notes"] as Dictionary).duplicate(true)
 
@@ -823,7 +851,7 @@ func create_folder(parent_folder: String, raw_name: String) -> String:
 		DirAccess.make_dir_recursive_absolute(abs_dir)
 	if p_clean != "":
 		set_folder_collapsed(p_clean, false)
-	selected_manager_notebook = clean_path
+	_set_selected_folder(clean_path, true)
 	refresh_dialog(true)
 	return clean_path
 
@@ -850,9 +878,9 @@ func rename_folder(old_folder_path: String, new_leaf_name: String) -> String:
 	_migrate_folder_meta_and_previews(old_clean, new_clean)
 
 	if selected_manager_notebook == old_clean:
-		selected_manager_notebook = new_clean
+		_set_selected_folder(new_clean, true)
 	elif selected_manager_notebook.begins_with(old_clean + "/"):
-		selected_manager_notebook = new_clean + selected_manager_notebook.substr(old_clean.length())
+		_set_selected_folder(new_clean + selected_manager_notebook.substr(old_clean.length()), true)
 	if current_notebook == old_clean:
 		current_notebook = new_clean
 	elif current_notebook.begins_with(old_clean + "/"):
@@ -899,9 +927,9 @@ func move_folder(src_folder_path: String, dst_parent_path: String) -> String:
 		set_folder_collapsed(dst_parent, false)
 
 	if selected_manager_notebook == src_clean:
-		selected_manager_notebook = new_clean
+		_set_selected_folder(new_clean, true)
 	elif selected_manager_notebook.begins_with(src_clean + "/"):
-		selected_manager_notebook = new_clean + selected_manager_notebook.substr(src_clean.length())
+		_set_selected_folder(new_clean + selected_manager_notebook.substr(src_clean.length()), true)
 	if current_notebook == src_clean:
 		current_notebook = new_clean
 	elif current_notebook.begins_with(src_clean + "/"):
@@ -966,7 +994,7 @@ func delete_folder(folder_path: String) -> bool:
 	ensure_notebooks_structure()
 	var all_f := get_all_folders()
 	if selected_manager_notebook == clean or selected_manager_notebook.begins_with(prefix):
-		selected_manager_notebook = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+		_set_selected_folder(all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER, true)
 	folder_deleted.emit(clean)
 
 	if current_notebook == clean or current_notebook.begins_with(prefix):
@@ -1616,7 +1644,8 @@ func _update_preview_process_state() -> void:
 	_preview_mutex.lock()
 	var busy := (not _preview_results.is_empty()) or (_preview_active_workers > 0)
 	_preview_mutex.unlock()
-	set_process(visible and (busy or not _preview_job_queue.is_empty() or not _pending_card_infos.is_empty()))
+	var prompt_vis := (prompt_popup != null and prompt_popup.visible)
+	set_process(visible and (busy or not _preview_job_queue.is_empty() or not _pending_card_infos.is_empty() or prompt_vis))
 
 
 func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_process_update: bool = false) -> void:
@@ -1645,6 +1674,8 @@ func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_pr
 
 
 func _process(_delta: float) -> void:
+	if visible and prompt_popup != null and prompt_popup.visible:
+		_update_prompt_popup_position()
 	_reap_completed_preview_tasks()
 	_reap_completed_write_tasks()
 
@@ -2408,7 +2439,7 @@ func _build_ui() -> void:
 	# Left Sidepane: Collapsible Folder Tree
 	var left_panel := PanelContainer.new()
 	left_panel.custom_minimum_size = Vector2(210, 0)
-	var lp_style := StyleBoxFlat.new()
+	var lp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	lp_style.bg_color = Color(0.125, 0.135, 0.165, 1.0)
 	lp_style.corner_radius_top_left = 8
 	lp_style.corner_radius_top_right = 8
@@ -2476,7 +2507,7 @@ func _build_ui() -> void:
 	var right_panel := PanelContainer.new()
 	right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var rp_style := StyleBoxFlat.new()
+	var rp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	rp_style.bg_color = Color(0.11, 0.12, 0.145, 1.0)
 	rp_style.corner_radius_top_left = 8
 	rp_style.corner_radius_top_right = 8
@@ -2525,7 +2556,7 @@ func _build_ui() -> void:
 	# Contextual Bulk Action Bar
 	bulk_action_bar = PanelContainer.new()
 	bulk_action_bar.visible = false
-	var ba_style := StyleBoxFlat.new()
+	var ba_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	ba_style.bg_color = Color(0.16, 0.21, 0.30, 0.96)
 	ba_style.border_color = Color(0.35, 0.56, 0.88, 0.85)
 	ba_style.border_width_left = 1
@@ -2624,7 +2655,7 @@ func _build_drag_ghost() -> void:
 	_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_drag_ghost.visible = false
 
-	var gs := StyleBoxFlat.new()
+	var gs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	gs.bg_color = Color(0.18, 0.24, 0.34, 0.94)
 	gs.border_color = Color(0.5, 0.78, 1.0, 0.95)
 	gs.border_width_left = 1
@@ -2697,8 +2728,8 @@ func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
 		if dtype == "folder":
 			return str(payload.get("path", "")).contains("/")
 		return false
-	if target is _FolderRow:
-		var dst_path := (target as _FolderRow).folder_path
+	if target is _FolderRow or target is _FolderCard:
+		var dst_path: String = target.folder_path
 		if dtype == "note" or dtype == "notes_bulk":
 			return str(payload.get("folder", "")) != dst_path
 		elif dtype == "folder":
@@ -2719,6 +2750,10 @@ func _find_browser_drop_target(global_pos: Vector2, payload: Dictionary) -> Cont
 		if is_instance_valid(row) and (row as Control).get_global_rect().has_point(global_pos):
 			if _can_accept_browser_drop(row, payload):
 				return row
+	for fc in _folder_cards:
+		if is_instance_valid(fc) and (fc as Control).get_global_rect().has_point(global_pos):
+			if _can_accept_browser_drop(fc, payload):
+				return fc
 	return null
 
 
@@ -2780,8 +2815,8 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 		var target := _find_browser_drop_target(global_pos, payload)
 		if target == root_drop_zone and dtype == "folder":
 			move_folder(str(payload.get("path", "")), "")
-		elif target is _FolderRow:
-			var dst_path := (target as _FolderRow).folder_path
+		elif target is _FolderRow or target is _FolderCard:
+			var dst_path: String = target.folder_path
 			if dtype == "notes_bulk":
 				move_notes_bulk(str(payload.get("folder", "")), payload.get("titles", []), dst_path)
 			elif dtype == "note":
@@ -2806,7 +2841,7 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 			var next_folder := str(payload.get("path", DEFAULT_FOLDER))
 			if next_folder != selected_manager_notebook:
 				_clear_multi_selection(true)
-				selected_manager_notebook = next_folder
+				_set_selected_folder(next_folder, true)
 				refresh_dialog(false)
 
 
@@ -2914,12 +2949,10 @@ func _sync_paste_button() -> void:
 func _build_prompt_popup() -> void:
 	prompt_popup = PanelContainer.new()
 	prompt_popup.custom_minimum_size = Vector2(340, 120)
-	prompt_popup.set_anchors_preset(Control.PRESET_CENTER)
-	prompt_popup.grow_horizontal = Control.GROW_DIRECTION_BOTH
-	prompt_popup.grow_vertical = Control.GROW_DIRECTION_BOTH
+	prompt_popup.set_anchors_preset(Control.PRESET_TOP_LEFT)
 	prompt_popup.visible = false
 
-	var p_style := StyleBoxFlat.new()
+	var p_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	p_style.bg_color = Color(0.18, 0.20, 0.25, 0.99)
 	p_style.border_color = Color(0.35, 0.45, 0.65, 0.9)
 	p_style.border_width_left = 1
@@ -2950,7 +2983,7 @@ func _build_prompt_popup() -> void:
 
 	prompt_line_edit.text_submitted.connect(func(text: String):
 		var val := text.strip_edges()
-		prompt_popup.visible = false
+		_hide_prompt_popup()
 		if val != "" and prompt_action_callable.is_valid():
 			prompt_action_callable.call(val)
 	)
@@ -2961,18 +2994,55 @@ func _build_prompt_popup() -> void:
 
 	var b_cancel := Button.new()
 	b_cancel.text = "Cancel"
-	b_cancel.pressed.connect(func(): prompt_popup.visible = false)
+	b_cancel.pressed.connect(func(): _hide_prompt_popup())
 	btns.add_child(b_cancel)
 
 	var b_ok := Button.new()
 	b_ok.text = "OK"
 	b_ok.pressed.connect(func():
 		var val := prompt_line_edit.text.strip_edges()
-		prompt_popup.visible = false
+		_hide_prompt_popup()
 		if val != "" and prompt_action_callable.is_valid():
 			prompt_action_callable.call(val)
 	)
 	btns.add_child(b_ok)
+
+
+func _hide_prompt_popup() -> void:
+	if prompt_popup != null:
+		prompt_popup.visible = false
+	if prompt_line_edit != null and prompt_line_edit.has_focus():
+		prompt_line_edit.release_focus()
+	_update_preview_process_state()
+
+
+func _update_prompt_popup_position() -> void:
+	if prompt_popup == null or not prompt_popup.visible:
+		return
+	var area := size
+	if area.x <= 1.0 or area.y <= 1.0:
+		area = get_viewport_rect().size
+	var pop_sz := prompt_popup.size.max(prompt_popup.get_combined_minimum_size())
+	var win := get_window()
+	var sf := win.content_scale_factor if win != null else 1.0
+	var safe := DisplayServer.get_display_safe_area()
+	var top_pad := maxf(20.0, float(safe.position.y) / maxf(1.0, sf) + 12.0)
+	var kb_h := 0.0
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		var raw_kb := float(DisplayServer.virtual_keyboard_get_height())
+		if raw_kb > 0.0:
+			kb_h = raw_kb / maxf(1.0, sf)
+	var target_y := 0.0
+	if kb_h > 0.0:
+		var max_y := maxf(top_pad, area.y - kb_h - pop_sz.y - 16.0)
+		var avail := maxf(0.0, max_y - top_pad)
+		target_y = top_pad + avail * 0.5
+	elif OS.get_name() in ["Android", "iOS"]:
+		target_y = clampf(area.y * 0.22 - pop_sz.y * 0.5, top_pad, maxf(top_pad, area.y - pop_sz.y - 16.0))
+	else:
+		target_y = clampf((area.y - pop_sz.y) * 0.5, top_pad, maxf(top_pad, area.y - pop_sz.y - 16.0))
+	var target_x := clampf((area.x - pop_sz.x) * 0.5, 12.0, maxf(12.0, area.x - pop_sz.x - 12.0))
+	prompt_popup.position = Vector2(target_x, target_y)
 
 
 func prompt_user(dialog_title: String, default_text: String, on_confirm: Callable) -> void:
@@ -2982,6 +3052,10 @@ func prompt_user(dialog_title: String, default_text: String, on_confirm: Callabl
 		prompt_line_edit.text = default_text
 	prompt_action_callable = on_confirm
 	prompt_popup.visible = true
+	prompt_popup.reset_size()
+	_update_prompt_popup_position()
+	call_deferred("_update_prompt_popup_position")
+	_update_preview_process_state()
 	prompt_line_edit.grab_focus()
 	prompt_line_edit.select_all()
 
@@ -3120,7 +3194,7 @@ func refresh_dialog(rebuild_tree: bool = true) -> void:
 
 	if not DirAccess.dir_exists_absolute(get_folder_dir(selected_manager_notebook)):
 		var all_f := get_all_folders()
-		selected_manager_notebook = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+		_set_selected_folder(all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER, true)
 
 	if lbl_breadcrumb != null:
 		lbl_breadcrumb.text = " / " + selected_manager_notebook.replace("/", " / ")
@@ -3160,9 +3234,12 @@ func _update_folder_tree_selection() -> void:
 func _rebuild_notes_grid() -> void:
 	if notes_grid == null:
 		return
+	var subfolders := get_direct_subfolders(selected_manager_notebook)
+	var cur_subs := PackedStringArray(subfolders)
 	var notes := get_notes_in_notebook(selected_manager_notebook)
 	var sort_mode := get_sort_mode()
-	lbl_notes_section_title.text = "%s (%d)" % [selected_manager_notebook.replace("/", " / "), notes.size()]
+	var folder_lbl := selected_manager_notebook.replace("/", " / ")
+	lbl_notes_section_title.text = "%s (%d)" % [folder_lbl, notes.size()] if subfolders.is_empty() else "%s (%d folders, %d)" % [folder_lbl, subfolders.size(), notes.size()]
 	_update_grid_columns()
 
 	var cur_titles := PackedStringArray()
@@ -3174,12 +3251,13 @@ func _rebuild_notes_grid() -> void:
 		if _selected_notes.has(t):
 			valid_sel[t] = true
 
-	# Fast path: reuse existing _NoteCard children when folder, sort mode, and note list are unchanged
+	# Fast path: reuse existing _NoteCard children when folder, sort mode, subfolders, and note list are unchanged
 	if (
-		not notes.is_empty()
+		(not notes.is_empty() or not subfolders.is_empty())
 		and _pending_card_infos.is_empty()
 		and _rendered_folder == selected_manager_notebook
 		and _rendered_sort_mode == sort_mode
+		and _rendered_subfolders == cur_subs
 		and _rendered_titles == cur_titles
 		and _card_by_title.size() == notes.size()
 	):
@@ -3201,9 +3279,11 @@ func _rebuild_notes_grid() -> void:
 	_preview_queued_set.clear()
 	_pending_card_infos.clear()
 	_preview_card_map.clear()
+	_folder_cards.clear()
 	_card_by_title.clear()
 	_displayed_note_titles.clear()
 	_rendered_folder = selected_manager_notebook
+	_rendered_subfolders = cur_subs
 	_rendered_titles = cur_titles
 	_rendered_sort_mode = sort_mode
 
@@ -3211,13 +3291,18 @@ func _rebuild_notes_grid() -> void:
 		notes_grid.remove_child(c)
 		c.queue_free()
 
-	if notes.is_empty():
+	if notes.is_empty() and subfolders.is_empty():
 		lbl_empty_state.visible = true
 		_selected_notes.clear()
 		_update_bulk_action_bar()
 		_update_preview_process_state()
 		return
 	lbl_empty_state.visible = false
+
+	for sf in subfolders:
+		var fc := _FolderCard.new(self, sf)
+		_folder_cards.append(fc)
+		notes_grid.add_child(fc)
 
 	for n in notes:
 		_displayed_note_titles.append(str(n["title"]))
@@ -3301,7 +3386,7 @@ class _RootDropZone:
 
 	func _init(p_mgr: NotesManager) -> void:
 		manager = p_mgr
-		_style_normal = StyleBoxFlat.new()
+		_style_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_style_normal.bg_color = Color(0.16, 0.175, 0.215, 0.7)
 		_style_normal.corner_radius_top_left = 5
 		_style_normal.corner_radius_top_right = 5
@@ -3353,7 +3438,7 @@ class _FolderRow:
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 		_is_selected = (folder_path == manager.selected_manager_notebook)
-		_style_normal = StyleBoxFlat.new()
+		_style_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_style_normal.bg_color = Color(0.15, 0.165, 0.20, 0.55)
 		_style_normal.corner_radius_top_left = 6
 		_style_normal.corner_radius_top_right = 6
@@ -3475,6 +3560,92 @@ class _FolderRow:
 			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, event.index)
 
 
+class _FolderCard:
+	extends PanelContainer
+	static var _shared_ready := false
+	static var _sb_normal: StyleBoxFlat
+	static var _sb_drop: StyleBoxFlat
+	static var _sb_icon_frame: StyleBoxFlat
+
+	static func _ensure_shared_styles() -> void:
+		if _shared_ready:
+			return
+		_shared_ready = true
+
+		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.95)
+		_sb_normal.border_color = Color(0.24, 0.27, 0.33, 0.85)
+		_sb_normal.set_border_width_all(1)
+		_sb_normal.set_corner_radius_all(10)
+		_sb_normal.set_content_margin_all(8)
+
+		_sb_drop = _sb_normal.duplicate()
+		_sb_drop.bg_color = Color(0.22, 0.29, 0.42, 0.98)
+		_sb_drop.border_color = Color(0.45, 0.72, 1.0, 0.95)
+		_sb_drop.set_border_width_all(2)
+
+		_sb_icon_frame = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_icon_frame.bg_color = Color(0.19, 0.22, 0.28, 0.95)
+		_sb_icon_frame.set_corner_radius_all(6)
+
+	var manager: NotesManager
+	var folder_path: String
+
+	func _init(p_mgr: NotesManager, p_folder_path: String) -> void:
+		_ensure_shared_styles()
+		manager = p_mgr
+		folder_path = p_folder_path
+
+		custom_minimum_size = Vector2(210, 212)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		tooltip_text = folder_path.replace("/", " / ")
+		add_theme_stylebox_override("panel", _sb_normal)
+
+		var vbox := VBoxContainer.new()
+		vbox.add_theme_constant_override("separation", 6)
+		vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(vbox)
+
+		var icon_frame := PanelContainer.new()
+		icon_frame.custom_minimum_size = Vector2(180, 240)
+		icon_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon_frame.add_theme_stylebox_override("panel", _sb_icon_frame)
+		vbox.add_child(icon_frame)
+
+		var center := CenterContainer.new()
+		center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon_frame.add_child(center)
+
+		var f_icon := UiIcons.make_icon_rect("folder", 64.0, Color(0.75, 0.85, 1.0))
+		center.add_child(f_icon)
+
+		var lbl_name := Label.new()
+		lbl_name.text = folder_path.get_file()
+		lbl_name.add_theme_font_size_override("font_size", 14)
+		lbl_name.clip_text = true
+		lbl_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		lbl_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vbox.add_child(lbl_name)
+
+		var lbl_sub := Label.new()
+		lbl_sub.text = "Folder"
+		lbl_sub.add_theme_font_size_override("font_size", 11)
+		lbl_sub.modulate = Color(0.7, 0.74, 0.82, 0.85)
+		lbl_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		vbox.add_child(lbl_sub)
+
+	func set_drop_highlight(active: bool) -> void:
+		add_theme_stylebox_override("panel", _sb_drop if active else _sb_normal)
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+			if event.device == InputEvent.DEVICE_ID_EMULATION:
+				return
+			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, -1)
+		elif event is InputEventScreenTouch and event.pressed:
+			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, event.index)
+
+
 class _NoteCard:
 	extends PanelContainer
 	static var _shared_ready := false
@@ -3491,7 +3662,7 @@ class _NoteCard:
 			return
 		_shared_ready = true
 
-		_sb_normal = StyleBoxFlat.new()
+		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.95)
 		_sb_normal.border_color = Color(0.24, 0.27, 0.33, 0.85)
 		_sb_normal.set_border_width_all(1)
@@ -3515,11 +3686,11 @@ class _NoteCard:
 		_sb_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
 		_sb_selected.set_border_width_all(2)
 
-		_sb_preview_frame = StyleBoxFlat.new()
+		_sb_preview_frame = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_preview_frame.bg_color = Color(0.96, 0.96, 0.95, 1.0)
 		_sb_preview_frame.set_corner_radius_all(6)
 
-		_sb_check_badge = StyleBoxFlat.new()
+		_sb_check_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_check_badge.bg_color = Color(0.22, 0.56, 0.98, 0.95)
 		_sb_check_badge.set_corner_radius_all(10)
 		_sb_check_badge.set_content_margin_all(4)

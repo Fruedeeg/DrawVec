@@ -834,6 +834,61 @@ func hit(p: Vector2, r: float) -> bool:
 	return false
 
 
+func hits_segment(seg_a: Vector2, seg_b: Vector2, r: float, seg_bounds: Rect2) -> bool:
+	if not bounds.intersects(seg_bounds):
+		return false
+	if seg_a.distance_squared_to(seg_b) < 1e-4:
+		return hit(seg_a, r)
+	var n := points.size()
+	if n == 0:
+		return false
+	var r_sq := r * r
+	if is_hull:
+		if n < 3:
+			return false
+		var smin_x := minf(seg_a.x, seg_b.x) - r
+		var smax_x := maxf(seg_a.x, seg_b.x) + r
+		var smin_y := minf(seg_a.y, seg_b.y) - r
+		var smax_y := maxf(seg_a.y, seg_b.y) + r
+		for i in range(n):
+			var p0 := points[i]
+			var p1 := points[(i + 1) % n]
+			if maxf(p0.x, p1.x) < smin_x or minf(p0.x, p1.x) > smax_x or maxf(p0.y, p1.y) < smin_y or minf(p0.y, p1.y) > smax_y:
+				continue
+			if Geometry2D.segment_intersects_segment(seg_a, seg_b, p0, p1) != null:
+				return true
+			var pair := Geometry2D.get_closest_points_between_segments(seg_a, seg_b, p0, p1)
+			if pair[0].distance_squared_to(pair[1]) <= r_sq:
+				return true
+		return false
+	if n == 1:
+		var hw := widths[0] * 0.5
+		var c := Geometry2D.get_closest_point_to_segment(points[0], seg_a, seg_b)
+		var d := c.distance_to(points[0])
+		return absf(d - hw) <= r if is_highlighter else d <= r + hw
+	var sb_min_x := minf(seg_a.x, seg_b.x)
+	var sb_max_x := maxf(seg_a.x, seg_b.x)
+	var sb_min_y := minf(seg_a.y, seg_b.y)
+	var sb_max_y := maxf(seg_a.y, seg_b.y)
+	for i in range(n - 1):
+		var p0 := points[i]
+		var p1 := points[i + 1]
+		var hw := maxf(widths[i], widths[i + 1]) * 0.5
+		var rad := r + hw
+		if maxf(p0.x, p1.x) < sb_min_x - rad or minf(p0.x, p1.x) > sb_max_x + rad or maxf(p0.y, p1.y) < sb_min_y - rad or minf(p0.y, p1.y) > sb_max_y + rad:
+			continue
+		if Geometry2D.segment_intersects_segment(seg_a, seg_b, p0, p1) != null:
+			return true
+		var pair := Geometry2D.get_closest_points_between_segments(seg_a, seg_b, p0, p1)
+		var d_sq := pair[0].distance_squared_to(pair[1])
+		if is_highlighter:
+			if absf(sqrt(d_sq) - hw) <= r:
+				return true
+		elif d_sq <= rad * rad:
+			return true
+	return false
+
+
 ## Used for single-clicking to select an item (matches image click-to-select behavior).
 func hit_select_click(p: Vector2, r: float) -> bool:
 	if not bounds.grow(r).has_point(p):

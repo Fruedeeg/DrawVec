@@ -95,3 +95,29 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr.modulate = tint
 	return tr
+
+
+static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float = 1.2) -> StyleBoxFlat:
+	if sb == null:
+		return null
+	sb.corner_detail = detail
+	sb.anti_aliasing = true
+	sb.anti_aliasing_size = aa_size
+	return sb
+
+
+static func apply_smooth_theme(ctrl: Control, detail: int = 20, aa_size: float = 1.2) -> void:
+	if ctrl == null:
+		return
+	var t: Theme = ctrl.theme.duplicate() if ctrl.theme != null else Theme.new()
+	var def_t := ThemeDB.get_default_theme()
+	if def_t != null:
+		var types := ["Button", "CheckButton", "CheckBox", "OptionButton", "MenuButton", "LineEdit", "TextEdit", "Panel", "PanelContainer", "PopupMenu", "PopupPanel", "HSlider", "VSlider", "TabContainer", "TabBar", "ScrollContainer", "ProgressBar"]
+		for tn in types:
+			for sn in def_t.get_stylebox_list(tn):
+				var sb := def_t.get_stylebox(sn, tn)
+				if sb is StyleBoxFlat:
+					var dup := sb.duplicate() as StyleBoxFlat
+					smooth_stylebox(dup, detail, aa_size)
+					t.set_stylebox(sn, tn, dup)
+	ctrl.theme = t

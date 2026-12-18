@@ -79,6 +79,12 @@ var lbl_popup_opacity_val: Label
 var popup_eraser_mode_row: HBoxContainer
 var btn_eraser_partial: Button
 var btn_eraser_whole: Button
+var chk_popup_eraser_hl: CheckButton
+var popup_select_box: VBoxContainer
+var chk_popup_select_hl: CheckButton
+var chk_popup_select_img: CheckButton
+var chk_popup_select_pdf: CheckButton
+var chk_popup_select_rect: CheckButton
 var popup_shape_row: HBoxContainer
 var shape_mode_buttons: Array[Button] = []
 const SHAPE_MODE_ORDER := ["line", "rect", "circle", "triangle", "curve"]
@@ -225,6 +231,7 @@ var export_pdf_dialog: FileDialog
 # Workspace controls
 var btn_unsplit: Button
 var opt_toolbar_lines: OptionButton
+var chk_toolbar_docking: CheckButton
 var _btn_fullscreen: Button
 
 # Tab drag-to-split, hold-to-drag, drag-scroll & reorder state
@@ -262,6 +269,7 @@ var palette_colors: Array[Color] = [
 var color_buttons: Array[Button] = []
 var size_preset_buttons: Array[Button] = []
 var size_preset_previews: Array[Control] = []
+var _preset_pill_style: StyleBoxFlat
 
 var _syncing_toolbar := false
 
@@ -300,6 +308,10 @@ func _get_default_settings() -> Dictionary:
 		"eraser_partial": true,
 		"eraser_radius_px": 14.0,
 		"eraser_affects_highlighters": true,
+		"select_highlights": true,
+		"select_images": true,
+		"select_pdfs": true,
+		"selection_rect_mode": false,
 		"pen_inverted_uses_whole_stroke": true,
 		"auto_select_inserted": true,
 		"selection_fill_enabled": false,
@@ -323,7 +335,9 @@ func _get_default_settings() -> Dictionary:
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
 		"touch_multitap_undo_redo": true,
 		"ios_fullscreen": true,
-		"toolbar_line_mode": 0
+		"android_fullscreen": true,
+		"toolbar_line_mode": 0,
+		"toolbar_docking_enabled": true
 	}
 
 
@@ -362,7 +376,7 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			else:
-				if not _tab_bar_scrolling and absf(gpos.x - _tab_drag_start.x) > 8.0:
+				if not _tab_bar_scrolling and absf(gpos.x - _tab_drag_start.x) > 12.0:
 					if _tab_hold_timer != null:
 						_tab_hold_timer.stop()
 					_tab_bar_scrolling = true
@@ -436,6 +450,11 @@ func toggle_fullscreen() -> void:
 		_sync_toolbar()
 		return
 	if OS.get_name() == "Android":
+		var next_fs := not bool(workspace_settings.get("android_fullscreen", true))
+		workspace_settings["android_fullscreen"] = next_fs
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if next_fs else DisplayServer.WINDOW_MODE_WINDOWED)
+		_update_safe_area_top_padding()
+		_sync_toolbar()
 		return
 	var mode := DisplayServer.window_get_mode()
 	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
@@ -448,7 +467,11 @@ func _update_safe_area_top_padding() -> void:
 	if _tab_panel_style == null:
 		return
 	var pad := 4.0
-	if OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)):
+	var needs_safe_top := (
+		(OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)))
+		or (OS.get_name() == "Android" and not bool(workspace_settings.get("android_fullscreen", true)))
+	)
+	if needs_safe_top:
 		var win := get_window()
 		var sf := win.content_scale_factor if win != null else 1.0
 		var safe := DisplayServer.get_display_safe_area()
@@ -464,6 +487,9 @@ func _update_safe_area_top_padding() -> void:
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	IOSBridge.initialize()
+	if OS.get_name() == "Android":
+		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
+	UiIcons.apply_smooth_theme(self)
 	_setup_ui()
 	_load_workspace()
 	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
@@ -655,7 +681,7 @@ func _make_hud_style(radius: int = 10, pad_h: int = 8, pad_v: int = 6) -> StyleB
 	s.content_margin_right = pad_h
 	s.content_margin_top = pad_v
 	s.content_margin_bottom = pad_v
-	return s
+	return UiIcons.smooth_stylebox(s)
 
 
 # ---------------------------------------------------------------- Setup UI
@@ -696,8 +722,6 @@ func _setup_ui() -> void:
 	tab_scroll.custom_minimum_size = Vector2(0, 42)
 	tab_scroll.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
-			if ev.device == InputEvent.DEVICE_ID_EMULATION:
-				return
 			_tab_drag_idx = -2
 			_tab_drag_start = get_global_mouse_position()
 			_tab_bar_scroll_start_x = _tab_drag_start.x
@@ -974,8 +998,8 @@ func _setup_floating_toolbox() -> void:
 	UiIcons.apply_button_icon(btn_select, "lasso", 20.0)
 	btn_select.custom_minimum_size = Vector2(36, 36)
 	btn_select.focus_mode = Control.FOCUS_NONE
-	btn_select.tooltip_text = "Lasso Select (S)"
-	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, false))
+	btn_select.tooltip_text = "Selection (S) — Click again for options"
+	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, true))
 
 	btn_eraser = Button.new()
 	UiIcons.apply_button_icon(btn_eraser, "eraser", 20.0)
@@ -1053,7 +1077,7 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 		cb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		cb.tooltip_text = "Select color (click again when active to edit/remove)"
 
-		var c_style := StyleBoxFlat.new()
+		var c_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		c_style.bg_color = palette_colors[i]
 		c_style.corner_radius_bottom_left = btn_radius
 		c_style.corner_radius_bottom_right = btn_radius
@@ -1238,19 +1262,20 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 	var lp := canvas_area.get_local_mouse_position()
 	var cw := canvas_area.size.x
 	var ch := canvas_area.size.y
+	var just_undocked := false
 
 	if _toolbox_dock_edge != "":
 		var tb_r := Rect2(floating_toolbox.position, floating_toolbox.size)
 		var undock := false
 		match _toolbox_dock_edge:
 			"top":
-				undock = lp.y > tb_r.end.y + 36.0
+				undock = lp.y > tb_r.end.y + 44.0
 			"bottom":
-				undock = lp.y < tb_r.position.y - 36.0
+				undock = lp.y < tb_r.position.y - 44.0
 			"left":
-				undock = lp.x > tb_r.end.x + 36.0
+				undock = lp.x > tb_r.end.x + 44.0
 			"right":
-				undock = lp.x < tb_r.position.x - 36.0
+				undock = lp.x < tb_r.position.x - 44.0
 		if not undock:
 			return
 		_toolbox_dock_edge = ""
@@ -1258,20 +1283,26 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 		var fl_sz := floating_toolbox.get_combined_minimum_size()
 		_toolbox_drag_offset = fl_sz * 0.5
 		target_pos = lp - _toolbox_drag_offset
+		just_undocked = true
 
 	var tb_sz := floating_toolbox.size
 	if tb_sz.x <= 1.0:
 		tb_sz = floating_toolbox.get_combined_minimum_size()
 
 	var snap_edge := ""
-	if target_pos.y <= 18.0:
-		snap_edge = "top"
-	elif target_pos.y + tb_sz.y >= ch - 18.0:
-		snap_edge = "bottom"
-	elif target_pos.x <= 18.0:
-		snap_edge = "left"
-	elif target_pos.x + tb_sz.x >= cw - 18.0:
-		snap_edge = "right"
+	if not just_undocked and bool(workspace_settings.get("toolbar_docking_enabled", true)):
+		var cx := target_pos.x + tb_sz.x * 0.5
+		var cy := target_pos.y + tb_sz.y * 0.5
+		var in_center_x := (cw > 1.0 and cx >= cw * 0.30 and cx <= cw * 0.70)
+		var in_center_y := (ch > 1.0 and cy >= ch * 0.30 and cy <= ch * 0.70)
+		if in_center_x and target_pos.y <= 18.0:
+			snap_edge = "top"
+		elif in_center_x and target_pos.y + tb_sz.y >= ch - 18.0:
+			snap_edge = "bottom"
+		elif in_center_y and target_pos.x <= 18.0:
+			snap_edge = "left"
+		elif in_center_y and target_pos.x + tb_sz.x >= cw - 18.0:
+			snap_edge = "right"
 
 	if snap_edge != "":
 		_toolbox_dock_edge = snap_edge
@@ -1296,7 +1327,7 @@ func _toggle_toolbox_orientation() -> void:
 
 
 func _on_canvas_area_resized() -> void:
-	if OS.get_name() == "iOS":
+	if OS.get_name() in ["iOS", "Android"]:
 		_update_safe_area_top_padding()
 	_layout_floating_hud()
 	_clamp_settings_popup_size()
@@ -1452,9 +1483,9 @@ func _setup_tool_popup() -> void:
 
 	slider_popup_size = HSlider.new()
 	slider_popup_size.focus_mode = Control.FOCUS_NONE
-	slider_popup_size.min_value = 0.5
+	slider_popup_size.min_value = 0.2
 	slider_popup_size.max_value = 25.0
-	slider_popup_size.step = 0.5
+	slider_popup_size.step = 0.1
 	slider_popup_size.value = 2.5
 	slider_popup_size.custom_minimum_size = Vector2(150, 0)
 	slider_popup_size.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1579,6 +1610,44 @@ func _setup_tool_popup() -> void:
 	)
 	popup_eraser_mode_row.add_child(btn_eraser_whole)
 
+	chk_popup_eraser_hl = CheckButton.new()
+	chk_popup_eraser_hl.text = "Erase Highlights Too"
+	chk_popup_eraser_hl.focus_mode = Control.FOCUS_NONE
+	chk_popup_eraser_hl.visible = false
+	chk_popup_eraser_hl.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["eraser_affects_highlighters"] = on
+		_apply_global_setting("eraser_affects_highlighters", on)
+		_sync_toolbar()
+	)
+	pv.add_child(chk_popup_eraser_hl)
+
+	popup_select_box = VBoxContainer.new()
+	popup_select_box.add_theme_constant_override("separation", 4)
+	popup_select_box.visible = false
+	pv.add_child(popup_select_box)
+
+	var make_sel_chk := func(label_txt: String, setting_key: String, def_on: bool) -> CheckButton:
+		var chk := CheckButton.new()
+		chk.text = label_txt
+		chk.button_pressed = bool(workspace_settings.get(setting_key, def_on))
+		chk.focus_mode = Control.FOCUS_NONE
+		chk.toggled.connect(func(on: bool):
+			if _syncing_toolbar:
+				return
+			workspace_settings[setting_key] = on
+			_apply_global_setting(setting_key, on)
+			_sync_toolbar()
+		)
+		popup_select_box.add_child(chk)
+		return chk
+
+	chk_popup_select_hl = make_sel_chk.call("Select Highlights", "select_highlights", true)
+	chk_popup_select_img = make_sel_chk.call("Select Images", "select_images", true)
+	chk_popup_select_pdf = make_sel_chk.call("Select PDFs", "select_pdfs", true)
+	chk_popup_select_rect = make_sel_chk.call("Square Selection", "selection_rect_mode", false)
+
 	# Shape mode row (Line / Rect / Circle / Triangle / Curve)
 	popup_shape_row = HBoxContainer.new()
 	popup_shape_row.add_theme_constant_override("separation", 4)
@@ -1681,7 +1750,7 @@ func _setup_color_popup() -> void:
 		var qb := Button.new()
 		qb.focus_mode = Control.FOCUS_NONE
 		qb.custom_minimum_size = Vector2(22, 22)
-		var qs := StyleBoxFlat.new()
+		var qs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		qs.bg_color = qc
 		qs.corner_radius_top_left = 4
 		qs.corner_radius_top_right = 4
@@ -1715,7 +1784,7 @@ func _setup_color_popup() -> void:
 	UiIcons.apply_button_icon(_color_adv_toggle, "chevron_right", 14.0, "RGB & Hex")
 	_color_adv_toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	_color_adv_toggle.focus_mode = Control.FOCUS_NONE
-	var adv_h_style := StyleBoxFlat.new()
+	var adv_h_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	adv_h_style.bg_color = Color(1, 1, 1, 0.08)
 	adv_h_style.corner_radius_top_left = 6
 	adv_h_style.corner_radius_top_right = 6
@@ -1995,7 +2064,7 @@ func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: b
 	var header := Button.new()
 	header.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	header.focus_mode = Control.FOCUS_NONE
-	var h_style := StyleBoxFlat.new()
+	var h_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	h_style.bg_color = Color(1, 1, 1, 0.08)
 	h_style.corner_radius_top_left = 6
 	h_style.corner_radius_top_right = 6
@@ -2167,7 +2236,7 @@ func _setup_settings_popup() -> void:
 		pb.focus_mode = Control.FOCUS_NONE
 		pb.custom_minimum_size = Vector2(22, 22)
 		pb.tooltip_text = pp[0]
-		var ps := StyleBoxFlat.new()
+		var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		ps.bg_color = pp[1]
 		ps.corner_radius_top_left = 4
 		ps.corner_radius_top_right = 4
@@ -2483,6 +2552,7 @@ func _setup_settings_popup() -> void:
 			return
 		workspace_settings["eraser_affects_highlighters"] = on
 		_apply_global_setting("eraser_affects_highlighters", on)
+		_sync_toolbar()
 	)
 	sec_eraser.add_child(chk_eraser_hl)
 
@@ -2838,6 +2908,22 @@ func _setup_settings_popup() -> void:
 	line_row.add_child(opt_toolbar_lines)
 	sec_ws.add_child(line_row)
 
+	chk_toolbar_docking = CheckButton.new()
+	chk_toolbar_docking.text = "Auto-Dock Toolbar to Edges"
+	chk_toolbar_docking.button_pressed = bool(workspace_settings.get("toolbar_docking_enabled", true))
+	chk_toolbar_docking.focus_mode = Control.FOCUS_NONE
+	chk_toolbar_docking.toggled.connect(func(on: bool):
+		workspace_settings["toolbar_docking_enabled"] = on
+		if not on and _toolbox_dock_edge != "":
+			_toolbox_dock_edge = ""
+			toolbox_vertical = false
+			_toolbox_has_custom_pos = false
+			_rebuild_toolbox_layout()
+			_layout_floating_hud()
+		_sync_toolbar()
+	)
+	sec_ws.add_child(chk_toolbar_docking)
+
 	var b_reset_tb := Button.new()
 	b_reset_tb.text = "Reset Toolbox Position"
 	b_reset_tb.focus_mode = Control.FOCUS_NONE
@@ -2902,6 +2988,10 @@ func _apply_global_setting(key: String, val) -> void:
 			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
 			"auto_select_inserted": c.auto_select_inserted = bool(val)
 			"selection_fill_enabled": c.selection_fill_enabled = bool(val)
+			"select_highlights": c.select_highlights = bool(val)
+			"select_images": c.select_images = bool(val)
+			"select_pdfs": c.select_pdfs = bool(val)
+			"selection_rect_mode": c.selection_rect_mode = bool(val)
 			"pan_inertia_enabled":
 				c.pan_inertia_enabled = bool(val)
 				if not c.pan_inertia_enabled:
@@ -2960,6 +3050,10 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
 	c.auto_select_inserted = bool(s.get("auto_select_inserted", true))
 	c.selection_fill_enabled = bool(s.get("selection_fill_enabled", false))
+	c.select_highlights = bool(s.get("select_highlights", true))
+	c.select_images = bool(s.get("select_images", true))
+	c.select_pdfs = bool(s.get("select_pdfs", true))
+	c.selection_rect_mode = bool(s.get("selection_rect_mode", false))
 	c.set_dark_mode(bool(s.get("dark_mode", false)))
 	c.set_dark_mode_invert_images(bool(s.get("dark_mode_invert_images", false)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
@@ -3358,6 +3452,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = true
 			popup_opacity_row.visible = false
 			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = false
 			popup_shape_row.visible = false
 		InkCanvas.Tool.LINE:
 			lbl_popup_title.text = "%s Settings" % str(SHAPE_MODE_NAMES.get(c.line_shape_mode, "Shape"))
@@ -3365,6 +3461,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = false
 			popup_opacity_row.visible = false
 			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = false
 			popup_shape_row.visible = true
 		InkCanvas.Tool.TEXT:
 			lbl_popup_title.text = "Text Settings"
@@ -3372,6 +3470,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = false
 			popup_opacity_row.visible = false
 			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = false
 			popup_shape_row.visible = false
 		InkCanvas.Tool.HIGHLIGHTER:
 			lbl_popup_title.text = "Highlighter Settings"
@@ -3379,6 +3479,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = true
 			popup_opacity_row.visible = true
 			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = false
 			popup_shape_row.visible = false
 		InkCanvas.Tool.HULL_HIGHLIGHTER:
 			lbl_popup_title.text = "Selection Highlight Settings"
@@ -3386,6 +3488,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = false
 			popup_opacity_row.visible = true
 			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = false
 			popup_shape_row.visible = false
 		InkCanvas.Tool.ERASER:
 			lbl_popup_title.text = "Eraser Settings"
@@ -3393,6 +3497,17 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_smooth_row.visible = false
 			popup_opacity_row.visible = false
 			popup_eraser_mode_row.visible = true
+			chk_popup_eraser_hl.visible = true
+			popup_select_box.visible = false
+			popup_shape_row.visible = false
+		InkCanvas.Tool.LASSO_SELECT:
+			lbl_popup_title.text = "Selection Settings"
+			popup_size_row.visible = false
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = false
+			chk_popup_eraser_hl.visible = false
+			popup_select_box.visible = true
 			popup_shape_row.visible = false
 		_:
 			_hide_all_popups()
@@ -3439,6 +3554,8 @@ func _toggle_preset_popup(idx: int, anchor_btn: Button) -> void:
 	popup_smooth_row.visible = false
 	popup_opacity_row.visible = false
 	popup_eraser_mode_row.visible = false
+	chk_popup_eraser_hl.visible = false
+	popup_select_box.visible = false
 	popup_shape_row.visible = false
 
 	_syncing_toolbar = true
@@ -3474,7 +3591,7 @@ func _get_tool_size_spec(c: InkCanvas) -> Dictionary:
 		return {"label": "Highlight", "min": 4.0, "max": 50.0, "step": 1.0}
 	elif c.current_tool == InkCanvas.Tool.TEXT or c._is_only_texts_selected() or c._is_editing_text():
 		return {"label": "Text", "min": 8.0, "max": 96.0, "step": 1.0}
-	return {"label": "Size", "min": 0.5, "max": 25.0, "step": 0.5}
+	return {"label": "Size", "min": 0.2, "max": 25.0, "step": 0.1}
 
 
 func _get_current_tool_size(c: InkCanvas) -> float:
@@ -3560,10 +3677,12 @@ func _draw_preset_preview(ctrl: Control, idx: int) -> void:
 		var hc := c._safe_color(c.highlighter_color_index)
 		line_col = hc.lerp(Color.WHITE, 0.25)
 
-	ctrl.draw_circle(Vector2(x0, cy), r, line_col)
-	if x1 > x0:
-		ctrl.draw_rect(Rect2(x0, cy - r, x1 - x0, th), line_col)
-		ctrl.draw_circle(Vector2(x1, cy), r, line_col)
+	if _preset_pill_style == null:
+		_preset_pill_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_preset_pill_style.bg_color = line_col
+	_preset_pill_style.set_corner_radius_all(maxi(1, ceili(r)))
+	var pill_rect := Rect2(x0 - r, cy - r, (x1 - x0) + th, th)
+	ctrl.draw_style_box(_preset_pill_style, pill_rect)
 
 
 func _is_color_ring_visible(active_c: InkCanvas) -> bool:
@@ -3582,10 +3701,15 @@ func _is_color_ring_visible(active_c: InkCanvas) -> bool:
 func _sync_toolbar() -> void:
 	if opt_toolbar_lines != null:
 		opt_toolbar_lines.select(clampi(int(workspace_settings.get("toolbar_line_mode", 0)), 0, 2))
+	if chk_toolbar_docking != null:
+		chk_toolbar_docking.set_pressed_no_signal(bool(workspace_settings.get("toolbar_docking_enabled", true)))
 	if _btn_fullscreen != null:
 		if OS.get_name() == "iOS":
 			var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
 			_btn_fullscreen.text = "Fullscreen (Hide Status Bar)" if not fs_on else "Exit Fullscreen (Show Status Bar)"
+		elif OS.get_name() == "Android":
+			var fs_on := bool(workspace_settings.get("android_fullscreen", true))
+			_btn_fullscreen.text = "Fullscreen (Hide System Bars)" if not fs_on else "Exit Fullscreen (Show System Bars)"
 		else:
 			_btn_fullscreen.text = "Toggle Fullscreen (Ctrl+F)"
 	if btn_unsplit != null:
@@ -3699,6 +3823,16 @@ func _sync_toolbar() -> void:
 		lbl_set_eraser_size_val.text = "%d" % roundi(active_c.eraser_radius_px)
 	if chk_eraser_hl != null:
 		chk_eraser_hl.set_pressed_no_signal(active_c.eraser_affects_highlighters)
+	if chk_popup_eraser_hl != null:
+		chk_popup_eraser_hl.set_pressed_no_signal(active_c.eraser_affects_highlighters)
+	if chk_popup_select_hl != null:
+		chk_popup_select_hl.set_pressed_no_signal(active_c.select_highlights)
+	if chk_popup_select_img != null:
+		chk_popup_select_img.set_pressed_no_signal(active_c.select_images)
+	if chk_popup_select_pdf != null:
+		chk_popup_select_pdf.set_pressed_no_signal(active_c.select_pdfs)
+	if chk_popup_select_rect != null:
+		chk_popup_select_rect.set_pressed_no_signal(active_c.selection_rect_mode)
 	if chk_inverted_whole != null:
 		chk_inverted_whole.set_pressed_no_signal(active_c.pen_inverted_uses_whole_stroke)
 	if chk_auto_select != null:
@@ -4071,7 +4205,7 @@ func _rebuild_tabs_ui() -> void:
 		var pill := PanelContainer.new()
 		pill.mouse_filter = Control.MOUSE_FILTER_STOP
 		pill.tooltip_text = "%s / %s — Drag onto canvas edge to split" % [c.current_notebook, c.current_note]
-		var ps := StyleBoxFlat.new()
+		var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		if is_active:
 			ps.bg_color = Color(0.22, 0.28, 0.38, 0.98)
 			ps.border_color = Color(0.45, 0.72, 1.0, 0.9)
@@ -4146,8 +4280,6 @@ func _rebuild_tabs_ui() -> void:
 				return
 			if ev is InputEventMouseButton:
 				var mb := ev as InputEventMouseButton
-				if mb.device == InputEvent.DEVICE_ID_EMULATION:
-					return
 				if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
 					if mb.double_click:
 						_start_inline_rename(idx)
@@ -4176,7 +4308,7 @@ func _on_tab_hold_timeout() -> void:
 	if _tab_drag_idx < 0 or _tab_bar_scrolling or _tab_dragging:
 		return
 	var gpos := get_global_mouse_position()
-	if gpos.distance_to(_tab_drag_start) > 10.0:
+	if gpos.distance_to(_tab_drag_start) > 14.0:
 		return
 	_tab_dragging = true
 	if _tab_drag_idx < _tab_pill_map.size() and is_instance_valid(_tab_pill_map[_tab_drag_idx]):
@@ -4786,12 +4918,19 @@ func _load_workspace() -> void:
 	_toolbox_dock_edge = str(parsed.get("toolbox_dock_edge", ""))
 	if not (_toolbox_dock_edge in ["", "top", "bottom", "left", "right"]):
 		_toolbox_dock_edge = ""
+	if not bool(workspace_settings.get("toolbar_docking_enabled", true)) and _toolbox_dock_edge != "":
+		_toolbox_dock_edge = ""
+		toolbox_vertical = false
 	_toolbox_has_custom_pos = bool(parsed.get("toolbox_custom_pos", false))
 	if _toolbox_has_custom_pos and _toolbox_dock_edge == "" and floating_toolbox != null:
 		floating_toolbox.position = Vector2(float(parsed.get("toolbox_x", 0.0)), float(parsed.get("toolbox_y", 12.0)))
 	_rebuild_toolbox_layout()
 	if OS.get_name() == "iOS":
 		IOSBridge.set_status_bar_hidden(bool(workspace_settings.get("ios_fullscreen", true)))
+		_update_safe_area_top_padding()
+	elif OS.get_name() == "Android":
+		var fs_on := bool(workspace_settings.get("android_fullscreen", true))
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fs_on else DisplayServer.WINDOW_MODE_WINDOWED)
 		_update_safe_area_top_padding()
 
 	# Clear initial placeholder canvases before loading saved tabs
