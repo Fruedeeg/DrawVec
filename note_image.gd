@@ -14,6 +14,15 @@ var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
 var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
 var pdf_global_path := ""
+static var _pdf_placeholder_tex: ImageTexture = null
+
+
+static func get_pdf_placeholder_texture() -> ImageTexture:
+	if _pdf_placeholder_tex == null:
+		var img := Image.create(4, 4, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0.98, 0.98, 0.98, 1.0))
+		_pdf_placeholder_tex = ImageTexture.create_from_image(img)
+	return _pdf_placeholder_tex
 
 static func make_mipmapped_texture(img: Image) -> ImageTexture:
 	if img == null or img.is_empty():
@@ -156,7 +165,7 @@ func to_dict() -> Dictionary:
 	return d
 
 
-static func from_dict(d: Dictionary, note_base_dir: String) -> NoteImage:
+static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bool = false) -> NoteImage:
 	var item := NoteImage.new()
 	item.rect = Rect2(d["x"], d["y"], d["w"], d["h"])
 	item.rotation = d.get("rot", 0.0)
@@ -171,14 +180,24 @@ static func from_dict(d: Dictionary, note_base_dir: String) -> NoteImage:
 		if item.is_pdf_page:
 			var gp := ProjectSettings.globalize_path(full_path)
 			item.pdf_global_path = gp
+			item.pdf_base_size = Vector2(float(d.get("pdf_w", 0.0)), float(d.get("pdf_h", 0.0)))
+			if item.pdf_base_size == Vector2.ZERO and item.rect.size.x > 0.0 and item.rect.size.y > 0.0:
+				item.pdf_base_size = item.rect.size
 			if FileAccess.file_exists(gp):
-				var t := PDFImporter.render_thumb(gp, item.pdf_page_index)
-				if not t.is_empty():
-					item.pdf_base_size = t.size
-					item.pdf_thumb = t.thumb
-					item.texture = t.thumb
+				if defer_asset_load:
+					item.texture = get_pdf_placeholder_texture()
+					item.pdf_thumb = null
+					item.pdf_tex_scale = 0.0
+				else:
+					var t := PDFImporter.render_thumb(gp, item.pdf_page_index)
+					if not t.is_empty():
+						item.pdf_base_size = t.size
+						item.pdf_thumb = t.thumb
+						item.texture = t.thumb
 		else:
 			if FileAccess.file_exists(full_path):
+				if defer_asset_load:
+					return item
 				var img := Image.load_from_file(full_path)
 				if img != null and not img.is_empty():
 					item.texture = make_mipmapped_texture(img)

@@ -158,14 +158,22 @@ static func eval_quad_bezier(p0: Vector2, p1: Vector2, p2: Vector2, t: float) ->
 
 
 static func eval_catmull_rom(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2, t: float) -> Vector2:
-	var t2 := t * t
-	var t3 := t2 * t
-	return 0.5 * (
-		(2.0 * p1)
-		+ (-p0 + p2) * t
-		+ (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-		+ (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
-	)
+	# Centripetal Catmull-Rom (alpha = 0.5) prevents cusps, loops, and overshoot
+	# on unevenly spaced control points.
+	var t0 := 0.0
+	var t1 := maxf(1e-4, sqrt(p0.distance_to(p1)))
+	var t2 := t1 + maxf(1e-4, sqrt(p1.distance_to(p2)))
+	var t3 := t2 + maxf(1e-4, sqrt(p2.distance_to(p3)))
+	var u := lerpf(t1, t2, clampf(t, 0.0, 1.0))
+
+	var a1 := p0 * ((t1 - u) / (t1 - t0)) + p1 * ((u - t0) / (t1 - t0))
+	var a2 := p1 * ((t2 - u) / (t2 - t1)) + p2 * ((u - t1) / (t2 - t1))
+	var a3 := p2 * ((t3 - u) / (t3 - t2)) + p3 * ((u - t2) / (t3 - t2))
+
+	var b1 := a1 * ((t2 - u) / (t2 - t0)) + a2 * ((u - t0) / (t2 - t0))
+	var b2 := a2 * ((t3 - u) / (t3 - t1)) + a3 * ((u - t1) / (t3 - t1))
+
+	return b1 * ((t2 - u) / (t2 - t1)) + b2 * ((u - t1) / (t2 - t1))
 
 
 static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector2Array:
@@ -181,13 +189,13 @@ static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector
 		for i in range(segs + 1):
 			out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
 		return out
-	var span_segs := 24
 	out.append(cps[0])
 	for s_i in range(n - 1):
 		var p1 := cps[s_i]
 		var p2 := cps[s_i + 1]
 		var p0 := cps[s_i - 1] if s_i > 0 else (2.0 * p1 - p2)
 		var p3 := cps[s_i + 2] if (s_i + 2 < n) else (2.0 * p2 - p1)
+		var span_segs := clampi(roundi(p1.distance_to(p2) * 0.25), 12, 28)
 		for k in range(1, span_segs + 1):
 			out.append(eval_catmull_rom(p0, p1, p2, p3, float(k) / float(span_segs)))
 	return out

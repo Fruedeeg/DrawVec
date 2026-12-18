@@ -1418,8 +1418,10 @@ func _wanted_pdf_scale(item: NoteImage) -> float:
 	var px_per_world := 2.0 * zoom * get_window().content_scale_factor
 	var needed_px := item.rect.size.x * px_per_world
 	var scale := needed_px / maxf(1.0, item.pdf_base_size.x)
-	if scale <= 0.35 and item.pdf_thumb != null:
-		return 0.0
+	if scale <= 0.35:
+		if item.pdf_thumb != null:
+			return 0.0
+		return 0.3
 	# Quantize up to 0.5, 1.0, 1.5, 2, 3, 4... so small zoom changes don't re-render
 	var steps := [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
 	var q: float = steps[-1]
@@ -1444,15 +1446,15 @@ func _update_pdf_pages() -> void:
 		if item.rect.intersects(near):
 			var want := _wanted_pdf_scale(item)
 			if want <= 0.0:
-				if item.pdf_tex_scale > 0.0 and item.pdf_thumb != null:
-					item.texture = item.pdf_thumb
+				if item.pdf_tex_scale > 0.0:
+					item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
 					item.pdf_tex_scale = 0.0
 					fell_back = true
 			elif not is_equal_approx(item.pdf_tex_scale, want):
 				_pdf_queue.append(item)
 		elif item.pdf_tex_scale > 0.0:
 			# Off-screen: free the big texture, fall back to the thumbnail
-			item.texture = item.pdf_thumb
+			item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
 			item.pdf_tex_scale = 0.0
 			fell_back = true
 	if fell_back and viewport != null:
@@ -1538,10 +1540,12 @@ func _process(delta: float) -> void:
 			if _pan_vel_px.length() < PAN_INERTIA_STOP_PX:
 				_stop_pan_inertia()
 			return
-	if panning or not active_touches.is_empty() or (Time.get_ticks_msec() - _last_nav_msec < 180):
-		return
 	if _pdf_queue.is_empty():
 		_update_process_state()
+		return
+	var next_item: NoteImage = _pdf_queue[0]
+	var is_initial_thumb := (next_item.pdf_tex_scale <= 0.0)
+	if not is_initial_thumb and (panning or not active_touches.is_empty() or (Time.get_ticks_msec() - _last_nav_msec < 180)):
 		return
 	var item: NoteImage = _pdf_queue.pop_front()
 	var want := _wanted_pdf_scale(item)
@@ -1551,8 +1555,20 @@ func _process(delta: float) -> void:
 		return
 	var img := PDFImporter.render_page(item.pdf_global_path, item.pdf_page_index, want)
 	if img != null and not img.is_empty():
-		item.texture = NoteImage.make_mipmapped_texture(img)
+		var tex := NoteImage.make_mipmapped_texture(img)
+		item.texture = tex
 		item.pdf_tex_scale = want
+		if item.pdf_thumb == null:
+			if want <= 0.55:
+				item.pdf_thumb = tex
+			else:
+				var tw := maxi(16, roundi(float(img.get_width()) * (0.3 / want)))
+				var th := maxi(16, roundi(float(img.get_height()) * (0.3 / want)))
+				var timg := img.duplicate() as Image
+				if timg.is_compressed():
+					timg.decompress()
+				timg.resize(tw, th, Image.INTERPOLATE_BILINEAR)
+				item.pdf_thumb = NoteImage.make_mipmapped_texture(timg)
 		if viewport != null:
 			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 			_queue_base_layers_redraw()
@@ -1568,7 +1584,7 @@ func to_screen(p: Vector2) -> Vector2:
 
 
 func _zoom_at(screen_p: Vector2, factor: float) -> void:
-	_stop_pan_inertia(false)
+	_stop_pan_inertia(true)
 	var before := to_world(screen_p)
 	zoom = clampf(zoom * factor, 0.05, 90.0)
 	origin = before - screen_p / zoom
@@ -1768,7 +1784,7 @@ func _update_title_label() -> void:
 		notes_manager.set_current_active(current_notebook, current_note)
 
 
-func save_notes() -> void:
+func save_notes(async_write: bool = false) -> void:
 	if _is_editing_text():
 		_commit_text_edit()
 	_flush_pending_localize_images()
@@ -1789,21 +1805,7 @@ func save_notes() -> void:
 		elif item is NoteText:
 			items_out.append({"t": "t", "d": item.to_dict()})
 
-	var s_out := []
-	for s in strokes:
-		s_out.append(s.to_dict())
-	var i_out := []
-	for img in images:
-		i_out.append(img.to_dict())
-	var t_out := []
-	for txt in texts:
-		t_out.append(txt.to_dict())
-
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		return
-
-	f.store_string(JSON.stringify({
+	var payload := {
 		"version": 4,
 		"notebook": current_notebook,
 		"title": current_note,
@@ -1813,7 +1815,6 @@ func save_notes() -> void:
 			"zoom": zoom
 		},
 		"items": items_out,
-		"strokes": s_out,
 		"grid_type": int(grid_type),
 		"grid_spacing": grid_spacing,
 		"grid_opacity": grid_color.a,
@@ -1821,13 +1822,19 @@ func save_notes() -> void:
 		"grid_line_scale": grid_line_scale,
 		"paper_color": paper_color.to_html(false),
 		"pdf_dual_page": pdf_dual_page,
-		"pdf_cover_alone": pdf_cover_alone,
-		"images": i_out,
-		"texts": t_out
-	}))
-	f.close()
+		"pdf_cover_alone": pdf_cover_alone
+	}
 	notes_manager.ensure_note_created(current_notebook, current_note)
-	notes_manager.invalidate_preview(current_notebook, current_note)
+	if async_write:
+		notes_manager.schedule_note_write(path, payload, current_notebook, current_note)
+		return
+	notes_manager.wait_pending_writes(path)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return
+	f.store_string(JSON.stringify(payload))
+	f.close()
+	notes_manager.mark_preview_stale(current_notebook, current_note)
 	
 func open_note(nb_name: String, note_title: String) -> void:
 	if current_notebook == nb_name and current_note == note_title:
@@ -1840,6 +1847,7 @@ func load_notes() -> void:
 	if notes_manager == null:
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
+	notes_manager.wait_pending_writes(path)
 	if not FileAccess.file_exists(path):
 		_clear_canvas_for_new_note()
 		return
@@ -1877,7 +1885,9 @@ func load_notes() -> void:
 		var v: Dictionary = parsed["view"]
 		origin = Vector2(float(v.get("origin_x", 0.0)), float(v.get("origin_y", 0.0)))
 		zoom = clampf(float(v.get("zoom", 1.0)), 0.05, 30.0)
-		
+	
+	var pending_imgs: Array[Dictionary] = []
+	var has_pdf_pages := false
 	if parsed.has("items"):
 		for it in parsed["items"]:
 			if it["t"] == "s":
@@ -1886,19 +1896,57 @@ func load_notes() -> void:
 					strokes.append(s)
 					draw_order.append(s)
 			elif it["t"] == "i":
-				var img := NoteImage.from_dict(it["d"], base_dir)
+				var img := NoteImage.from_dict(it["d"], base_dir, true)
 				if img != null:
 					images.append(img)
 					draw_order.append(img)
+					if img.is_pdf_page:
+						has_pdf_pages = true
+					elif img.texture == null and img.rel_path != "":
+						pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
 			elif it["t"] == "t":
 				var txt := NoteText.from_dict(it["d"])
 				if txt != null:
 					texts.append(txt)
 					draw_order.append(txt)
 
+	if not pending_imgs.is_empty():
+		if pending_imgs.size() == 1:
+			var entry: Dictionary = pending_imgs[0]
+			var item: NoteImage = entry["item"]
+			var im := Image.load_from_file(str(entry["path"]))
+			if im != null and not im.is_empty():
+				item.texture = NoteImage.make_mipmapped_texture(im)
+			else:
+				images.erase(item)
+				draw_order.erase(item)
+		else:
+			var n_imgs := pending_imgs.size()
+			var decoded: Array = []
+			decoded.resize(n_imgs)
+			var gid := WorkerThreadPool.add_group_task(func(ti: int):
+				var p_str: String = pending_imgs[ti]["path"]
+				var im := Image.load_from_file(p_str)
+				if im != null and not im.is_empty():
+					if not im.is_compressed() and not im.has_mipmaps():
+						im.generate_mipmaps()
+					decoded[ti] = im
+			, n_imgs, -1, true)
+			WorkerThreadPool.wait_for_group_task_completion(gid)
+			for ii in range(n_imgs):
+				var item: NoteImage = pending_imgs[ii]["item"]
+				var im = decoded[ii]
+				if im is Image and not (im as Image).is_empty():
+					item.texture = ImageTexture.create_from_image(im as Image)
+				else:
+					images.erase(item)
+					draw_order.erase(item)
+
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
+	if has_pdf_pages:
+		_update_pdf_pages()
 
 
 # ---------------------------------------------------------------- Input & Gestures
@@ -2024,7 +2072,7 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	elif event is InputEventPanGesture:
-		_stop_pan_inertia(false)
+		_stop_pan_inertia(true)
 		origin += event.delta * 8.0 / zoom
 		_refresh_navigation()
 		return
@@ -2198,6 +2246,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				_touch_hold_timer.start(touch_hold_menu_delay)
 
 		elif active_touches.size() >= 2:
+			_stop_pan_inertia(true)
 			_cancel_touch_hold()
 			touch_drag_selection = false
 			touch_drag_handle = -1
@@ -2269,8 +2318,10 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 					return
 			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD:
 				_handle_touch_tap(e.position)
-			elif was_dragging:
+			elif was_dragging and max_f == 1:
 				_launch_pan_inertia()
+			else:
+				_reset_pan_samples()
 
 		if active_touches.size() >= 2:
 			var keys = active_touches.keys()
@@ -2370,7 +2421,10 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 			_handle_lasso_select_motion(e.position)
 		else:
 			origin -= e.relative / zoom
-			_record_pan_sample(-e.relative)
+			if _touch_gesture_max_fingers <= 1:
+				_record_pan_sample(-e.relative)
+			else:
+				_reset_pan_samples()
 			_refresh_navigation()
 
 	elif active_touches.size() >= 2:
@@ -2387,14 +2441,9 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			var prev_origin := origin
-			var prev_zoom := zoom
 			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
 			origin = gesture_initial_world_center - current_mid / zoom
-			if absf(zoom - prev_zoom) / maxf(0.01, prev_zoom) > 0.015:
-				_reset_pan_samples()
-			else:
-				_record_pan_sample((origin - prev_origin) * zoom)
+			_stop_pan_inertia(true)
 			_refresh_navigation()
 
 
@@ -2461,6 +2510,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				_refresh_live_stroke()
 
 		elif active_touches.size() >= 2:
+			_stop_pan_inertia(true)
 			_cancel_touch_hold()
 			_finger_drawing = false
 			_finger_erase_pending = false
@@ -2504,13 +2554,13 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			var max_f := _touch_gesture_max_fingers
 			var elapsed := Time.get_ticks_msec() - _touch_gesture_start_msec
 			var moved := _touch_gesture_moved
-			var had_gesture_lock := _finger_gesture_lock
 			_touch_gesture_max_fingers = 0
 			_touch_gesture_start_pos.clear()
 			_touch_gesture_moved = false
 			_finger_drawing = false
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
+			_reset_pan_samples()
 			if touch_multitap_undo_redo and not moved and elapsed <= MULTI_TAP_MAX_MS:
 				if max_f == 2:
 					gesture_initial_dist = 0.0
@@ -2520,8 +2570,6 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 					gesture_initial_dist = 0.0
 					redo()
 					return
-			if had_gesture_lock:
-				_launch_pan_inertia()
 		elif active_touches.size() >= 2:
 			var keys = active_touches.keys()
 			var p1: Vector2 = active_touches[keys[0]]
@@ -2592,14 +2640,9 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			var prev_origin := origin
-			var prev_zoom := zoom
 			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
 			origin = gesture_initial_world_center - current_mid / zoom
-			if absf(zoom - prev_zoom) / maxf(0.01, prev_zoom) > 0.015:
-				_reset_pan_samples()
-			else:
-				_record_pan_sample((origin - prev_origin) * zoom)
+			_stop_pan_inertia(true)
 			_refresh_navigation()
 
 
@@ -3531,42 +3574,9 @@ func _recognize_and_snap_shape() -> void:
 	# 2. Closed shape test (Circle/Ellipse vs Square/Rectangle vs Triangle)
 	var close_gap := p0.distance_to(p1)
 	if close_gap > maxf(diag * 0.45, 42.0 / zoom) or path_len < diag * 1.7:
-		# Try open quadratic Bezier or 4-point spline fit before returning
-		var res_open := _resample_path(raw_pts, 48)
-		var q_p0 := raw_pts[0]
-		var q_p2 := raw_pts[raw_pts.size() - 1]
-		var q_num := Vector2.ZERO
-		var q_den := 0.0
-		var n_ro := res_open.size()
-		for ri in range(1, n_ro - 1):
-			var t := float(ri) / float(n_ro - 1)
-			var u_q := 1.0 - t
-			var w := 2.0 * u_q * t
-			q_num += w * (res_open[ri] - (u_q * u_q) * q_p0 - (t * t) * q_p2)
-			q_den += w * w
-		var curve_scale := maxf(chord, path_len * 0.35)
-		if q_den > 1e-6 and curve_scale > 1e-3:
-			var q_p1 := q_num / q_den
-			if q_p1.distance_to(0.5 * (q_p0 + q_p2)) <= maxf(diag * 2.5, path_len):
-				var q_sq := 0.0
-				for ri in range(n_ro):
-					var t := float(ri) / float(n_ro - 1)
-					var bp := Stroke.eval_quad_bezier(q_p0, q_p1, q_p2, t)
-					q_sq += res_open[ri].distance_squared_to(bp)
-				var err_quad := sqrt(q_sq / float(n_ro)) / curve_scale
-				if err_quad <= 0.11:
-					_snap_live_to_curve(PackedVector2Array([q_p0, q_p1, q_p2]), avg_w, q_p2)
-					return
-		var cps4 := PackedVector2Array([res_open[0], res_open[int(n_ro / 3)], res_open[int((2 * n_ro) / 3)], res_open[n_ro - 1]])
-		var sampled4 := Stroke.sample_curve_control_points(cps4)
-		var s4_sq := 0.0
-		var n_s4 := sampled4.size()
-		for ri in range(n_ro):
-			var si := mini(n_s4 - 1, roundi(float(ri) * float(n_s4 - 1) / float(n_ro - 1)))
-			s4_sq += res_open[ri].distance_squared_to(sampled4[si])
-		var err_spline := sqrt(s4_sq / float(n_ro)) / maxf(1.0, curve_scale)
-		if err_spline <= 0.10:
-			_snap_live_to_curve(cps4, avg_w, cps4[3])
+		var fitted_cps := _fit_adaptive_curve_control_points(raw_pts, avg_w, diag, path_len, chord)
+		if fitted_cps.size() >= 3:
+			_snap_live_to_curve(fitted_cps, avg_w, fitted_cps[fitted_cps.size() - 1])
 		return
 
 	var c := Vector2.ZERO
@@ -3732,6 +3742,9 @@ func _recognize_and_snap_shape() -> void:
 	var rect_ok := best_rect_err <= 0.14
 	var tri_ok := err_tri <= 0.14
 	if not oval_ok and not rect_ok and not tri_ok:
+		var fitted_closed := _fit_adaptive_curve_control_points(raw_pts, avg_w, diag, path_len, chord)
+		if fitted_closed.size() >= 3:
+			_snap_live_to_curve(fitted_closed, avg_w, fitted_closed[fitted_closed.size() - 1])
 		return
 
 	if tri_ok and (not oval_ok or err_tri < err_oval) and (not rect_ok or err_tri < best_rect_err * 0.94):
@@ -3809,13 +3822,219 @@ func _recognize_and_snap_shape() -> void:
 		_refresh()
 
 
+func _smooth_polyline_preserve_ends(pts: PackedVector2Array, passes: int = 2) -> PackedVector2Array:
+	var n := pts.size()
+	if n < 3 or passes <= 0:
+		return pts.duplicate()
+	var cur := pts.duplicate()
+	var nxt := PackedVector2Array()
+	nxt.resize(n)
+	for _p in range(passes):
+		nxt[0] = cur[0]
+		nxt[n - 1] = cur[n - 1]
+		for i in range(1, n - 1):
+			nxt[i] = cur[i - 1] * 0.25 + cur[i] * 0.5 + cur[i + 1] * 0.25
+		var tmp := cur
+		cur = nxt
+		nxt = tmp
+	return cur
+
+
+func _eval_spline_span_error(res_pts: PackedVector2Array, indices: PackedInt32Array, span_idx: int, min_idx_gap: int) -> Dictionary:
+	var n_idx := indices.size()
+	var i_a := indices[span_idx]
+	var i_b := indices[span_idx + 1]
+	var p1 := res_pts[i_a]
+	var p2 := res_pts[i_b]
+	var p0 := res_pts[indices[span_idx - 1]] if span_idx > 0 else (2.0 * p1 - p2)
+	var p3 := res_pts[indices[span_idx + 2]] if (span_idx + 2 < n_idx) else (2.0 * p2 - p1)
+
+	const SPAN_SUBDIV := 16
+	var span_poly := PackedVector2Array()
+	span_poly.resize(SPAN_SUBDIV + 1)
+	for k in range(SPAN_SUBDIV + 1):
+		span_poly[k] = Stroke.eval_catmull_rom(p0, p1, p2, p3, float(k) / float(SPAN_SUBDIV))
+
+	var max_dist := 0.0
+	var split_dist := 0.0
+	var worst_idx := -1
+	var sum_sq := 0.0
+	var cnt := 0
+	for j in range(i_a + 1, i_b):
+		var pt := res_pts[j]
+		var md_sq := INF
+		for k in range(SPAN_SUBDIV):
+			var cp := Geometry2D.get_closest_point_to_segment(pt, span_poly[k], span_poly[k + 1])
+			md_sq = minf(md_sq, pt.distance_squared_to(cp))
+		var md := sqrt(md_sq)
+		sum_sq += md_sq
+		cnt += 1
+		if md > max_dist:
+			max_dist = md
+		if j - i_a >= min_idx_gap and i_b - j >= min_idx_gap and md > split_dist:
+			split_dist = md
+			worst_idx = j
+
+	return {
+		"max_dist": max_dist,
+		"split_dist": split_dist,
+		"worst_idx": worst_idx,
+		"sum_sq": sum_sq,
+		"count": cnt
+	}
+
+
+func _insert_sorted_index(indices: PackedInt32Array, val: int) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(indices.size() + 1)
+	var inserted := false
+	var w := 0
+	for i in range(indices.size()):
+		if not inserted and val < indices[i]:
+			out[w] = val
+			w += 1
+			inserted = true
+		out[w] = indices[i]
+		w += 1
+	if not inserted:
+		out[w] = val
+	return out
+
+
+func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: float, diag: float, path_len: float, chord: float) -> PackedVector2Array:
+	var n_res := clampi(roundi(path_len / maxf(2.0, avg_w * 0.6)), 64, 240)
+	var res_raw := _resample_path(raw_pts, n_res)
+	var res_smooth := _smooth_polyline_preserve_ends(res_raw, 2)
+	n_res = res_smooth.size()
+	if n_res < 4:
+		return PackedVector2Array()
+
+	var curve_scale := maxf(diag, path_len * 0.25)
+
+	# 1. Compact 3-point quadratic Bezier only when it fits tightly across the entire path
+	if chord >= diag * 0.25:
+		var q_p0 := raw_pts[0]
+		var q_p2 := raw_pts[raw_pts.size() - 1]
+		var q_num := Vector2.ZERO
+		var q_den := 0.0
+		for ri in range(1, n_res - 1):
+			var t := float(ri) / float(n_res - 1)
+			var u_q := 1.0 - t
+			var w_q := 2.0 * u_q * t
+			q_num += w_q * (res_raw[ri] - (u_q * u_q) * q_p0 - (t * t) * q_p2)
+			q_den += w_q * w_q
+		if q_den > 1e-6 and curve_scale > 1e-3:
+			var q_p1 := q_num / q_den
+			if q_p1.distance_to(0.5 * (q_p0 + q_p2)) <= maxf(diag * 2.0, path_len * 0.9):
+				var q_sq := 0.0
+				var max_quad_dev := 0.0
+				for ri in range(n_res):
+					var t := float(ri) / float(n_res - 1)
+					var bp := Stroke.eval_quad_bezier(q_p0, q_p1, q_p2, t)
+					var d := res_raw[ri].distance_to(bp)
+					q_sq += d * d
+					max_quad_dev = maxf(max_quad_dev, d)
+				var err_quad := sqrt(q_sq / float(n_res)) / curve_scale
+				var quad_max_cap := maxf(curve_scale * 0.06, maxf(avg_w * 1.4, 5.5 / zoom))
+				if err_quad <= 0.045 and max_quad_dev <= quad_max_cap:
+					return PackedVector2Array([q_p0, q_p1, q_p2])
+
+	# 2. Adaptive multi-knot Centripetal Catmull-Rom fit
+	var tol := clampf(curve_scale * 0.016, maxf(avg_w * 0.5, 2.2 / zoom), maxf(avg_w * 2.0, 10.0 / zoom))
+	var max_cps := clampi(roundi(path_len / maxf(24.0 / zoom, avg_w * 6.0)) + 4, 8, 28)
+	var min_idx_gap := maxi(2, int(n_res / (max_cps * 2)))
+
+	# Seed 4 initial knots on main path bends via furthest chord deviation
+	var indices := PackedInt32Array([0, n_res - 1])
+	for _seed in range(2):
+		var best_j := -1
+		var best_d := -1.0
+		var widest_s := -1
+		var widest_span := 0
+		for s in range(indices.size() - 1):
+			var i_a := indices[s]
+			var i_b := indices[s + 1]
+			if i_b - i_a > widest_span:
+				widest_span = i_b - i_a
+				widest_s = s
+			var pa := res_smooth[i_a]
+			var pb := res_smooth[i_b]
+			for j in range(i_a + min_idx_gap, i_b - min_idx_gap + 1):
+				var cp := Geometry2D.get_closest_point_to_segment(res_smooth[j], pa, pb)
+				var d := res_smooth[j].distance_squared_to(cp)
+				if d > best_d:
+					best_d = d
+					best_j = j
+		if best_j == -1 and widest_s != -1 and widest_span >= min_idx_gap * 2:
+			best_j = int((indices[widest_s] + indices[widest_s + 1]) / 2)
+		if best_j != -1:
+			indices = _insert_sorted_index(indices, best_j)
+
+	# Iterative worst-span knot insertion until within error tolerance or max_cps reached
+	while indices.size() < max_cps:
+		var best_err := 0.0
+		var best_idx := -1
+		for s in range(indices.size() - 1):
+			var ev := _eval_spline_span_error(res_smooth, indices, s, min_idx_gap)
+			var sd := float(ev["split_dist"])
+			var wi := int(ev["worst_idx"])
+			if wi != -1 and sd > best_err:
+				best_err = sd
+				best_idx = wi
+		if best_idx == -1 or best_err <= tol:
+			break
+		indices = _insert_sorted_index(indices, best_idx)
+
+	# Local redundant-knot pruning to keep control handles minimal and clean
+	var k := indices.size() - 2
+	while k >= 1 and indices.size() > 4:
+		var trial := indices.duplicate()
+		trial.remove_at(k)
+		var local_max := 0.0
+		var s_from := maxi(0, k - 2)
+		var s_to := mini(trial.size() - 2, k)
+		for s in range(s_from, s_to + 1):
+			var ev := _eval_spline_span_error(res_smooth, trial, s, min_idx_gap)
+			local_max = maxf(local_max, float(ev["max_dist"]))
+		if local_max <= tol * 1.05:
+			indices = trial
+		k -= 1
+
+	var total_sq := 0.0
+	var total_cnt := 0
+	for s in range(indices.size() - 1):
+		var ev := _eval_spline_span_error(res_smooth, indices, s, min_idx_gap)
+		total_sq += float(ev["sum_sq"])
+		total_cnt += int(ev["count"])
+	var rms := sqrt(total_sq / float(maxi(1, total_cnt)))
+	if rms > maxf(tol * 2.0, curve_scale * 0.09):
+		return PackedVector2Array()
+
+	var cps := PackedVector2Array()
+	cps.resize(indices.size())
+	for i in range(indices.size()):
+		cps[i] = res_smooth[indices[i]]
+	cps[0] = raw_pts[0]
+	cps[cps.size() - 1] = raw_pts[raw_pts.size() - 1]
+	return cps
+
+
 func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2) -> void:
 	_shape_snapped = true
 	_shape_kind = "curve"
-	_shape_origin = cps[0]
 	_shape_width = w
 	_shape_init_rot = 0.0
 	_shape_init_cps = cps.duplicate()
+	var sum_c := Vector2.ZERO
+	for cp in cps:
+		sum_c += cp
+	live.shape_center = sum_c / float(cps.size())
+	if cps[0].distance_to(ref_end) < maxf(12.0 / zoom, 20.0):
+		_shape_origin = live.shape_center
+		_shape_ref_vec = live_tip - _shape_origin
+	else:
+		_shape_origin = cps[0]
+		_shape_ref_vec = ref_end - _shape_origin
 	live.is_dashed = line_dashed
 	live.dash_scale = dash_length_scale
 	live.gap_scale = dash_gap_scale
@@ -3827,11 +4046,6 @@ func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2) ->
 	_shape_base_pts.resize(sampled.size())
 	for i in range(sampled.size()):
 		_shape_base_pts[i] = sampled[i] - _shape_origin
-	var sum_c := Vector2.ZERO
-	for cp in cps:
-		sum_c += cp
-	live.shape_center = sum_c / float(cps.size())
-	_shape_ref_vec = ref_end - _shape_origin
 	_apply_snapped_shape_points(_shape_origin, _shape_base_pts, w)
 	_refresh()
 

@@ -2,10 +2,11 @@ class_name PDFImporter
 extends RefCounted
 
 static var _docs := {}  # global_path -> PDFDocument
+static var _pdf_mutex: Mutex = Mutex.new()
 const MAX_TEX_SIDE := 4096
 
 
-static func _get_doc(global_path: String):
+static func _get_doc_unlocked(global_path: String):
 	if _docs.has(global_path):
 		return _docs[global_path]
 	if not is_pdfium_available():
@@ -16,15 +17,48 @@ static func _get_doc(global_path: String):
 	_docs[global_path] = doc
 	return doc
 
+
+static func _get_doc(global_path: String):
+	_pdf_mutex.lock()
+	var doc = _get_doc_unlocked(global_path)
+	_pdf_mutex.unlock()
+	return doc
+
+
 static func close_doc(global_path: String) -> void:
+	_pdf_mutex.lock()
 	_docs.erase(global_path)
+	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
 		IOSBridge.pdf_close(global_path)
 
+
+static func close_docs_under(global_dir_prefix: String) -> void:
+	var pref := global_dir_prefix.simplify_path()
+	if pref.is_empty():
+		return
+	var pref_slash := pref if pref.ends_with("/") else (pref + "/")
+	var matched: Array[String] = []
+	_pdf_mutex.lock()
+	for k in _docs.keys():
+		var ks := str(k).simplify_path()
+		if ks == pref or ks.begins_with(pref_slash):
+			matched.append(str(k))
+	for k in matched:
+		_docs.erase(k)
+	_pdf_mutex.unlock()
+	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
+		for k in matched:
+			IOSBridge.pdf_close(k)
+
+
 static func page_count(global_path: String) -> int:
 	if ClassDB.class_exists("PDFDocument"):
-		var doc = _get_doc(global_path)
-		return doc.get_page_count() if doc else 0
+		_pdf_mutex.lock()
+		var doc = _get_doc_unlocked(global_path)
+		var cnt: int = doc.get_page_count() if doc else 0
+		_pdf_mutex.unlock()
+		return cnt
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_page_count(global_path)
 	return 0
@@ -32,11 +66,14 @@ static func page_count(global_path: String) -> int:
 ## scale is relative to the page's natural size (1.0 = 1px per PDF point)
 static func render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if ClassDB.class_exists("PDFDocument"):
-		var doc = _get_doc(global_path)
-		if doc == null or page_index < 0 or page_index >= doc.get_page_count():
-			return null
-		var page = doc.get_page(page_index)
-		return page.render_to_image(scale)
+		_pdf_mutex.lock()
+		var doc = _get_doc_unlocked(global_path)
+		var img: Image = null
+		if doc != null and page_index >= 0 and page_index < doc.get_page_count():
+			var page = doc.get_page(page_index)
+			img = page.render_to_image(scale)
+		_pdf_mutex.unlock()
+		return img
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_render_page(global_path, page_index, scale)
 	return null

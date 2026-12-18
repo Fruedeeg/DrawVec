@@ -551,6 +551,15 @@ func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Varian
 
 func _exit_tree() -> void:
 	_save_workspace()
+	if notes_manager != null:
+		notes_manager.wait_pending_writes()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+		_save_workspace()
+		if notes_manager != null:
+			notes_manager.wait_pending_writes()
 
 
 # ---------------------------------------------------------------- UI Styling Helpers
@@ -4113,16 +4122,16 @@ func get_active_canvas() -> InkCanvas:
 func _on_open_manager_pressed() -> void:
 	var active_c := get_active_canvas()
 	if active_c != null:
-		active_c.save_notes()
+		active_c.save_notes(true)
 		notes_manager.set_current_active(active_c.current_notebook, active_c.current_note)
 	notes_manager.open_manager()
 
 
 func _on_note_opened_from_manager(nb: String, title: String) -> void:
-	if notes_manager != null:
-		notes_manager.mark_note_opened(nb, title)
 	var existing := _find_open_tab(nb, title)
 	if existing != -1:
+		if existing == active_tab_idx and notes_manager != null:
+			notes_manager.mark_note_opened(nb, title)
 		_activate_tab(existing)
 		return
 	var idx := _create_canvas_tab(nb, title, true)
@@ -4132,7 +4141,6 @@ func _on_note_opened_from_manager(nb: String, title: String) -> void:
 func _on_new_note_from_manager(nb: String, title: String) -> void:
 	if notes_manager != null:
 		notes_manager.ensure_note_created(nb, title)
-		notes_manager.mark_note_opened(nb, title)
 	var existing := _find_open_tab(nb, title)
 	if existing != -1:
 		_activate_tab(existing)
@@ -4223,23 +4231,30 @@ func _on_note_deleted_in_manager(nb: String, title: String) -> void:
 
 
 func _on_note_moved_in_manager(old_nb: String, old_title: String, new_nb: String, new_title: String) -> void:
+	var changed := false
 	for c in canvases:
 		if c.current_notebook == old_nb and c.current_note == old_title:
 			c.current_notebook = new_nb
 			c.current_note = new_title
 			c.refresh_asset_paths()
-	_rebuild_tabs_ui()
+			changed = true
+	if changed:
+		_rebuild_tabs_ui()
 
 
 func _on_folder_moved_in_manager(old_prefix: String, new_prefix: String) -> void:
+	var changed := false
 	for c in canvases:
 		if c.current_notebook == old_prefix:
 			c.current_notebook = new_prefix
 			c.refresh_asset_paths()
+			changed = true
 		elif c.current_notebook.begins_with(old_prefix + "/"):
 			c.current_notebook = new_prefix + c.current_notebook.substr(old_prefix.length())
 			c.refresh_asset_paths()
-	_rebuild_tabs_ui()
+			changed = true
+	if changed:
+		_rebuild_tabs_ui()
 
 
 func _on_folder_deleted_in_manager(folder_prefix: String) -> void:
