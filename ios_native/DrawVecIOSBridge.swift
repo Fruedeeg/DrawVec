@@ -33,6 +33,36 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	fileprivate static var statusBarHidden: Bool = true
 	fileprivate static var statusBarLightContent: Bool = true
 	private static var swizzledStatusBarClasses: Set<ObjectIdentifier> = []
+	private static let hiddenBlockIMP: IMP = {
+		let block: @convention(block) (AnyObject) -> Bool = { _ in
+			return DrawVecIOSBridge.statusBarHidden
+		}
+		return imp_implementationWithBlock(block)
+	}()
+	private static let styleBlockIMP: IMP = {
+		let block: @convention(block) (AnyObject) -> Int = { _ in
+			return (DrawVecIOSBridge.statusBarLightContent ? UIStatusBarStyle.lightContent : UIStatusBarStyle.darkContent).rawValue
+		}
+		return imp_implementationWithBlock(block)
+	}()
+	private static let styleAnimBlockIMP: IMP = {
+		let block: @convention(block) (AnyObject) -> Int = { _ in
+			return UIStatusBarAnimation.none.rawValue
+		}
+		return imp_implementationWithBlock(block)
+	}()
+	private static let deferEdgesBlockIMP: IMP = {
+		let block: @convention(block) (AnyObject) -> UInt = { _ in
+			return DrawVecIOSBridge.statusBarHidden ? UIRectEdge.all.rawValue : UIRectEdge().rawValue
+		}
+		return imp_implementationWithBlock(block)
+	}()
+	private static let nilChildBlockIMP: IMP = {
+		let block: @convention(block) (AnyObject) -> UIViewController? = { _ in
+			return nil
+		}
+		return imp_implementationWithBlock(block)
+	}()
 
 	func start() {
 		lock.lock()
@@ -51,6 +81,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			self,
 			selector: #selector(onAppDidBecomeActive),
 			name: UIApplication.didBecomeActiveNotification,
+			object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppDidBecomeActive),
+			name: UIScene.didActivateNotification,
 			object: nil
 		)
 
@@ -379,8 +415,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private func attachToMainWindowIfNeeded() {
 		swizzleWindowSendEventIfNeeded()
 		guard let win = activeKeyWindow(), let rootVC = win.rootViewController, let rootView = rootVC.view else { return }
-		swizzleStatusBarIfNeeded(for: rootVC)
-		rootVC.setNeedsStatusBarAppearanceUpdate()
+		applyStatusBarUpdateOnMain()
 
 		lock.lock()
 		observedWindow = win
@@ -431,65 +466,85 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func swizzleStatusBarIfNeeded(for vc: UIViewController?) {
 		let origHiddenSel = #selector(getter: UIViewController.prefersStatusBarHidden)
-		let swizHiddenSel = #selector(getter: UIViewController.drawvec_prefersStatusBarHidden)
-		guard let swizHiddenM = class_getInstanceMethod(UIViewController.self, swizHiddenSel) else { return }
-		let hiddenImp = method_getImplementation(swizHiddenM)
-		let hiddenEnc = method_getTypeEncoding(swizHiddenM)
-
 		let origStyleSel = #selector(getter: UIViewController.preferredStatusBarStyle)
-		let swizStyleSel = #selector(getter: UIViewController.drawvec_preferredStatusBarStyle)
-		let swizStyleM = class_getInstanceMethod(UIViewController.self, swizStyleSel)
-		let styleImp = swizStyleM.map { method_getImplementation($0) }
-		let styleEnc = swizStyleM.map { method_getTypeEncoding($0) }
-
+		let origAnimSel = #selector(getter: UIViewController.preferredStatusBarUpdateAnimation)
 		let origChildHiddenSel = #selector(getter: UIViewController.childForStatusBarHidden)
-		let swizChildHiddenSel = #selector(getter: UIViewController.drawvec_childForStatusBarHidden)
-		let swizChildHiddenM = class_getInstanceMethod(UIViewController.self, swizChildHiddenSel)
-		let childHiddenImp = swizChildHiddenM.map { method_getImplementation($0) }
-		let childHiddenEnc = swizChildHiddenM.map { method_getTypeEncoding($0) }
-
 		let origChildStyleSel = #selector(getter: UIViewController.childForStatusBarStyle)
-		let swizChildStyleSel = #selector(getter: UIViewController.drawvec_childForStatusBarStyle)
-		let swizChildStyleM = class_getInstanceMethod(UIViewController.self, swizChildStyleSel)
-		let childStyleImp = swizChildStyleM.map { method_getImplementation($0) }
-		let childStyleEnc = swizChildStyleM.map { method_getTypeEncoding($0) }
+		let origHomeIndSel = #selector(getter: UIViewController.prefersHomeIndicatorAutoHidden)
+		let origChildHomeIndSel = #selector(getter: UIViewController.childForHomeIndicatorAutoHidden)
+		let origDeferEdgesSel = #selector(getter: UIViewController.preferredScreenEdgesDeferringSystemGestures)
+		let origChildDeferEdgesSel = #selector(getter: UIViewController.childForScreenEdgesDeferringSystemGestures)
+
+		let hiddenEnc = class_getInstanceMethod(UIViewController.self, origHiddenSel).flatMap { method_getTypeEncoding($0) }
+		let styleEnc = class_getInstanceMethod(UIViewController.self, origStyleSel).flatMap { method_getTypeEncoding($0) }
+		let animEnc = class_getInstanceMethod(UIViewController.self, origAnimSel).flatMap { method_getTypeEncoding($0) }
+		let childHiddenEnc = class_getInstanceMethod(UIViewController.self, origChildHiddenSel).flatMap { method_getTypeEncoding($0) }
+		let childStyleEnc = class_getInstanceMethod(UIViewController.self, origChildStyleSel).flatMap { method_getTypeEncoding($0) }
+		let homeIndEnc = class_getInstanceMethod(UIViewController.self, origHomeIndSel).flatMap { method_getTypeEncoding($0) }
+		let childHomeIndEnc = class_getInstanceMethod(UIViewController.self, origChildHomeIndSel).flatMap { method_getTypeEncoding($0) }
+		let deferEdgesEnc = class_getInstanceMethod(UIViewController.self, origDeferEdgesSel).flatMap { method_getTypeEncoding($0) }
+		let childDeferEdgesEnc = class_getInstanceMethod(UIViewController.self, origChildDeferEdgesSel).flatMap { method_getTypeEncoding($0) }
 
 		var classes: [AnyClass] = [UIViewController.self]
 		var vcs: [UIViewController] = []
 		collectViewControllers(vc, into: &vcs)
 		for item in vcs {
-			classes.append(type(of: item))
+			var cur: AnyClass? = type(of: item)
+			while let c = cur {
+				classes.append(c)
+				if c == UIViewController.self { break }
+				cur = class_getSuperclass(c)
+			}
 		}
 		lock.lock()
 		for cls in classes {
 			let oid = ObjectIdentifier(cls)
 			if !DrawVecIOSBridge.swizzledStatusBarClasses.contains(oid) {
 				DrawVecIOSBridge.swizzledStatusBarClasses.insert(oid)
-				class_replaceMethod(cls, origHiddenSel, hiddenImp, hiddenEnc)
-				if let sImp = styleImp, let sEnc = styleEnc {
-					class_replaceMethod(cls, origStyleSel, sImp, sEnc)
-				}
-				if let chImp = childHiddenImp, let chEnc = childHiddenEnc {
-					class_replaceMethod(cls, origChildHiddenSel, chImp, chEnc)
-				}
-				if let csImp = childStyleImp, let csEnc = childStyleEnc {
-					class_replaceMethod(cls, origChildStyleSel, csImp, csEnc)
-				}
+				class_replaceMethod(cls, origHiddenSel, DrawVecIOSBridge.hiddenBlockIMP, hiddenEnc)
+				class_replaceMethod(cls, origStyleSel, DrawVecIOSBridge.styleBlockIMP, styleEnc)
+				class_replaceMethod(cls, origAnimSel, DrawVecIOSBridge.styleAnimBlockIMP, animEnc)
+				class_replaceMethod(cls, origChildHiddenSel, DrawVecIOSBridge.nilChildBlockIMP, childHiddenEnc)
+				class_replaceMethod(cls, origChildStyleSel, DrawVecIOSBridge.nilChildBlockIMP, childStyleEnc)
+				class_replaceMethod(cls, origHomeIndSel, DrawVecIOSBridge.hiddenBlockIMP, homeIndEnc)
+				class_replaceMethod(cls, origChildHomeIndSel, DrawVecIOSBridge.nilChildBlockIMP, childHomeIndEnc)
+				class_replaceMethod(cls, origDeferEdgesSel, DrawVecIOSBridge.deferEdgesBlockIMP, deferEdgesEnc)
+				class_replaceMethod(cls, origChildDeferEdgesSel, DrawVecIOSBridge.nilChildBlockIMP, childDeferEdgesEnc)
 			}
 		}
 		lock.unlock()
 	}
 
-	private func applyStatusBarUpdateOnMain() {
+	private func allAppWindows() -> [UIWindow] {
+		var out: [UIWindow] = []
 		for scene in UIApplication.shared.connectedScenes {
 			guard let ws = scene as? UIWindowScene else { continue }
 			for win in ws.windows {
-				if let rootVC = win.rootViewController {
-					self.swizzleStatusBarIfNeeded(for: rootVC)
-					var vcs: [UIViewController] = []
-					self.collectViewControllers(rootVC, into: &vcs)
+				if !out.contains(where: { $0 === win }) {
+					out.append(win)
+				}
+			}
+		}
+		if let delWin = UIApplication.shared.delegate?.window ?? nil {
+			if !out.contains(where: { $0 === delWin }) {
+				out.append(delWin)
+			}
+		}
+		return out
+	}
+
+	private func applyStatusBarUpdateOnMain() {
+		for win in allAppWindows() {
+			if let rootVC = win.rootViewController {
+				self.swizzleStatusBarIfNeeded(for: rootVC)
+				var vcs: [UIViewController] = []
+				self.collectViewControllers(rootVC, into: &vcs)
+				UIView.performWithoutAnimation {
 					for item in vcs {
+						item.modalPresentationCapturesStatusBarAppearance = true
 						item.setNeedsStatusBarAppearanceUpdate()
+						item.setNeedsUpdateOfHomeIndicatorAutoHidden()
+						item.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
 					}
 				}
 			}
@@ -501,7 +556,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		DrawVecIOSBridge.statusBarLightContent = lightContent
 		DispatchQueue.main.async {
 			self.applyStatusBarUpdateOnMain()
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
 				self.applyStatusBarUpdateOnMain()
 			}
 		}
@@ -1092,20 +1147,5 @@ extension UIWindow {
 	@objc dynamic func drawvec_sendEvent(_ event: UIEvent) {
 		DrawVecIOSBridge.shared.observeWindowEvent(event, in: self)
 		self.drawvec_sendEvent(event)
-	}
-}
-
-extension UIViewController {
-	@objc dynamic var drawvec_prefersStatusBarHidden: Bool {
-		return DrawVecIOSBridge.statusBarHidden
-	}
-	@objc dynamic var drawvec_preferredStatusBarStyle: UIStatusBarStyle {
-		return DrawVecIOSBridge.statusBarLightContent ? .lightContent : .darkContent
-	}
-	@objc dynamic var drawvec_childForStatusBarHidden: UIViewController? {
-		return nil
-	}
-	@objc dynamic var drawvec_childForStatusBarStyle: UIViewController? {
-		return nil
 	}
 }

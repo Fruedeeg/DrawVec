@@ -797,7 +797,10 @@ func _sync_ios_status_bar() -> void:
 	if OS.get_name() != "iOS":
 		return
 	var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
-	var dark_top := (tab_panel != null and tab_panel.visible) or bool(workspace_settings.get("dark_mode", false))
+	var pal := _get_active_theme_def()
+	var is_light_ui := bool(pal.get("is_light", false))
+	var dark_top := (not is_light_ui) if (tab_panel != null and tab_panel.visible) else bool(workspace_settings.get("dark_mode", false))
+	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fs_on else DisplayServer.WINDOW_MODE_WINDOWED)
 	IOSBridge.set_status_bar_hidden(fs_on, dark_top)
 
 
@@ -810,6 +813,7 @@ func toggle_fullscreen() -> void:
 		if is_inside_tree():
 			get_tree().create_timer(0.25).timeout.connect(_update_safe_area_top_padding)
 		_sync_toolbar()
+		_save_workspace()
 		return
 	if OS.get_name() == "Android":
 		var next_fs := not bool(workspace_settings.get("android_fullscreen", true))
@@ -819,6 +823,7 @@ func toggle_fullscreen() -> void:
 		if is_inside_tree():
 			get_tree().create_timer(0.25).timeout.connect(_update_safe_area_top_padding)
 		_sync_toolbar()
+		_save_workspace()
 		return
 	var mode := DisplayServer.window_get_mode()
 	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN:
