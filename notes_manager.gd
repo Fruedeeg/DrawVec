@@ -87,6 +87,7 @@ var notes_grid: GridContainer
 var lbl_notes_section_title: Label
 var lbl_empty_state: Label
 var _modal_card_style: StyleBoxFlat
+var _left_panel_style: StyleBoxFlat
 var _right_panel_style: StyleBoxFlat
 var _left_panel: PanelContainer
 var _right_panel: PanelContainer
@@ -1810,6 +1811,8 @@ func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_pr
 
 
 func _process(_delta: float) -> void:
+	if not visible and _pending_card_infos.is_empty() and _preview_job_queue.is_empty() and _preview_task_ids.is_empty() and _active_write_entries.is_empty() and _preview_active_workers == 0 and _preview_results.is_empty():
+		return
 	if visible and prompt_popup != null and prompt_popup.visible:
 		_update_prompt_popup_position()
 	_reap_completed_preview_tasks()
@@ -2675,6 +2678,7 @@ func _build_ui() -> void:
 	_left_panel = left_panel
 	left_panel.custom_minimum_size = Vector2(210, 0)
 	var lp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_left_panel_style = lp_style
 	lp_style.bg_color = Color(0.125, 0.135, 0.165, 1.0)
 	lp_style.corner_radius_top_left = 8
 	lp_style.corner_radius_top_right = 8
@@ -3146,23 +3150,97 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 
 func _build_context_menus() -> void:
 	note_context_menu = PopupMenu.new()
-	note_context_menu.add_item("Open Note", 0)
-	note_context_menu.add_item("Pin to Top", 1)
+	note_context_menu.add_icon_item(UiIcons.get_icon("book_open", 16.0), "Open", 0)
+	note_context_menu.add_icon_item(UiIcons.get_icon("pin", 16.0), "Pin", 1)
 	note_context_menu.add_separator()
-	note_context_menu.add_item("Rename...", 2)
-	note_context_menu.add_item("Copy Note", 3)
-	note_context_menu.add_item("Duplicate Here", 4)
+	note_context_menu.add_icon_item(UiIcons.get_icon("pen", 16.0), "Rename", 2)
+	note_context_menu.add_icon_item(UiIcons.get_icon("copy", 16.0), "Copy", 3)
+	note_context_menu.add_icon_item(UiIcons.get_icon("drag_duplicate", 16.0), "Duplicate", 4)
 	note_context_menu.add_separator()
-	note_context_menu.add_item("Delete Note", 5)
+	note_context_menu.add_icon_item(UiIcons.get_icon("trash", 16.0), "Delete", 5)
 	note_context_menu.id_pressed.connect(_on_note_context_id)
 	add_child(note_context_menu)
 
 	grid_context_menu = PopupMenu.new()
-	grid_context_menu.add_item("New Note...", 0)
-	grid_context_menu.add_item("Paste Note", 1)
-	grid_context_menu.add_item("Import PDF / .np as Note...", 2)
+	grid_context_menu.add_icon_item(UiIcons.get_icon("plus", 16.0), "New Note", 0)
+	grid_context_menu.add_icon_item(UiIcons.get_icon("paste", 16.0), "Paste", 1)
+	grid_context_menu.add_icon_item(UiIcons.get_icon("import_pdf", 16.0), "Import PDF / .np", 2)
 	grid_context_menu.id_pressed.connect(_on_grid_context_id)
 	add_child(grid_context_menu)
+
+
+func refresh_context_menu_icons() -> void:
+	if note_context_menu != null:
+		var note_icons := {0: "book_open", 1: "pin", 2: "pen", 3: "copy", 4: "drag_duplicate", 5: "trash"}
+		for id_k in note_icons.keys():
+			var idx := note_context_menu.get_item_index(int(id_k))
+			if idx != -1:
+				note_context_menu.set_item_icon(idx, UiIcons.get_icon(str(note_icons[id_k]), 16.0))
+	if grid_context_menu != null:
+		var grid_icons := {0: "plus", 1: "paste", 2: "import_pdf"}
+		for id_k in grid_icons.keys():
+			var idx := grid_context_menu.get_item_index(int(id_k))
+			if idx != -1:
+				grid_context_menu.set_item_icon(idx, UiIcons.get_icon(str(grid_icons[id_k]), 16.0))
+
+
+func apply_ui_theme(pal: Dictionary) -> void:
+	if _modal_card_style != null and pal.has("browser_bg"):
+		_modal_card_style.bg_color = pal["browser_bg"]
+	if _left_panel_style != null and pal.has("sidebar_bg"):
+		_left_panel_style.bg_color = pal["sidebar_bg"]
+		_left_panel_style.set_corner_radius_all(int(pal.get("hud_radius", 8)))
+	if _right_panel_style != null and pal.has("panel_bg"):
+		_right_panel_style.bg_color = pal["panel_bg"]
+		_right_panel_style.set_corner_radius_all(int(pal.get("hud_radius", 8)))
+	var card_bg: Color = pal.get("card_bg", Color(0.15, 0.165, 0.20, 0.95))
+	var card_active_bg: Color = pal.get("tab_active_bg", Color(0.18, 0.22, 0.29, 0.96))
+	var border_col: Color = pal.get("border", Color(0.24, 0.27, 0.33, 0.85))
+	var accent_col: Color = pal.get("accent", Color(0.45, 0.68, 1.0, 0.9))
+	var rad: int = int(pal.get("hud_radius", 10))
+	var bw: int = int(pal.get("border_w", 1))
+	var sh_sz: int = int(pal.get("shadow_size", 0))
+	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
+	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	_NoteCard._ensure_shared_styles()
+	for sb in [_NoteCard._sb_normal, _NoteCard._sb_active, _NoteCard._sb_selected, _NoteCard._sb_pinned, _NoteCard._sb_active_pinned]:
+		if sb != null:
+			sb.set_corner_radius_all(rad)
+			sb.shadow_size = sh_sz
+			sb.shadow_offset = sh_off
+			sb.shadow_color = sh_col
+	if _NoteCard._sb_normal != null:
+		_NoteCard._sb_normal.bg_color = card_bg
+		_NoteCard._sb_normal.border_color = border_col
+		_NoteCard._sb_normal.set_border_width_all(bw)
+	if _NoteCard._sb_active != null:
+		_NoteCard._sb_active.bg_color = card_active_bg
+		_NoteCard._sb_active.border_color = accent_col
+		_NoteCard._sb_active.set_border_width_all(maxi(2, bw))
+	if _NoteCard._sb_active_pinned != null:
+		_NoteCard._sb_active_pinned.bg_color = card_active_bg
+	if _NoteCard._sb_selected != null:
+		_NoteCard._sb_selected.bg_color = card_active_bg
+		_NoteCard._sb_selected.border_color = accent_col
+	if _NoteCard._sb_pinned != null:
+		_NoteCard._sb_pinned.bg_color = card_bg
+	_FolderCard._ensure_shared_styles()
+	if _FolderCard._sb_normal != null:
+		_FolderCard._sb_normal.bg_color = card_bg
+		_FolderCard._sb_normal.border_color = border_col
+		_FolderCard._sb_normal.set_border_width_all(bw)
+		_FolderCard._sb_normal.set_corner_radius_all(rad)
+		_FolderCard._sb_normal.shadow_size = sh_sz
+		_FolderCard._sb_normal.shadow_offset = sh_off
+		_FolderCard._sb_normal.shadow_color = sh_col
+	if _FolderCard._sb_drop != null:
+		_FolderCard._sb_drop.bg_color = card_active_bg
+		_FolderCard._sb_drop.border_color = accent_col
+		_FolderCard._sb_drop.set_corner_radius_all(rad)
+	if _FolderCard._sb_icon_frame != null:
+		_FolderCard._sb_icon_frame.bg_color = pal.get("tab_inactive_bg", Color(0.19, 0.22, 0.28, 0.95))
+		_FolderCard._sb_icon_frame.set_corner_radius_all(maxi(0, rad - 3))
+	refresh_context_menu_icons()
 
 
 func _open_note_context_menu(folder: String, title: String, global_pos: Vector2) -> void:
@@ -3170,7 +3248,7 @@ func _open_note_context_menu(folder: String, title: String, global_pos: Vector2)
 	_ctx_title = title
 	var pin_idx := note_context_menu.get_item_index(1)
 	if pin_idx != -1:
-		note_context_menu.set_item_text(pin_idx, "Unpin" if is_note_pinned(folder, title) else "Pin to Top")
+		note_context_menu.set_item_text(pin_idx, "Unpin" if is_note_pinned(folder, title) else "Pin")
 	note_context_menu.position = Vector2i(global_pos)
 	note_context_menu.reset_size()
 	note_context_menu.popup()

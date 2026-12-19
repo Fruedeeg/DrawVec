@@ -10,6 +10,28 @@ const EDGE_TOLERANCE := 0.01
 const MIN_CIRCLE_SEGS := 12
 const MAX_CIRCLE_SEGS := 96
 
+static var mesh_detail_level: int = 2  # 0 = Low, 1 = Medium, 2 = High
+static var edge_tolerance: float = EDGE_TOLERANCE
+static var min_circle_segs: int = MIN_CIRCLE_SEGS
+static var max_circle_segs: int = MAX_CIRCLE_SEGS
+
+
+static func set_mesh_detail_level(level: int) -> void:
+	var cl := clampi(level, 0, 2)
+	mesh_detail_level = cl
+	if cl == 0:
+		edge_tolerance = 0.12
+		min_circle_segs = 6
+		max_circle_segs = 16
+	elif cl == 1:
+		edge_tolerance = 0.04
+		min_circle_segs = 8
+		max_circle_segs = 32
+	else:
+		edge_tolerance = EDGE_TOLERANCE
+		min_circle_segs = MIN_CIRCLE_SEGS
+		max_circle_segs = MAX_CIRCLE_SEGS
+
 # Near is_highlighter / is_hull:
 #var is_highlighter := false
 #var is_hull := false
@@ -456,9 +478,9 @@ func _recalculate_bounds() -> void:
 # ---------------------------------------------------------------- Mesh generation
 
 static func _arc_step(r: float) -> float:
-	var rr := maxf(r, EDGE_TOLERANCE * 2.0)
-	var step := 2.0 * acos(clampf(1.0 - EDGE_TOLERANCE / rr, -1.0, 1.0))
-	return clampf(step, TAU / float(MAX_CIRCLE_SEGS), TAU / float(MIN_CIRCLE_SEGS))
+	var rr := maxf(r, edge_tolerance * 2.0)
+	var step := 2.0 * acos(clampf(1.0 - edge_tolerance / rr, -1.0, 1.0))
+	return clampf(step, TAU / float(max_circle_segs), TAU / float(min_circle_segs))
 
 
 func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array) -> PackedVector2Array:
@@ -661,8 +683,8 @@ func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, fro
 		return
 	var dot_n := clampf(from_n.dot(to_n), -1.0, 1.0)
 
-	# Fast path: single triangle is already within EDGE_TOLERANCE (zero trig)
-	if dot_n > 0.0 and r * (1.0 - dot_n) * 0.25 <= EDGE_TOLERANCE:
+	# Fast path: single triangle is already within edge_tolerance (zero trig)
+	if dot_n > 0.0 and r * (1.0 - dot_n) * 0.25 <= edge_tolerance:
 		var b0 := v.size()
 		v.resize(b0 + 3)
 		v[b0] = c

@@ -59,15 +59,178 @@ const SVG_DATA: Dictionary = {
 }
 
 static var _cache: Dictionary = {}
+static var current_icon_set: String = "lucide"  # "lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"
+static var light_ui_mode: bool = false
+static var custom_mono_hex: String = ""  # Optional theme tint for monochrome packs (e.g. phosphor green for CRT)
+
+const ICON_SET_IDS := ["lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
+const ICON_SET_NAMES := {
+	"lucide": "Lucide (Minimal)",
+	"phosphor": "Phosphor Duotone",
+	"remix": "Remix Solid",
+	"pixel": "Pixel Art (Retro)",
+	"flat_color": "Flat Color (Multi-Color)",
+	"colorful_lucide": "Lucide Colorful"
+}
+
+const COLORFUL_PALETTE: Dictionary = {
+	"pen": "#38bdf8",
+	"highlighter": "#facc15",
+	"lasso_highlighter": "#fbbf24",
+	"eraser": "#fb7185",
+	"lasso_eraser": "#f43f5e",
+	"lasso": "#a78bfa",
+	"text": "#34d399",
+	"dashed": "#22d3ee",
+	"shape_line": "#22d3ee",
+	"shape_rect": "#38bdf8",
+	"shape_circle": "#818cf8",
+	"shape_triangle": "#c084fc",
+	"shape_curve": "#2dd4bf",
+	"plus": "#4ade80",
+	"undo": "#60a5fa",
+	"redo": "#60a5fa",
+	"copy": "#2dd4bf",
+	"drag_duplicate": "#34d399",
+	"paste": "#a78bfa",
+	"trash": "#f87171",
+	"pin": "#fb923c",
+	"lock": "#f59e0b",
+	"folder": "#fbbf24",
+	"folder_open": "#f59e0b",
+	"book_open": "#38bdf8",
+	"library": "#818cf8",
+	"file_text": "#93c5fd",
+	"image": "#e879f9",
+	"import_pdf": "#f472b6",
+	"export_pdf": "#4ade80",
+	"layout_grid": "#38bdf8",
+	"select_all_pages": "#c084fc",
+	"bring_front": "#60a5fa",
+	"send_back": "#818cf8",
+	"rotate_cw": "#2dd4bf",
+	"finger_draw": "#fb923c",
+	"bold": "#f8fafc",
+	"italic": "#f8fafc",
+	"underline": "#f8fafc",
+	"strikethrough": "#f8fafc",
+	"panel_left": "#60a5fa",
+	"panel_right": "#60a5fa",
+	"paperclip": "#94a3b8",
+	"close": "#f87171"
+}
+
+const PASTEL_PALETTE: Dictionary = {
+	"pen": "#7dd3fc",
+	"highlighter": "#fde68a",
+	"lasso_highlighter": "#fcd34d",
+	"eraser": "#fda4af",
+	"lasso_eraser": "#fca5a5",
+	"lasso": "#c4b5fd",
+	"text": "#6ee7b7",
+	"dashed": "#67e8f9",
+	"shape_line": "#67e8f9",
+	"shape_rect": "#93c5fd",
+	"shape_circle": "#a5b4fc",
+	"shape_triangle": "#d8b4fe",
+	"shape_curve": "#5eead4",
+	"plus": "#86efac",
+	"undo": "#93c5fd",
+	"redo": "#93c5fd",
+	"copy": "#5eead4",
+	"drag_duplicate": "#6ee7b7",
+	"paste": "#c4b5fd",
+	"trash": "#fca5a5",
+	"pin": "#fdba74",
+	"lock": "#fcd34d",
+	"folder": "#fde68a",
+	"folder_open": "#fcd34d",
+	"book_open": "#7dd3fc",
+	"library": "#a5b4fc",
+	"file_text": "#bfdbfe",
+	"image": "#f0abfc",
+	"import_pdf": "#f9a8d4",
+	"export_pdf": "#86efac",
+	"layout_grid": "#7dd3fc",
+	"select_all_pages": "#d8b4fe",
+	"bring_front": "#93c5fd",
+	"send_back": "#a5b4fc",
+	"rotate_cw": "#5eead4",
+	"finger_draw": "#fdba74",
+	"close": "#fca5a5"
+}
+
+
+static func set_icon_set(set_id: String) -> void:
+	if set_id == "minimal":
+		set_id = "lucide"
+	elif set_id == "bold":
+		set_id = "remix"
+	elif set_id == "colorful" or set_id == "pastel":
+		set_id = "flat_color"
+	if not (set_id in ICON_SET_IDS):
+		set_id = "lucide"
+	if current_icon_set != set_id:
+		current_icon_set = set_id
+		_cache.clear()
+
+
+static func set_light_ui_mode(is_light: bool, mono_hex_override: String = "") -> void:
+	if light_ui_mode != is_light or custom_mono_hex != mono_hex_override:
+		light_ui_mode = is_light
+		custom_mono_hex = mono_hex_override
+		_cache.clear()
+
+
+static func _normalize_svg_24(svg: String) -> String:
+	# Ensure root <svg> has width="24" height="24" while preserving its original viewBox
+	var gt := svg.find(">")
+	if gt <= 0:
+		return svg
+	var head := svg.substr(0, gt)
+	var body := svg.substr(gt)
+	var rx_w := RegEx.new()
+	rx_w.compile("width=\"[^\"]+\"")
+	head = rx_w.sub(head, "width=\"24\"", false)
+	var rx_h := RegEx.new()
+	rx_h.compile("height=\"[^\"]+\"")
+	head = rx_h.sub(head, "height=\"24\"", false)
+	return head + body
+
+
+static func _styled_svg(icon_name: String, raw_svg: String) -> String:
+	var mono_hex := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
+	if current_icon_set == "flat_color":
+		return _normalize_svg_24(raw_svg)
+	if current_icon_set in ["phosphor", "remix", "pixel"]:
+		var norm := _normalize_svg_24(raw_svg)
+		return norm.replace("currentColor", mono_hex)
+	if current_icon_set == "lucide":
+		return raw_svg.replace("#ffffff", mono_hex)
+	# colorful_lucide
+	var hex: String = str(COLORFUL_PALETTE.get(icon_name, mono_hex))
+	if light_ui_mode and hex != mono_hex:
+		var c := Color.html(hex)
+		hex = "#" + c.darkened(0.28).to_html(false)
+	var out_c := raw_svg.replace("#ffffff", hex)
+	out_c = out_c.replace("fill=\"none\"", "fill=\"%s\" fill-opacity=\"0.22\"" % hex)
+	out_c = out_c.replace("stroke-width=\"2\"", "stroke-width=\"2.15\"")
+	return out_c
 
 
 static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
-	var key := "%s_%.2f" % [icon_name, size_px]
+	var key := "%s_%d_%s_%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, size_px]
 	if _cache.has(key):
 		return _cache[key]
-	var svg: String = str(SVG_DATA.get(icon_name, ""))
-	if svg.is_empty():
+	var raw_svg := ""
+	if IconPacksData.PACKS.has(current_icon_set):
+		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
+		raw_svg = str(pack_dict.get(icon_name, ""))
+	if raw_svg.is_empty():
+		raw_svg = str(SVG_DATA.get(icon_name, ""))
+	if raw_svg.is_empty():
 		return null
+	var svg := _styled_svg(icon_name, raw_svg)
 	var scale := maxf(0.25, size_px / 24.0)
 	var tex := DPITexture.create_from_string(svg, scale)
 	_cache[key] = tex
@@ -77,6 +240,8 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 static func apply_button_icon(btn: Button, icon_name: String, size_px: float = 20.0, text: String = "") -> void:
 	if btn == null:
 		return
+	btn.set_meta("_ui_icon_name", icon_name)
+	btn.set_meta("_ui_icon_size", size_px)
 	btn.icon = get_icon(icon_name, size_px)
 	btn.text = text
 	if text.is_empty():
@@ -87,6 +252,8 @@ static func apply_button_icon(btn: Button, icon_name: String, size_px: float = 2
 
 static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color = Color.WHITE) -> TextureRect:
 	var tr := TextureRect.new()
+	tr.set_meta("_ui_icon_name", icon_name)
+	tr.set_meta("_ui_icon_size", size_px)
 	tr.texture = get_icon(icon_name, size_px)
 	tr.custom_minimum_size = Vector2(size_px, size_px)
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -97,12 +264,26 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	return tr
 
 
+static func refresh_tree_icons(root_node: Node) -> void:
+	if root_node == null:
+		return
+	if root_node is Button and root_node.has_meta("_ui_icon_name"):
+		var b := root_node as Button
+		b.icon = get_icon(str(b.get_meta("_ui_icon_name")), float(b.get_meta("_ui_icon_size", 20.0)))
+	elif root_node is TextureRect and root_node.has_meta("_ui_icon_name"):
+		var tr := root_node as TextureRect
+		tr.texture = get_icon(str(tr.get_meta("_ui_icon_name")), float(tr.get_meta("_ui_icon_size", 16.0)))
+	for ch in root_node.get_children():
+		refresh_tree_icons(ch)
+
+
 static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float = 1.2) -> StyleBoxFlat:
 	if sb == null:
 		return null
 	sb.corner_detail = detail
-	sb.anti_aliasing = true
-	sb.anti_aliasing_size = aa_size
+	sb.anti_aliasing = (aa_size > 0.0)
+	if aa_size > 0.0:
+		sb.anti_aliasing_size = aa_size
 	return sb
 
 

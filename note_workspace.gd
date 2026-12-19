@@ -61,6 +61,230 @@ var toolbox_vertical := false
 var _toolbox_dock_edge: String = ""   # "", "top", "bottom", "left", "right"
 var _toolbox_style_floating: StyleBoxFlat
 var _toolbox_style_docked: StyleBoxFlat
+var _single_tab_chip_style: StyleBoxFlat
+var _hud_styles: Array[StyleBoxFlat] = []
+var opt_ui_theme: OptionButton
+var opt_icon_set: OptionButton
+
+const UI_THEME_IDS := ["midnight", "light", "wii", "brutalist", "terminal", "cyberpunk", "matcha", "nord"]
+const UI_THEME_DEFS := {
+	"midnight": {
+		"name": "Midnight Slate",
+		"is_light": false,
+		"default_icon_set": "lucide",
+		"icon_hex": "",
+		"hud_radius": 10,
+		"btn_radius": 6,
+		"tab_radius": 7,
+		"border_w": 1,
+		"shadow_size": 4,
+		"shadow_offset": Vector2(0, 2),
+		"shadow_color": Color(0.0, 0.0, 0.0, 0.28),
+		"hud_bg": Color(0.12, 0.14, 0.18, 0.94),
+		"docked_bg": Color(0.11, 0.13, 0.17, 0.98),
+		"tab_bg": Color(0.10, 0.12, 0.15, 0.98),
+		"tab_active_bg": Color(0.22, 0.28, 0.38, 0.98),
+		"tab_inactive_bg": Color(0.14, 0.16, 0.21, 0.92),
+		"btn_bg": Color(0.18, 0.21, 0.27, 0.92),
+		"btn_hover": Color(0.24, 0.28, 0.36, 0.98),
+		"accent": Color(0.42, 0.68, 1.0, 0.95),
+		"border": Color(1.0, 1.0, 1.0, 0.14),
+		"text": Color(0.95, 0.96, 0.98, 1.0),
+		"browser_bg": Color(0.095, 0.105, 0.13, 1.0),
+		"sidebar_bg": Color(0.125, 0.135, 0.165, 1.0),
+		"panel_bg": Color(0.11, 0.12, 0.145, 1.0),
+		"card_bg": Color(0.15, 0.165, 0.20, 0.95)
+	},
+	"light": {
+		"name": "Clean Light",
+		"is_light": true,
+		"default_icon_set": "phosphor",
+		"icon_hex": "#1e293b",
+		"hud_radius": 10,
+		"btn_radius": 6,
+		"tab_radius": 8,
+		"border_w": 1,
+		"shadow_size": 5,
+		"shadow_offset": Vector2(0, 2),
+		"shadow_color": Color(0.10, 0.16, 0.26, 0.10),
+		"hud_bg": Color(0.96, 0.97, 0.99, 0.97),
+		"docked_bg": Color(0.94, 0.96, 0.98, 0.99),
+		"tab_bg": Color(0.89, 0.92, 0.95, 0.99),
+		"tab_active_bg": Color(1.0, 1.0, 1.0, 1.0),
+		"tab_inactive_bg": Color(0.84, 0.87, 0.92, 0.92),
+		"btn_bg": Color(0.90, 0.92, 0.96, 0.95),
+		"btn_hover": Color(0.83, 0.87, 0.93, 1.0),
+		"accent": Color(0.16, 0.46, 0.92, 0.95),
+		"border": Color(0.12, 0.18, 0.28, 0.18),
+		"text": Color(0.10, 0.14, 0.20, 1.0),
+		"browser_bg": Color(0.92, 0.94, 0.97, 1.0),
+		"sidebar_bg": Color(0.97, 0.98, 0.99, 1.0),
+		"panel_bg": Color(0.94, 0.96, 0.98, 1.0),
+		"card_bg": Color(1.0, 1.0, 1.0, 0.98)
+	},
+	"wii": {
+		"name": "Wii Channel",
+		"is_light": true,
+		"default_icon_set": "flat_color",
+		"icon_hex": "#0369a1",
+		"hud_radius": 18,
+		"btn_radius": 13,
+		"tab_radius": 14,
+		"border_w": 2,
+		"shadow_size": 8,
+		"shadow_offset": Vector2(0, 3),
+		"shadow_color": Color(0.18, 0.72, 0.96, 0.26),
+		"hud_bg": Color(0.965, 0.985, 1.0, 0.97),
+		"docked_bg": Color(0.94, 0.975, 1.0, 0.99),
+		"tab_bg": Color(0.87, 0.94, 0.98, 0.99),
+		"tab_active_bg": Color(1.0, 1.0, 1.0, 1.0),
+		"tab_inactive_bg": Color(0.85, 0.93, 0.98, 0.92),
+		"btn_bg": Color(0.92, 0.965, 0.995, 0.98),
+		"btn_hover": Color(0.82, 0.93, 1.0, 1.0),
+		"accent": Color(0.16, 0.72, 0.96, 1.0),
+		"border": Color(0.22, 0.74, 0.97, 0.72),
+		"text": Color(0.14, 0.24, 0.34, 1.0),
+		"browser_bg": Color(0.90, 0.945, 0.975, 1.0),
+		"sidebar_bg": Color(0.96, 0.985, 1.0, 1.0),
+		"panel_bg": Color(0.93, 0.965, 0.99, 1.0),
+		"card_bg": Color(0.985, 0.995, 1.0, 0.99)
+	},
+	"brutalist": {
+		"name": "Swiss Brutalist (Sharp)",
+		"is_light": true,
+		"default_icon_set": "remix",
+		"icon_hex": "#111111",
+		"hud_radius": 0,
+		"btn_radius": 0,
+		"tab_radius": 0,
+		"border_w": 2,
+		"shadow_size": 1,
+		"shadow_offset": Vector2(3, 3),
+		"shadow_color": Color(0.06, 0.06, 0.06, 0.88),
+		"hud_bg": Color(0.96, 0.945, 0.91, 0.99),
+		"docked_bg": Color(0.95, 0.935, 0.895, 1.0),
+		"tab_bg": Color(0.91, 0.89, 0.845, 1.0),
+		"tab_active_bg": Color(1.0, 0.99, 0.97, 1.0),
+		"tab_inactive_bg": Color(0.87, 0.85, 0.80, 0.98),
+		"btn_bg": Color(0.98, 0.97, 0.94, 1.0),
+		"btn_hover": Color(0.98, 0.86, 0.84, 1.0),
+		"accent": Color(0.90, 0.22, 0.27, 1.0),
+		"border": Color(0.07, 0.07, 0.07, 1.0),
+		"text": Color(0.06, 0.06, 0.06, 1.0),
+		"browser_bg": Color(0.92, 0.90, 0.86, 1.0),
+		"sidebar_bg": Color(0.96, 0.945, 0.91, 1.0),
+		"panel_bg": Color(0.94, 0.925, 0.89, 1.0),
+		"card_bg": Color(0.99, 0.98, 0.96, 1.0)
+	},
+	"terminal": {
+		"name": "Retro CRT (Sharp)",
+		"is_light": false,
+		"default_icon_set": "pixel",
+		"icon_hex": "#4ade80",
+		"hud_radius": 0,
+		"btn_radius": 0,
+		"tab_radius": 0,
+		"border_w": 1,
+		"shadow_size": 0,
+		"shadow_offset": Vector2.ZERO,
+		"shadow_color": Color(0.0, 0.0, 0.0, 0.0),
+		"hud_bg": Color(0.03, 0.055, 0.04, 0.97),
+		"docked_bg": Color(0.025, 0.045, 0.03, 0.99),
+		"tab_bg": Color(0.02, 0.04, 0.025, 1.0),
+		"tab_active_bg": Color(0.07, 0.16, 0.10, 1.0),
+		"tab_inactive_bg": Color(0.03, 0.065, 0.045, 0.96),
+		"btn_bg": Color(0.045, 0.095, 0.06, 0.96),
+		"btn_hover": Color(0.09, 0.20, 0.12, 1.0),
+		"accent": Color(0.29, 0.87, 0.50, 1.0),
+		"border": Color(0.13, 0.77, 0.37, 0.72),
+		"text": Color(0.45, 0.96, 0.62, 1.0),
+		"browser_bg": Color(0.02, 0.04, 0.028, 1.0),
+		"sidebar_bg": Color(0.035, 0.065, 0.045, 1.0),
+		"panel_bg": Color(0.028, 0.052, 0.036, 1.0),
+		"card_bg": Color(0.04, 0.08, 0.055, 0.98)
+	},
+	"cyberpunk": {
+		"name": "Neon Cyber",
+		"is_light": false,
+		"default_icon_set": "pixel",
+		"icon_hex": "#22d3ee",
+		"hud_radius": 2,
+		"btn_radius": 2,
+		"tab_radius": 2,
+		"border_w": 2,
+		"shadow_size": 6,
+		"shadow_offset": Vector2(0, 2),
+		"shadow_color": Color(0.93, 0.28, 0.60, 0.35),
+		"hud_bg": Color(0.06, 0.04, 0.12, 0.96),
+		"docked_bg": Color(0.05, 0.03, 0.10, 0.99),
+		"tab_bg": Color(0.04, 0.025, 0.085, 1.0),
+		"tab_active_bg": Color(0.22, 0.07, 0.22, 0.98),
+		"tab_inactive_bg": Color(0.09, 0.055, 0.16, 0.94),
+		"btn_bg": Color(0.12, 0.07, 0.21, 0.95),
+		"btn_hover": Color(0.24, 0.10, 0.30, 1.0),
+		"accent": Color(0.93, 0.28, 0.60, 1.0),
+		"border": Color(0.93, 0.28, 0.60, 0.78),
+		"text": Color(0.75, 0.96, 1.0, 1.0),
+		"browser_bg": Color(0.045, 0.028, 0.09, 1.0),
+		"sidebar_bg": Color(0.075, 0.048, 0.14, 1.0),
+		"panel_bg": Color(0.06, 0.038, 0.115, 1.0),
+		"card_bg": Color(0.095, 0.06, 0.175, 0.97)
+	},
+	"matcha": {
+		"name": "Warm Matcha",
+		"is_light": true,
+		"default_icon_set": "phosphor",
+		"icon_hex": "#1e3a28",
+		"hud_radius": 12,
+		"btn_radius": 8,
+		"tab_radius": 10,
+		"border_w": 1,
+		"shadow_size": 4,
+		"shadow_offset": Vector2(0, 2),
+		"shadow_color": Color(0.18, 0.28, 0.20, 0.12),
+		"hud_bg": Color(0.965, 0.945, 0.895, 0.97),
+		"docked_bg": Color(0.945, 0.925, 0.87, 0.99),
+		"tab_bg": Color(0.90, 0.88, 0.82, 0.99),
+		"tab_active_bg": Color(0.985, 0.975, 0.94, 1.0),
+		"tab_inactive_bg": Color(0.86, 0.845, 0.785, 0.94),
+		"btn_bg": Color(0.915, 0.90, 0.845, 0.96),
+		"btn_hover": Color(0.84, 0.88, 0.82, 1.0),
+		"accent": Color(0.30, 0.56, 0.37, 1.0),
+		"border": Color(0.32, 0.48, 0.36, 0.38),
+		"text": Color(0.12, 0.22, 0.15, 1.0),
+		"browser_bg": Color(0.92, 0.90, 0.845, 1.0),
+		"sidebar_bg": Color(0.96, 0.945, 0.90, 1.0),
+		"panel_bg": Color(0.94, 0.92, 0.87, 1.0),
+		"card_bg": Color(0.985, 0.975, 0.94, 0.98)
+	},
+	"nord": {
+		"name": "Nord Frost",
+		"is_light": false,
+		"default_icon_set": "lucide",
+		"icon_hex": "",
+		"hud_radius": 8,
+		"btn_radius": 5,
+		"tab_radius": 6,
+		"border_w": 1,
+		"shadow_size": 4,
+		"shadow_offset": Vector2(0, 2),
+		"shadow_color": Color(0.05, 0.07, 0.10, 0.28),
+		"hud_bg": Color(0.18, 0.205, 0.25, 0.95),
+		"docked_bg": Color(0.165, 0.19, 0.235, 0.98),
+		"tab_bg": Color(0.15, 0.17, 0.21, 0.98),
+		"tab_active_bg": Color(0.24, 0.28, 0.35, 0.98),
+		"tab_inactive_bg": Color(0.17, 0.195, 0.24, 0.92),
+		"btn_bg": Color(0.22, 0.25, 0.31, 0.94),
+		"btn_hover": Color(0.28, 0.32, 0.40, 1.0),
+		"accent": Color(0.53, 0.75, 0.82, 1.0),
+		"border": Color(0.53, 0.75, 0.82, 0.24),
+		"text": Color(0.92, 0.94, 0.96, 1.0),
+		"browser_bg": Color(0.145, 0.165, 0.205, 1.0),
+		"sidebar_bg": Color(0.185, 0.21, 0.255, 1.0),
+		"panel_bg": Color(0.165, 0.19, 0.23, 1.0),
+		"card_bg": Color(0.20, 0.225, 0.275, 0.96)
+	}
+}
 var _toolbox_has_custom_pos := false
 var _toolbox_dragging := false
 var _toolbox_drag_offset := Vector2.ZERO
@@ -198,6 +422,16 @@ var chk_show_pen_tip: CheckButton
 var chk_pan_inertia: CheckButton
 var ss_buttons: Array[Button] = []
 var msaa_buttons: Array[Button] = []
+var perf_preset_buttons: Array[Button] = []
+var lbl_perf_preset_desc: Label
+var render_scale_buttons: Array[Button] = []
+var stroke_detail_buttons: Array[Button] = []
+var pdf_quality_buttons: Array[Button] = []
+var fps_limit_buttons: Array[Button] = []
+var chk_fast_nav_low_res: CheckButton
+var chk_smooth_ui_corners: CheckButton
+const RENDER_SCALE_STEPS := [0.5, 0.75, 1.0]
+const FPS_LIMIT_STEPS := [30, 60, 0]
 var slider_zoom_step: HSlider
 var lbl_zoom_step_val: Label
 var slider_palm_ms: HSlider
@@ -235,6 +469,9 @@ var export_pdf_dialog: FileDialog
 var btn_unsplit: Button
 var opt_toolbar_lines: OptionButton
 var chk_toolbar_docking: CheckButton
+var chk_toolbar_edge_floating: CheckButton
+var chk_toolbar_auto_fit_dims: CheckButton
+var _last_toolbox_single_line := false
 var _btn_fullscreen: Button
 
 # Tab drag-to-split, hold-to-drag, drag-scroll & reorder state
@@ -329,7 +566,15 @@ func _get_default_settings() -> Dictionary:
 		"hide_os_cursor": true,
 		"show_pen_tip": true,
 		"supersample": 2,
+		"canvas_render_scale": 1.0,
 		"msaa_level": int(Viewport.MSAA_4X),
+		"stroke_detail": 2,
+		"pdf_quality": 2,
+		"fast_nav_low_res": false,
+		"max_fps_cap": 0,
+		"smooth_ui_corners": true,
+		"ui_theme": "midnight",
+		"icon_set": "lucide",
 		"ui_scale": 1.0,
 		"zoom_step_factor": 1.1,
 		"pan_inertia_enabled": true,
@@ -340,7 +585,9 @@ func _get_default_settings() -> Dictionary:
 		"ios_fullscreen": true,
 		"android_fullscreen": true,
 		"toolbar_line_mode": 0,
-		"toolbar_docking_enabled": true
+		"toolbar_docking_enabled": true,
+		"toolbar_edge_floating": false,
+		"toolbar_auto_fit_dimensions": true
 	}
 
 
@@ -490,6 +737,7 @@ func _update_safe_area_top_padding() -> void:
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	IOSBridge.initialize()
+	set_process(IOSBridge.is_available())
 	if OS.get_name() == "Android":
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
 	UiIcons.apply_smooth_theme(self)
@@ -684,7 +932,9 @@ func _make_hud_style(radius: int = 10, pad_h: int = 8, pad_v: int = 6) -> StyleB
 	s.content_margin_right = pad_h
 	s.content_margin_top = pad_v
 	s.content_margin_bottom = pad_v
-	return UiIcons.smooth_stylebox(s)
+	var sm := UiIcons.smooth_stylebox(s)
+	_hud_styles.append(sm)
+	return sm
 
 
 # ---------------------------------------------------------------- Setup UI
@@ -1110,13 +1360,34 @@ func _is_toolbox_single_line() -> bool:
 		return true
 	if mode == 2:
 		return false
-	return _toolbox_dock_edge != ""
+	if _toolbox_dock_edge == "":
+		return false
+	if not bool(workspace_settings.get("toolbar_auto_fit_dimensions", true)):
+		return true
+	var area_sz := canvas_area.size if (canvas_area != null and canvas_area.size.x > 1.0 and canvas_area.size.y > 1.0) else get_viewport_rect().size
+	if area_sz.x <= 1.0 or area_sz.y <= 1.0:
+		return true
+	var vert := (_toolbox_dock_edge == "left" or _toolbox_dock_edge == "right")
+	var n_items := 11 + color_buttons.size() + size_preset_buttons.size()
+	if vert:
+		var top_pad := _get_single_tab_dock_top() if canvases.size() == 1 else (8.0 if _top_menus_docked else 56.0)
+		var avail_h := area_sz.y - ((top_pad + 8.0) if _use_floating_edge_toolbar() else (top_pad if canvases.size() == 1 else 0.0))
+		var needed_h := float(n_items) * 34.0 + 44.0
+		return avail_h >= needed_h
+	else:
+		var avail_w := area_sz.x - (16.0 if _use_floating_edge_toolbar() else 0.0)
+		var needed_w := float(n_items) * 36.0 + 48.0
+		return avail_w >= needed_w
+
+
+func _use_floating_edge_toolbar() -> bool:
+	return _toolbox_dock_edge != "" and (canvases.size() == 1 or bool(workspace_settings.get("toolbar_edge_floating", false)))
 
 
 func _apply_toolbox_style() -> void:
 	if floating_toolbox == null:
 		return
-	if _toolbox_dock_edge == "":
+	if _toolbox_dock_edge == "" or _use_floating_edge_toolbar():
 		if _toolbox_style_floating != null:
 			floating_toolbox.add_theme_stylebox_override("panel", _toolbox_style_floating)
 		return
@@ -1157,6 +1428,7 @@ func _rebuild_toolbox_layout() -> void:
 	_apply_toolbox_style()
 
 	var is_single := _is_toolbox_single_line()
+	_last_toolbox_single_line = is_single
 	var vert := (_toolbox_dock_edge == "left" or _toolbox_dock_edge == "right") if _toolbox_dock_edge != "" else toolbox_vertical
 	toolbox_vertical = vert
 
@@ -1411,22 +1683,33 @@ func _top_safe_inset() -> float:
 	return 24.0 if expect_bar else 0.0
 
 
+func _get_active_theme_def() -> Dictionary:
+	var tid := str(workspace_settings.get("ui_theme", "midnight"))
+	if not UI_THEME_DEFS.has(tid):
+		tid = "midnight"
+	return UI_THEME_DEFS[tid]
+
+
 func _make_single_tab_chip_style() -> StyleBoxFlat:
+	var pal := _get_active_theme_def()
 	var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	ps.bg_color = Color(0.22, 0.28, 0.38, 0.98)
-	ps.border_color = Color(0.45, 0.72, 1.0, 0.9)
-	ps.border_width_left = 1
-	ps.border_width_top = 1
-	ps.border_width_right = 1
-	ps.border_width_bottom = 2
-	ps.corner_radius_top_left = 10
-	ps.corner_radius_top_right = 10
-	ps.corner_radius_bottom_left = 10
-	ps.corner_radius_bottom_right = 10
+	var rad := int(pal.get("hud_radius", 10))
+	var bw := int(pal.get("border_w", 1))
+	ps.bg_color = pal["tab_active_bg"]
+	ps.border_color = pal["accent"]
+	ps.border_width_left = bw
+	ps.border_width_top = bw
+	ps.border_width_right = bw
+	ps.border_width_bottom = maxi(2, bw)
+	ps.set_corner_radius_all(rad)
+	ps.shadow_size = int(pal.get("shadow_size", 0))
+	ps.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
+	ps.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))
 	ps.content_margin_left = 12
 	ps.content_margin_right = 6
 	ps.content_margin_top = 3
 	ps.content_margin_bottom = 2
+	_single_tab_chip_style = ps
 	return ps
 
 
@@ -1539,17 +1822,21 @@ func _layout_floating_hud() -> void:
 
 	_update_single_tab_mode()
 	_update_top_menus_docking()
+	if floating_toolbox != null and _toolbox_root_box != null and _is_toolbox_single_line() != _last_toolbox_single_line:
+		_rebuild_toolbox_layout()
+	_apply_toolbox_style()
 
 	var single_tab := (canvases.size() == 1)
+	var edge_floating := _use_floating_edge_toolbar()
 	var dock_top_y := _get_single_tab_dock_top()
 	var top_clearance := (10.0 + _top_safe_inset()) if single_tab else 12.0
-	if not single_tab and _toolbox_dock_edge == "top" and floating_toolbox != null:
+	if not single_tab and not edge_floating and _toolbox_dock_edge == "top" and floating_toolbox != null:
 		top_clearance = floating_toolbox.get_combined_minimum_size().y + 8.0
 
 	if not _top_menus_docked:
 		if top_left_menu != null:
 			top_left_menu.reset_size()
-			var lx := 12.0 if single_tab else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0)
+			var lx := 12.0 if (single_tab or edge_floating) else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0)
 			top_left_menu.position = Vector2(lx, top_clearance)
 
 		if top_right_menu != null:
@@ -1557,7 +1844,7 @@ func _layout_floating_hud() -> void:
 			var tr_sz := top_right_menu.size
 			if tr_sz.x <= 1.0:
 				tr_sz = top_right_menu.get_combined_minimum_size()
-			var rpad := 12.0 if single_tab else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "right" and floating_toolbox != null else 12.0)
+			var rpad := 12.0 if (single_tab or edge_floating) else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "right" and floating_toolbox != null else 12.0)
 			top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - rpad), top_clearance)
 
 	if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
@@ -1569,7 +1856,41 @@ func _layout_floating_hud() -> void:
 	if floating_toolbox != null:
 		floating_toolbox.reset_size()
 		var tb_sz := floating_toolbox.get_combined_minimum_size()
-		if _toolbox_dock_edge == "top":
+		if edge_floating:
+			floating_toolbox.size = tb_sz
+			var edge_top_y := dock_top_y
+			if not single_tab:
+				if _top_menus_docked:
+					edge_top_y = 8.0
+				else:
+					var row_h := 36.0
+					if top_left_menu != null:
+						row_h = maxf(row_h, top_left_menu.get_combined_minimum_size().y)
+					if top_right_menu != null:
+						row_h = maxf(row_h, top_right_menu.get_combined_minimum_size().y)
+					edge_top_y = top_clearance + row_h + 8.0
+			if _toolbox_dock_edge == "top":
+				var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
+				var cy := edge_top_y
+				if single_tab:
+					var left_end := (_single_tab_chip.position.x + _single_tab_chip.size.x + 10.0) if (_single_tab_chip != null and _single_tab_chip.visible) else 0.0
+					var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
+					cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else edge_top_y
+				elif not _top_menus_docked:
+					var left_end := (top_left_menu.position.x + top_left_menu.size.x + 10.0) if top_left_menu != null else 0.0
+					var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
+					cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else edge_top_y
+				floating_toolbox.position = Vector2(cx, cy)
+			elif _toolbox_dock_edge == "bottom":
+				var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
+				floating_toolbox.position = Vector2(cx, maxf(edge_top_y, ch - tb_sz.y - 8.0))
+			elif _toolbox_dock_edge == "left":
+				var cy := clampf(edge_top_y + maxf(0.0, ch - 8.0 - edge_top_y - tb_sz.y) * 0.5, edge_top_y, maxf(edge_top_y, ch - tb_sz.y - 8.0))
+				floating_toolbox.position = Vector2(8.0, cy)
+			elif _toolbox_dock_edge == "right":
+				var cy := clampf(edge_top_y + maxf(0.0, ch - 8.0 - edge_top_y - tb_sz.y) * 0.5, edge_top_y, maxf(edge_top_y, ch - tb_sz.y - 8.0))
+				floating_toolbox.position = Vector2(maxf(8.0, cw - tb_sz.x - 8.0), cy)
+		elif _toolbox_dock_edge == "top":
 			floating_toolbox.position = Vector2(0.0, dock_top_y)
 			floating_toolbox.size = Vector2(cw, tb_sz.y)
 		elif _toolbox_dock_edge == "bottom":
@@ -2915,9 +3236,114 @@ func _setup_settings_popup() -> void:
 	)
 	sec_disp.add_child(chk_pan_inertia)
 
+	# 5a. Theme & Icons
+	var sec_theme := _make_settings_dropdown(_settings_root_vbox, "Theme & Icons", false)
+
+	var theme_row := HBoxContainer.new()
+	theme_row.add_theme_constant_override("separation", 8)
+	var theme_lbl := Label.new()
+	theme_lbl.text = "UI Theme"
+	theme_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	theme_lbl.add_theme_font_size_override("font_size", 12)
+	theme_row.add_child(theme_lbl)
+	opt_ui_theme = OptionButton.new()
+	opt_ui_theme.focus_mode = Control.FOCUS_NONE
+	for ti in range(UI_THEME_IDS.size()):
+		var tid: String = UI_THEME_IDS[ti]
+		opt_ui_theme.add_item(str(UI_THEME_DEFS[tid]["name"]), ti)
+	opt_ui_theme.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		var tid: String = UI_THEME_IDS[clampi(idx, 0, UI_THEME_IDS.size() - 1)]
+		workspace_settings["ui_theme"] = tid
+		var def_ic := str(UI_THEME_DEFS[tid].get("default_icon_set", "lucide"))
+		workspace_settings["icon_set"] = def_ic
+		_apply_ui_theme_and_icons()
+		_sync_toolbar()
+	)
+	theme_row.add_child(opt_ui_theme)
+	sec_theme.add_child(theme_row)
+
+	var icon_row := HBoxContainer.new()
+	icon_row.add_theme_constant_override("separation", 8)
+	var icon_lbl := Label.new()
+	icon_lbl.text = "Icon Set"
+	icon_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	icon_lbl.add_theme_font_size_override("font_size", 12)
+	icon_row.add_child(icon_lbl)
+	opt_icon_set = OptionButton.new()
+	opt_icon_set.focus_mode = Control.FOCUS_NONE
+	for ii in range(UiIcons.ICON_SET_IDS.size()):
+		var iid: String = UiIcons.ICON_SET_IDS[ii]
+		opt_icon_set.add_item(str(UiIcons.ICON_SET_NAMES.get(iid, iid)), ii)
+	opt_icon_set.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		var iid: String = UiIcons.ICON_SET_IDS[clampi(idx, 0, UiIcons.ICON_SET_IDS.size() - 1)]
+		workspace_settings["icon_set"] = iid
+		_apply_ui_theme_and_icons()
+		_sync_toolbar()
+	)
+	icon_row.add_child(opt_icon_set)
+	sec_theme.add_child(icon_row)
+
+	# 5b. Performance & Graphics (game-style presets + individual tuning)
+	var sec_perf := _make_settings_dropdown(_settings_root_vbox, "Performance & Graphics", false)
+
+	var preset_row := HBoxContainer.new()
+	preset_row.add_theme_constant_override("separation", 4)
+	sec_perf.add_child(preset_row)
+	var lbl_preset := Label.new()
+	lbl_preset.text = "Preset"
+	lbl_preset.custom_minimum_size = Vector2(96, 0)
+	preset_row.add_child(lbl_preset)
+	perf_preset_buttons.clear()
+	var preset_labels := ["High", "Balanced", "Lower-End"]
+	for pi in range(3):
+		var pb := Button.new()
+		pb.text = preset_labels[pi]
+		pb.focus_mode = Control.FOCUS_NONE
+		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var p_idx: int = pi
+		pb.pressed.connect(func():
+			_apply_performance_preset(p_idx)
+		)
+		preset_row.add_child(pb)
+		perf_preset_buttons.append(pb)
+
+	lbl_perf_preset_desc = Label.new()
+	lbl_perf_preset_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_perf_preset_desc.add_theme_font_size_override("font_size", 11)
+	lbl_perf_preset_desc.modulate = Color(1.0, 1.0, 1.0, 0.72)
+	sec_perf.add_child(lbl_perf_preset_desc)
+
+	var rscale_row := HBoxContainer.new()
+	rscale_row.add_theme_constant_override("separation", 4)
+	sec_perf.add_child(rscale_row)
+	var lbl_rscale := Label.new()
+	lbl_rscale.text = "Render Scale"
+	lbl_rscale.custom_minimum_size = Vector2(96, 0)
+	rscale_row.add_child(lbl_rscale)
+	render_scale_buttons.clear()
+	var rscale_labels := ["50%", "75%", "100%"]
+	for ri in range(RENDER_SCALE_STEPS.size()):
+		var rb := Button.new()
+		rb.text = rscale_labels[ri]
+		rb.focus_mode = Control.FOCUS_NONE
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var r_val: float = RENDER_SCALE_STEPS[ri]
+		rb.pressed.connect(func():
+			workspace_settings["canvas_render_scale"] = r_val
+			for c in canvases:
+				c.set_canvas_render_scale(r_val)
+			_sync_toolbar()
+		)
+		rscale_row.add_child(rb)
+		render_scale_buttons.append(rb)
+
 	var ss_row := HBoxContainer.new()
 	ss_row.add_theme_constant_override("separation", 4)
-	sec_disp.add_child(ss_row)
+	sec_perf.add_child(ss_row)
 	var lbl_ss := Label.new()
 	lbl_ss.text = "Sharpness"
 	lbl_ss.custom_minimum_size = Vector2(96, 0)
@@ -2940,7 +3366,7 @@ func _setup_settings_popup() -> void:
 
 	var msaa_row := HBoxContainer.new()
 	msaa_row.add_theme_constant_override("separation", 4)
-	sec_disp.add_child(msaa_row)
+	sec_perf.add_child(msaa_row)
 	var lbl_msaa := Label.new()
 	lbl_msaa.text = "Anti-Alias"
 	lbl_msaa.custom_minimum_size = Vector2(96, 0)
@@ -2961,6 +3387,103 @@ func _setup_settings_popup() -> void:
 		)
 		msaa_row.add_child(mb)
 		msaa_buttons.append(mb)
+
+	var detail_row := HBoxContainer.new()
+	detail_row.add_theme_constant_override("separation", 4)
+	sec_perf.add_child(detail_row)
+	var lbl_detail := Label.new()
+	lbl_detail.text = "Stroke Detail"
+	lbl_detail.custom_minimum_size = Vector2(96, 0)
+	detail_row.add_child(lbl_detail)
+	stroke_detail_buttons.clear()
+	var detail_labels := ["Low", "Med", "High"]
+	for di in range(3):
+		var db := Button.new()
+		db.text = detail_labels[di]
+		db.focus_mode = Control.FOCUS_NONE
+		db.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var d_val: int = di
+		db.pressed.connect(func():
+			workspace_settings["stroke_detail"] = d_val
+			Stroke.set_mesh_detail_level(d_val)
+			for c in canvases:
+				c.rebuild_strokes_for_detail()
+			_sync_toolbar()
+		)
+		detail_row.add_child(db)
+		stroke_detail_buttons.append(db)
+
+	var pdfq_row := HBoxContainer.new()
+	pdfq_row.add_theme_constant_override("separation", 4)
+	sec_perf.add_child(pdfq_row)
+	var lbl_pdfq := Label.new()
+	lbl_pdfq.text = "PDF Quality"
+	lbl_pdfq.custom_minimum_size = Vector2(96, 0)
+	pdfq_row.add_child(lbl_pdfq)
+	pdf_quality_buttons.clear()
+	var pdfq_labels := ["Low", "Med", "High"]
+	for qi in range(3):
+		var qb := Button.new()
+		qb.text = pdfq_labels[qi]
+		qb.focus_mode = Control.FOCUS_NONE
+		qb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var q_val: int = qi
+		qb.pressed.connect(func():
+			workspace_settings["pdf_quality"] = q_val
+			for c in canvases:
+				c.set_pdf_quality(q_val)
+			_sync_toolbar()
+		)
+		pdfq_row.add_child(qb)
+		pdf_quality_buttons.append(qb)
+
+	var fps_row := HBoxContainer.new()
+	fps_row.add_theme_constant_override("separation", 4)
+	sec_perf.add_child(fps_row)
+	var lbl_fps := Label.new()
+	lbl_fps.text = "FPS Limit"
+	lbl_fps.custom_minimum_size = Vector2(96, 0)
+	fps_row.add_child(lbl_fps)
+	fps_limit_buttons.clear()
+	var fps_labels := ["30", "60", "Max"]
+	for fi in range(FPS_LIMIT_STEPS.size()):
+		var fb := Button.new()
+		fb.text = fps_labels[fi]
+		fb.focus_mode = Control.FOCUS_NONE
+		fb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var f_val: int = FPS_LIMIT_STEPS[fi]
+		fb.pressed.connect(func():
+			workspace_settings["max_fps_cap"] = f_val
+			Engine.max_fps = f_val
+			_sync_toolbar()
+		)
+		fps_row.add_child(fb)
+		fps_limit_buttons.append(fb)
+
+	chk_fast_nav_low_res = CheckButton.new()
+	chk_fast_nav_low_res.text = "Fast Pan/Zoom (Defer Hi-Res PDFs)"
+	chk_fast_nav_low_res.focus_mode = Control.FOCUS_NONE
+	chk_fast_nav_low_res.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["fast_nav_low_res"] = on
+		for c in canvases:
+			c.set_fast_nav_low_res(on)
+		_sync_toolbar()
+	)
+	sec_perf.add_child(chk_fast_nav_low_res)
+
+	chk_smooth_ui_corners = CheckButton.new()
+	chk_smooth_ui_corners.text = "Smooth Anti-Aliased UI Corners"
+	chk_smooth_ui_corners.focus_mode = Control.FOCUS_NONE
+	chk_smooth_ui_corners.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["smooth_ui_corners"] = on
+		_apply_ui_theme_and_icons()
+		_sync_toolbar()
+	)
+	sec_perf.add_child(chk_smooth_ui_corners)
 
 	var r_zs := _add_labeled_slider(sec_disp, "Zoom Speed", 1.03, 1.30, 0.01, 1.10, func(v: float):
 		workspace_settings["zoom_step_factor"] = v
@@ -3081,6 +3604,30 @@ func _setup_settings_popup() -> void:
 		_sync_toolbar()
 	)
 	sec_ws.add_child(chk_toolbar_docking)
+
+	chk_toolbar_edge_floating = CheckButton.new()
+	chk_toolbar_edge_floating.text = "Keep Floating Style at Edges"
+	chk_toolbar_edge_floating.button_pressed = bool(workspace_settings.get("toolbar_edge_floating", false))
+	chk_toolbar_edge_floating.focus_mode = Control.FOCUS_NONE
+	chk_toolbar_edge_floating.toggled.connect(func(on: bool):
+		workspace_settings["toolbar_edge_floating"] = on
+		_apply_toolbox_style()
+		_layout_floating_hud()
+		_sync_toolbar()
+	)
+	sec_ws.add_child(chk_toolbar_edge_floating)
+
+	chk_toolbar_auto_fit_dims = CheckButton.new()
+	chk_toolbar_auto_fit_dims.text = "Auto-Fit Lines to Screen Size"
+	chk_toolbar_auto_fit_dims.button_pressed = bool(workspace_settings.get("toolbar_auto_fit_dimensions", true))
+	chk_toolbar_auto_fit_dims.focus_mode = Control.FOCUS_NONE
+	chk_toolbar_auto_fit_dims.toggled.connect(func(on: bool):
+		workspace_settings["toolbar_auto_fit_dimensions"] = on
+		_rebuild_toolbox_layout()
+		_layout_floating_hud()
+		_sync_toolbar()
+	)
+	sec_ws.add_child(chk_toolbar_auto_fit_dims)
 
 	var b_reset_tb := Button.new()
 	b_reset_tb.text = "Reset Toolbox Position"
@@ -3232,7 +3779,181 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.finger_draw_mode = bool(s.get("finger_draw_mode", def_finger))
 	c.touch_multitap_undo_redo = bool(s.get("touch_multitap_undo_redo", true))
 	c.set_supersample(int(s.get("supersample", 2)))
+	c.set_canvas_render_scale(float(s.get("canvas_render_scale", 1.0)))
 	c.set_msaa_level(int(s.get("msaa_level", int(Viewport.MSAA_4X))))
+	c.set_pdf_quality(int(s.get("pdf_quality", 2)))
+	c.set_fast_nav_low_res(bool(s.get("fast_nav_low_res", false)))
+
+
+func _apply_performance_preset(preset_idx: int) -> void:
+	if preset_idx == 0:
+		# High (Full quality)
+		workspace_settings["canvas_render_scale"] = 1.0
+		workspace_settings["supersample"] = 2
+		workspace_settings["msaa_level"] = int(Viewport.MSAA_4X)
+		workspace_settings["stroke_detail"] = 2
+		workspace_settings["pdf_quality"] = 2
+		workspace_settings["fast_nav_low_res"] = false
+		workspace_settings["max_fps_cap"] = 0
+		workspace_settings["pan_inertia_enabled"] = true
+		workspace_settings["smooth_ui_corners"] = true
+	elif preset_idx == 1:
+		# Balanced
+		workspace_settings["canvas_render_scale"] = 1.0
+		workspace_settings["supersample"] = 1
+		workspace_settings["msaa_level"] = int(Viewport.MSAA_2X)
+		workspace_settings["stroke_detail"] = 1
+		workspace_settings["pdf_quality"] = 1
+		workspace_settings["fast_nav_low_res"] = false
+		workspace_settings["max_fps_cap"] = 60
+		workspace_settings["pan_inertia_enabled"] = true
+		workspace_settings["smooth_ui_corners"] = true
+	else:
+		# Lower-End Device (Max battery & responsiveness)
+		workspace_settings["canvas_render_scale"] = 0.75
+		workspace_settings["supersample"] = 1
+		workspace_settings["msaa_level"] = int(Viewport.MSAA_DISABLED)
+		workspace_settings["stroke_detail"] = 0
+		workspace_settings["pdf_quality"] = 0
+		workspace_settings["fast_nav_low_res"] = true
+		workspace_settings["max_fps_cap"] = 60
+		workspace_settings["pan_inertia_enabled"] = false
+		workspace_settings["smooth_ui_corners"] = false
+	_apply_runtime_performance_settings(true)
+	_sync_toolbar()
+
+
+func _detect_performance_preset() -> int:
+	var rs := float(workspace_settings.get("canvas_render_scale", 1.0))
+	var ss := int(workspace_settings.get("supersample", 2))
+	var ms := int(workspace_settings.get("msaa_level", int(Viewport.MSAA_4X)))
+	var sd := int(workspace_settings.get("stroke_detail", 2))
+	var pq := int(workspace_settings.get("pdf_quality", 2))
+	var fn := bool(workspace_settings.get("fast_nav_low_res", false))
+	var fps := int(workspace_settings.get("max_fps_cap", 0))
+	var pi := bool(workspace_settings.get("pan_inertia_enabled", true))
+	var su := bool(workspace_settings.get("smooth_ui_corners", true))
+	if is_equal_approx(rs, 1.0) and ss == 2 and ms == int(Viewport.MSAA_4X) and sd == 2 and pq == 2 and not fn and fps == 0 and pi and su:
+		return 0
+	if is_equal_approx(rs, 1.0) and ss == 1 and ms == int(Viewport.MSAA_2X) and sd == 1 and pq == 1 and not fn and fps == 60 and pi and su:
+		return 1
+	if is_equal_approx(rs, 0.75) and ss == 1 and ms == int(Viewport.MSAA_DISABLED) and sd == 0 and pq == 0 and fn and fps == 60 and not pi and not su:
+		return 2
+	return 3
+
+
+func _apply_ui_theme_and_icons() -> void:
+	var pal := _get_active_theme_def()
+	var is_light := bool(pal.get("is_light", false))
+	var icon_hex := str(pal.get("icon_hex", ""))
+	var icon_set := str(workspace_settings.get("icon_set", "lucide"))
+	UiIcons.set_light_ui_mode(is_light, icon_hex)
+	UiIcons.set_icon_set(icon_set)
+
+	var smooth_ui := bool(workspace_settings.get("smooth_ui_corners", true))
+	var hud_rad := int(pal.get("hud_radius", 10))
+	var btn_rad := int(pal.get("btn_radius", 6))
+	var bw := int(pal.get("border_w", 1))
+	var sh_sz := int(pal.get("shadow_size", 0))
+	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
+	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	var detail := (20 if smooth_ui else 6) if btn_rad > 0 else 1
+	UiIcons.apply_smooth_theme(self, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+
+	if theme != null:
+		var txt_col: Color = pal["text"]
+		var btn_bg: Color = pal["btn_bg"]
+		var btn_hover: Color = pal["btn_hover"]
+		var border_col_t: Color = pal["border"]
+		var accent_col: Color = pal["accent"]
+		for tn in ["Label", "Button", "CheckButton", "CheckBox", "OptionButton", "MenuButton", "LineEdit", "PopupMenu"]:
+			theme.set_color("font_color", tn, txt_col)
+			theme.set_color("font_hover_color", tn, txt_col)
+			theme.set_color("font_pressed_color", tn, txt_col)
+			theme.set_color("font_focus_color", tn, txt_col)
+			theme.set_color("font_hover_pressed_color", tn, txt_col)
+		for tn in ["Button", "CheckButton", "OptionButton", "MenuButton"]:
+			for state_name in ["normal", "hover", "pressed", "focus"]:
+				var sb := theme.get_stylebox(state_name, tn)
+				if sb is StyleBoxFlat:
+					var sf := sb as StyleBoxFlat
+					sf.set_corner_radius_all(btn_rad)
+					sf.set_border_width_all(bw if (bw > 1 or is_light or hud_rad == 0) else 0)
+					sf.border_color = accent_col if (state_name == "hover" or state_name == "pressed") else border_col_t
+					if state_name == "normal":
+						sf.bg_color = btn_bg
+					elif state_name == "hover":
+						sf.bg_color = btn_hover
+					elif state_name == "pressed":
+						sf.bg_color = btn_hover.darkened(0.06) if is_light else btn_hover.lightened(0.08)
+		var sb_pop := theme.get_stylebox("panel", "PopupMenu")
+		if sb_pop is StyleBoxFlat:
+			var sp := sb_pop as StyleBoxFlat
+			sp.bg_color = pal["hud_bg"]
+			sp.border_color = border_col_t
+			sp.set_border_width_all(bw)
+			sp.set_corner_radius_all(hud_rad)
+			sp.shadow_size = sh_sz
+			sp.shadow_offset = sh_off
+			sp.shadow_color = sh_col
+		var sb_pop_h := theme.get_stylebox("hover", "PopupMenu")
+		if sb_pop_h is StyleBoxFlat:
+			var sph := sb_pop_h as StyleBoxFlat
+			sph.bg_color = btn_hover
+			sph.set_corner_radius_all(btn_rad)
+
+	var hud_bg: Color = pal["hud_bg"]
+	var border_col: Color = pal["border"]
+	for sb in _hud_styles:
+		if sb != null:
+			sb.bg_color = hud_bg
+			sb.border_color = border_col
+			sb.set_border_width_all(bw)
+			sb.set_corner_radius_all(hud_rad)
+			sb.shadow_size = sh_sz
+			sb.shadow_offset = sh_off
+			sb.shadow_color = sh_col
+	if _toolbox_style_docked != null:
+		_toolbox_style_docked.bg_color = pal["docked_bg"]
+		_toolbox_style_docked.border_color = border_col
+	if _tab_panel_style != null:
+		_tab_panel_style.bg_color = pal["tab_bg"]
+	if _single_tab_chip_style != null:
+		_single_tab_chip_style.bg_color = pal["tab_active_bg"]
+		_single_tab_chip_style.border_color = pal["accent"]
+		_single_tab_chip_style.set_border_width_all(bw)
+		_single_tab_chip_style.border_width_bottom = maxi(2, bw)
+		_single_tab_chip_style.set_corner_radius_all(hud_rad)
+		_single_tab_chip_style.shadow_size = sh_sz
+		_single_tab_chip_style.shadow_offset = sh_off
+		_single_tab_chip_style.shadow_color = sh_col
+	if notes_manager != null:
+		notes_manager.apply_ui_theme(pal)
+	if not canvases.is_empty():
+		_rebuild_tabs_ui()
+	for prev in size_preset_previews:
+		if prev != null:
+			prev.queue_redraw()
+	UiIcons.refresh_tree_icons(self)
+
+
+func _apply_runtime_performance_settings(rebuild_strokes: bool = false) -> void:
+	var prev_detail := Stroke.mesh_detail_level
+	var new_detail := clampi(int(workspace_settings.get("stroke_detail", 2)), 0, 2)
+	Stroke.set_mesh_detail_level(new_detail)
+	Engine.max_fps = clampi(int(workspace_settings.get("max_fps_cap", 0)), 0, 240)
+	_apply_ui_theme_and_icons()
+	var need_rebuild := rebuild_strokes and (prev_detail != new_detail)
+	for c in canvases:
+		if is_instance_valid(c):
+			c.set_canvas_render_scale(float(workspace_settings.get("canvas_render_scale", 1.0)))
+			c.set_supersample(int(workspace_settings.get("supersample", 2)))
+			c.set_msaa_level(int(workspace_settings.get("msaa_level", int(Viewport.MSAA_4X))))
+			c.set_pdf_quality(int(workspace_settings.get("pdf_quality", 2)))
+			c.set_fast_nav_low_res(bool(workspace_settings.get("fast_nav_low_res", false)))
+			c.pan_inertia_enabled = bool(workspace_settings.get("pan_inertia_enabled", true))
+			if need_rebuild:
+				c.rebuild_strokes_for_detail()
 
 
 func _apply_ui_scale(scale_val: float) -> void:
@@ -3259,6 +3980,7 @@ func _on_ui_scale_applied() -> void:
 
 func _reset_settings_to_defaults() -> void:
 	workspace_settings = _get_default_settings()
+	_apply_runtime_performance_settings(true)
 	for c in canvases:
 		_apply_all_settings_to_canvas(c, true)
 		c._refresh()
@@ -3833,10 +4555,11 @@ func _draw_preset_preview(ctrl: Control, idx: int) -> void:
 	var x1 := maxf(x0, ctrl.size.x - pad_x - r)
 	var cy := ctrl.size.y * 0.5
 
-	var line_col := Color(0.92, 0.94, 0.98)
+	var pal := _get_active_theme_def()
+	var line_col: Color = pal.get("text", Color(0.92, 0.94, 0.98))
 	if c._is_highlighter_tool():
 		var hc := c._safe_color(c.highlighter_color_index)
-		line_col = hc.lerp(Color.WHITE, 0.25)
+		line_col = hc.darkened(0.15) if bool(pal.get("is_light", false)) else hc.lerp(Color.WHITE, 0.25)
 
 	if _preset_pill_style == null:
 		_preset_pill_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
@@ -3864,6 +4587,10 @@ func _sync_toolbar() -> void:
 		opt_toolbar_lines.select(clampi(int(workspace_settings.get("toolbar_line_mode", 0)), 0, 2))
 	if chk_toolbar_docking != null:
 		chk_toolbar_docking.set_pressed_no_signal(bool(workspace_settings.get("toolbar_docking_enabled", true)))
+	if chk_toolbar_edge_floating != null:
+		chk_toolbar_edge_floating.set_pressed_no_signal(bool(workspace_settings.get("toolbar_edge_floating", false)))
+	if chk_toolbar_auto_fit_dims != null:
+		chk_toolbar_auto_fit_dims.set_pressed_no_signal(bool(workspace_settings.get("toolbar_auto_fit_dimensions", true)))
 	if _btn_fullscreen != null:
 		if OS.get_name() == "iOS":
 			var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
@@ -4038,6 +4765,43 @@ func _sync_toolbar() -> void:
 		ss_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.supersample == (i + 1) else Color(1, 1, 1, 0.65)
 	for i in range(msaa_buttons.size()):
 		msaa_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.msaa_level == i else Color(1, 1, 1, 0.65)
+	var active_preset := _detect_performance_preset()
+	for i in range(perf_preset_buttons.size()):
+		perf_preset_buttons[i].modulate = Color(0.55, 1.15, 1.45) if active_preset == i else Color(1, 1, 1, 0.65)
+	if lbl_perf_preset_desc != null:
+		match active_preset:
+			0:
+				lbl_perf_preset_desc.text = "High: 2x sharpness, 4x MSAA, full stroke & PDF detail"
+			1:
+				lbl_perf_preset_desc.text = "Balanced: 1x sharpness, 2x MSAA, medium detail, 60 FPS"
+			2:
+				lbl_perf_preset_desc.text = "Lower-End Device: 75% scale, no MSAA, low geometry & PDF cache, fast pan/zoom"
+			_:
+				lbl_perf_preset_desc.text = "Custom: manually tuned performance options"
+	var cur_rs := float(workspace_settings.get("canvas_render_scale", 1.0))
+	for i in range(render_scale_buttons.size()):
+		render_scale_buttons[i].modulate = Color(1.35, 1.35, 1.35) if is_equal_approx(cur_rs, RENDER_SCALE_STEPS[i]) else Color(1, 1, 1, 0.65)
+	var cur_sd := int(workspace_settings.get("stroke_detail", 2))
+	for i in range(stroke_detail_buttons.size()):
+		stroke_detail_buttons[i].modulate = Color(1.35, 1.35, 1.35) if cur_sd == i else Color(1, 1, 1, 0.65)
+	var cur_pq := int(workspace_settings.get("pdf_quality", 2))
+	for i in range(pdf_quality_buttons.size()):
+		pdf_quality_buttons[i].modulate = Color(1.35, 1.35, 1.35) if cur_pq == i else Color(1, 1, 1, 0.65)
+	var cur_fps := int(workspace_settings.get("max_fps_cap", 0))
+	for i in range(fps_limit_buttons.size()):
+		fps_limit_buttons[i].modulate = Color(1.35, 1.35, 1.35) if cur_fps == FPS_LIMIT_STEPS[i] else Color(1, 1, 1, 0.65)
+	if chk_fast_nav_low_res != null:
+		chk_fast_nav_low_res.set_pressed_no_signal(bool(workspace_settings.get("fast_nav_low_res", false)))
+	if chk_smooth_ui_corners != null:
+		chk_smooth_ui_corners.set_pressed_no_signal(bool(workspace_settings.get("smooth_ui_corners", true)))
+	if opt_ui_theme != null:
+		var tid := str(workspace_settings.get("ui_theme", "midnight"))
+		var tidx := UI_THEME_IDS.find(tid)
+		opt_ui_theme.select(tidx if tidx >= 0 else 0)
+	if opt_icon_set != null:
+		var iid := str(workspace_settings.get("icon_set", "lucide"))
+		var iidx := UiIcons.ICON_SET_IDS.find(iid)
+		opt_icon_set.select(iidx if iidx >= 0 else 0)
 	if slider_zoom_step != null:
 		slider_zoom_step.set_value_no_signal(active_c.zoom_step_factor)
 		lbl_zoom_step_val.text = "%.2fx" % active_c.zoom_step_factor
@@ -4366,24 +5130,31 @@ func _rebuild_tabs_ui() -> void:
 		var pill := PanelContainer.new()
 		pill.mouse_filter = Control.MOUSE_FILTER_STOP
 		pill.tooltip_text = "%s / %s — Drag onto canvas edge to split" % [c.current_notebook, c.current_note]
+		var pal := _get_active_theme_def()
+		var tab_rad := int(pal.get("tab_radius", 7))
+		var tab_bw := int(pal.get("border_w", 1))
 		var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		if is_active:
-			ps.bg_color = Color(0.22, 0.28, 0.38, 0.98)
-			ps.border_color = Color(0.45, 0.72, 1.0, 0.9)
+			ps.bg_color = pal["tab_active_bg"]
+			ps.border_color = pal["accent"]
 		elif is_left or is_right:
-			ps.bg_color = Color(0.17, 0.21, 0.28, 0.95)
-			ps.border_color = Color(0.35, 0.58, 0.9, 0.55)
+			ps.bg_color = (pal["tab_active_bg"] as Color).lerp(pal["tab_inactive_bg"], 0.4)
+			ps.border_color = (pal["accent"] as Color) * Color(1, 1, 1, 0.65)
 		else:
-			ps.bg_color = Color(0.13, 0.15, 0.19, 0.9)
-			ps.border_color = Color(1, 1, 1, 0.10)
-		ps.border_width_left = 1
-		ps.border_width_top = 1
-		ps.border_width_right = 1
-		ps.border_width_bottom = 2 if is_active else 1
-		ps.corner_radius_top_left = 7
-		ps.corner_radius_top_right = 7
-		ps.corner_radius_bottom_left = 4
-		ps.corner_radius_bottom_right = 4
+			ps.bg_color = pal["tab_inactive_bg"]
+			ps.border_color = pal["border"]
+		ps.border_width_left = tab_bw
+		ps.border_width_top = tab_bw
+		ps.border_width_right = tab_bw
+		ps.border_width_bottom = maxi(2, tab_bw) if is_active else tab_bw
+		ps.corner_radius_top_left = tab_rad
+		ps.corner_radius_top_right = tab_rad
+		ps.corner_radius_bottom_left = maxi(0, tab_rad - 2) if tab_rad > 0 else 0
+		ps.corner_radius_bottom_right = maxi(0, tab_rad - 2) if tab_rad > 0 else 0
+		if is_active:
+			ps.shadow_size = int(pal.get("shadow_size", 0))
+			ps.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
+			ps.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))
 		ps.content_margin_left = 14
 		ps.content_margin_right = 8
 		ps.content_margin_top = 7
@@ -4395,7 +5166,7 @@ func _rebuild_tabs_ui() -> void:
 		pill.add_child(hb)
 
 		if is_left or is_right:
-			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 14.0, Color(0.55, 0.80, 1.0)))
+			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 14.0, pal["accent"]))
 
 		if _renaming_tab_idx == idx:
 			var le := LineEdit.new()
@@ -4413,7 +5184,7 @@ func _rebuild_tabs_ui() -> void:
 			var lbl_t := Label.new()
 			lbl_t.text = c.current_note
 			lbl_t.add_theme_font_size_override("font_size", 15)
-			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(0.82, 0.85, 0.90)
+			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(1.0, 1.0, 1.0, 0.72)
 			hb.add_child(lbl_t)
 
 		var b_ren := Button.new()
@@ -4422,7 +5193,7 @@ func _rebuild_tabs_ui() -> void:
 		b_ren.focus_mode = Control.FOCUS_NONE
 		b_ren.custom_minimum_size = Vector2(28, 28)
 		b_ren.tooltip_text = "Rename Note"
-		b_ren.modulate = Color(0.8, 0.85, 0.92, 0.75)
+		b_ren.modulate = Color(1.0, 1.0, 1.0, 0.78)
 		b_ren.pressed.connect(func(): _start_inline_rename(idx))
 		hb.add_child(b_ren)
 
@@ -4432,7 +5203,7 @@ func _rebuild_tabs_ui() -> void:
 		b_close.focus_mode = Control.FOCUS_NONE
 		b_close.custom_minimum_size = Vector2(28, 28)
 		b_close.tooltip_text = "Close Tab"
-		b_close.modulate = Color(0.95, 0.7, 0.7, 0.85)
+		b_close.modulate = Color(1.0, 1.0, 1.0, 0.85)
 		b_close.pressed.connect(func(): _close_tab(idx, true))
 		hb.add_child(b_close)
 
@@ -5062,6 +5833,7 @@ func _load_workspace() -> void:
 		var st_in: Dictionary = parsed["settings"]
 		for k in st_in.keys():
 			workspace_settings[k] = st_in[k]
+	_apply_runtime_performance_settings(false)
 
 	if parsed.has("presets") and typeof(parsed["presets"]) == TYPE_DICTIONARY:
 		var pr: Dictionary = parsed["presets"]

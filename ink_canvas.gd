@@ -58,7 +58,10 @@ var ink_layer: Node2D
 @export_range(0.0, 1.0) var width_dynamics_strength: float = 1.0
 @export_range(0.0, 180.0) var nib_angle_deg: float = 45.0
 @export_range(1, 4) var supersample := 2
+@export_range(0.5, 1.0) var canvas_render_scale: float = 1.0
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
+@export_enum("Low:0", "Medium:1", "High:2") var pdf_quality: int = 2
+@export var fast_nav_low_res := false
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
 @export var selection_fill_enabled := false
@@ -1025,9 +1028,10 @@ func _exit_tree() -> void:
 func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
 	var win := get_window()
 	var win_scale := win.content_scale_factor if win != null else 1.0
+	var eff_scale := win_scale * clampf(canvas_render_scale, 0.5, 1.0)
 	return Vector2i(
-		maxi(1, roundi(float(logical_s.x) * win_scale)),
-		maxi(1, roundi(float(logical_s.y) * win_scale))
+		maxi(1, roundi(float(logical_s.x) * eff_scale)),
+		maxi(1, roundi(float(logical_s.y) * eff_scale))
 	)
 
 
@@ -1132,16 +1136,24 @@ func _commit_viewport_resize() -> void:
 		return
 	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
 	var phys := _get_physical_canvas_size(s)
-	viewport.size = Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
-	viewport.size_2d_override = s
+	var target_vp := Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
+	if viewport.size != target_vp:
+		viewport.size = target_vp
+	if viewport.size_2d_override != s:
+		viewport.size_2d_override = s
 	if ink_viewport != null:
-		ink_viewport.size = Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
-		ink_viewport.size_2d_override = s
+		if ink_viewport.size != target_vp:
+			ink_viewport.size = target_vp
+		if ink_viewport.size_2d_override != s:
+			ink_viewport.size_2d_override = s
 	var hl_scale := mini(2, supersample)
+	var target_hl := Vector2i(mini(8192, phys.x * hl_scale), mini(8192, phys.y * hl_scale))
 	for entry in _hl_pool:
 		var vp: SubViewport = entry["vp"]
-		vp.size = Vector2i(mini(8192, phys.x * hl_scale), mini(8192, phys.y * hl_scale))
-		vp.size_2d_override = s
+		if vp.size != target_hl:
+			vp.size = target_hl
+		if vp.size_2d_override != s:
+			vp.size_2d_override = s
 	_refresh()
 	
 
@@ -1555,8 +1567,11 @@ func _visible_world_rect() -> Rect2:
 	return Rect2(_render_origin(), sz / zoom)
 	
 func _on_view_changed() -> void:
+	if images.is_empty():
+		return
 	var now := Time.get_ticks_msec()
-	if now - _last_pdf_update_msec >= 50:
+	var throttle_ms := 180 if fast_nav_low_res else 50
+	if now - _last_pdf_update_msec >= throttle_ms:
 		_update_pdf_pages()
 	if _pdf_timer != null:
 		_pdf_timer.start()
@@ -1634,7 +1649,8 @@ func _reap_async_asset_tasks() -> void:
 func _wanted_pdf_scale(item: NoteImage) -> float:
 	var win := get_window()
 	var content_sc := win.content_scale_factor if win != null else 1.0
-	var px_per_world := 1.25 * zoom * content_sc
+	var quality_mult := 1.25 if pdf_quality >= 2 else (1.0 if pdf_quality == 1 else 0.85)
+	var px_per_world := quality_mult * zoom * content_sc
 	var needed_px := item.rect.size.x * px_per_world
 	var scale := needed_px / maxf(1.0, item.pdf_base_size.x)
 	if scale <= PDFImporter.THUMB_SCALE:
@@ -1642,14 +1658,15 @@ func _wanted_pdf_scale(item: NoteImage) -> float:
 			return 0.0
 		return PDFImporter.THUMB_SCALE
 	# Quantize up cleanly so small zoom changes don't re-render
-	var steps := [0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
+	var steps := [0.75, 1.0, 1.5, 2.0, 3.0, 4.0] if pdf_quality >= 2 else ([0.75, 1.0, 1.5, 2.0] if pdf_quality == 1 else [0.75, 1.0, 1.5])
 	var q: float = steps[-1]
 	for s in steps:
 		if s >= scale:
 			q = s
 			break
 	# Cap texture size (VRAM and GPU limits)
-	var max_scale := float(PDFImporter.MAX_TEX_SIDE) / maxf(item.pdf_base_size.x, item.pdf_base_size.y)
+	var max_side := PDFImporter.MAX_TEX_SIDE if pdf_quality >= 2 else (2048 if pdf_quality == 1 else 1536)
+	var max_scale := float(max_side) / maxf(item.pdf_base_size.x, item.pdf_base_size.y)
 	return minf(q, max_scale)
 
 
@@ -1659,19 +1676,24 @@ func _update_pdf_pages() -> void:
 	var c := view.get_center()
 	var scroll_delta := c - _last_pdf_view_center
 	_last_pdf_view_center = c
+	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
 	var lookahead := Vector2.ZERO
-	if _pan_inertia_active and _pan_vel_px.length_squared() > 100.0:
-		lookahead = (_pan_vel_px / maxf(0.05, zoom)) * 0.35
-	elif scroll_delta.length_squared() > 16.0:
-		lookahead = scroll_delta * 2.5
-	var max_la := maxf(view.size.x, view.size.y) * 1.5
-	if lookahead.length() > max_la:
-		lookahead = lookahead.normalized() * max_la
-	var margin := minf(maxf(view.size.x, view.size.y) * 0.65, 2400.0)
+	if not (fast_nav_low_res and is_navigating):
+		if _pan_inertia_active and _pan_vel_px.length_squared() > 100.0:
+			lookahead = (_pan_vel_px / maxf(0.05, zoom)) * 0.35
+		elif scroll_delta.length_squared() > 16.0:
+			lookahead = scroll_delta * 2.5
+		var max_la := maxf(view.size.x, view.size.y) * (1.5 if pdf_quality >= 2 else (0.9 if pdf_quality == 1 else 0.5))
+		if lookahead.length() > max_la:
+			lookahead = lookahead.normalized() * max_la
+	var margin_mult := 0.65 if pdf_quality >= 2 else (0.40 if pdf_quality == 1 else 0.25)
+	var margin_cap := 2400.0 if pdf_quality >= 2 else (1400.0 if pdf_quality == 1 else 900.0)
+	var margin := minf(maxf(view.size.x, view.size.y) * margin_mult, margin_cap)
 	var near := view.grow(margin)
 	if lookahead != Vector2.ZERO:
 		near = near.merge(Rect2(view.position + lookahead, view.size).grow(margin * 0.5))
-	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * 1.25)
+	var keep_mult := 1.25 if pdf_quality >= 2 else (0.85 if pdf_quality == 1 else 0.55)
+	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * keep_mult)
 	_pdf_queue.clear()
 	var vis_thumb_q: Array[NoteImage] = []
 	var near_thumb_q: Array[NoteImage] = []
@@ -1722,12 +1744,15 @@ func _update_pdf_pages() -> void:
 	near_hires_q.sort_custom(sort_by_target)
 	warm_q.sort_custom(sort_by_target)
 	_pdf_queue.append_array(vis_thumb_q)
-	_pdf_queue.append_array(near_thumb_q)
-	_pdf_queue.append_array(vis_hires_q)
-	_pdf_queue.append_array(near_hires_q)
-	var warm_cap := mini(24, warm_q.size())
-	for wi in range(warm_cap):
-		_pdf_queue.append(warm_q[wi])
+	if not (fast_nav_low_res and is_navigating):
+		_pdf_queue.append_array(near_thumb_q)
+		_pdf_queue.append_array(vis_hires_q)
+		if pdf_quality >= 1:
+			_pdf_queue.append_array(near_hires_q)
+		var max_warm := 24 if pdf_quality >= 2 else (12 if pdf_quality == 1 else 4)
+		var warm_cap := mini(max_warm, warm_q.size())
+		for wi in range(warm_cap):
+			_pdf_queue.append(warm_q[wi])
 	_update_process_state()
 
 
@@ -1889,8 +1914,9 @@ func _process(delta: float) -> void:
 		_queue_base_layers_redraw()
 
 	# 3. Dispatch new PDF render tasks to WorkerThreadPool
+	var max_pdf_w := MAX_PDF_WORKERS if pdf_quality >= 2 else (2 if pdf_quality == 1 else 1)
 	var deferred_hires: Array[NoteImage] = []
-	while active_pdf_w < MAX_PDF_WORKERS and not _pdf_queue.is_empty():
+	while active_pdf_w < max_pdf_w and not _pdf_queue.is_empty():
 		var cand: NoteImage = _pdf_queue.pop_front()
 		if not images.has(cand) or _pdf_inflight.has(cand):
 			continue
@@ -3049,7 +3075,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 		if touch_drag_selection or touch_drag_handle != -1:
 			var tap_edit_txt: NoteText = null
-			if touch_drag_selection and selection_drag_mode == 1 and selection_transform == Transform2D.IDENTITY and not _text_live_reflow_active and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD and _is_only_texts_selected() and selected_texts.size() == 1:
+			if touch_drag_selection and selection_drag_mode == 1 and not _text_live_reflow_active and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD and _is_only_texts_selected() and selected_texts.size() == 1:
+				selection_transform = Transform2D.IDENTITY
 				tap_edit_txt = selected_texts[0]
 			if _text_live_reflow_active:
 				_text_live_reflow_active = false
@@ -3436,7 +3463,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 		if current_tool == Tool.TEXT:
 			var hit_txt := _find_text_at(to_world(screen_p))
 			if hit_txt != null:
-				_begin_edit_text(hit_txt)
+				_begin_edit_text(hit_txt, to_world(screen_p))
 			_refresh()
 			return
 
@@ -3689,7 +3716,7 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 		var wp := to_world(screen_p)
 		var existing := _find_text_at(wp)
 		if existing != null:
-			_begin_edit_text(existing)
+			_begin_edit_text(existing, wp)
 		else:
 			_begin_new_text(wp, 0.0)
 		_refresh()
@@ -3713,7 +3740,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 					if current_tool == Tool.TEXT:
 						var hit_txt := _find_text_at(to_world(e.position))
 						if hit_txt != null:
-							_begin_edit_text(hit_txt)
+							_begin_edit_text(hit_txt, to_world(e.position))
 						_refresh()
 						return
 				if space_down:
@@ -3730,7 +3757,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 						var hit_txt := _find_text_at(to_world(e.position))
 						if hit_txt != null:
 							_clear_selection()
-							_begin_edit_text(hit_txt)
+							_begin_edit_text(hit_txt, to_world(e.position))
 							_refresh()
 							return
 					_handle_lasso_select_press(e.position)
@@ -5054,7 +5081,7 @@ func _end_text_drag(screen_p: Vector2) -> void:
 	if screen_p.distance_to(text_drag_start_screen) <= CLICK_DRAG_THRESHOLD:
 		var existing := _find_text_at(text_drag_start_world)
 		if existing != null:
-			_begin_edit_text(existing)
+			_begin_edit_text(existing, text_drag_start_world)
 		else:
 			_begin_new_text(text_drag_start_world, 0.0)
 	else:
@@ -6379,7 +6406,8 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 			overlay.queue_redraw()
 			return
 		var tap_edit_txt: NoteText = null
-		if selection_drag_mode == 1 and selection_transform == Transform2D.IDENTITY and not _text_live_reflow_active and _is_only_texts_selected() and selected_texts.size() == 1 and screen_p.distance_to(to_screen(selection_drag_start)) <= CLICK_DRAG_THRESHOLD:
+		if selection_drag_mode == 1 and not _text_live_reflow_active and _is_only_texts_selected() and selected_texts.size() == 1 and screen_p.distance_to(to_screen(selection_drag_start)) <= CLICK_DRAG_THRESHOLD:
+			selection_transform = Transform2D.IDENTITY
 			tap_edit_txt = selected_texts[0]
 		if _text_live_reflow_active:
 			_text_live_reflow_active = false
@@ -7640,6 +7668,40 @@ func set_supersample(level: int) -> void:
 	supersample = cl
 	if viewport != null:
 		_update_viewport_size()
+
+
+func set_canvas_render_scale(sc: float) -> void:
+	var cl := clampf(sc, 0.5, 1.0)
+	if is_equal_approx(canvas_render_scale, cl):
+		return
+	canvas_render_scale = cl
+	if viewport != null:
+		_update_viewport_size()
+
+
+func set_pdf_quality(level: int) -> void:
+	var cl := clampi(level, 0, 2)
+	if pdf_quality == cl:
+		return
+	pdf_quality = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_fast_nav_low_res(on: bool) -> void:
+	fast_nav_low_res = on
+
+
+func rebuild_strokes_for_detail() -> void:
+	if strokes.is_empty():
+		return
+	for s in strokes:
+		if s != null:
+			s._stale = true
+			s._mesh_dirty = true
+			s.mesh = null
+	_batches_dirty = true
+	_refresh()
 
 
 func set_msaa_level(level: int) -> void:
