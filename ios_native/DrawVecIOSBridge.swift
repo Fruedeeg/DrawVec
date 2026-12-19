@@ -442,6 +442,18 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let styleImp = swizStyleM.map { method_getImplementation($0) }
 		let styleEnc = swizStyleM.map { method_getTypeEncoding($0) }
 
+		let origChildHiddenSel = #selector(getter: UIViewController.childForStatusBarHidden)
+		let swizChildHiddenSel = #selector(getter: UIViewController.drawvec_childForStatusBarHidden)
+		let swizChildHiddenM = class_getInstanceMethod(UIViewController.self, swizChildHiddenSel)
+		let childHiddenImp = swizChildHiddenM.map { method_getImplementation($0) }
+		let childHiddenEnc = swizChildHiddenM.map { method_getTypeEncoding($0) }
+
+		let origChildStyleSel = #selector(getter: UIViewController.childForStatusBarStyle)
+		let swizChildStyleSel = #selector(getter: UIViewController.drawvec_childForStatusBarStyle)
+		let swizChildStyleM = class_getInstanceMethod(UIViewController.self, swizChildStyleSel)
+		let childStyleImp = swizChildStyleM.map { method_getImplementation($0) }
+		let childStyleEnc = swizChildStyleM.map { method_getTypeEncoding($0) }
+
 		var classes: [AnyClass] = [UIViewController.self]
 		var vcs: [UIViewController] = []
 		collectViewControllers(vc, into: &vcs)
@@ -457,29 +469,40 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				if let sImp = styleImp, let sEnc = styleEnc {
 					class_replaceMethod(cls, origStyleSel, sImp, sEnc)
 				}
+				if let chImp = childHiddenImp, let chEnc = childHiddenEnc {
+					class_replaceMethod(cls, origChildHiddenSel, chImp, chEnc)
+				}
+				if let csImp = childStyleImp, let csEnc = childStyleEnc {
+					class_replaceMethod(cls, origChildStyleSel, csImp, csEnc)
+				}
 			}
 		}
 		lock.unlock()
+	}
+
+	private func applyStatusBarUpdateOnMain() {
+		for scene in UIApplication.shared.connectedScenes {
+			guard let ws = scene as? UIWindowScene else { continue }
+			for win in ws.windows {
+				if let rootVC = win.rootViewController {
+					self.swizzleStatusBarIfNeeded(for: rootVC)
+					var vcs: [UIViewController] = []
+					self.collectViewControllers(rootVC, into: &vcs)
+					for item in vcs {
+						item.setNeedsStatusBarAppearanceUpdate()
+					}
+				}
+			}
+		}
 	}
 
 	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool = true) {
 		DrawVecIOSBridge.statusBarHidden = hidden
 		DrawVecIOSBridge.statusBarLightContent = lightContent
 		DispatchQueue.main.async {
-			for scene in UIApplication.shared.connectedScenes {
-				guard let ws = scene as? UIWindowScene else { continue }
-				for win in ws.windows {
-					if let rootVC = win.rootViewController {
-						self.swizzleStatusBarIfNeeded(for: rootVC)
-						var vcs: [UIViewController] = []
-						self.collectViewControllers(rootVC, into: &vcs)
-						UIView.animate(withDuration: 0.2) {
-							for item in vcs {
-								item.setNeedsStatusBarAppearanceUpdate()
-							}
-						}
-					}
-				}
+			self.applyStatusBarUpdateOnMain()
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+				self.applyStatusBarUpdateOnMain()
 			}
 		}
 	}
@@ -1078,5 +1101,11 @@ extension UIViewController {
 	}
 	@objc dynamic var drawvec_preferredStatusBarStyle: UIStatusBarStyle {
 		return DrawVecIOSBridge.statusBarLightContent ? .lightContent : .darkContent
+	}
+	@objc dynamic var drawvec_childForStatusBarHidden: UIViewController? {
+		return nil
+	}
+	@objc dynamic var drawvec_childForStatusBarStyle: UIViewController? {
+		return nil
 	}
 }

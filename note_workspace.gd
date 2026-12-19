@@ -458,6 +458,8 @@ func toggle_fullscreen() -> void:
 		workspace_settings["ios_fullscreen"] = next_fs
 		_sync_ios_status_bar()
 		_update_safe_area_top_padding()
+		if is_inside_tree():
+			get_tree().create_timer(0.25).timeout.connect(_update_safe_area_top_padding)
 		_sync_toolbar()
 		return
 	if OS.get_name() == "Android":
@@ -465,6 +467,8 @@ func toggle_fullscreen() -> void:
 		workspace_settings["android_fullscreen"] = next_fs
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if next_fs else DisplayServer.WINDOW_MODE_WINDOWED)
 		_update_safe_area_top_padding()
+		if is_inside_tree():
+			get_tree().create_timer(0.25).timeout.connect(_update_safe_area_top_padding)
 		_sync_toolbar()
 		return
 	var mode := DisplayServer.window_get_mode()
@@ -477,22 +481,10 @@ func toggle_fullscreen() -> void:
 func _update_safe_area_top_padding() -> void:
 	if _tab_panel_style == null:
 		return
-	var pad := 4.0
-	var needs_safe_top := (
-		(OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)))
-		or (OS.get_name() == "Android" and not bool(workspace_settings.get("android_fullscreen", true)))
-	)
-	if needs_safe_top:
-		var win := get_window()
-		var sf := win.content_scale_factor if win != null else 1.0
-		var safe := DisplayServer.get_display_safe_area()
-		var inset := float(safe.position.y) / maxf(1.0, sf)
-		if inset <= 0.0:
-			inset = 24.0
-		pad += inset
+	var pad := 4.0 + _top_safe_inset()
 	if not is_equal_approx(_tab_panel_style.content_margin_top, pad):
 		_tab_panel_style.content_margin_top = pad
-		call_deferred("_layout_floating_hud")
+	call_deferred("_layout_floating_hud")
 
 
 func _ready() -> void:
@@ -1310,7 +1302,8 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 		var cy := target_pos.y + tb_sz.y * 0.5
 		var in_center_x := (cw > 1.0 and cx >= cw * 0.30 and cx <= cw * 0.70)
 		var in_center_y := (ch > 1.0 and cy >= ch * 0.30 and cy <= ch * 0.70)
-		if in_center_x and target_pos.y <= 18.0:
+		var top_snap_limit := _get_single_tab_dock_top() + 18.0
+		if in_center_x and target_pos.y <= top_snap_limit:
 			snap_edge = "top"
 		elif in_center_x and target_pos.y + tb_sz.y >= ch - 18.0:
 			snap_edge = "bottom"
@@ -1404,16 +1397,18 @@ func _update_top_menus_docking() -> void:
 
 
 func _top_safe_inset() -> float:
-	var needs := (
-		(OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)))
-		or (OS.get_name() == "Android" and not bool(workspace_settings.get("android_fullscreen", true)))
-	)
-	if not needs:
+	if not (OS.get_name() in ["iOS", "Android"]):
 		return 0.0
 	var win := get_window()
 	var sf := win.content_scale_factor if win != null else 1.0
 	var inset := float(DisplayServer.get_display_safe_area().position.y) / maxf(1.0, sf)
-	return inset if inset > 0.0 else 24.0
+	if inset > 0.0:
+		return inset
+	var expect_bar := (
+		(OS.get_name() == "iOS" and not bool(workspace_settings.get("ios_fullscreen", true)))
+		or (OS.get_name() == "Android" and not bool(workspace_settings.get("android_fullscreen", true)))
+	)
+	return 24.0 if expect_bar else 0.0
 
 
 func _make_single_tab_chip_style() -> StyleBoxFlat:
@@ -1522,6 +1517,18 @@ func _update_single_tab_mode() -> void:
 	_single_tab_chip.reset_size()
 
 
+func _get_single_tab_dock_top() -> float:
+	if canvases.size() != 1:
+		return 0.0
+	var top_y := 10.0 + _top_safe_inset()
+	var row_h := 40.0
+	if top_left_menu != null:
+		row_h = maxf(row_h, top_left_menu.get_combined_minimum_size().y)
+	if top_right_menu != null:
+		row_h = maxf(row_h, top_right_menu.get_combined_minimum_size().y)
+	return top_y + row_h + 8.0
+
+
 func _layout_floating_hud() -> void:
 	if canvas_area == null:
 		return
@@ -1533,24 +1540,16 @@ func _layout_floating_hud() -> void:
 	_update_single_tab_mode()
 	_update_top_menus_docking()
 
-	var top_clearance := 12.0
-	if canvases.size() == 1:
-		top_clearance += _top_safe_inset()
-	if _toolbox_dock_edge == "top" and floating_toolbox != null:
+	var single_tab := (canvases.size() == 1)
+	var dock_top_y := _get_single_tab_dock_top()
+	var top_clearance := (10.0 + _top_safe_inset()) if single_tab else 12.0
+	if not single_tab and _toolbox_dock_edge == "top" and floating_toolbox != null:
 		top_clearance = floating_toolbox.get_combined_minimum_size().y + 8.0
-
-	if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
-		_single_tab_chip.reset_size()
-		var chip_x := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0
-		var menu_sz := top_left_menu.get_combined_minimum_size()
-		_single_tab_chip.custom_minimum_size.y = menu_sz.y
-		_single_tab_chip.reset_size()
-		_single_tab_chip.position = Vector2(chip_x + menu_sz.x + 6.0, top_clearance)
 
 	if not _top_menus_docked:
 		if top_left_menu != null:
 			top_left_menu.reset_size()
-			var lx := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0
+			var lx := 12.0 if single_tab else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "left" and floating_toolbox != null else 12.0)
 			top_left_menu.position = Vector2(lx, top_clearance)
 
 		if top_right_menu != null:
@@ -1558,31 +1557,42 @@ func _layout_floating_hud() -> void:
 			var tr_sz := top_right_menu.size
 			if tr_sz.x <= 1.0:
 				tr_sz = top_right_menu.get_combined_minimum_size()
-			var rpad := (floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "right" and floating_toolbox != null else 12.0
+			var rpad := 12.0 if single_tab else ((floating_toolbox.get_combined_minimum_size().x + 8.0) if _toolbox_dock_edge == "right" and floating_toolbox != null else 12.0)
 			top_right_menu.position = Vector2(maxf(8.0, cw - tr_sz.x - rpad), top_clearance)
+
+	if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
+		var menu_sz := top_left_menu.get_combined_minimum_size()
+		_single_tab_chip.custom_minimum_size.y = menu_sz.y
+		_single_tab_chip.reset_size()
+		_single_tab_chip.position = Vector2(top_left_menu.position.x + menu_sz.x + 6.0, top_clearance)
 
 	if floating_toolbox != null:
 		floating_toolbox.reset_size()
 		var tb_sz := floating_toolbox.get_combined_minimum_size()
 		if _toolbox_dock_edge == "top":
-			floating_toolbox.position = Vector2.ZERO
+			floating_toolbox.position = Vector2(0.0, dock_top_y)
 			floating_toolbox.size = Vector2(cw, tb_sz.y)
 		elif _toolbox_dock_edge == "bottom":
-			floating_toolbox.position = Vector2(0.0, maxf(0.0, ch - tb_sz.y))
+			floating_toolbox.position = Vector2(0.0, maxf(dock_top_y, ch - tb_sz.y))
 			floating_toolbox.size = Vector2(cw, tb_sz.y)
 		elif _toolbox_dock_edge == "left":
-			floating_toolbox.position = Vector2.ZERO
-			floating_toolbox.size = Vector2(tb_sz.x, ch)
+			floating_toolbox.position = Vector2(0.0, dock_top_y)
+			floating_toolbox.size = Vector2(tb_sz.x, maxf(1.0, ch - dock_top_y))
 		elif _toolbox_dock_edge == "right":
-			floating_toolbox.position = Vector2(maxf(0.0, cw - tb_sz.x), 0.0)
-			floating_toolbox.size = Vector2(tb_sz.x, ch)
+			floating_toolbox.position = Vector2(maxf(0.0, cw - tb_sz.x), dock_top_y)
+			floating_toolbox.size = Vector2(tb_sz.x, maxf(1.0, ch - dock_top_y))
 		elif _toolbox_has_custom_pos:
 			var px := clampf(floating_toolbox.position.x, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
 			var py := clampf(floating_toolbox.position.y, 8.0, maxf(8.0, ch - tb_sz.y - 8.0))
 			floating_toolbox.position = Vector2(px, py)
 		else:
 			var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
-			floating_toolbox.position = Vector2(cx, 12.0)
+			var cy := 12.0
+			if single_tab:
+				var left_end := (_single_tab_chip.position.x + _single_tab_chip.size.x + 10.0) if (_single_tab_chip != null and _single_tab_chip.visible) else 0.0
+				var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
+				cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else dock_top_y
+			floating_toolbox.position = Vector2(cx, cy)
 	_update_canvas_top_bar_offsets()
 
 
