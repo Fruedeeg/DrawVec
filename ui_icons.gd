@@ -62,6 +62,8 @@ static var _cache: Dictionary = {}
 static var current_icon_set: String = "lucide"  # "lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"
 static var light_ui_mode: bool = false
 static var custom_mono_hex: String = ""  # Optional theme tint for monochrome packs (e.g. phosphor green for CRT)
+static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
+static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
 const ICON_SET_IDS := ["lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
 const ICON_SET_NAMES := {
@@ -70,7 +72,7 @@ const ICON_SET_NAMES := {
 	"remix": "Remix Solid",
 	"pixel": "Pixel Art (Retro)",
 	"flat_color": "Flat Color (Multi-Color)",
-	"colorful_lucide": "Lucide Colorful"
+	"colorful_lucide": "Lucide (Tool-Colored)"
 }
 
 const COLORFUL_PALETTE: Dictionary = {
@@ -170,16 +172,34 @@ static func set_icon_set(set_id: String) -> void:
 		set_id = "flat_color"
 	if not (set_id in ICON_SET_IDS):
 		set_id = "lucide"
-	if current_icon_set != set_id:
-		current_icon_set = set_id
-		_cache.clear()
+	current_icon_set = set_id
 
 
 static func set_light_ui_mode(is_light: bool, mono_hex_override: String = "") -> void:
-	if light_ui_mode != is_light or custom_mono_hex != mono_hex_override:
-		light_ui_mode = is_light
-		custom_mono_hex = mono_hex_override
-		_cache.clear()
+	light_ui_mode = is_light
+	custom_mono_hex = mono_hex_override
+
+
+static func set_tool_colors(pen_col: Color, hl_col: Color) -> bool:
+	var pen_opaque := Color(pen_col.r, pen_col.g, pen_col.b, 1.0)
+	var hl_opaque := Color(hl_col.r, hl_col.g, hl_col.b, 1.0)
+	if dynamic_pen_color.is_equal_approx(pen_opaque) and dynamic_hl_color.is_equal_approx(hl_opaque):
+		return false
+	dynamic_pen_color = pen_opaque
+	dynamic_hl_color = hl_opaque
+	return current_icon_set == "colorful_lucide"
+
+
+static func _contrast_safe_hex(col: Color, is_light: bool) -> String:
+	var c := Color(col.r, col.g, col.b, 1.0)
+	var lum := 0.299 * c.r + 0.587 * c.g + 0.114 * c.b
+	if is_light:
+		if lum > 0.72:
+			c = c.darkened(0.38)
+	else:
+		if lum < 0.25:
+			c = c.lerp(Color(0.88, 0.92, 0.98), 0.72)
+	return "#" + c.to_html(false)
 
 
 static func _normalize_svg_24(svg: String) -> String:
@@ -207,21 +227,39 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 		return norm.replace("currentColor", mono_hex)
 	if current_icon_set == "lucide":
 		return raw_svg.replace("#ffffff", mono_hex)
-	# colorful_lucide
-	var hex: String = str(COLORFUL_PALETTE.get(icon_name, mono_hex))
-	if light_ui_mode and hex != mono_hex:
-		var c := Color.html(hex)
-		hex = "#" + c.darkened(0.28).to_html(false)
-	var out_c := raw_svg.replace("#ffffff", hex)
-	out_c = out_c.replace("fill=\"none\"", "fill=\"%s\" fill-opacity=\"0.22\"" % hex)
-	out_c = out_c.replace("stroke-width=\"2\"", "stroke-width=\"2.15\"")
-	return out_c
+	# colorful_lucide: dynamic tool-color-aware + tasteful (non-tool icons stay clean monochrome)
+	if icon_name in ["pen", "shape_line", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text"]:
+		var pen_hex := _contrast_safe_hex(dynamic_pen_color, light_ui_mode)
+		var out_p := raw_svg.replace("#ffffff", pen_hex)
+		out_p = out_p.replace("fill=\"none\"", "fill=\"%s\" fill-opacity=\"0.20\"" % pen_hex)
+		out_p = out_p.replace("stroke-width=\"2\"", "stroke-width=\"2.15\"")
+		return out_p
+	if icon_name in ["highlighter", "lasso_highlighter"]:
+		var hl_hex := _contrast_safe_hex(dynamic_hl_color, light_ui_mode)
+		var out_h := raw_svg.replace("#ffffff", hl_hex)
+		out_h = out_h.replace("fill=\"none\"", "fill=\"%s\" fill-opacity=\"0.26\"" % hl_hex)
+		out_h = out_h.replace("stroke-width=\"2\"", "stroke-width=\"2.15\"")
+		return out_h
+	if icon_name in ["folder", "folder_open"]:
+		var f_hex := "#b45309" if light_ui_mode else "#fbbf24"
+		var out_f := raw_svg.replace("#ffffff", f_hex)
+		out_f = out_f.replace("fill=\"none\"", "fill=\"%s\" fill-opacity=\"0.18\"" % f_hex)
+		return out_f
+	if icon_name == "trash":
+		var t_hex := "#dc2626" if light_ui_mode else "#f87171"
+		return raw_svg.replace("#ffffff", t_hex)
+	return raw_svg.replace("#ffffff", mono_hex)
 
 
 static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
-	var key := "%s_%d_%s_%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, size_px]
+	var tool_key := ""
+	if current_icon_set == "colorful_lucide" and icon_name in ["pen", "shape_line", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text", "highlighter", "lasso_highlighter"]:
+		tool_key = "_%s_%s" % [dynamic_pen_color.to_html(false), dynamic_hl_color.to_html(false)]
+	var key := "%s_%d_%s_%s%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px]
 	if _cache.has(key):
 		return _cache[key]
+	if _cache.size() > 800:
+		_cache.clear()
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
 		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
@@ -265,7 +303,7 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 
 
 static func refresh_tree_icons(root_node: Node) -> void:
-	if root_node == null:
+	if root_node == null or root_node is SubViewport:
 		return
 	if root_node is Button and root_node.has_meta("_ui_icon_name"):
 		var b := root_node as Button
@@ -277,6 +315,177 @@ static func refresh_tree_icons(root_node: Node) -> void:
 		refresh_tree_icons(ch)
 
 
+static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepped: Callable = Callable()) -> Button:
+	var b := Button.new()
+	b.text = "-" if delta_sign < 0.0 else "+"
+	b.focus_mode = Control.FOCUS_NONE
+	b.custom_minimum_size = Vector2(18, 18)
+	b.add_theme_font_size_override("font_size", 11)
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	b.pressed.connect(func():
+		if slider == null:
+			return
+		var st := slider.step if slider.step > 0.0 else 1.0
+		var nv := clampf(snappedf(slider.value + delta_sign * st, st), slider.min_value, slider.max_value)
+		slider.value = nv
+		if on_stepped.is_valid():
+			on_stepped.call(nv)
+	)
+	return b
+
+
+static func make_slider_grabber(fill_col: Color, border_col: Color, radius_px: int, highlighted: bool = false) -> Texture2D:
+	var fh := "#" + fill_col.to_html(false)
+	var bh := "#" + border_col.to_html(false)
+	var key := "grab_%s_%s_%d_%d" % [fh, bh, radius_px, 1 if highlighted else 0]
+	if _cache.has(key):
+		return _cache[key]
+	var sz := 16
+	var r := clampi(radius_px, 0, 7)
+	var bw := 2.2 if highlighted else 1.6
+	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 16 16\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%.1f\"/></svg>" % [sz, sz, r, r, fh, bh, bw]
+	var tex := DPITexture.create_from_string(svg, 1.0)
+	_cache[key] = tex
+	return tex
+
+
+static func make_toggle_icon(on: bool, track_col: Color, knob_col: Color, border_col: Color, sharp: bool) -> Texture2D:
+	var th := "#" + track_col.to_html(false)
+	var kh := "#" + knob_col.to_html(false)
+	var bh := "#" + border_col.to_html(false)
+	var key := "tgl_%d_%s_%s_%s_%d" % [1 if on else 0, th, kh, bh, 1 if sharp else 0]
+	if _cache.has(key):
+		return _cache[key]
+	var rx := 0 if sharp else 9
+	var krx := 0 if sharp else 6
+	var kx := 19 if on else 5
+	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"20\" viewBox=\"0 0 36 20\"><rect x=\"1\" y=\"1\" width=\"34\" height=\"18\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1.6\"/><rect x=\"%d\" y=\"4\" width=\"12\" height=\"12\" rx=\"%d\" ry=\"%d\" fill=\"%s\"/></svg>" % [rx, rx, th, bh, kx, krx, krx, kh]
+	var tex := DPITexture.create_from_string(svg, 1.0)
+	_cache[key] = tex
+	return tex
+
+
+static func make_pixel_charm_icon(kind: String, size_px: float = 18.0) -> Texture2D:
+	var key := "pxcharm_%s_%.1f" % [kind, size_px]
+	if _cache.has(key):
+		return _cache[key]
+	var svg := ""
+	var base_w := 16.0
+	if kind == "acorn":
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"7\" y=\"1\" width=\"2\" height=\"2\" fill=\"#4a2f1d\"/><rect x=\"4\" y=\"3\" width=\"8\" height=\"2\" fill=\"#5c3a21\"/><rect x=\"3\" y=\"5\" width=\"10\" height=\"2\" fill=\"#704628\"/><rect x=\"4\" y=\"4\" width=\"2\" height=\"1\" fill=\"#9c6644\"/><rect x=\"4\" y=\"7\" width=\"8\" height=\"4\" fill=\"#b86f38\"/><rect x=\"5\" y=\"8\" width=\"2\" height=\"2\" fill=\"#e8a86b\"/><rect x=\"5\" y=\"11\" width=\"6\" height=\"2\" fill=\"#9c5524\"/><rect x=\"7\" y=\"13\" width=\"2\" height=\"2\" fill=\"#5c3a21\"/></svg>"
+	elif kind == "mushroom":
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"5\" y=\"2\" width=\"6\" height=\"2\" fill=\"#d94e34\"/><rect x=\"3\" y=\"4\" width=\"10\" height=\"3\" fill=\"#d94e34\"/><rect x=\"2\" y=\"7\" width=\"12\" height=\"2\" fill=\"#b83a24\"/><rect x=\"5\" y=\"4\" width=\"2\" height=\"2\" fill=\"#fff3d6\"/><rect x=\"10\" y=\"5\" width=\"2\" height=\"2\" fill=\"#fff3d6\"/><rect x=\"6\" y=\"9\" width=\"4\" height=\"5\" fill=\"#f5e1b8\"/><rect x=\"6\" y=\"9\" width=\"4\" height=\"1\" fill=\"#d4b483\"/><rect x=\"5\" y=\"14\" width=\"6\" height=\"1\" fill=\"#5c3a21\"/></svg>"
+	elif kind == "duck":
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"3\" y=\"3\" width=\"4\" height=\"3\" fill=\"#1f6f43\"/><rect x=\"2\" y=\"4\" width=\"2\" height=\"1\" fill=\"#f5b726\"/><rect x=\"4\" y=\"4\" width=\"1\" height=\"1\" fill=\"#111111\"/><rect x=\"4\" y=\"6\" width=\"3\" height=\"1\" fill=\"#ffffff\"/><rect x=\"4\" y=\"7\" width=\"8\" height=\"4\" fill=\"#8c6239\"/><rect x=\"6\" y=\"8\" width=\"5\" height=\"2\" fill=\"#f5efe0\"/><rect x=\"11\" y=\"6\" width=\"2\" height=\"2\" fill=\"#5c3d2e\"/><rect x=\"6\" y=\"11\" width=\"1\" height=\"2\" fill=\"#e88b25\"/><rect x=\"9\" y=\"11\" width=\"1\" height=\"2\" fill=\"#e88b25\"/></svg>"
+	elif kind == "duckling":
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"5\" y=\"4\" width=\"4\" height=\"3\" fill=\"#ffd147\"/><rect x=\"4\" y=\"5\" width=\"1\" height=\"1\" fill=\"#f08020\"/><rect x=\"6\" y=\"5\" width=\"1\" height=\"1\" fill=\"#2a1b0e\"/><rect x=\"5\" y=\"7\" width=\"6\" height=\"4\" fill=\"#ffd147\"/><rect x=\"7\" y=\"8\" width=\"3\" height=\"2\" fill=\"#f5b726\"/><rect x=\"6\" y=\"11\" width=\"1\" height=\"2\" fill=\"#f08020\"/><rect x=\"9\" y=\"11\" width=\"1\" height=\"2\" fill=\"#f08020\"/></svg>"
+	elif kind == "tree":
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\"><rect x=\"6\" y=\"1\" width=\"4\" height=\"2\" fill=\"#4f8f47\"/><rect x=\"4\" y=\"3\" width=\"8\" height=\"3\" fill=\"#3b7a3a\"/><rect x=\"5\" y=\"3\" width=\"3\" height=\"2\" fill=\"#70b55b\"/><rect x=\"3\" y=\"6\" width=\"10\" height=\"4\" fill=\"#2c6132\"/><rect x=\"5\" y=\"6\" width=\"2\" height=\"2\" fill=\"#d94e34\"/><rect x=\"10\" y=\"7\" width=\"2\" height=\"2\" fill=\"#f5b726\"/><rect x=\"7\" y=\"10\" width=\"2\" height=\"5\" fill=\"#6b442a\"/><rect x=\"6\" y=\"14\" width=\"4\" height=\"1\" fill=\"#4a2f1d\"/></svg>"
+	elif kind == "forest_panorama":
+		base_w = 240.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"240\" height=\"22\" viewBox=\"0 0 240 22\">" \
+			+ "<rect x=\"0\" y=\"0\" width=\"240\" height=\"7\" fill=\"#f5d59c\"/>" \
+			+ "<rect x=\"0\" y=\"7\" width=\"240\" height=\"7\" fill=\"#fae6bd\"/>" \
+			+ "<rect x=\"0\" y=\"14\" width=\"240\" height=\"4\" fill=\"#87b863\"/>" \
+			+ "<rect x=\"0\" y=\"18\" width=\"240\" height=\"4\" fill=\"#5d8f44\"/>" \
+			+ "<rect x=\"12\" y=\"14\" width=\"6\" height=\"2\" fill=\"#a9d47f\"/><rect x=\"46\" y=\"16\" width=\"8\" height=\"2\" fill=\"#467336\"/>" \
+			+ "<rect x=\"92\" y=\"14\" width=\"10\" height=\"2\" fill=\"#a9d47f\"/><rect x=\"154\" y=\"15\" width=\"8\" height=\"2\" fill=\"#467336\"/>" \
+			+ "<rect x=\"204\" y=\"14\" width=\"10\" height=\"2\" fill=\"#a9d47f\"/>" \
+			+ "<rect x=\"18\" y=\"3\" width=\"6\" height=\"3\" fill=\"#3f7a3c\"/><rect x=\"15\" y=\"6\" width=\"12\" height=\"6\" fill=\"#2d5e30\"/><rect x=\"20\" y=\"12\" width=\"2\" height=\"5\" fill=\"#6b442a\"/>" \
+			+ "<rect x=\"34\" y=\"5\" width=\"8\" height=\"4\" fill=\"#5a9949\"/><rect x=\"32\" y=\"9\" width=\"12\" height=\"4\" fill=\"#3b7338\"/><rect x=\"37\" y=\"13\" width=\"2\" height=\"4\" fill=\"#6b442a\"/>" \
+			+ "<rect x=\"58\" y=\"11\" width=\"6\" height=\"3\" fill=\"#d94e34\"/><rect x=\"60\" y=\"12\" width=\"2\" height=\"1\" fill=\"#fff3d6\"/><rect x=\"60\" y=\"14\" width=\"2\" height=\"3\" fill=\"#f5e1b8\"/>" \
+			+ "<rect x=\"84\" y=\"10\" width=\"8\" height=\"4\" fill=\"#8c5228\"/><rect x=\"82\" y=\"11\" width=\"3\" height=\"2\" fill=\"#6b3d1d\"/><rect x=\"85\" y=\"14\" width=\"2\" height=\"3\" fill=\"#5c3317\"/><rect x=\"90\" y=\"14\" width=\"2\" height=\"3\" fill=\"#5c3317\"/>" \
+			+ "<rect x=\"118\" y=\"2\" width=\"8\" height=\"4\" fill=\"#4f8f47\"/><rect x=\"114\" y=\"6\" width=\"16\" height=\"6\" fill=\"#2e6132\"/><rect x=\"121\" y=\"12\" width=\"2\" height=\"5\" fill=\"#6b442a\"/>" \
+			+ "<rect x=\"148\" y=\"10\" width=\"4\" height=\"2\" fill=\"#1f6f43\"/><rect x=\"147\" y=\"11\" width=\"2\" height=\"1\" fill=\"#f5b726\"/><rect x=\"150\" y=\"12\" width=\"6\" height=\"3\" fill=\"#f5efe0\"/><rect x=\"151\" y=\"15\" width=\"1\" height=\"2\" fill=\"#e88b25\"/><rect x=\"154\" y=\"15\" width=\"1\" height=\"2\" fill=\"#e88b25\"/>" \
+			+ "<rect x=\"162\" y=\"13\" width=\"4\" height=\"3\" fill=\"#ffd147\"/><rect x=\"168\" y=\"13\" width=\"4\" height=\"3\" fill=\"#ffd147\"/>" \
+			+ "<rect x=\"190\" y=\"4\" width=\"10\" height=\"4\" fill=\"#c97b3a\"/><rect x=\"188\" y=\"8\" width=\"14\" height=\"5\" fill=\"#a35c29\"/><rect x=\"194\" y=\"13\" width=\"2\" height=\"4\" fill=\"#5c3a21\"/>" \
+			+ "<rect x=\"214\" y=\"11\" width=\"6\" height=\"3\" fill=\"#d95b26\"/><rect x=\"212\" y=\"10\" width=\"3\" height=\"2\" fill=\"#d95b26\"/><rect x=\"219\" y=\"12\" width=\"3\" height=\"2\" fill=\"#fff3d6\"/><rect x=\"215\" y=\"14\" width=\"1\" height=\"3\" fill=\"#4a2f1d\"/><rect x=\"218\" y=\"14\" width=\"1\" height=\"3\" fill=\"#4a2f1d\"/>" \
+			+ "</svg>"
+	elif kind == "cassette_rainbow":
+		base_w = 120.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"5\" viewBox=\"0 0 120 5\"><rect x=\"0\" y=\"0\" width=\"24\" height=\"5\" fill=\"#e63946\"/><rect x=\"24\" y=\"0\" width=\"24\" height=\"5\" fill=\"#f77f00\"/><rect x=\"48\" y=\"0\" width=\"24\" height=\"5\" fill=\"#fcbf49\"/><rect x=\"72\" y=\"0\" width=\"24\" height=\"5\" fill=\"#2a9d8f\"/><rect x=\"96\" y=\"0\" width=\"24\" height=\"5\" fill=\"#264653\"/></svg>"
+	elif kind == "nes_stripe":
+		base_w = 120.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"6\" viewBox=\"0 0 120 6\"><rect x=\"0\" y=\"0\" width=\"120\" height=\"2\" fill=\"#26262a\"/><rect x=\"0\" y=\"2\" width=\"120\" height=\"3\" fill=\"#d92626\"/><rect x=\"0\" y=\"5\" width=\"120\" height=\"1\" fill=\"#26262a\"/></svg>"
+	elif kind == "nes_controller":
+		base_w = 44.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"44\" height=\"22\" viewBox=\"0 0 44 22\">" \
+			+ "<rect x=\"1\" y=\"1\" width=\"42\" height=\"20\" fill=\"#e4e2dc\" stroke=\"#26262a\" stroke-width=\"2\"/>" \
+			+ "<rect x=\"4\" y=\"4\" width=\"36\" height=\"14\" fill=\"#323238\"/>" \
+			+ "<rect x=\"7\" y=\"9\" width=\"8\" height=\"3\" fill=\"#111114\"/><rect x=\"10\" y=\"6\" width=\"3\" height=\"9\" fill=\"#111114\"/>" \
+			+ "<rect x=\"18\" y=\"13\" width=\"4\" height=\"2\" fill=\"#8b8b94\"/><rect x=\"23\" y=\"13\" width=\"4\" height=\"2\" fill=\"#8b8b94\"/>" \
+			+ "<rect x=\"29\" y=\"9\" width=\"4\" height=\"4\" fill=\"#d92626\"/><rect x=\"35\" y=\"9\" width=\"4\" height=\"4\" fill=\"#d92626\"/>" \
+			+ "<rect x=\"19\" y=\"6\" width=\"2\" height=\"2\" fill=\"#ef4444\"/>" \
+			+ "</svg>"
+	elif kind == "cassette_tape":
+		base_w = 36.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"22\" viewBox=\"0 0 36 22\">" \
+			+ "<rect x=\"1\" y=\"1\" width=\"34\" height=\"20\" rx=\"2\" fill=\"#2c2a26\" stroke=\"#1a1917\" stroke-width=\"1.5\"/>" \
+			+ "<rect x=\"3\" y=\"3\" width=\"30\" height=\"9\" fill=\"#f3eee4\"/>" \
+			+ "<rect x=\"3\" y=\"3\" width=\"30\" height=\"2\" fill=\"#e63946\"/>" \
+			+ "<rect x=\"3\" y=\"5\" width=\"30\" height=\"2\" fill=\"#f77f00\"/>" \
+			+ "<rect x=\"9\" y=\"13\" width=\"18\" height=\"5\" rx=\"2\" fill=\"#45423c\"/>" \
+			+ "<circle cx=\"13\" cy=\"15.5\" r=\"2\" fill=\"#f3eee4\"/><circle cx=\"23\" cy=\"15.5\" r=\"2\" fill=\"#f3eee4\"/>" \
+			+ "</svg>"
+	elif kind == "matcha_cup":
+		base_w = 24.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\">" \
+			+ "<path d=\"M4 10h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5v-5z\" fill=\"#6b9071\" stroke=\"#1f3a28\" stroke-width=\"1.6\"/>" \
+			+ "<path d=\"M16 11h2.5a2.5 2.5 0 0 1 0 5H16\" stroke=\"#1f3a28\" stroke-width=\"1.6\"/>" \
+			+ "<path d=\"M8 6c0-1.5 1.5-1.5 1.5-3M12 6c0-1.5 1.5-1.5 1.5-3\" stroke=\"#5a8264\" stroke-width=\"1.5\" stroke-linecap=\"round\"/>" \
+			+ "</svg>"
+	elif kind == "bauhaus_stamp":
+		base_w = 28.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"16\" viewBox=\"0 0 28 16\">" \
+			+ "<rect x=\"1\" y=\"2\" width=\"11\" height=\"11\" fill=\"#111111\"/>" \
+			+ "<circle cx=\"20\" cy=\"7.5\" r=\"5.5\" fill=\"#e63946\"/>" \
+			+ "</svg>"
+	elif kind == "neon_bar":
+		base_w = 120.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"4\" viewBox=\"0 0 120 4\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"4\" fill=\"#22d3ee\"/><rect x=\"40\" y=\"0\" width=\"40\" height=\"4\" fill=\"#a855f7\"/><rect x=\"80\" y=\"0\" width=\"40\" height=\"4\" fill=\"#ec4899\"/></svg>"
+	elif kind == "aurora_bar":
+		base_w = 120.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"4\" viewBox=\"0 0 120 4\"><rect x=\"0\" y=\"0\" width=\"40\" height=\"4\" fill=\"#8fbcbb\"/><rect x=\"40\" y=\"0\" width=\"40\" height=\"4\" fill=\"#88c0d0\"/><rect x=\"80\" y=\"0\" width=\"40\" height=\"4\" fill=\"#81a1c1\"/></svg>"
+	elif kind == "snowflake":
+		base_w = 20.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"20\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"#88c0d0\" stroke-width=\"1.7\" stroke-linecap=\"round\"><line x1=\"10\" y1=\"2\" x2=\"10\" y2=\"18\"/><line x1=\"2\" y1=\"10\" x2=\"18\" y2=\"10\"/><line x1=\"4.3\" y1=\"4.3\" x2=\"15.7\" y2=\"15.7\"/><line x1=\"15.7\" y1=\"4.3\" x2=\"4.3\" y2=\"15.7\"/></svg>"
+	elif kind == "moon_stars":
+		base_w = 24.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"20\" viewBox=\"0 0 24 20\" fill=\"none\"><path d=\"M13 3a7 7 0 1 0 7 9.5A5.5 5.5 0 0 1 13 3z\" fill=\"#93c5fd\"/><circle cx=\"18\" cy=\"5\" r=\"1.3\" fill=\"#fde68a\"/><circle cx=\"21\" cy=\"8\" r=\"0.9\" fill=\"#fde68a\"/></svg>"
+	elif kind == "sun_cloud":
+		base_w = 26.0
+		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"26\" height=\"20\" viewBox=\"0 0 26 20\" fill=\"none\"><circle cx=\"9\" cy=\"8\" r=\"4.5\" fill=\"#fbbf24\"/><path d=\"M10 16h10a3.5 3.5 0 0 0 .5-6.95A4.5 4.5 0 0 0 12 8.5a3.5 3.5 0 0 0-2 7.5z\" fill=\"#e2e8f0\" stroke=\"#94a3b8\" stroke-width=\"1.2\"/></svg>"
+	if svg.is_empty():
+		return null
+	var tex := DPITexture.create_from_string(svg, maxf(0.5, size_px / base_w) if base_w > 32.0 else maxf(0.5, size_px / 16.0))
+	_cache[key] = tex
+	return tex
+
+
+static func make_pixel_moss_texture() -> Texture2D:
+	if _cache.has("px_moss_tile"):
+		return _cache["px_moss_tile"]
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var c_dark := Color(0.24, 0.42, 0.22, 0.14)
+	var c_light := Color(0.95, 0.98, 0.85, 0.18)
+	var c_bark := Color(0.45, 0.30, 0.18, 0.10)
+	var specks_dark := [Vector2i(2, 4), Vector2i(3, 4), Vector2i(14, 2), Vector2i(22, 8), Vector2i(23, 8), Vector2i(8, 16), Vector2i(28, 18), Vector2i(16, 26), Vector2i(17, 26), Vector2i(6, 28)]
+	var specks_light := [Vector2i(6, 6), Vector2i(18, 10), Vector2i(19, 10), Vector2i(10, 22), Vector2i(26, 24), Vector2i(27, 24), Vector2i(4, 14), Vector2i(24, 4)]
+	var specks_bark := [Vector2i(12, 12), Vector2i(26, 14), Vector2i(8, 26)]
+	for p in specks_dark:
+		img.set_pixel(p.x, p.y, c_dark)
+		img.set_pixel((p.x + 1) % 32, (p.y + 1) % 32, c_dark)
+	for p in specks_light:
+		img.set_pixel(p.x, p.y, c_light)
+		img.set_pixel((p.x + 1) % 32, p.y, c_light)
+	for p in specks_bark:
+		img.set_pixel(p.x, p.y, c_bark)
+	var tex := ImageTexture.create_from_image(img)
+	_cache["px_moss_tile"] = tex
+	return tex
+
+
 static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float = 1.2) -> StyleBoxFlat:
 	if sb == null:
 		return null
@@ -285,6 +494,16 @@ static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float =
 	if aa_size > 0.0:
 		sb.anti_aliasing_size = aa_size
 	return sb
+
+
+static func update_theme_corner_detail(t: Theme, detail: int = 20, aa_size: float = 1.2) -> void:
+	if t == null:
+		return
+	for tn in t.get_stylebox_type_list():
+		for sn in t.get_stylebox_list(tn):
+			var sb := t.get_stylebox(sn, tn)
+			if sb is StyleBoxFlat:
+				smooth_stylebox(sb as StyleBoxFlat, detail, aa_size)
 
 
 static func apply_smooth_theme(ctrl: Control, detail: int = 20, aa_size: float = 1.2) -> void:

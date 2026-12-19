@@ -7692,8 +7692,110 @@ func set_fast_nav_low_res(on: bool) -> void:
 	fast_nav_low_res = on
 
 
+var _pending_perf_viewport_resize := false
+var _pending_perf_refresh := false
+var _pending_perf_pdf_update := false
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED and visible and is_inside_tree():
+		if _pending_perf_viewport_resize:
+			_pending_perf_viewport_resize = false
+			_pending_perf_refresh = false
+			_commit_viewport_resize()
+		elif _pending_perf_refresh:
+			_pending_perf_refresh = false
+			_refresh()
+		if _pending_perf_pdf_update:
+			_pending_perf_pdf_update = false
+			if not images.is_empty():
+				_update_pdf_pages()
+
+
+func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, fast_nav: bool, inertia: bool, rebuild_strokes: bool) -> void:
+	var need_vp := false
+	var need_ref := false
+	var need_pdf := false
+	var cl_rs := clampf(r_scale, 0.5, 1.0)
+	if not is_equal_approx(canvas_render_scale, cl_rs):
+		canvas_render_scale = cl_rs
+		need_vp = true
+	var cl_ss := clampi(ss, 1, 4)
+	if supersample != cl_ss:
+		supersample = cl_ss
+		need_vp = true
+	var cl_ms := clampi(msaa, 0, 3)
+	if msaa_level != cl_ms:
+		msaa_level = cl_ms
+		var msaa_enum := cl_ms as Viewport.MSAA
+		if viewport != null:
+			viewport.msaa_2d = msaa_enum
+		if ink_viewport != null:
+			ink_viewport.msaa_2d = msaa_enum
+		for entry in _hl_pool:
+			var vp: SubViewport = entry["vp"]
+			vp.msaa_2d = msaa_enum
+		if visible and get_viewport() != null:
+			get_viewport().msaa_2d = msaa_enum
+		need_ref = true
+	var cl_pq := clampi(pdf_q, 0, 2)
+	if pdf_quality != cl_pq:
+		pdf_quality = cl_pq
+		need_pdf = not images.is_empty()
+	fast_nav_low_res = fast_nav
+	pan_inertia_enabled = inertia
+	if rebuild_strokes and not strokes.is_empty() and strokes.size() <= 400:
+		for s in strokes:
+			if s != null:
+				s._stale = true
+				s._mesh_dirty = true
+				s.mesh = null
+		_batches_dirty = true
+		need_ref = true
+	if not visible:
+		if need_vp:
+			_pending_perf_viewport_resize = true
+		if need_ref:
+			_pending_perf_refresh = true
+		if need_pdf:
+			_pending_perf_pdf_update = true
+		return
+	if need_vp and viewport != null:
+		_commit_viewport_resize()
+	elif need_ref:
+		_refresh()
+	if need_pdf and not images.is_empty():
+		_update_pdf_pages()
+
+
+func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
+	var hud_bg: Color = pal.get("hud_bg", Color(0.12, 0.14, 0.18, 0.95))
+	var border_col: Color = pal.get("border", Color(1, 1, 1, 0.14))
+	var rad := int(pal.get("hud_radius", 8))
+	var bw := int(pal.get("border_w", 1))
+	var sh_sz := int(pal.get("shadow_size", 0))
+	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
+	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	for pc_var in [selection_menu, text_format_menu, selection_top_bar, touch_context_menu]:
+		var pc := pc_var as PanelContainer
+		if pc == null:
+			continue
+		var sb: StyleBox = pc.get_theme_stylebox("panel")
+		if sb is StyleBoxFlat:
+			var sf := sb as StyleBoxFlat
+			sf.bg_color = hud_bg
+			sf.border_color = border_col
+			sf.set_border_width_all(bw)
+			sf.set_corner_radius_all(rad)
+			sf.shadow_size = sh_sz
+			sf.shadow_offset = sh_off
+			sf.shadow_color = sh_col
+		if refresh_icons:
+			UiIcons.refresh_tree_icons(pc)
+
+
 func rebuild_strokes_for_detail() -> void:
-	if strokes.is_empty():
+	if strokes.is_empty() or strokes.size() > 400:
 		return
 	for s in strokes:
 		if s != null:
@@ -10547,11 +10649,11 @@ func _setup_gui() -> void:
 
 	selection_size_slider = HSlider.new()
 	selection_size_slider.focus_mode = Control.FOCUS_NONE
-	selection_size_slider.min_value = 0.5
+	selection_size_slider.min_value = 0.2
 	selection_size_slider.max_value = 25.0
-	selection_size_slider.step = 0.5
+	selection_size_slider.step = 0.1
 	selection_size_slider.value = 2.5
-	selection_size_slider.custom_minimum_size = Vector2(110, 0)
+	selection_size_slider.custom_minimum_size = Vector2(96, 0)
 	selection_size_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_size_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_size_slider.drag_ended.connect(func(_vc: bool):
@@ -10563,7 +10665,9 @@ func _setup_gui() -> void:
 			return
 		_on_selection_size_slider_changed(v)
 	)
+	selection_size_row.add_child(UiIcons.make_slider_step_button(selection_size_slider, -1.0))
 	selection_size_row.add_child(selection_size_slider)
+	selection_size_row.add_child(UiIcons.make_slider_step_button(selection_size_slider, 1.0))
 
 	lbl_selection_size = Label.new()
 	lbl_selection_size.text = "2.5"
@@ -10599,7 +10703,9 @@ func _setup_gui() -> void:
 			return
 		_on_selection_opacity_slider_changed(v)
 	)
+	selection_opacity_row.add_child(UiIcons.make_slider_step_button(selection_opacity_slider, -1.0))
 	selection_opacity_row.add_child(selection_opacity_slider)
+	selection_opacity_row.add_child(UiIcons.make_slider_step_button(selection_opacity_slider, 1.0))
 
 	lbl_selection_opacity = Label.new()
 	lbl_selection_opacity.text = "48%"
@@ -10805,7 +10911,9 @@ func _setup_gui() -> void:
 		_update_text_format_menu()
 		tool_changed.emit()
 	)
+	tf_size_row.add_child(UiIcons.make_slider_step_button(slider_fmt_size, -1.0))
 	tf_size_row.add_child(slider_fmt_size)
+	tf_size_row.add_child(UiIcons.make_slider_step_button(slider_fmt_size, 1.0))
 
 	lbl_fmt_size = Label.new()
 	lbl_fmt_size.text = "20"
@@ -10842,11 +10950,11 @@ func _setup_gui() -> void:
 
 	top_size_slider = HSlider.new()
 	top_size_slider.focus_mode = Control.FOCUS_NONE
-	top_size_slider.min_value = 0.5
+	top_size_slider.min_value = 0.2
 	top_size_slider.max_value = 25.0
-	top_size_slider.step = 0.5
+	top_size_slider.step = 0.1
 	top_size_slider.value = 2.5
-	top_size_slider.custom_minimum_size = Vector2(130, 0)
+	top_size_slider.custom_minimum_size = Vector2(110, 0)
 	top_size_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	top_size_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	top_size_slider.drag_ended.connect(func(_vc: bool):
@@ -10858,7 +10966,9 @@ func _setup_gui() -> void:
 			return
 		_on_selection_size_slider_changed(v)
 	)
+	top_size_row.add_child(UiIcons.make_slider_step_button(top_size_slider, -1.0))
 	top_size_row.add_child(top_size_slider)
+	top_size_row.add_child(UiIcons.make_slider_step_button(top_size_slider, 1.0))
 
 	lbl_top_size = Label.new()
 	lbl_top_size.text = "2.5"
@@ -10892,7 +11002,9 @@ func _setup_gui() -> void:
 			return
 		_on_selection_opacity_slider_changed(v)
 	)
+	top_opacity_row.add_child(UiIcons.make_slider_step_button(top_opacity_slider, -1.0))
 	top_opacity_row.add_child(top_opacity_slider)
+	top_opacity_row.add_child(UiIcons.make_slider_step_button(top_opacity_slider, 1.0))
 
 	lbl_top_opacity = Label.new()
 	lbl_top_opacity.text = "48%"

@@ -65,13 +65,40 @@ var _single_tab_chip_style: StyleBoxFlat
 var _hud_styles: Array[StyleBoxFlat] = []
 var opt_ui_theme: OptionButton
 var opt_icon_set: OptionButton
+var opt_ui_font: OptionButton
+var chk_theme_decorations: CheckButton
+var _settings_accent_bar: TextureRect
+var _settings_charm_box: HBoxContainer
+var _theme_canvas_badge: PanelContainer
+var _theme_canvas_badge_box: VBoxContainer
+var _theme_canvas_badge_style: StyleBoxFlat
+var slider_pan_decay: HSlider
+var lbl_pan_decay_val: Label
+var _font_cache: Dictionary = {}
 
-const UI_THEME_IDS := ["midnight", "light", "wii", "brutalist", "terminal", "cyberpunk", "matcha", "nord"]
+const UI_FONT_IDS := ["default", "grotesk", "mono", "rounded", "serif"]
+const UI_FONT_NAMES := {
+	"default": "System Sans",
+	"grotesk": "Space Grotesk",
+	"mono": "IBM Plex Mono",
+	"rounded": "Nunito Rounded",
+	"serif": "Lora Editorial"
+}
+const UI_FONT_PATHS := {
+	"grotesk": "res://fonts/SpaceGrotesk.ttf",
+	"mono": "res://fonts/IBMPlexMono.ttf",
+	"rounded": "res://fonts/Nunito.ttf",
+	"serif": "res://fonts/Lora.ttf"
+}
+
+const UI_THEME_IDS := ["midnight", "light", "brutalist", "cassette", "retro_8bitdo", "pixel_cute", "terminal", "cyberpunk", "matcha", "nord"]
 const UI_THEME_DEFS := {
 	"midnight": {
 		"name": "Midnight Slate",
 		"is_light": false,
+		"whimsy": "midnight",
 		"default_icon_set": "lucide",
+		"default_font": "default",
 		"icon_hex": "",
 		"hud_radius": 10,
 		"btn_radius": 6,
@@ -98,7 +125,9 @@ const UI_THEME_DEFS := {
 	"light": {
 		"name": "Clean Light",
 		"is_light": true,
+		"whimsy": "light",
 		"default_icon_set": "phosphor",
+		"default_font": "grotesk",
 		"icon_hex": "#1e293b",
 		"hud_radius": 10,
 		"btn_radius": 6,
@@ -122,37 +151,12 @@ const UI_THEME_DEFS := {
 		"panel_bg": Color(0.94, 0.96, 0.98, 1.0),
 		"card_bg": Color(1.0, 1.0, 1.0, 0.98)
 	},
-	"wii": {
-		"name": "Wii Channel",
-		"is_light": true,
-		"default_icon_set": "flat_color",
-		"icon_hex": "#0369a1",
-		"hud_radius": 18,
-		"btn_radius": 13,
-		"tab_radius": 14,
-		"border_w": 2,
-		"shadow_size": 8,
-		"shadow_offset": Vector2(0, 3),
-		"shadow_color": Color(0.18, 0.72, 0.96, 0.26),
-		"hud_bg": Color(0.965, 0.985, 1.0, 0.97),
-		"docked_bg": Color(0.94, 0.975, 1.0, 0.99),
-		"tab_bg": Color(0.87, 0.94, 0.98, 0.99),
-		"tab_active_bg": Color(1.0, 1.0, 1.0, 1.0),
-		"tab_inactive_bg": Color(0.85, 0.93, 0.98, 0.92),
-		"btn_bg": Color(0.92, 0.965, 0.995, 0.98),
-		"btn_hover": Color(0.82, 0.93, 1.0, 1.0),
-		"accent": Color(0.16, 0.72, 0.96, 1.0),
-		"border": Color(0.22, 0.74, 0.97, 0.72),
-		"text": Color(0.14, 0.24, 0.34, 1.0),
-		"browser_bg": Color(0.90, 0.945, 0.975, 1.0),
-		"sidebar_bg": Color(0.96, 0.985, 1.0, 1.0),
-		"panel_bg": Color(0.93, 0.965, 0.99, 1.0),
-		"card_bg": Color(0.985, 0.995, 1.0, 0.99)
-	},
 	"brutalist": {
 		"name": "Swiss Brutalist (Sharp)",
 		"is_light": true,
+		"whimsy": "brutalist",
 		"default_icon_set": "remix",
+		"default_font": "grotesk",
 		"icon_hex": "#111111",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -176,10 +180,99 @@ const UI_THEME_DEFS := {
 		"panel_bg": Color(0.94, 0.925, 0.89, 1.0),
 		"card_bg": Color(0.99, 0.98, 0.96, 1.0)
 	},
+	"cassette": {
+		"name": "Cassette Futurism",
+		"is_light": true,
+		"whimsy": "cassette",
+		"default_icon_set": "lucide",
+		"default_font": "mono",
+		"icon_hex": "#1e1c18",
+		"hud_radius": 2,
+		"btn_radius": 2,
+		"tab_radius": 2,
+		"border_w": 2,
+		"shadow_size": 2,
+		"shadow_offset": Vector2(2, 2),
+		"shadow_color": Color(0.14, 0.13, 0.10, 0.35),
+		"hud_bg": Color(0.905, 0.878, 0.822, 0.99),
+		"docked_bg": Color(0.885, 0.858, 0.798, 1.0),
+		"tab_bg": Color(0.835, 0.805, 0.742, 1.0),
+		"tab_active_bg": Color(0.955, 0.935, 0.892, 1.0),
+		"tab_inactive_bg": Color(0.81, 0.78, 0.718, 0.96),
+		"btn_bg": Color(0.935, 0.912, 0.865, 1.0),
+		"btn_hover": Color(0.96, 0.83, 0.72, 1.0),
+		"accent": Color(0.91, 0.35, 0.05, 1.0),
+		"border": Color(0.20, 0.185, 0.155, 0.88),
+		"text": Color(0.12, 0.11, 0.095, 1.0),
+		"browser_bg": Color(0.855, 0.828, 0.77, 1.0),
+		"sidebar_bg": Color(0.90, 0.875, 0.82, 1.0),
+		"panel_bg": Color(0.88, 0.855, 0.80, 1.0),
+		"card_bg": Color(0.95, 0.93, 0.885, 1.0)
+	},
+	"retro_8bitdo": {
+		"name": "8BitDo Retro (NES)",
+		"is_light": true,
+		"whimsy": "retro_8bitdo",
+		"default_icon_set": "pixel",
+		"default_font": "mono",
+		"icon_hex": "#1d1d22",
+		"hud_radius": 0,
+		"btn_radius": 0,
+		"tab_radius": 0,
+		"border_w": 2,
+		"shadow_size": 1,
+		"shadow_offset": Vector2(3, 3),
+		"shadow_color": Color(0.11, 0.11, 0.14, 0.85),
+		"hud_bg": Color(0.89, 0.88, 0.855, 0.99),
+		"docked_bg": Color(0.86, 0.85, 0.825, 1.0),
+		"tab_bg": Color(0.81, 0.80, 0.775, 1.0),
+		"tab_active_bg": Color(0.96, 0.955, 0.94, 1.0),
+		"tab_inactive_bg": Color(0.80, 0.79, 0.765, 0.96),
+		"btn_bg": Color(0.935, 0.928, 0.91, 1.0),
+		"btn_hover": Color(0.96, 0.84, 0.84, 1.0),
+		"accent": Color(0.85, 0.15, 0.15, 1.0),
+		"border": Color(0.15, 0.15, 0.17, 1.0),
+		"text": Color(0.10, 0.10, 0.12, 1.0),
+		"browser_bg": Color(0.835, 0.825, 0.80, 1.0),
+		"sidebar_bg": Color(0.885, 0.875, 0.85, 1.0),
+		"panel_bg": Color(0.86, 0.85, 0.825, 1.0),
+		"card_bg": Color(0.96, 0.955, 0.94, 0.99)
+	},
+	"pixel_cute": {
+		"name": "Pixel Forest (8-Bit)",
+		"is_light": true,
+		"whimsy": "pixel_forest",
+		"default_icon_set": "pixel",
+		"default_font": "mono",
+		"icon_hex": "#1d3826",
+		"hud_radius": 0,
+		"btn_radius": 0,
+		"tab_radius": 0,
+		"border_w": 2,
+		"shadow_size": 1,
+		"shadow_offset": Vector2(2, 2),
+		"shadow_color": Color(0.24, 0.16, 0.10, 0.65),
+		"hud_bg": Color(0.84, 0.905, 0.765, 0.98),
+		"docked_bg": Color(0.79, 0.87, 0.71, 1.0),
+		"tab_bg": Color(0.71, 0.815, 0.625, 1.0),
+		"tab_active_bg": Color(0.975, 0.93, 0.81, 1.0),
+		"tab_inactive_bg": Color(0.77, 0.855, 0.695, 0.96),
+		"btn_bg": Color(0.875, 0.93, 0.81, 1.0),
+		"btn_hover": Color(0.965, 0.885, 0.68, 1.0),
+		"accent": Color(0.85, 0.57, 0.12, 1.0),
+		"border": Color(0.36, 0.24, 0.16, 0.92),
+		"text": Color(0.11, 0.22, 0.14, 1.0),
+		"browser_bg": Color(0.745, 0.84, 0.665, 1.0),
+		"sidebar_bg": Color(0.825, 0.895, 0.75, 1.0),
+		"panel_bg": Color(0.79, 0.87, 0.715, 1.0),
+		"card_bg": Color(0.975, 0.94, 0.855, 0.99)
+	},
 	"terminal": {
 		"name": "Retro CRT (Sharp)",
 		"is_light": false,
+		"whimsy": "terminal",
 		"default_icon_set": "pixel",
+		"default_font": "mono",
 		"icon_hex": "#4ade80",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -206,7 +299,9 @@ const UI_THEME_DEFS := {
 	"cyberpunk": {
 		"name": "Neon Cyber",
 		"is_light": false,
+		"whimsy": "cyberpunk",
 		"default_icon_set": "pixel",
+		"default_font": "mono",
 		"icon_hex": "#22d3ee",
 		"hud_radius": 2,
 		"btn_radius": 2,
@@ -233,7 +328,9 @@ const UI_THEME_DEFS := {
 	"matcha": {
 		"name": "Warm Matcha",
 		"is_light": true,
+		"whimsy": "matcha",
 		"default_icon_set": "phosphor",
+		"default_font": "serif",
 		"icon_hex": "#1e3a28",
 		"hud_radius": 12,
 		"btn_radius": 8,
@@ -260,7 +357,9 @@ const UI_THEME_DEFS := {
 	"nord": {
 		"name": "Nord Frost",
 		"is_light": false,
+		"whimsy": "nord",
 		"default_icon_set": "lucide",
+		"default_font": "default",
 		"icon_hex": "",
 		"hud_radius": 8,
 		"btn_radius": 5,
@@ -575,9 +674,12 @@ func _get_default_settings() -> Dictionary:
 		"smooth_ui_corners": true,
 		"ui_theme": "midnight",
 		"icon_set": "lucide",
+		"ui_font": "default",
+		"theme_decorations": true,
 		"ui_scale": 1.0,
 		"zoom_step_factor": 1.1,
 		"pan_inertia_enabled": true,
+		"pan_inertia_decay": 2.6,
 		"palm_rejection_ms": 400,
 		"touch_hold_menu_delay": 0.28,
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
@@ -1054,6 +1156,21 @@ func _setup_ui() -> void:
 	split_drop_overlay.draw.connect(_draw_split_drop_overlay)
 	canvas_area.add_child(split_drop_overlay)
 
+	_theme_canvas_badge = PanelContainer.new()
+	_theme_canvas_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_theme_canvas_badge_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_theme_canvas_badge_style.content_margin_left = 8
+	_theme_canvas_badge_style.content_margin_right = 8
+	_theme_canvas_badge_style.content_margin_top = 4
+	_theme_canvas_badge_style.content_margin_bottom = 4
+	_theme_canvas_badge.add_theme_stylebox_override("panel", _theme_canvas_badge_style)
+	_theme_canvas_badge_box = VBoxContainer.new()
+	_theme_canvas_badge_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_theme_canvas_badge_box.add_theme_constant_override("separation", 3)
+	_theme_canvas_badge.add_child(_theme_canvas_badge_box)
+	_theme_canvas_badge.visible = false
+	canvas_area.add_child(_theme_canvas_badge)
+
 	# Initial tabs (replaced if workspace.json exists)
 	_create_canvas_tab(default_notebook, "Quick Note 1", false)
 	_create_canvas_tab(default_notebook, "Quick Note 2", false)
@@ -1174,13 +1291,13 @@ func _setup_top_right_menu() -> void:
 
 
 func _setup_floating_toolbox() -> void:
-	_toolbox_style_floating = _make_hud_style(12, 5, 3)
+	_toolbox_style_floating = _make_hud_style(12, 6, 6)
 	_toolbox_style_docked = StyleBoxFlat.new()
 	_toolbox_style_docked.bg_color = Color(0.11, 0.13, 0.17, 0.98)
-	_toolbox_style_docked.content_margin_left = 5
-	_toolbox_style_docked.content_margin_right = 5
-	_toolbox_style_docked.content_margin_top = 2
-	_toolbox_style_docked.content_margin_bottom = 2
+	_toolbox_style_docked.content_margin_left = 6
+	_toolbox_style_docked.content_margin_right = 6
+	_toolbox_style_docked.content_margin_top = 5
+	_toolbox_style_docked.content_margin_bottom = 5
 	_toolbox_style_docked.border_color = Color(1, 1, 1, 0.14)
 
 	floating_toolbox = PanelContainer.new()
@@ -1316,11 +1433,8 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 			cb.queue_free()
 	color_buttons.clear()
 
-	var btn_radius := 3
-	if btn_pen != null:
-		var pen_sb := btn_pen.get_theme_stylebox("normal")
-		if pen_sb is StyleBoxFlat:
-			btn_radius = (pen_sb as StyleBoxFlat).corner_radius_top_left
+	var pal := _get_active_theme_def()
+	var btn_radius := int(pal.get("btn_radius", 6))
 
 	for i in range(palette_colors.size()):
 		var cb := Button.new()
@@ -1595,6 +1709,7 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 	var max_y := maxf(8.0, ch - tb_sz.y - 8.0)
 	floating_toolbox.position = Vector2(clampf(target_pos.x, 8.0, max_x), clampf(target_pos.y, 8.0, max_y))
 	_update_canvas_top_bar_offsets()
+	_layout_theme_canvas_badge()
 
 
 func _toggle_toolbox_orientation() -> void:
@@ -1872,14 +1987,18 @@ func _layout_floating_hud() -> void:
 			if _toolbox_dock_edge == "top":
 				var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
 				var cy := edge_top_y
-				if single_tab:
-					var left_end := (_single_tab_chip.position.x + _single_tab_chip.size.x + 10.0) if (_single_tab_chip != null and _single_tab_chip.visible) else 0.0
-					var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
-					cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else edge_top_y
-				elif not _top_menus_docked:
-					var left_end := (top_left_menu.position.x + top_left_menu.size.x + 10.0) if top_left_menu != null else 0.0
-					var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
-					cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else edge_top_y
+				if single_tab or not _top_menus_docked:
+					var tl_end := (top_left_menu.position.x + top_left_menu.get_combined_minimum_size().x + 8.0) if top_left_menu != null else 8.0
+					var tr_start := (top_right_menu.position.x - 8.0) if top_right_menu != null else (cw - 8.0)
+					var chip_end := (_single_tab_chip.position.x + _single_tab_chip.get_combined_minimum_size().x + 8.0) if (single_tab and _single_tab_chip != null and _single_tab_chip.visible) else tl_end
+					if tb_sz.x <= tr_start - chip_end:
+						cx = chip_end + (tr_start - chip_end - tb_sz.x) * 0.5
+						cy = top_clearance
+					elif single_tab and tb_sz.x <= tr_start - tl_end:
+						cx = tl_end + (tr_start - tl_end - tb_sz.x) * 0.5
+						cy = top_clearance
+						if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
+							_single_tab_chip.position = Vector2(top_left_menu.position.x, top_clearance + top_left_menu.get_combined_minimum_size().y + 6.0)
 				floating_toolbox.position = Vector2(cx, cy)
 			elif _toolbox_dock_edge == "bottom":
 				var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
@@ -1909,12 +2028,45 @@ func _layout_floating_hud() -> void:
 		else:
 			var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
 			var cy := 12.0
-			if single_tab:
-				var left_end := (_single_tab_chip.position.x + _single_tab_chip.size.x + 10.0) if (_single_tab_chip != null and _single_tab_chip.visible) else 0.0
-				var right_start := (top_right_menu.position.x - 10.0) if top_right_menu != null else cw
-				cy = top_clearance if (cx >= left_end and cx + tb_sz.x <= right_start) else dock_top_y
+			if single_tab or not _top_menus_docked:
+				var tl_end := (top_left_menu.position.x + top_left_menu.get_combined_minimum_size().x + 8.0) if top_left_menu != null else 8.0
+				var tr_start := (top_right_menu.position.x - 8.0) if top_right_menu != null else (cw - 8.0)
+				var chip_end := (_single_tab_chip.position.x + _single_tab_chip.get_combined_minimum_size().x + 8.0) if (single_tab and _single_tab_chip != null and _single_tab_chip.visible) else tl_end
+				if tb_sz.x <= tr_start - chip_end:
+					cx = chip_end + (tr_start - chip_end - tb_sz.x) * 0.5
+					cy = top_clearance
+				elif single_tab and tb_sz.x <= tr_start - tl_end:
+					cx = tl_end + (tr_start - tl_end - tb_sz.x) * 0.5
+					cy = top_clearance
+					if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
+						_single_tab_chip.position = Vector2(top_left_menu.position.x, top_clearance + top_left_menu.get_combined_minimum_size().y + 6.0)
+				else:
+					cy = dock_top_y if single_tab else (top_clearance + 46.0)
 			floating_toolbox.position = Vector2(cx, cy)
 	_update_canvas_top_bar_offsets()
+	_layout_theme_canvas_badge()
+
+
+func _layout_theme_canvas_badge() -> void:
+	if _theme_canvas_badge == null or not _theme_canvas_badge.visible or canvas_area == null:
+		return
+	var cw := canvas_area.size.x
+	var ch := canvas_area.size.y
+	if cw <= 1.0 or ch <= 1.0:
+		return
+	_theme_canvas_badge.reset_size()
+	var bsz := _theme_canvas_badge.get_combined_minimum_size()
+	var rx := cw - bsz.x - 12.0
+	var ry := ch - bsz.y - 12.0
+	if floating_toolbox != null and floating_toolbox.visible:
+		var tb_rect := Rect2(floating_toolbox.position, floating_toolbox.size)
+		var badge_rect := Rect2(rx, ry, bsz.x, bsz.y)
+		if badge_rect.intersects(tb_rect.grow(6.0)):
+			if _toolbox_dock_edge == "right" or (tb_rect.size.y > tb_rect.size.x and tb_rect.end.x >= cw - 30.0):
+				rx = minf(rx, tb_rect.position.x - bsz.x - 10.0)
+			else:
+				ry = minf(ry, tb_rect.position.y - bsz.y - 10.0)
+	_theme_canvas_badge.position = Vector2(maxf(8.0, rx), maxf(8.0, ry))
 
 
 func _update_canvas_top_bar_offsets() -> void:
@@ -1982,7 +2134,9 @@ func _setup_tool_popup() -> void:
 		c._refresh()
 		_sync_toolbar()
 	)
+	popup_size_row.add_child(UiIcons.make_slider_step_button(slider_popup_size, -1.0))
 	popup_size_row.add_child(slider_popup_size)
+	popup_size_row.add_child(UiIcons.make_slider_step_button(slider_popup_size, 1.0))
 
 	lbl_popup_size_val = Label.new()
 	lbl_popup_size_val.text = "2.5"
@@ -2015,7 +2169,9 @@ func _setup_tool_popup() -> void:
 			c.smoothing = v
 		lbl_popup_smooth_val.text = "%d%%" % roundi(v * 100.0)
 	)
+	popup_smooth_row.add_child(UiIcons.make_slider_step_button(slider_popup_smooth, -1.0))
 	popup_smooth_row.add_child(slider_popup_smooth)
+	popup_smooth_row.add_child(UiIcons.make_slider_step_button(slider_popup_smooth, 1.0))
 
 	lbl_popup_smooth_val = Label.new()
 	lbl_popup_smooth_val.text = "20%"
@@ -2051,7 +2207,9 @@ func _setup_tool_popup() -> void:
 				c.highlighter_opacity = v
 		lbl_popup_opacity_val.text = "%d%%" % roundi(v * 100.0)
 	)
+	popup_opacity_row.add_child(UiIcons.make_slider_step_button(slider_popup_opacity, -1.0))
 	popup_opacity_row.add_child(slider_popup_opacity)
+	popup_opacity_row.add_child(UiIcons.make_slider_step_button(slider_popup_opacity, 1.0))
 
 	lbl_popup_opacity_val = Label.new()
 	lbl_popup_opacity_val.text = "48%"
@@ -2411,7 +2569,9 @@ func _make_color_channel_row(parent: VBoxContainer, ch_name: String, on_change: 
 			return
 		on_change.call(v)
 	)
+	row.add_child(UiIcons.make_slider_step_button(s, -1.0))
 	row.add_child(s)
+	row.add_child(UiIcons.make_slider_step_button(s, 1.0))
 	var vl := Label.new()
 	vl.custom_minimum_size = Vector2(30, 0)
 	vl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -2571,7 +2731,7 @@ func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: b
 	content.add_theme_constant_override("separation", 6)
 	margin.add_child(content)
 
-	var entry := {"header": header, "margin": margin, "title": title, "content": content}
+	var entry := {"wrapper": wrapper, "header": header, "header_style": h_style, "margin": margin, "title": title, "content": content}
 	_dropdown_sections.append(entry)
 
 	header.pressed.connect(func():
@@ -2599,7 +2759,7 @@ func _add_labeled_slider(parent: VBoxContainer, label_text: String, min_v: float
 	sld.max_value = max_v
 	sld.step = step_v
 	sld.value = init_v
-	sld.custom_minimum_size = Vector2(124, 0)
+	sld.custom_minimum_size = Vector2(96, 0)
 	sld.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sld.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	sld.value_changed.connect(func(v: float):
@@ -2607,7 +2767,9 @@ func _add_labeled_slider(parent: VBoxContainer, label_text: String, min_v: float
 			return
 		on_change.call(v)
 	)
+	row.add_child(UiIcons.make_slider_step_button(sld, -1.0))
 	row.add_child(sld)
+	row.add_child(UiIcons.make_slider_step_button(sld, 1.0))
 
 	var val_lbl := Label.new()
 	val_lbl.custom_minimum_size = Vector2(46, 0)
@@ -2627,9 +2789,27 @@ func _setup_settings_popup() -> void:
 	outer.add_theme_constant_override("separation", 6)
 	settings_popup.add_child(outer)
 
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 6)
+	outer.add_child(title_row)
+
 	var title := Label.new()
 	title.text = "Settings"
-	outer.add_child(title)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title_row.add_child(title)
+
+	_settings_charm_box = HBoxContainer.new()
+	_settings_charm_box.add_theme_constant_override("separation", 3)
+	_settings_charm_box.visible = false
+	title_row.add_child(_settings_charm_box)
+
+	_settings_accent_bar = TextureRect.new()
+	_settings_accent_bar.custom_minimum_size = Vector2(0, 4)
+	_settings_accent_bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+	_settings_accent_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_accent_bar.visible = false
+	outer.add_child(_settings_accent_bar)
 
 	var b_export_pdf := Button.new()
 	UiIcons.apply_button_icon(b_export_pdf, "export_pdf", 16.0, "Export Note as PDF...")
@@ -3200,8 +3380,8 @@ func _setup_settings_popup() -> void:
 	)
 	sec_pdf.add_child(b_reflow)
 
-	# 5. Display & Navigation
-	var sec_disp := _make_settings_dropdown(_settings_root_vbox, "Display & Navigation", false)
+	# 5. Touch, Stylus & Navigation
+	var sec_disp := _make_settings_dropdown(_settings_root_vbox, "Touch, Stylus & Navigation", false)
 
 	chk_hide_cursor = CheckButton.new()
 	chk_hide_cursor.text = "Hide OS Cursor Over Canvas"
@@ -3236,8 +3416,16 @@ func _setup_settings_popup() -> void:
 	)
 	sec_disp.add_child(chk_pan_inertia)
 
-	# 5a. Theme & Icons
-	var sec_theme := _make_settings_dropdown(_settings_root_vbox, "Theme & Icons", false)
+	var r_decay := _add_labeled_slider(sec_disp, "Glide Friction", 0.5, 8.0, 0.2, 2.6, func(v: float):
+		workspace_settings["pan_inertia_decay"] = v
+		_apply_global_setting("pan_inertia_decay", v)
+		lbl_pan_decay_val.text = "%.1f" % v
+	)
+	slider_pan_decay = r_decay["slider"]
+	lbl_pan_decay_val = r_decay["val"]
+
+	# 5a. Appearance & Theme
+	var sec_theme := _make_settings_dropdown(_settings_root_vbox, "Appearance & Theme", false)
 
 	var theme_row := HBoxContainer.new()
 	theme_row.add_theme_constant_override("separation", 8)
@@ -3257,7 +3445,9 @@ func _setup_settings_popup() -> void:
 		var tid: String = UI_THEME_IDS[clampi(idx, 0, UI_THEME_IDS.size() - 1)]
 		workspace_settings["ui_theme"] = tid
 		var def_ic := str(UI_THEME_DEFS[tid].get("default_icon_set", "lucide"))
+		var def_fn := str(UI_THEME_DEFS[tid].get("default_font", "default"))
 		workspace_settings["icon_set"] = def_ic
+		workspace_settings["ui_font"] = def_fn
 		_apply_ui_theme_and_icons()
 		_sync_toolbar()
 	)
@@ -3281,11 +3471,47 @@ func _setup_settings_popup() -> void:
 			return
 		var iid: String = UiIcons.ICON_SET_IDS[clampi(idx, 0, UiIcons.ICON_SET_IDS.size() - 1)]
 		workspace_settings["icon_set"] = iid
-		_apply_ui_theme_and_icons()
+		_apply_icon_set_only()
 		_sync_toolbar()
 	)
 	icon_row.add_child(opt_icon_set)
 	sec_theme.add_child(icon_row)
+
+	var font_row := HBoxContainer.new()
+	font_row.add_theme_constant_override("separation", 8)
+	var font_lbl := Label.new()
+	font_lbl.text = "UI Font"
+	font_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	font_lbl.add_theme_font_size_override("font_size", 12)
+	font_row.add_child(font_lbl)
+	opt_ui_font = OptionButton.new()
+	opt_ui_font.focus_mode = Control.FOCUS_NONE
+	for fi in range(UI_FONT_IDS.size()):
+		var fid: String = UI_FONT_IDS[fi]
+		opt_ui_font.add_item(str(UI_FONT_NAMES.get(fid, fid)), fi)
+	opt_ui_font.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		var fid: String = UI_FONT_IDS[clampi(idx, 0, UI_FONT_IDS.size() - 1)]
+		workspace_settings["ui_font"] = fid
+		_apply_ui_font_only()
+		_sync_toolbar()
+	)
+	font_row.add_child(opt_ui_font)
+	sec_theme.add_child(font_row)
+
+	chk_theme_decorations = CheckButton.new()
+	chk_theme_decorations.text = "Show Theme Decorations"
+	chk_theme_decorations.button_pressed = bool(workspace_settings.get("theme_decorations", true))
+	chk_theme_decorations.focus_mode = Control.FOCUS_NONE
+	chk_theme_decorations.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["theme_decorations"] = on
+		_apply_theme_decorations_only()
+		_sync_toolbar()
+	)
+	sec_theme.add_child(chk_theme_decorations)
 
 	# 5b. Performance & Graphics (game-style presets + individual tuning)
 	var sec_perf := _make_settings_dropdown(_settings_root_vbox, "Performance & Graphics", false)
@@ -3480,7 +3706,7 @@ func _setup_settings_popup() -> void:
 		if _syncing_toolbar:
 			return
 		workspace_settings["smooth_ui_corners"] = on
-		_apply_ui_theme_and_icons()
+		_apply_smooth_corners_only()
 		_sync_toolbar()
 	)
 	sec_perf.add_child(chk_smooth_ui_corners)
@@ -3542,8 +3768,8 @@ func _setup_settings_popup() -> void:
 	)
 	sec_disp.add_child(b_reset_view)
 
-	# 6. Workspace & Interface
-	var sec_ws := _make_settings_dropdown(_settings_root_vbox, "Workspace & Interface", false)
+	# 6. Toolbar & Workspace
+	var sec_ws := _make_settings_dropdown(_settings_root_vbox, "Toolbar & Workspace", false)
 
 	var r_ui_scale := _add_labeled_slider(sec_ws, "UI Scale", 0.50, 2.00, 0.05, 1.00, func(v: float):
 		lbl_ui_scale_val.text = "%d%%" % roundi(v * 100.0)
@@ -3657,6 +3883,37 @@ func _setup_settings_popup() -> void:
 		_hide_all_popups()
 	)
 	sec_ws.add_child(btn_unsplit)
+
+	# Reorganize controls into cleaner logical sections
+	if chk_dark_mode != null and chk_dark_mode.get_parent() != sec_theme:
+		chk_dark_mode.reparent(sec_theme)
+	if chk_dark_mode_invert_images != null and chk_dark_mode_invert_images.get_parent() != sec_theme:
+		chk_dark_mode_invert_images.reparent(sec_theme)
+	if r_ui_scale.has("row") and (r_ui_scale["row"] as Control).get_parent() != sec_theme:
+		(r_ui_scale["row"] as Control).reparent(sec_theme)
+	if chk_show_pen_tip != null and chk_show_pen_tip.get_parent() != sec_draw:
+		chk_show_pen_tip.reparent(sec_draw)
+	if chk_hide_cursor != null and chk_hide_cursor.get_parent() != sec_draw:
+		chk_hide_cursor.reparent(sec_draw)
+
+	# Reorder Settings dropdowns cleanly: Appearance -> Paper -> Drawing -> Eraser -> Touch/Nav -> Toolbar -> PDF -> Performance
+	var desired_order := [
+		"Appearance & Theme",
+		"Paper & Grid",
+		"Drawing & Pen",
+		"Eraser & Selection",
+		"Touch, Stylus & Navigation",
+		"Toolbar & Workspace",
+		"PDF & Import",
+		"Performance & Graphics"
+	]
+	var pos_i := 0
+	for want_title in desired_order:
+		for sec_entry in _dropdown_sections:
+			if str(sec_entry.get("title", "")) == want_title and sec_entry.has("wrapper"):
+				_settings_root_vbox.move_child(sec_entry["wrapper"], pos_i)
+				pos_i += 1
+				break
 
 	var b_reset_def := Button.new()
 	b_reset_def.text = "Reset Settings to Defaults"
@@ -3773,6 +4030,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.show_pen_tip = bool(s.get("show_pen_tip", true))
 	c.zoom_step_factor = float(s.get("zoom_step_factor", 1.1))
 	c.pan_inertia_enabled = bool(s.get("pan_inertia_enabled", true))
+	c.pan_inertia_decay = float(s.get("pan_inertia_decay", 2.6))
 	c.palm_rejection_ms = int(s.get("palm_rejection_ms", 400))
 	c.touch_hold_menu_delay = float(s.get("touch_hold_menu_delay", 0.28))
 	var def_finger := (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available()))
@@ -3819,7 +4077,7 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["max_fps_cap"] = 60
 		workspace_settings["pan_inertia_enabled"] = false
 		workspace_settings["smooth_ui_corners"] = false
-	_apply_runtime_performance_settings(true)
+	_apply_runtime_performance_settings(true, false)
 	_sync_toolbar()
 
 
@@ -3842,13 +4100,189 @@ func _detect_performance_preset() -> int:
 	return 3
 
 
+func _load_ui_font(font_id: String) -> Font:
+	if font_id == "default" or not UI_FONT_PATHS.has(font_id):
+		return null
+	if _font_cache.has(font_id):
+		return _font_cache[font_id]
+	var fpath := str(UI_FONT_PATHS[font_id])
+	if ResourceLoader.exists(fpath):
+		var res := load(fpath)
+		if res is FontFile:
+			var ff := res as FontFile
+			ff.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+			ff.hinting = TextServer.HINTING_LIGHT
+			ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+			ff.generate_mipmaps = false
+			var fv := FontVariation.new()
+			fv.base_font = ff
+			if font_id in ["grotesk", "rounded", "serif"]:
+				fv.variation_opentype = {2003265652: 500}
+			_font_cache[font_id] = fv
+			return fv
+		elif res is Font:
+			_font_cache[font_id] = res
+			return res
+	return null
+
+
+func _apply_ui_font_only() -> void:
+	if theme == null:
+		return
+	var font_id := str(workspace_settings.get("ui_font", "default"))
+	theme.default_font = _load_ui_font(font_id)
+
+
+func _apply_icon_set_only() -> void:
+	var icon_set := str(workspace_settings.get("icon_set", "lucide"))
+	UiIcons.set_icon_set(icon_set)
+	var active_c := get_active_canvas()
+	if active_c != null:
+		UiIcons.set_tool_colors(active_c._safe_color(active_c.color_index), active_c._safe_color(active_c.highlighter_color_index))
+	UiIcons.refresh_tree_icons(self)
+	if notes_manager != null:
+		notes_manager.refresh_context_menu_icons()
+
+
+func _apply_smooth_corners_only() -> void:
+	if theme == null:
+		return
+	var pal := _get_active_theme_def()
+	var btn_rad := int(pal.get("btn_radius", 6))
+	var smooth_ui := bool(workspace_settings.get("smooth_ui_corners", true))
+	var detail := (20 if smooth_ui else 6) if btn_rad > 0 else 1
+	UiIcons.update_theme_corner_detail(theme, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+
+
+func _apply_theme_decorations_only() -> void:
+	var pal := _get_active_theme_def()
+	var show_decor := bool(workspace_settings.get("theme_decorations", true))
+	var whimsy := str(pal.get("whimsy", "")) if show_decor else ""
+	_update_settings_decorations(whimsy)
+	_rebuild_theme_canvas_badge(pal, whimsy)
+	if notes_manager != null:
+		notes_manager.apply_decorations_only(pal, show_decor)
+
+
+func _update_settings_decorations(whimsy: String) -> void:
+	if _settings_accent_bar != null:
+		if whimsy == "cassette":
+			_settings_accent_bar.custom_minimum_size = Vector2(0, 4)
+			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
+			_settings_accent_bar.visible = true
+		elif whimsy == "retro_8bitdo":
+			_settings_accent_bar.custom_minimum_size = Vector2(0, 5)
+			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("nes_stripe", 120.0)
+			_settings_accent_bar.visible = true
+		elif whimsy == "pixel_forest":
+			_settings_accent_bar.custom_minimum_size = Vector2(0, 22)
+			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_TILE
+			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("forest_panorama", 240.0)
+			_settings_accent_bar.visible = true
+		elif whimsy == "cyberpunk":
+			_settings_accent_bar.custom_minimum_size = Vector2(0, 4)
+			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("neon_bar", 120.0)
+			_settings_accent_bar.visible = true
+		elif whimsy == "nord":
+			_settings_accent_bar.custom_minimum_size = Vector2(0, 4)
+			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("aurora_bar", 120.0)
+			_settings_accent_bar.visible = true
+		else:
+			_settings_accent_bar.visible = false
+	if _settings_charm_box != null:
+		for ch in _settings_charm_box.get_children():
+			_settings_charm_box.remove_child(ch)
+			ch.queue_free()
+		if whimsy == "pixel_forest":
+			for k in ["acorn", "mushroom", "duckling"]:
+				var tr := TextureRect.new()
+				tr.texture = UiIcons.make_pixel_charm_icon(k, 16.0)
+				tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				tr.custom_minimum_size = Vector2(16, 16)
+				tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "retro_8bitdo":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("nes_controller", 36.0)
+			tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			tr.custom_minimum_size = Vector2(36, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "cassette":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 28.0)
+			tr.custom_minimum_size = Vector2(28, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "matcha":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("matcha_cup", 18.0)
+			tr.custom_minimum_size = Vector2(18, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "brutalist":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("bauhaus_stamp", 24.0)
+			tr.custom_minimum_size = Vector2(24, 14)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "nord":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("snowflake", 16.0)
+			tr.custom_minimum_size = Vector2(16, 16)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "terminal":
+			var tl := Label.new()
+			tl.text = "> _"
+			tl.add_theme_font_size_override("font_size", 12)
+			_settings_charm_box.add_child(tl)
+			_settings_charm_box.visible = true
+		elif whimsy == "midnight":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("moon_stars", 20.0)
+			tr.custom_minimum_size = Vector2(20, 16)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		elif whimsy == "light":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("sun_cloud", 22.0)
+			tr.custom_minimum_size = Vector2(22, 16)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_settings_charm_box.add_child(tr)
+			_settings_charm_box.visible = true
+		else:
+			_settings_charm_box.visible = false
+
+
 func _apply_ui_theme_and_icons() -> void:
 	var pal := _get_active_theme_def()
 	var is_light := bool(pal.get("is_light", false))
 	var icon_hex := str(pal.get("icon_hex", ""))
 	var icon_set := str(workspace_settings.get("icon_set", "lucide"))
+	var icons_changed := (UiIcons.light_ui_mode != is_light) or (UiIcons.custom_mono_hex != icon_hex) or (UiIcons.current_icon_set != icon_set)
 	UiIcons.set_light_ui_mode(is_light, icon_hex)
 	UiIcons.set_icon_set(icon_set)
+	var active_c := get_active_canvas()
+	if active_c != null:
+		if UiIcons.set_tool_colors(active_c._safe_color(active_c.color_index), active_c._safe_color(active_c.highlighter_color_index)):
+			icons_changed = true
 
 	var smooth_ui := bool(workspace_settings.get("smooth_ui_corners", true))
 	var hud_rad := int(pal.get("hud_radius", 10))
@@ -3858,9 +4292,15 @@ func _apply_ui_theme_and_icons() -> void:
 	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
 	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
 	var detail := (20 if smooth_ui else 6) if btn_rad > 0 else 1
-	UiIcons.apply_smooth_theme(self, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+	if theme == null:
+		UiIcons.apply_smooth_theme(self, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+	else:
+		UiIcons.update_theme_corner_detail(theme, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
 
 	if theme != null:
+		var font_id := str(workspace_settings.get("ui_font", "default"))
+		var ui_font := _load_ui_font(font_id)
+		theme.default_font = ui_font
 		var txt_col: Color = pal["text"]
 		var btn_bg: Color = pal["btn_bg"]
 		var btn_hover: Color = pal["btn_hover"]
@@ -3902,6 +4342,92 @@ func _apply_ui_theme_and_icons() -> void:
 			sph.bg_color = btn_hover
 			sph.set_corner_radius_all(btn_rad)
 
+		# Theme-matched HSlider tracks and custom SVG grabber knobs
+		var sharp_widgets := (btn_rad <= 2)
+		var sl_track := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 1.0 if not sharp_widgets else 0.0)
+		sl_track.bg_color = pal["tab_inactive_bg"]
+		sl_track.border_color = border_col_t
+		sl_track.set_border_width_all(1)
+		sl_track.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
+		sl_track.content_margin_top = 3
+		sl_track.content_margin_bottom = 3
+		theme.set_stylebox("slider", "HSlider", sl_track)
+
+		var sl_fill := sl_track.duplicate() as StyleBoxFlat
+		sl_fill.bg_color = accent_col
+		sl_fill.border_color = accent_col
+		theme.set_stylebox("grabber_area", "HSlider", sl_fill)
+		theme.set_stylebox("grabber_area_highlight", "HSlider", sl_fill)
+
+		var grab_fill: Color = pal["tab_active_bg"] if is_light else txt_col
+		var grab_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 7)
+		theme.set_icon("grabber", "HSlider", UiIcons.make_slider_grabber(grab_fill, accent_col, grab_rad, false))
+		theme.set_icon("grabber_highlight", "HSlider", UiIcons.make_slider_grabber(accent_col, txt_col, grab_rad, true))
+
+		# Theme-matched CheckButton toggle switches
+		var knob_on: Color = Color.WHITE if (0.299 * accent_col.r + 0.587 * accent_col.g + 0.114 * accent_col.b) < 0.68 else Color(0.10, 0.12, 0.16)
+		var knob_off: Color = txt_col
+		var tgl_on := UiIcons.make_toggle_icon(true, accent_col, knob_on, accent_col, sharp_widgets)
+		var tgl_off := UiIcons.make_toggle_icon(false, pal["tab_inactive_bg"], knob_off, border_col_t, sharp_widgets)
+		theme.set_icon("checked", "CheckButton", tgl_on)
+		theme.set_icon("unchecked", "CheckButton", tgl_off)
+		theme.set_icon("checked_disabled", "CheckButton", tgl_on)
+		theme.set_icon("unchecked_disabled", "CheckButton", tgl_off)
+
+		# Theme-matched LineEdit (rename dialogs & inline tab rename)
+		var le_n := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 1.0 if not sharp_widgets else 0.0)
+		le_n.bg_color = pal["tab_active_bg"]
+		le_n.border_color = border_col_t
+		le_n.set_border_width_all(bw)
+		le_n.set_corner_radius_all(btn_rad)
+		le_n.content_margin_left = 8
+		le_n.content_margin_right = 8
+		le_n.content_margin_top = 4
+		le_n.content_margin_bottom = 4
+		var le_f := le_n.duplicate() as StyleBoxFlat
+		le_f.border_color = accent_col
+		le_f.set_border_width_all(maxi(2, bw))
+		theme.set_stylebox("normal", "LineEdit", le_n)
+		theme.set_stylebox("focus", "LineEdit", le_f)
+		theme.set_color("caret_color", "LineEdit", accent_col)
+		theme.set_color("selection_color", "LineEdit", Color(accent_col.r, accent_col.g, accent_col.b, 0.35))
+
+		# Theme-matched VScrollBar & HScrollBar
+		var sb_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 5)
+		var sc_bg := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 0.8 if sb_rad > 0 else 0.0)
+		sc_bg.bg_color = Color(pal["tab_inactive_bg"].r, pal["tab_inactive_bg"].g, pal["tab_inactive_bg"].b, 0.45)
+		sc_bg.set_corner_radius_all(sb_rad)
+		sc_bg.content_margin_left = 3
+		sc_bg.content_margin_right = 3
+		sc_bg.content_margin_top = 3
+		sc_bg.content_margin_bottom = 3
+		var sc_grab := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 0.8 if sb_rad > 0 else 0.0)
+		sc_grab.bg_color = Color(txt_col.r, txt_col.g, txt_col.b, 0.30)
+		sc_grab.set_corner_radius_all(sb_rad)
+		var sc_grab_h := sc_grab.duplicate() as StyleBoxFlat
+		sc_grab_h.bg_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.72)
+		var sc_grab_p := sc_grab.duplicate() as StyleBoxFlat
+		sc_grab_p.bg_color = accent_col
+		for sbn in ["VScrollBar", "HScrollBar"]:
+			theme.set_stylebox("scroll", sbn, sc_bg)
+			theme.set_stylebox("grabber", sbn, sc_grab)
+			theme.set_stylebox("grabber_highlight", sbn, sc_grab_h)
+			theme.set_stylebox("grabber_pressed", sbn, sc_grab_p)
+
+	if _tab_drop_indicator != null:
+		_tab_drop_indicator.color = pal["accent"]
+
+	for sec_entry in _dropdown_sections:
+		if sec_entry.has("header_style"):
+			var hs: StyleBoxFlat = sec_entry["header_style"]
+			hs.bg_color = Color(0, 0, 0, 0.055) if is_light else Color(1, 1, 1, 0.08)
+			hs.set_corner_radius_all(btn_rad)
+
+	var show_decor := bool(workspace_settings.get("theme_decorations", true))
+	var whimsy := str(pal.get("whimsy", "")) if show_decor else ""
+	_update_settings_decorations(whimsy)
+	_rebuild_theme_canvas_badge(pal, whimsy)
+
 	var hud_bg: Color = pal["hud_bg"]
 	var border_col: Color = pal["border"]
 	for sb in _hud_styles:
@@ -3928,32 +4454,195 @@ func _apply_ui_theme_and_icons() -> void:
 		_single_tab_chip_style.shadow_offset = sh_off
 		_single_tab_chip_style.shadow_color = sh_col
 	if notes_manager != null:
-		notes_manager.apply_ui_theme(pal)
+		notes_manager.apply_ui_theme(pal, show_decor)
+	for c in canvases:
+		if is_instance_valid(c):
+			c.apply_ui_theme(pal, icons_changed)
 	if not canvases.is_empty():
 		_rebuild_tabs_ui()
 	for prev in size_preset_previews:
 		if prev != null:
 			prev.queue_redraw()
-	UiIcons.refresh_tree_icons(self)
+	if icons_changed:
+		UiIcons.refresh_tree_icons(self)
+	_layout_theme_canvas_badge()
 
 
-func _apply_runtime_performance_settings(rebuild_strokes: bool = false) -> void:
+func _rebuild_theme_canvas_badge(pal: Dictionary, whimsy: String) -> void:
+	if _theme_canvas_badge == null or _theme_canvas_badge_box == null:
+		return
+	for ch in _theme_canvas_badge_box.get_children():
+		_theme_canvas_badge_box.remove_child(ch)
+		ch.queue_free()
+	if whimsy.is_empty():
+		_theme_canvas_badge.visible = false
+		return
+
+	var hud_rad := int(pal.get("hud_radius", 10))
+	var bw := int(pal.get("border_w", 1))
+	if _theme_canvas_badge_style != null:
+		var bg: Color = pal["hud_bg"]
+		_theme_canvas_badge_style.bg_color = Color(bg.r, bg.g, bg.b, minf(bg.a, 0.90))
+		_theme_canvas_badge_style.border_color = pal["border"]
+		_theme_canvas_badge_style.set_border_width_all(bw)
+		_theme_canvas_badge_style.set_corner_radius_all(hud_rad)
+		_theme_canvas_badge_style.shadow_size = int(pal.get("shadow_size", 0))
+		_theme_canvas_badge_style.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
+		_theme_canvas_badge_style.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))
+
+	var row := HBoxContainer.new()
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 5)
+	_theme_canvas_badge_box.add_child(row)
+
+	if whimsy == "retro_8bitdo":
+		var ctrl := TextureRect.new()
+		ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ctrl.texture = UiIcons.make_pixel_charm_icon("nes_controller", 44.0)
+		ctrl.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		ctrl.custom_minimum_size = Vector2(44, 22)
+		ctrl.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(ctrl)
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "8-BIT"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+		var bar := TextureRect.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.texture = UiIcons.make_pixel_charm_icon("nes_stripe", 120.0)
+		bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		bar.custom_minimum_size = Vector2(0, 4)
+		bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bar.stretch_mode = TextureRect.STRETCH_SCALE
+		_theme_canvas_badge_box.add_child(bar)
+	elif whimsy == "pixel_forest":
+		for k in ["tree", "mushroom", "duck", "duckling", "acorn"]:
+			var tr := TextureRect.new()
+			tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			tr.texture = UiIcons.make_pixel_charm_icon(k, 18.0)
+			tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			tr.custom_minimum_size = Vector2(18, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			row.add_child(tr)
+	elif whimsy == "cassette":
+		var tp := TextureRect.new()
+		tp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tp.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 34.0)
+		tp.custom_minimum_size = Vector2(34, 20)
+		tp.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tp)
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "C-90"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+		var bar := TextureRect.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
+		bar.custom_minimum_size = Vector2(0, 4)
+		bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bar.stretch_mode = TextureRect.STRETCH_SCALE
+		_theme_canvas_badge_box.add_child(bar)
+	elif whimsy == "terminal":
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "> READY_ // 64KB"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+	elif whimsy == "cyberpunk":
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "CYBER // INK"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+		var bar := TextureRect.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.texture = UiIcons.make_pixel_charm_icon("neon_bar", 120.0)
+		bar.custom_minimum_size = Vector2(0, 3)
+		bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bar.stretch_mode = TextureRect.STRETCH_SCALE
+		_theme_canvas_badge_box.add_child(bar)
+	elif whimsy == "matcha":
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = UiIcons.make_pixel_charm_icon("matcha_cup", 20.0)
+		tr.custom_minimum_size = Vector2(20, 20)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tr)
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "matcha"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+	elif whimsy == "brutalist":
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = UiIcons.make_pixel_charm_icon("bauhaus_stamp", 28.0)
+		tr.custom_minimum_size = Vector2(28, 16)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tr)
+		var lb := Label.new()
+		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lb.text = "CH-01"
+		lb.add_theme_font_size_override("font_size", 11)
+		row.add_child(lb)
+	elif whimsy == "nord":
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = UiIcons.make_pixel_charm_icon("snowflake", 16.0)
+		tr.custom_minimum_size = Vector2(16, 16)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tr)
+		var bar := TextureRect.new()
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		bar.texture = UiIcons.make_pixel_charm_icon("aurora_bar", 120.0)
+		bar.custom_minimum_size = Vector2(56, 3)
+		bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		bar.stretch_mode = TextureRect.STRETCH_SCALE
+		bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(bar)
+	elif whimsy == "midnight":
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = UiIcons.make_pixel_charm_icon("moon_stars", 22.0)
+		tr.custom_minimum_size = Vector2(22, 18)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tr)
+	elif whimsy == "light":
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = UiIcons.make_pixel_charm_icon("sun_cloud", 24.0)
+		tr.custom_minimum_size = Vector2(24, 18)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		row.add_child(tr)
+	else:
+		_theme_canvas_badge.visible = false
+		return
+
+	_theme_canvas_badge.visible = true
+	_layout_theme_canvas_badge()
+
+
+func _apply_runtime_performance_settings(rebuild_strokes: bool = false, full_theme_apply: bool = false) -> void:
 	var prev_detail := Stroke.mesh_detail_level
 	var new_detail := clampi(int(workspace_settings.get("stroke_detail", 2)), 0, 2)
 	Stroke.set_mesh_detail_level(new_detail)
 	Engine.max_fps = clampi(int(workspace_settings.get("max_fps_cap", 0)), 0, 240)
-	_apply_ui_theme_and_icons()
+	if full_theme_apply:
+		_apply_ui_theme_and_icons()
+	else:
+		_apply_smooth_corners_only()
 	var need_rebuild := rebuild_strokes and (prev_detail != new_detail)
+	var rs := float(workspace_settings.get("canvas_render_scale", 1.0))
+	var ss := int(workspace_settings.get("supersample", 2))
+	var ms := int(workspace_settings.get("msaa_level", int(Viewport.MSAA_4X)))
+	var pq := int(workspace_settings.get("pdf_quality", 2))
+	var fn := bool(workspace_settings.get("fast_nav_low_res", false))
+	var pi := bool(workspace_settings.get("pan_inertia_enabled", true))
 	for c in canvases:
 		if is_instance_valid(c):
-			c.set_canvas_render_scale(float(workspace_settings.get("canvas_render_scale", 1.0)))
-			c.set_supersample(int(workspace_settings.get("supersample", 2)))
-			c.set_msaa_level(int(workspace_settings.get("msaa_level", int(Viewport.MSAA_4X))))
-			c.set_pdf_quality(int(workspace_settings.get("pdf_quality", 2)))
-			c.set_fast_nav_low_res(bool(workspace_settings.get("fast_nav_low_res", false)))
-			c.pan_inertia_enabled = bool(workspace_settings.get("pan_inertia_enabled", true))
-			if need_rebuild:
-				c.rebuild_strokes_for_detail()
+			c.apply_performance_settings(rs, ss, ms, pq, fn, pi, need_rebuild)
 
 
 func _apply_ui_scale(scale_val: float) -> void:
@@ -3980,7 +4669,7 @@ func _on_ui_scale_applied() -> void:
 
 func _reset_settings_to_defaults() -> void:
 	workspace_settings = _get_default_settings()
-	_apply_runtime_performance_settings(true)
+	_apply_runtime_performance_settings(true, true)
 	for c in canvases:
 		_apply_all_settings_to_canvas(c, true)
 		c._refresh()
@@ -4101,7 +4790,9 @@ func _setup_export_pdf_popup() -> void:
 	slider_export_pdf_side_pad.value = 28.0
 	slider_export_pdf_side_pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider_export_pdf_side_pad.focus_mode = Control.FOCUS_NONE
+	export_pdf_pad_row.add_child(UiIcons.make_slider_step_button(slider_export_pdf_side_pad, -1.0))
 	export_pdf_pad_row.add_child(slider_export_pdf_side_pad)
+	export_pdf_pad_row.add_child(UiIcons.make_slider_step_button(slider_export_pdf_side_pad, 1.0))
 	lbl_export_pdf_side_pad_val = Label.new()
 	lbl_export_pdf_side_pad_val.text = "28pt"
 	lbl_export_pdf_side_pad_val.custom_minimum_size = Vector2(44, 0)
@@ -4564,7 +5255,8 @@ func _draw_preset_preview(ctrl: Control, idx: int) -> void:
 	if _preset_pill_style == null:
 		_preset_pill_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	_preset_pill_style.bg_color = line_col
-	_preset_pill_style.set_corner_radius_all(maxi(1, ceili(r)))
+	var sharp_ui := int(pal.get("btn_radius", 6)) == 0
+	_preset_pill_style.set_corner_radius_all(0 if sharp_ui else maxi(1, ceili(r)))
 	var pill_rect := Rect2(x0 - r, cy - r, (x1 - x0) + th, th)
 	ctrl.draw_style_box(_preset_pill_style, pill_rect)
 
@@ -4761,6 +5453,9 @@ func _sync_toolbar() -> void:
 		chk_show_pen_tip.set_pressed_no_signal(active_c.show_pen_tip)
 	if chk_pan_inertia != null:
 		chk_pan_inertia.set_pressed_no_signal(active_c.pan_inertia_enabled)
+	if slider_pan_decay != null:
+		slider_pan_decay.set_value_no_signal(active_c.pan_inertia_decay)
+		lbl_pan_decay_val.text = "%.1f" % active_c.pan_inertia_decay
 	for i in range(ss_buttons.size()):
 		ss_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.supersample == (i + 1) else Color(1, 1, 1, 0.65)
 	for i in range(msaa_buttons.size()):
@@ -4802,6 +5497,12 @@ func _sync_toolbar() -> void:
 		var iid := str(workspace_settings.get("icon_set", "lucide"))
 		var iidx := UiIcons.ICON_SET_IDS.find(iid)
 		opt_icon_set.select(iidx if iidx >= 0 else 0)
+	if opt_ui_font != null:
+		var fid := str(workspace_settings.get("ui_font", "default"))
+		var fidx := UI_FONT_IDS.find(fid)
+		opt_ui_font.select(fidx if fidx >= 0 else 0)
+	if chk_theme_decorations != null:
+		chk_theme_decorations.set_pressed_no_signal(bool(workspace_settings.get("theme_decorations", true)))
 	if slider_zoom_step != null:
 		slider_zoom_step.set_value_no_signal(active_c.zoom_step_factor)
 		lbl_zoom_step_val.text = "%.2fx" % active_c.zoom_step_factor
@@ -4820,9 +5521,30 @@ func _sync_toolbar() -> void:
 		slider_ui_scale.set_value_no_signal(uis)
 		if lbl_ui_scale_val != null:
 			lbl_ui_scale_val.text = "%d%%" % roundi(uis * 100.0)
+	var theme_pal := _get_active_theme_def()
+	var theme_btn_rad := int(theme_pal.get("btn_radius", 6))
+	var theme_accent: Color = theme_pal.get("accent", Color(0.42, 0.68, 1.0, 0.95))
+	var theme_text: Color = theme_pal.get("text", Color.WHITE)
+	var theme_border: Color = theme_pal.get("border", Color(1, 1, 1, 0.25))
+
 	if btn_finger_draw != null:
-		btn_finger_draw.modulate = Color(0.55, 0.95, 1.35) if active_c.finger_draw_mode else Color(1, 1, 1, 0.65)
+		if active_c.finger_draw_mode:
+			var fd_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			fd_sb.bg_color = Color(theme_accent.r, theme_accent.g, theme_accent.b, 0.22)
+			fd_sb.border_color = theme_accent
+			fd_sb.set_border_width_all(2)
+			fd_sb.set_corner_radius_all(theme_btn_rad)
+			btn_finger_draw.add_theme_stylebox_override("normal", fd_sb)
+			btn_finger_draw.add_theme_stylebox_override("hover", fd_sb)
+			btn_finger_draw.modulate = Color.WHITE
+		else:
+			btn_finger_draw.remove_theme_stylebox_override("normal")
+			btn_finger_draw.remove_theme_stylebox_override("hover")
+			btn_finger_draw.modulate = Color(1, 1, 1, 0.65)
 		btn_finger_draw.tooltip_text = "Finger Draw Mode: ON (1-finger draws, 2-finger pan/zoom)" if active_c.finger_draw_mode else "Finger Draw Mode: OFF (Stylus draws, 1-finger pans)"
+
+	if UiIcons.set_tool_colors(active_c._safe_color(active_c.color_index), active_c._safe_color(active_c.highlighter_color_index)):
+		UiIcons.refresh_tree_icons(floating_toolbox)
 
 	if btn_unsplit != null:
 		btn_unsplit.visible = (current_mode == ViewMode.SPLIT)
@@ -4846,7 +5568,7 @@ func _sync_toolbar() -> void:
 		dashed_on = active_c.selected_strokes[0].is_dashed
 	btn_dashed.modulate = Color(1.35, 1.35, 1.35) if dashed_on else Color(1, 1, 1, 0.65)
 
-	# Highlight active color button with a white ring border
+	# Highlight active color button with a high-contrast theme-consistent ring
 	var show_color_ring := _is_color_ring_visible(active_c)
 	var active_col_idx := active_c.get_active_color_index()
 	var adapt_swatches := active_c.dark_mode and active_c.current_tool != InkCanvas.Tool.HIGHLIGHTER and active_c.current_tool != InkCanvas.Tool.HULL_HIGHLIGHTER
@@ -4855,18 +5577,23 @@ func _sync_toolbar() -> void:
 		var style: StyleBoxFlat = cb.get_theme_stylebox("normal").duplicate()
 		if i < palette_colors.size():
 			style.bg_color = InkCanvas.dark_adapt_color(palette_colors[i]) if adapt_swatches else palette_colors[i]
+		style.set_corner_radius_all(theme_btn_rad)
 		if show_color_ring and i == active_col_idx:
-			style.border_width_left = 3
-			style.border_width_top = 3
-			style.border_width_right = 3
-			style.border_width_bottom = 3
-			style.border_color = Color.WHITE
+			style.set_border_width_all(2)
+			style.set_expand_margin_all(0.0)
+			var sc := style.bg_color
+			var ring_col := Color(theme_text.r, theme_text.g, theme_text.b, 0.78)
+			var dist_ring := absf(sc.r - ring_col.r) + absf(sc.g - ring_col.g) + absf(sc.b - ring_col.b)
+			if dist_ring < 0.45:
+				ring_col = theme_accent
+				var dist_acc := absf(sc.r - ring_col.r) + absf(sc.g - ring_col.g) + absf(sc.b - ring_col.b)
+				if dist_acc < 0.40:
+					ring_col = Color(0.92, 0.94, 0.98, 0.85) if (0.299 * sc.r + 0.587 * sc.g + 0.114 * sc.b) < 0.5 else Color(0.16, 0.18, 0.22, 0.85)
+			style.border_color = ring_col
 		else:
-			style.border_width_left = 1
-			style.border_width_top = 1
-			style.border_width_right = 1
-			style.border_width_bottom = 1
-			style.border_color = Color(1, 1, 1, 0.25)
+			style.set_border_width_all(1)
+			style.set_expand_margin_all(0.0)
+			style.border_color = theme_border
 		cb.add_theme_stylebox_override("normal", style)
 		cb.add_theme_stylebox_override("hover", style)
 		cb.add_theme_stylebox_override("pressed", style)
@@ -4902,6 +5629,7 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) 
 
 	canvases.append(c)
 	split_container.add_child(c)
+	c.apply_ui_theme(_get_active_theme_def())
 	if load_from_disk:
 		c.load_notes()
 	else:
@@ -5469,24 +6197,43 @@ func _draw_split_drop_overlay() -> void:
 		zone_rect = Rect2(8.0, 8.0, w - 16.0, h - 16.0)
 		zone_label = "Single View"
 
+	var pal := _get_active_theme_def()
+	var acc: Color = pal["accent"]
+	var txt_col: Color = pal["text"]
+	var hud_bg: Color = pal["hud_bg"]
+	var border_col: Color = pal["border"]
+	var hud_rad := int(pal.get("hud_radius", 8))
+	var bw := int(pal.get("border_w", 1))
+	var draw_f: Font = (theme.default_font if (theme != null and theme.default_font != null) else ThemeDB.fallback_font)
+
 	if zone_rect.size != Vector2.ZERO:
-		split_drop_overlay.draw_rect(zone_rect, Color(0.2, 0.55, 0.98, 0.16), true)
-		split_drop_overlay.draw_rect(zone_rect, Color(0.25, 0.65, 1.0, 0.85), false, 2.5)
-		var f := ThemeDB.fallback_font
-		if f != null:
-			var t_sz := f.get_string_size(zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
+		var z_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 12 if hud_rad > 0 else 1, 1.0 if hud_rad > 0 else 0.0)
+		z_sb.bg_color = Color(acc.r, acc.g, acc.b, 0.16)
+		z_sb.border_color = Color(acc.r, acc.g, acc.b, 0.88)
+		z_sb.set_border_width_all(maxi(2, bw))
+		z_sb.set_corner_radius_all(hud_rad)
+		split_drop_overlay.draw_style_box(z_sb, zone_rect)
+		if draw_f != null:
+			var t_sz := draw_f.get_string_size(zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18)
 			var tp := zone_rect.get_center() - Vector2(t_sz.x * 0.5, -t_sz.y * 0.25)
-			split_drop_overlay.draw_string(f, tp, zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.15, 0.35, 0.75, 0.95))
+			split_drop_overlay.draw_string(draw_f, tp, zone_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, acc)
 
 	# Dragging pill near cursor
 	var lp := canvas_area.get_local_mouse_position()
 	var tab_txt := canvases[_tab_drag_idx].current_note if (_tab_drag_idx >= 0 and _tab_drag_idx < canvases.size()) else "Tab"
-	var pill := Rect2(lp + Vector2(14, 14), Vector2(maxf(80.0, tab_txt.length() * 8.0 + 20.0), 28.0))
-	split_drop_overlay.draw_rect(pill, Color(0.12, 0.14, 0.18, 0.92), true)
-	split_drop_overlay.draw_rect(pill, Color(1, 1, 1, 0.25), false, 1.0)
-	var f2 := ThemeDB.fallback_font
-	if f2 != null:
-		split_drop_overlay.draw_string(f2, pill.position + Vector2(10, 19), tab_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color.WHITE)
+	var pill_w := (draw_f.get_string_size(tab_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 22.0) if draw_f != null else maxf(80.0, tab_txt.length() * 8.0 + 20.0)
+	var pill := Rect2(lp + Vector2(14, 14), Vector2(maxf(80.0, pill_w), 28.0))
+	var p_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 12 if hud_rad > 0 else 1, 1.0 if hud_rad > 0 else 0.0)
+	p_sb.bg_color = hud_bg
+	p_sb.border_color = acc
+	p_sb.set_border_width_all(maxi(1, bw))
+	p_sb.set_corner_radius_all(hud_rad)
+	p_sb.shadow_size = int(pal.get("shadow_size", 0))
+	p_sb.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
+	p_sb.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	split_drop_overlay.draw_style_box(p_sb, pill)
+	if draw_f != null:
+		split_drop_overlay.draw_string(draw_f, pill.position + Vector2(10, 19), tab_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt_col)
 
 
 func _update_view_mode_layout() -> void:
@@ -5833,7 +6580,7 @@ func _load_workspace() -> void:
 		var st_in: Dictionary = parsed["settings"]
 		for k in st_in.keys():
 			workspace_settings[k] = st_in[k]
-	_apply_runtime_performance_settings(false)
+	_apply_runtime_performance_settings(false, true)
 
 	if parsed.has("presets") and typeof(parsed["presets"]) == TYPE_DICTIONARY:
 		var pr: Dictionary = parsed["presets"]

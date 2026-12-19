@@ -92,6 +92,9 @@ var _right_panel_style: StyleBoxFlat
 var _left_panel: PanelContainer
 var _right_panel: PanelContainer
 var _header_title_lbl: Label
+var _theme_accent_bar: TextureRect
+var _theme_charm_box: HBoxContainer
+var _forest_moss_bg: TextureRect
 var _hint_lbl: Label
 var _btn_toggle_folders: Button
 var _is_compact_layout := false
@@ -2570,6 +2573,15 @@ func _build_ui() -> void:
 	_modal_card_style = c_style
 	modal_card.add_theme_stylebox_override("panel", c_style)
 	add_child(modal_card)
+
+	_forest_moss_bg = TextureRect.new()
+	_forest_moss_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_forest_moss_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_forest_moss_bg.stretch_mode = TextureRect.STRETCH_TILE
+	_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_forest_moss_bg.texture = UiIcons.make_pixel_moss_texture()
+	_forest_moss_bg.visible = false
+	modal_card.add_child(_forest_moss_bg)
 	resized.connect(_update_responsive_layout)
 
 	var vbox := VBoxContainer.new()
@@ -2600,9 +2612,14 @@ func _build_ui() -> void:
 	_header_title_lbl.add_theme_font_size_override("font_size", 18)
 	header_top.add_child(_header_title_lbl)
 
+	_theme_charm_box = HBoxContainer.new()
+	_theme_charm_box.add_theme_constant_override("separation", 4)
+	_theme_charm_box.visible = false
+	header_top.add_child(_theme_charm_box)
+
 	lbl_breadcrumb = Label.new()
 	lbl_breadcrumb.text = ""
-	lbl_breadcrumb.modulate = Color(0.75, 0.82, 0.95, 0.85)
+	lbl_breadcrumb.modulate = Color(1.0, 1.0, 1.0, 0.72)
 	lbl_breadcrumb.add_theme_font_size_override("font_size", 13)
 	lbl_breadcrumb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl_breadcrumb.clip_text = true
@@ -2617,6 +2634,14 @@ func _build_ui() -> void:
 	b_close.pressed.connect(close_manager)
 	header_top.add_child(b_close)
 	_btn_close_manager = b_close
+
+	_theme_accent_bar = TextureRect.new()
+	_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
+	_theme_accent_bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+	_theme_accent_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_theme_accent_bar.visible = false
+	vbox.add_child(_theme_accent_bar)
 
 	var header_actions := HFlowContainer.new()
 	header_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3184,7 +3209,7 @@ func refresh_context_menu_icons() -> void:
 				grid_context_menu.set_item_icon(idx, UiIcons.get_icon(str(grid_icons[id_k]), 16.0))
 
 
-func apply_ui_theme(pal: Dictionary) -> void:
+func apply_ui_theme(pal: Dictionary, show_decorations: bool = true) -> void:
 	if _modal_card_style != null and pal.has("browser_bg"):
 		_modal_card_style.bg_color = pal["browser_bg"]
 	if _left_panel_style != null and pal.has("sidebar_bg"):
@@ -3224,6 +3249,8 @@ func apply_ui_theme(pal: Dictionary) -> void:
 		_NoteCard._sb_selected.border_color = accent_col
 	if _NoteCard._sb_pinned != null:
 		_NoteCard._sb_pinned.bg_color = card_bg
+	if _NoteCard._sb_preview_frame != null:
+		_NoteCard._sb_preview_frame.set_corner_radius_all(maxi(0, rad - 4) if rad > 0 else 0)
 	_FolderCard._ensure_shared_styles()
 	if _FolderCard._sb_normal != null:
 		_FolderCard._sb_normal.bg_color = card_bg
@@ -3239,8 +3266,180 @@ func apply_ui_theme(pal: Dictionary) -> void:
 		_FolderCard._sb_drop.set_corner_radius_all(rad)
 	if _FolderCard._sb_icon_frame != null:
 		_FolderCard._sb_icon_frame.bg_color = pal.get("tab_inactive_bg", Color(0.19, 0.22, 0.28, 0.95))
-		_FolderCard._sb_icon_frame.set_corner_radius_all(maxi(0, rad - 3))
+		_FolderCard._sb_icon_frame.set_corner_radius_all(maxi(0, rad - 3) if rad > 0 else 0)
+	var btn_rad: int = int(pal.get("btn_radius", 6))
+	var row_bg: Color = pal.get("btn_bg", Color(0.15, 0.165, 0.20, 0.55))
+	var row_hover: Color = pal.get("btn_hover", Color(0.26, 0.42, 0.62, 0.95))
+	var row_sel: Color = pal.get("tab_active_bg", Color(0.22, 0.29, 0.42, 0.95))
+	_RootDropZone._ensure_shared_styles()
+	if _RootDropZone._sb_normal != null:
+		_RootDropZone._sb_normal.bg_color = row_bg
+		_RootDropZone._sb_normal.border_color = border_col
+		_RootDropZone._sb_normal.set_border_width_all(bw if (bw > 1 or btn_rad == 0) else 0)
+		_RootDropZone._sb_normal.set_corner_radius_all(btn_rad)
+	if _RootDropZone._sb_hover != null:
+		_RootDropZone._sb_hover.bg_color = row_hover
+		_RootDropZone._sb_hover.border_color = accent_col
+		_RootDropZone._sb_hover.set_border_width_all(maxi(1, bw))
+		_RootDropZone._sb_hover.set_corner_radius_all(btn_rad)
+	_FolderRow._ensure_shared_styles()
+	if _FolderRow._sb_normal != null:
+		_FolderRow._sb_normal.bg_color = row_bg
+		_FolderRow._sb_normal.border_color = border_col
+		_FolderRow._sb_normal.set_border_width_all(bw if (bw > 1 or btn_rad == 0) else 0)
+		_FolderRow._sb_normal.set_corner_radius_all(btn_rad)
+	if _FolderRow._sb_selected != null:
+		_FolderRow._sb_selected.bg_color = row_sel
+		_FolderRow._sb_selected.border_color = accent_col
+		_FolderRow._sb_selected.set_border_width_all(maxi(2, bw))
+		_FolderRow._sb_selected.set_corner_radius_all(btn_rad)
+	if _FolderRow._sb_hover != null:
+		_FolderRow._sb_hover.bg_color = row_hover
+		_FolderRow._sb_hover.border_color = accent_col
+		_FolderRow._sb_hover.set_border_width_all(maxi(1, bw))
+		_FolderRow._sb_hover.set_corner_radius_all(btn_rad)
+	if prompt_popup != null:
+		var psb: StyleBox = prompt_popup.get_theme_stylebox("panel")
+		if psb is StyleBoxFlat:
+			var pf := psb as StyleBoxFlat
+			pf.bg_color = pal.get("hud_bg", card_bg)
+			pf.border_color = border_col
+			pf.set_border_width_all(bw)
+			pf.set_corner_radius_all(rad)
+			pf.shadow_size = sh_sz
+			pf.shadow_offset = sh_off
+			pf.shadow_color = sh_col
+	if _drag_ghost != null:
+		var gsb: StyleBox = _drag_ghost.get_theme_stylebox("panel")
+		if gsb is StyleBoxFlat:
+			var gf := gsb as StyleBoxFlat
+			gf.bg_color = pal.get("hud_bg", card_active_bg)
+			gf.border_color = accent_col
+			gf.set_border_width_all(maxi(2, bw))
+			gf.set_corner_radius_all(rad)
+			gf.shadow_size = sh_sz
+			gf.shadow_offset = sh_off
+			gf.shadow_color = sh_col
+	if bulk_action_bar != null:
+		var bsb: StyleBox = bulk_action_bar.get_theme_stylebox("panel")
+		if bsb is StyleBoxFlat:
+			var bf := bsb as StyleBoxFlat
+			bf.bg_color = card_active_bg
+			bf.border_color = accent_col
+			bf.set_border_width_all(bw)
+			bf.set_corner_radius_all(btn_rad)
+	apply_decorations_only(pal, show_decorations)
 	refresh_context_menu_icons()
+
+
+func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> void:
+	var whimsy := str(pal.get("whimsy", "")) if show_decorations else ""
+	if _forest_moss_bg != null:
+		_forest_moss_bg.visible = (whimsy == "pixel_forest")
+	if _theme_accent_bar != null:
+		if whimsy == "cassette":
+			_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
+			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
+			_theme_accent_bar.visible = true
+		elif whimsy == "retro_8bitdo":
+			_theme_accent_bar.custom_minimum_size = Vector2(0, 6)
+			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("nes_stripe", 120.0)
+			_theme_accent_bar.visible = true
+		elif whimsy == "pixel_forest":
+			_theme_accent_bar.custom_minimum_size = Vector2(0, 26)
+			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_TILE
+			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("forest_panorama", 240.0)
+			_theme_accent_bar.visible = true
+		elif whimsy == "cyberpunk":
+			_theme_accent_bar.custom_minimum_size = Vector2(0, 4)
+			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("neon_bar", 120.0)
+			_theme_accent_bar.visible = true
+		elif whimsy == "nord":
+			_theme_accent_bar.custom_minimum_size = Vector2(0, 4)
+			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("aurora_bar", 120.0)
+			_theme_accent_bar.visible = true
+		else:
+			_theme_accent_bar.visible = false
+	if _theme_charm_box != null:
+		for ch in _theme_charm_box.get_children():
+			_theme_charm_box.remove_child(ch)
+			ch.queue_free()
+		if whimsy == "pixel_forest":
+			for k in ["acorn", "mushroom", "duck", "duckling", "tree"]:
+				var tr := TextureRect.new()
+				tr.texture = UiIcons.make_pixel_charm_icon(k, 18.0)
+				tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				tr.custom_minimum_size = Vector2(18, 18)
+				tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "retro_8bitdo":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("nes_controller", 40.0)
+			tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+			tr.custom_minimum_size = Vector2(40, 20)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "cassette":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 32.0)
+			tr.custom_minimum_size = Vector2(32, 20)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "matcha":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("matcha_cup", 20.0)
+			tr.custom_minimum_size = Vector2(20, 20)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "brutalist":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("bauhaus_stamp", 28.0)
+			tr.custom_minimum_size = Vector2(28, 16)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "nord":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("snowflake", 18.0)
+			tr.custom_minimum_size = Vector2(18, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "terminal":
+			var tl := Label.new()
+			tl.text = "> _"
+			tl.add_theme_font_size_override("font_size", 14)
+			_theme_charm_box.add_child(tl)
+			_theme_charm_box.visible = true
+		elif whimsy == "midnight":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("moon_stars", 22.0)
+			tr.custom_minimum_size = Vector2(22, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		elif whimsy == "light":
+			var tr := TextureRect.new()
+			tr.texture = UiIcons.make_pixel_charm_icon("sun_cloud", 24.0)
+			tr.custom_minimum_size = Vector2(24, 18)
+			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			_theme_charm_box.add_child(tr)
+			_theme_charm_box.visible = true
+		else:
+			_theme_charm_box.visible = false
 
 
 func _open_note_context_menu(folder: String, title: String, global_pos: Vector2) -> void:
@@ -3839,88 +4038,88 @@ func _on_pdf_file_selected(path: String) -> void:
 
 class _RootDropZone:
 	extends PanelContainer
+	static var _shared_ready := false
+	static var _sb_normal: StyleBoxFlat
+	static var _sb_hover: StyleBoxFlat
 	var manager: NotesManager
 	var _lbl: Label
-	var _style_normal: StyleBoxFlat
-	var _style_hover: StyleBoxFlat
+
+	static func _ensure_shared_styles() -> void:
+		if _shared_ready:
+			return
+		_shared_ready = true
+		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_normal.bg_color = Color(0.16, 0.175, 0.215, 0.7)
+		_sb_normal.set_corner_radius_all(5)
+		_sb_normal.content_margin_left = 8
+		_sb_normal.content_margin_right = 8
+		_sb_normal.content_margin_top = 4
+		_sb_normal.content_margin_bottom = 4
+
+		_sb_hover = _sb_normal.duplicate()
+		_sb_hover.bg_color = Color(0.24, 0.38, 0.56, 0.9)
+		_sb_hover.border_color = Color(0.45, 0.72, 1.0, 1.0)
+		_sb_hover.set_border_width_all(1)
 
 	func _init(p_mgr: NotesManager) -> void:
+		_ensure_shared_styles()
 		manager = p_mgr
-		_style_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_style_normal.bg_color = Color(0.16, 0.175, 0.215, 0.7)
-		_style_normal.corner_radius_top_left = 5
-		_style_normal.corner_radius_top_right = 5
-		_style_normal.corner_radius_bottom_left = 5
-		_style_normal.corner_radius_bottom_right = 5
-		_style_normal.content_margin_left = 8
-		_style_normal.content_margin_right = 8
-		_style_normal.content_margin_top = 4
-		_style_normal.content_margin_bottom = 4
-
-		_style_hover = _style_normal.duplicate()
-		_style_hover.bg_color = Color(0.24, 0.38, 0.56, 0.9)
-		_style_hover.border_color = Color(0.45, 0.72, 1.0, 1.0)
-		_style_hover.border_width_left = 1
-		_style_hover.border_width_right = 1
-		_style_hover.border_width_top = 1
-		_style_hover.border_width_bottom = 1
-
-		add_theme_stylebox_override("panel", _style_normal)
+		add_theme_stylebox_override("panel", _sb_normal)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 5)
 		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(row)
-		row.add_child(UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.55)))
+		row.add_child(UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.65)))
 		_lbl = Label.new()
 		_lbl.text = "Top Level (Drop subfolder here)"
-		_lbl.modulate = Color(1, 1, 1, 0.55)
+		_lbl.modulate = Color(1, 1, 1, 0.65)
 		_lbl.add_theme_font_size_override("font_size", 11)
 		_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(_lbl)
 
 	func set_drop_highlight(active: bool) -> void:
-		add_theme_stylebox_override("panel", _style_hover if active else _style_normal)
+		add_theme_stylebox_override("panel", _sb_hover if active else _sb_normal)
 
 
 class _FolderRow:
 	extends PanelContainer
+	static var _shared_ready := false
+	static var _sb_normal: StyleBoxFlat
+	static var _sb_selected: StyleBoxFlat
+	static var _sb_hover: StyleBoxFlat
 	var manager: NotesManager
 	var folder_path: String
-	var _style_normal: StyleBoxFlat
-	var _style_selected: StyleBoxFlat
-	var _style_hover: StyleBoxFlat
 	var _is_selected: bool = false
 	var _folder_icon: TextureRect
 
+	static func _ensure_shared_styles() -> void:
+		if _shared_ready:
+			return
+		_shared_ready = true
+		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.55)
+		_sb_normal.set_corner_radius_all(6)
+		_sb_normal.content_margin_left = 4
+		_sb_normal.content_margin_right = 4
+		_sb_normal.content_margin_top = 3
+		_sb_normal.content_margin_bottom = 3
+
+		_sb_selected = _sb_normal.duplicate()
+		_sb_selected.bg_color = Color(0.22, 0.29, 0.42, 0.95)
+
+		_sb_hover = _sb_normal.duplicate()
+		_sb_hover.bg_color = Color(0.26, 0.42, 0.62, 0.95)
+		_sb_hover.border_color = Color(0.5, 0.78, 1.0, 1.0)
+		_sb_hover.set_border_width_all(1)
+
 	func _init(p_mgr: NotesManager, p_path: String, depth: int, has_children: bool, collapsed: bool) -> void:
+		_ensure_shared_styles()
 		manager = p_mgr
 		folder_path = p_path
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 		_is_selected = (folder_path == manager.selected_manager_notebook)
-		_style_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_style_normal.bg_color = Color(0.15, 0.165, 0.20, 0.55)
-		_style_normal.corner_radius_top_left = 6
-		_style_normal.corner_radius_top_right = 6
-		_style_normal.corner_radius_bottom_left = 6
-		_style_normal.corner_radius_bottom_right = 6
-		_style_normal.content_margin_left = 4
-		_style_normal.content_margin_right = 4
-		_style_normal.content_margin_top = 3
-		_style_normal.content_margin_bottom = 3
-
-		_style_selected = _style_normal.duplicate()
-		_style_selected.bg_color = Color(0.22, 0.29, 0.42, 0.95)
-
-		_style_hover = _style_normal.duplicate()
-		_style_hover.bg_color = Color(0.26, 0.42, 0.62, 0.95)
-		_style_hover.border_color = Color(0.5, 0.78, 1.0, 1.0)
-		_style_hover.border_width_left = 1
-		_style_hover.border_width_right = 1
-		_style_hover.border_width_top = 1
-		_style_hover.border_width_bottom = 1
-
-		add_theme_stylebox_override("panel", _style_selected if _is_selected else _style_normal)
+		add_theme_stylebox_override("panel", _sb_selected if _is_selected else _sb_normal)
 
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 3)
@@ -3950,7 +4149,7 @@ class _FolderRow:
 			row.add_child(sp)
 
 		var leaf := folder_path.get_file()
-		_folder_icon = UiIcons.make_icon_rect("folder_open" if _is_selected else "folder", 15.0, Color(0.75, 0.88, 1.0) if _is_selected else Color(0.85, 0.87, 0.92))
+		_folder_icon = UiIcons.make_icon_rect("folder_open" if _is_selected else "folder", 15.0, Color.WHITE)
 		row.add_child(_folder_icon)
 		var lbl := Label.new()
 		lbl.text = leaf
@@ -4003,13 +4202,13 @@ class _FolderRow:
 		if _is_selected == sel:
 			return
 		_is_selected = sel
-		add_theme_stylebox_override("panel", _style_selected if sel else _style_normal)
+		add_theme_stylebox_override("panel", _sb_selected if sel else _sb_normal)
 		if _folder_icon != null:
 			_folder_icon.texture = UiIcons.get_icon("folder_open" if sel else "folder", 15.0)
-			_folder_icon.modulate = Color(0.75, 0.88, 1.0) if sel else Color(0.85, 0.87, 0.92)
+			_folder_icon.modulate = Color.WHITE
 
 	func set_drop_highlight(active: bool) -> void:
-		add_theme_stylebox_override("panel", _style_hover if active else (_style_selected if _is_selected else _style_normal))
+		add_theme_stylebox_override("panel", _sb_hover if active else (_sb_selected if _is_selected else _sb_normal))
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
