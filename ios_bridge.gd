@@ -269,10 +269,10 @@ static func share_file(global_path: String) -> bool:
 	return bool(res.get("ok", false))
 
 
-static func set_status_bar_hidden(hidden: bool) -> bool:
+static func set_status_bar_hidden(hidden: bool, light_content: bool = true) -> bool:
 	if not is_available():
 		return false
-	var res := _rpc_call({"cmd": "set_status_bar_hidden", "hidden": hidden}, 3000)
+	var res := _rpc_call({"cmd": "set_status_bar_hidden", "hidden": hidden, "light_content": light_content}, 3000)
 	return bool(res.get("ok", false))
 
 

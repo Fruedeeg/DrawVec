@@ -86,6 +86,16 @@ var notes_scroll: ScrollContainer
 var notes_grid: GridContainer
 var lbl_notes_section_title: Label
 var lbl_empty_state: Label
+var _modal_card_style: StyleBoxFlat
+var _right_panel_style: StyleBoxFlat
+var _left_panel: PanelContainer
+var _right_panel: PanelContainer
+var _header_title_lbl: Label
+var _hint_lbl: Label
+var _btn_toggle_folders: Button
+var _is_compact_layout := false
+var _portrait_folders_open := false
+var _current_card_w: float = 210.0
 
 # Prompt popup
 var lbl_prompt_title: Label
@@ -105,12 +115,17 @@ var _folder_cards: Array = []
 var _rendered_subfolders := PackedStringArray()
 var _drag_candidate: Dictionary = {}
 var _drag_active := false
+var _drag_hold_ready := false
+var _drag_scrolling := false
+var _drag_scroll_start_val: int = 0
+var _drag_hold_timer: Timer
 var _drag_ghost: PanelContainer
 var _drag_ghost_icon: TextureRect
 var _drag_ghost_thumb: TextureRect
 var _drag_ghost_label: Label
 var _drag_hover_target: Control = null
 const DRAG_THRESHOLD_PX := 10.0
+const NOTE_DRAG_HOLD_SEC := 0.28
 
 
 func _ready() -> void:
@@ -218,6 +233,7 @@ func open_manager() -> void:
 	if _btn_close_manager != null:
 		_btn_close_manager.visible = can_close_to_canvas
 	visible = true
+	_update_responsive_layout()
 	refresh_dialog(true)
 	_update_preview_process_state()
 
@@ -330,7 +346,7 @@ static func _get_file_length(path: String) -> int:
 	return len_b
 
 
-func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoom: float) -> void:
+func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoom: float, view_size: Vector2 = Vector2(1280.0, 800.0)) -> void:
 	_load_meta()
 	ensure_note_created(folder, title)
 	var key := _note_key(folder, title)
@@ -339,10 +355,26 @@ func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoo
 		"x": view_origin.x,
 		"y": view_origin.y,
 		"z": view_zoom,
+		"w": view_size.x,
+		"h": view_size.y,
 		"ts": Time.get_unix_time_from_system()
 	}
 	_meta["notes"][key] = entry
 	_save_meta()
+	mark_preview_stale(folder, title)
+
+
+func _get_note_view_for_path(note_path: String) -> Dictionary:
+	_load_meta()
+	var pref := notebooks_root if notebooks_root.ends_with("/") else (notebooks_root + "/")
+	if not note_path.begins_with(pref) or not note_path.ends_with(".json"):
+		return {}
+	var key := note_path.substr(pref.length(), note_path.length() - pref.length() - 5)
+	var notes_dict: Dictionary = _meta.get("notes", {})
+	if not notes_dict.has(key):
+		return {}
+	var v = (notes_dict[key] as Dictionary).get("view", null)
+	return (v as Dictionary).duplicate() if typeof(v) == TYPE_DICTIONARY else {}
 
 
 func get_note_view(folder: String, title: String) -> Dictionary:
@@ -397,9 +429,7 @@ func _load_meta() -> void:
 
 func _save_meta() -> void:
 	ensure_notebooks_structure()
-	var f := FileAccess.open(_meta_path(), FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(_meta))
+	NotesManager.atomic_write_text(_meta_path(), JSON.stringify(_meta))
 
 
 func _note_key(folder: String, title: String) -> String:
@@ -695,6 +725,111 @@ func _copy_dir_recursive(src_dir: String, dst_dir: String) -> bool:
 	return true
 
 
+static func get_note_backup_path(note_path: String) -> String:
+	var gp := ProjectSettings.globalize_path(note_path)
+	return "user://.note_backups/%s.bak.json" % gp.md5_text()
+
+
+static func atomic_write_text(path: String, content: String, backup_path: String = "") -> bool:
+	var dir_p := path.get_base_dir()
+	if not dir_p.is_empty() and not DirAccess.dir_exists_absolute(dir_p):
+		DirAccess.make_dir_recursive_absolute(dir_p)
+	var bytes := content.to_utf8_buffer()
+	var tmp_p := "%s.%d.%d.tmp" % [path, OS.get_thread_caller_id(), Time.get_ticks_usec()]
+	var f := FileAccess.open(tmp_p, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_buffer(bytes)
+	f.flush()
+	f.close()
+	if _get_file_length(tmp_p) != bytes.size():
+		DirAccess.remove_absolute(tmp_p)
+		return false
+	if backup_path != "" and FileAccess.file_exists(path) and _get_file_length(path) > 0:
+		var bak_dir := backup_path.get_base_dir()
+		if not DirAccess.dir_exists_absolute(bak_dir):
+			DirAccess.make_dir_recursive_absolute(bak_dir)
+		var bak_tmp := "%s.%d.tmp" % [backup_path, OS.get_thread_caller_id()]
+		if DirAccess.copy_absolute(path, bak_tmp) == OK:
+			if DirAccess.rename_absolute(bak_tmp, backup_path) != OK:
+				if FileAccess.file_exists(backup_path):
+					DirAccess.remove_absolute(backup_path)
+				if DirAccess.rename_absolute(bak_tmp, backup_path) != OK:
+					DirAccess.remove_absolute(bak_tmp)
+		elif FileAccess.file_exists(bak_tmp):
+			DirAccess.remove_absolute(bak_tmp)
+	if DirAccess.rename_absolute(tmp_p, path) == OK:
+		return true
+	var prev_p := "%s.%d.prev" % [path, OS.get_thread_caller_id()]
+	var had_prev := false
+	if FileAccess.file_exists(path):
+		if DirAccess.rename_absolute(path, prev_p) == OK:
+			had_prev = true
+		else:
+			DirAccess.remove_absolute(tmp_p)
+			return false
+	if DirAccess.rename_absolute(tmp_p, path) == OK:
+		if had_prev:
+			DirAccess.remove_absolute(prev_p)
+		return true
+	if had_prev:
+		DirAccess.rename_absolute(prev_p, path)
+	DirAccess.remove_absolute(tmp_p)
+	return false
+
+
+func _trash_root() -> String:
+	return notebooks_root + "/.trash"
+
+
+func _prune_trash(max_entries: int = 30) -> void:
+	var tr := _trash_root()
+	if not DirAccess.dir_exists_absolute(tr):
+		return
+	var d := DirAccess.open(tr)
+	if d == null:
+		return
+	var entries := Array(d.get_directories())
+	if entries.size() <= max_entries:
+		return
+	entries.sort()
+	var remove_cnt := entries.size() - max_entries
+	for i in range(remove_cnt):
+		_remove_dir_recursive(tr + "/" + str(entries[i]))
+
+
+func _move_to_trash(abs_path: String, label: String, is_dir: bool) -> bool:
+	if is_dir:
+		if not DirAccess.dir_exists_absolute(abs_path):
+			return true
+	else:
+		if not FileAccess.file_exists(abs_path):
+			return true
+	var tr := _trash_root()
+	if not DirAccess.dir_exists_absolute(tr):
+		DirAccess.make_dir_recursive_absolute(tr)
+	var clean_lbl := sanitize_name(label).validate_filename()
+	var bucket := "%s/%d_%s" % [tr, int(Time.get_unix_time_from_system()), clean_lbl]
+	var suffix := 1
+	while DirAccess.dir_exists_absolute(bucket):
+		suffix += 1
+		bucket = "%s/%d_%s_%d" % [tr, int(Time.get_unix_time_from_system()), clean_lbl, suffix]
+	DirAccess.make_dir_recursive_absolute(bucket)
+	var dst := bucket + "/" + abs_path.get_file()
+	var ok := false
+	if is_dir:
+		ok = _move_dir(abs_path, dst)
+	else:
+		if DirAccess.rename_absolute(abs_path, dst) == OK:
+			ok = true
+		elif DirAccess.copy_absolute(abs_path, dst) == OK and _get_file_length(dst) == _get_file_length(abs_path):
+			DirAccess.remove_absolute(abs_path)
+			ok = true
+	if ok:
+		_prune_trash(30)
+	return ok
+
+
 func _remove_dir_recursive(dir_path: String) -> bool:
 	if not DirAccess.dir_exists_absolute(dir_path):
 		return true
@@ -788,9 +923,7 @@ func _rewrite_note_json_metadata(json_path: String, new_folder: String, old_titl
 					if doc_id.begins_with(old_assets_rel + "/"):
 						idict["pdf_doc_id"] = new_assets_rel + "/" + doc_id.substr(old_assets_rel.length() + 1)
 
-	var fa := FileAccess.open(json_path, FileAccess.WRITE)
-	if fa != null:
-		fa.store_string(JSON.stringify(d))
+	NotesManager.atomic_write_text(json_path, JSON.stringify(d), NotesManager.get_note_backup_path(json_path))
 
 
 func _migrate_folder_meta_and_previews(old_prefix: String, new_prefix: String) -> void:
@@ -960,7 +1093,7 @@ func delete_folder(folder_path: String) -> bool:
 
 	wait_pending_writes(abs_dir)
 	_close_open_pdfs_under(abs_dir)
-	if not _remove_dir_recursive(abs_dir):
+	if not _move_to_trash(abs_dir, clean.get_file(), true):
 		return false
 
 	# Remove metadata & preview cache entries under clean
@@ -1048,9 +1181,11 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 
 		_close_open_pdfs_under(old_assets)
 		if DirAccess.rename_absolute(src_p, dst_p) != OK:
-			if DirAccess.copy_absolute(src_p, dst_p) == OK:
+			if DirAccess.copy_absolute(src_p, dst_p) == OK and _get_file_length(dst_p) == _get_file_length(src_p):
 				DirAccess.remove_absolute(src_p)
 			else:
+				if FileAccess.file_exists(dst_p):
+					DirAccess.remove_absolute(dst_p)
 				continue
 
 		var has_assets := DirAccess.dir_exists_absolute(old_assets)
@@ -1122,9 +1257,9 @@ func delete_notes_bulk(nb_name: String, note_titles: Array) -> int:
 		var had_any := FileAccess.file_exists(p) or DirAccess.dir_exists_absolute(assets)
 		_close_open_pdfs_under(assets)
 		if FileAccess.file_exists(p):
-			DirAccess.remove_absolute(p)
+			_move_to_trash(p, clean_title, false)
 		if DirAccess.dir_exists_absolute(assets):
-			_remove_dir_recursive(assets)
+			_move_to_trash(assets, clean_title + "_assets", true)
 		var k := _note_key(clean_folder, clean_title)
 		if notes_dict.has(k):
 			notes_dict.erase(k)
@@ -1242,12 +1377,13 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 		var old_assets := get_note_assets_dir(clean_folder, old_clean)
 		var new_assets := get_note_assets_dir(clean_folder, new_clean)
 		_close_open_pdfs_under(old_assets)
-		DirAccess.rename_absolute(old_p, new_p)
+		if DirAccess.rename_absolute(old_p, new_p) != OK:
+			return ""
 		var rewrote_json := false
 		if old_assets != new_assets and DirAccess.dir_exists_absolute(old_assets) and not DirAccess.dir_exists_absolute(new_assets):
-			DirAccess.rename_absolute(old_assets, new_assets)
-			_rewrite_note_json_metadata(new_p, clean_folder, old_clean, new_clean)
-			rewrote_json = true
+			if _move_dir(old_assets, new_assets):
+				_rewrite_note_json_metadata(new_p, clean_folder, old_clean, new_clean)
+				rewrote_json = true
 
 		var notes_dict: Dictionary = _meta["notes"]
 		var old_key := _note_key(clean_folder, old_clean)
@@ -1325,10 +1461,7 @@ func schedule_note_write(note_path: String, payload: Dictionary, folder: String,
 	_write_mutex.unlock()
 	var tid := WorkerThreadPool.add_task(func():
 		var json_str := JSON.stringify(payload)
-		var f := FileAccess.open(note_path, FileAccess.WRITE)
-		if f != null:
-			f.store_string(json_str)
-			f.close()
+		NotesManager.atomic_write_text(note_path, json_str, NotesManager.get_note_backup_path(note_path))
 		_write_mutex.lock()
 		state["done"] = true
 		_write_mutex.unlock()
@@ -1368,6 +1501,7 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 			else:
 				items_out[i] = {"t": t, "d": entry["d"]}
 	var v_origin: Vector2 = snap.get("view_origin", Vector2.ZERO)
+	var v_size: Vector2 = snap.get("view_size", Vector2(1280.0, 800.0))
 	var gcol: Color = snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
 	var pcol: Color = snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
 	return {
@@ -1377,7 +1511,9 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		"view": {
 			"origin_x": v_origin.x,
 			"origin_y": v_origin.y,
-			"zoom": float(snap.get("view_zoom", 1.0))
+			"zoom": float(snap.get("view_zoom", 1.0)),
+			"w": v_size.x,
+			"h": v_size.y
 		},
 		"items": items_out,
 		"grid_type": int(snap.get("grid_type", 0)),
@@ -1493,6 +1629,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"json_size": json_size,
 		"view_origin": snap.get("view_origin", Vector2.ZERO),
 		"view_zoom": float(snap.get("view_zoom", 1.0)),
+		"view_size": snap.get("view_size", Vector2(1280.0, 800.0)),
 		"grid_type": int(snap.get("grid_type", 0)),
 		"grid_spacing": float(snap.get("grid_spacing", 32.0)),
 		"grid_color": snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45)),
@@ -1519,10 +1656,9 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 static func write_note_files_from_snapshot(note_path: String, cache_path: String, snap: Dictionary) -> void:
 	var jdict := build_json_dict_from_fast_snapshot(snap)
 	var json_str := JSON.stringify(jdict)
-	var f := FileAccess.open(note_path, FileAccess.WRITE)
-	if f != null:
-		f.store_string(json_str)
-		f.close()
+	if not atomic_write_text(note_path, json_str, get_note_backup_path(note_path)):
+		push_error("Failed to atomically write note: %s" % note_path)
+		return
 	var mtime := int(FileAccess.get_modified_time(note_path))
 	var flen := _get_file_length(note_path)
 	if cache_path != "" and flen >= 0:
@@ -1686,6 +1822,7 @@ func _process(_delta: float) -> void:
 			var info: Dictionary = _pending_card_infos.pop_front()
 			var t := str(info["title"])
 			var card := _NoteCard.new(self, selected_manager_notebook, info, true)
+			card.apply_card_width(_current_card_w)
 			_card_by_title[t] = card
 			if _selected_notes.has(t):
 				card.set_selected(true)
@@ -1744,21 +1881,24 @@ func _process(_delta: float) -> void:
 		var cache_p := "%s/%s.png" % [pdir, jpath.md5_text()]
 		var cache_gp := ProjectSettings.globalize_path(cache_p)
 		var force_r := bool(job.get("force", false))
+		var view_ov := _get_note_view_for_path(jpath)
+		var view_ts := int(view_ov.get("ts", 0))
 		var ptid := WorkerThreadPool.add_task(func():
 			var out_img: Image = null
 			var note_mtime := int(FileAccess.get_modified_time(jpath)) if FileAccess.file_exists(jpath) else 0
+			var eff_mtime := maxi(note_mtime, view_ts)
 			_preview_mutex.lock()
 			var live_gen := _preview_gen
 			_preview_mutex.unlock()
 			if gen_id == live_gen:
-				if not force_r and note_mtime > 0 and FileAccess.file_exists(cache_p):
+				if not force_r and eff_mtime > 0 and FileAccess.file_exists(cache_p):
 					var cmtime := int(FileAccess.get_modified_time(cache_p))
-					if cmtime >= note_mtime:
+					if cmtime >= eff_mtime:
 						var li := Image.load_from_file(cache_gp)
 						if li != null and not li.is_empty() and li.get_width() == PREVIEW_W and li.get_height() == PREVIEW_H:
 							out_img = li
 				if out_img == null:
-					out_img = _render_note_preview_image(jpath, PREVIEW_W, PREVIEW_H)
+					out_img = _render_note_preview_image(jpath, PREVIEW_W, PREVIEW_H, view_ov)
 					if out_img != null and not out_img.is_empty():
 						out_img.save_png(cache_gp)
 			_preview_mutex.lock()
@@ -1874,33 +2014,36 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 	wait_pending_writes(note_p)
 	var mtime := int(FileAccess.get_modified_time(note_p)) if FileAccess.file_exists(note_p) else 0
 
+	var view_ov := _get_note_view_for_path(note_p)
+	var eff_mtime := maxi(mtime, int(view_ov.get("ts", 0)))
+
 	if _preview_cache.has(note_p):
 		var cached: Dictionary = _preview_cache[note_p]
-		if not bool(cached.get("stale", false)) and int(cached["mtime"]) == mtime:
+		if not bool(cached.get("stale", false)) and int(cached["mtime"]) == eff_mtime:
 			return cached["tex"]
 
 	var pdir := _previews_dir()
 	var disk_cache := "%s/%s.png" % [pdir, note_p.md5_text()]
-	if FileAccess.file_exists(disk_cache) and mtime > 0:
+	if FileAccess.file_exists(disk_cache) and eff_mtime > 0:
 		var cache_mtime := int(FileAccess.get_modified_time(disk_cache))
-		if cache_mtime >= mtime:
+		if cache_mtime >= eff_mtime:
 			var loaded := Image.load_from_file(ProjectSettings.globalize_path(disk_cache))
 			if loaded != null and not loaded.is_empty() and loaded.get_width() == PREVIEW_W and loaded.get_height() == PREVIEW_H:
 				var ctex := ImageTexture.create_from_image(loaded)
-				_preview_cache[note_p] = {"mtime": mtime, "tex": ctex, "stale": false}
+				_preview_cache[note_p] = {"mtime": eff_mtime, "tex": ctex, "stale": false}
 				return ctex
 
-	var img := _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H)
+	var img := _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H, view_ov)
 	if not DirAccess.dir_exists_absolute(pdir):
 		DirAccess.make_dir_recursive_absolute(pdir)
 	img.save_png(ProjectSettings.globalize_path(disk_cache))
 
 	var tex := ImageTexture.create_from_image(img)
-	_preview_cache[note_p] = {"mtime": mtime, "tex": tex, "stale": false}
+	_preview_cache[note_p] = {"mtime": eff_mtime, "tex": tex, "stale": false}
 	return tex
 
 
-func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
+func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}) -> Image:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var paper := Color(0.985, 0.985, 0.975, 1.0)
 	if not FileAccess.file_exists(note_path):
@@ -2091,29 +2234,103 @@ func _render_note_preview_image(note_path: String, w: int, h: int) -> Image:
 		bbox = tb if not has_bounds else bbox.merge(tb)
 		has_bounds = true
 
-	if not has_bounds:
-		return img
+	# Determine framing:
+	# 1) Notes with PDFs imported -> frame the first page of the PDF
+	# 2) Other notes -> frame the last view of the note (falling back to content bbox if no view saved)
+	var first_pdf: Dictionary = {}
+	var best_pdf_page := 1 << 30
+	for idata in img_dicts:
+		if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
+			var p_idx := int(idata.get("page", idata.get("pdf_page", 0)))
+			if first_pdf.is_empty() or p_idx < best_pdf_page:
+				first_pdf = idata
+				best_pdf_page = p_idx
 
-	if bbox.size.x < 16.0:
-		bbox = bbox.grow_individual(8.0, 0.0, 8.0, 0.0)
-	if bbox.size.y < 16.0:
-		bbox = bbox.grow_individual(0.0, 8.0, 0.0, 8.0)
+	var scale := 1.0
+	var off_x := 0.0
+	var off_y := 0.0
+	var clip_rect := Rect2()
+	var has_clip := false
 
-	var margin := 10.0
-	var avail_w := float(w) - margin * 2.0
-	var avail_h := float(h) - margin * 2.0
-	var scale := minf(avail_w / maxf(1.0, bbox.size.x), avail_h / maxf(1.0, bbox.size.y))
-	var off_x := (float(w) - bbox.size.x * scale) * 0.5 - bbox.position.x * scale
-	var off_y := (float(h) - bbox.size.y * scale) * 0.5 - bbox.position.y * scale
+	if not first_pdf.is_empty():
+		var pdf_r := Rect2(
+			float(first_pdf.get("x", 0.0)), float(first_pdf.get("y", 0.0)),
+			maxf(1.0, float(first_pdf.get("w", 100.0))), maxf(1.0, float(first_pdf.get("h", 100.0)))
+		)
+		var margin := 4.0
+		var avail_w := float(w) - margin * 2.0
+		var avail_h := float(h) - margin * 2.0
+		scale = minf(avail_w / maxf(1.0, pdf_r.size.x), avail_h / maxf(1.0, pdf_r.size.y))
+		off_x = (float(w) - pdf_r.size.x * scale) * 0.5 - pdf_r.position.x * scale
+		off_y = (float(h) - pdf_r.size.y * scale) * 0.5 - pdf_r.position.y * scale
+		clip_rect = pdf_r.grow(16.0)
+		has_clip = true
+	else:
+		var has_view := false
+		var v_origin := Vector2.ZERO
+		var v_zoom := 1.0
+		var v_size := Vector2(1280.0, 800.0)
+		if not view_override.is_empty():
+			v_origin = Vector2(float(view_override.get("x", 0.0)), float(view_override.get("y", 0.0)))
+			v_zoom = float(view_override.get("z", 1.0))
+			v_size = Vector2(float(view_override.get("w", 1280.0)), float(view_override.get("h", 800.0)))
+			has_view = true
+		elif has_bin and bin_d.has("view_origin"):
+			v_origin = bin_d.get("view_origin", Vector2.ZERO)
+			v_zoom = float(bin_d.get("view_zoom", 1.0))
+			v_size = bin_d.get("view_size", Vector2(1280.0, 800.0))
+			has_view = true
+		elif d.has("view") and typeof(d["view"]) == TYPE_DICTIONARY:
+			var vd: Dictionary = d["view"]
+			v_origin = Vector2(float(vd.get("origin_x", 0.0)), float(vd.get("origin_y", 0.0)))
+			v_zoom = float(vd.get("zoom", 1.0))
+			v_size = Vector2(float(vd.get("w", 1280.0)), float(vd.get("h", 800.0)))
+			has_view = true
+
+		if not has_bounds and not has_view:
+			return img
+
+		if has_view:
+			var vz := maxf(0.05, v_zoom)
+			var vw := maxf(100.0, v_size.x) / vz
+			var vh := maxf(100.0, v_size.y) / vz
+			var view_r := Rect2(v_origin, Vector2(vw, vh))
+			scale = minf(float(w) / view_r.size.x, float(h) / view_r.size.y)
+			var vc := view_r.get_center()
+			off_x = float(w) * 0.5 - vc.x * scale
+			off_y = float(h) * 0.5 - vc.y * scale
+			var vis_w := float(w) / maxf(0.0001, scale)
+			var vis_h := float(h) / maxf(0.0001, scale)
+			clip_rect = Rect2(vc - Vector2(vis_w, vis_h) * 0.5, Vector2(vis_w, vis_h)).grow(16.0)
+			has_clip = true
+		else:
+			if bbox.size.x < 16.0:
+				bbox = bbox.grow_individual(8.0, 0.0, 8.0, 0.0)
+			if bbox.size.y < 16.0:
+				bbox = bbox.grow_individual(0.0, 8.0, 0.0, 8.0)
+			var margin := 10.0
+			var avail_w := float(w) - margin * 2.0
+			var avail_h := float(h) - margin * 2.0
+			scale = minf(avail_w / maxf(1.0, bbox.size.x), avail_h / maxf(1.0, bbox.size.y))
+			off_x = (float(w) - bbox.size.x * scale) * 0.5 - bbox.position.x * scale
+			off_y = (float(h) - bbox.size.y * scale) * 0.5 - bbox.position.y * scale
 
 	# 1. Draw images / PDF pages
-	var max_imgs := mini(8, img_dicts.size())
-	for ii in range(max_imgs):
-		var idata := img_dicts[ii]
-		var dst_x := roundi(float(idata.get("x", 0.0)) * scale + off_x)
-		var dst_y := roundi(float(idata.get("y", 0.0)) * scale + off_y)
-		var dst_w := maxi(2, roundi(float(idata.get("w", 100.0)) * scale))
-		var dst_h := maxi(2, roundi(float(idata.get("h", 100.0)) * scale))
+	var drawn_imgs := 0
+	for idata in img_dicts:
+		var ir := Rect2(
+			float(idata.get("x", 0.0)), float(idata.get("y", 0.0)),
+			maxf(1.0, float(idata.get("w", 100.0))), maxf(1.0, float(idata.get("h", 100.0)))
+		)
+		if has_clip and not ir.intersects(clip_rect):
+			continue
+		if drawn_imgs >= 8:
+			break
+		drawn_imgs += 1
+		var dst_x := roundi(ir.position.x * scale + off_x)
+		var dst_y := roundi(ir.position.y * scale + off_y)
+		var dst_w := maxi(2, roundi(ir.size.x * scale))
+		var dst_h := maxi(2, roundi(ir.size.y * scale))
 		var rel_p := str(idata.get("rel_path", ""))
 		var loaded_img: Image = null
 		if rel_p != "":
@@ -2347,62 +2564,88 @@ func _build_ui() -> void:
 	c_style.content_margin_right = 18
 	c_style.content_margin_top = 14
 	c_style.content_margin_bottom = 14
+	_modal_card_style = c_style
 	modal_card.add_theme_stylebox_override("panel", c_style)
 	add_child(modal_card)
+	resized.connect(_update_responsive_layout)
 
 	var vbox := VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 10)
 	modal_card.add_child(vbox)
 
-	# --- Top Header Bar ---
-	var header := HBoxContainer.new()
-	header.add_theme_constant_override("separation", 10)
-	vbox.add_child(header)
+	# --- Top Header Bar (Title Row + Wrapping Action Row for Portrait/Narrow Screens) ---
+	var header_top := HBoxContainer.new()
+	header_top.add_theme_constant_override("separation", 8)
+	vbox.add_child(header_top)
 
-	header.add_child(UiIcons.make_icon_rect("library", 22.0))
+	_btn_toggle_folders = Button.new()
+	UiIcons.apply_button_icon(_btn_toggle_folders, "folder", 16.0, "Folders")
+	_btn_toggle_folders.focus_mode = Control.FOCUS_NONE
+	_btn_toggle_folders.visible = false
+	_btn_toggle_folders.pressed.connect(func():
+		_portrait_folders_open = not _portrait_folders_open
+		_update_responsive_layout()
+	)
+	header_top.add_child(_btn_toggle_folders)
 
-	var title := Label.new()
-	title.text = "Notes Browser"
-	title.add_theme_font_size_override("font_size", 20)
-	header.add_child(title)
+	header_top.add_child(UiIcons.make_icon_rect("library", 20.0))
+
+	_header_title_lbl = Label.new()
+	_header_title_lbl.text = "Notes Browser"
+	_header_title_lbl.add_theme_font_size_override("font_size", 18)
+	header_top.add_child(_header_title_lbl)
 
 	lbl_breadcrumb = Label.new()
 	lbl_breadcrumb.text = ""
 	lbl_breadcrumb.modulate = Color(0.75, 0.82, 0.95, 0.85)
-	lbl_breadcrumb.add_theme_font_size_override("font_size", 14)
-	header.add_child(lbl_breadcrumb)
+	lbl_breadcrumb.add_theme_font_size_override("font_size", 13)
+	lbl_breadcrumb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_breadcrumb.clip_text = true
+	lbl_breadcrumb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	header_top.add_child(lbl_breadcrumb)
 
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header.add_child(spacer)
+	var b_close := Button.new()
+	UiIcons.apply_button_icon(b_close, "close", 18.0)
+	b_close.focus_mode = Control.FOCUS_NONE
+	b_close.tooltip_text = "Close Notes Browser (Esc)"
+	b_close.custom_minimum_size = Vector2(36, 32)
+	b_close.pressed.connect(close_manager)
+	header_top.add_child(b_close)
+	_btn_close_manager = b_close
+
+	var header_actions := HFlowContainer.new()
+	header_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	header_actions.add_theme_constant_override("h_separation", 8)
+	header_actions.add_theme_constant_override("v_separation", 6)
+	vbox.add_child(header_actions)
 
 	sort_option = OptionButton.new()
 	sort_option.focus_mode = Control.FOCUS_NONE
-	sort_option.add_item("Sort: Creation Date", 0)
+	sort_option.add_item("Sort: Created", 0)
 	sort_option.add_item("Sort: Last Opened", 1)
 	sort_option.select(1 if get_sort_mode() == SORT_LAST_OPENED else 0)
 	sort_option.item_selected.connect(func(idx: int):
 		set_sort_mode(SORT_LAST_OPENED if idx == 1 else SORT_CREATED)
 	)
-	header.add_child(sort_option)
+	header_actions.add_child(sort_option)
 
 	btn_paste_note = Button.new()
-	UiIcons.apply_button_icon(btn_paste_note, "paste", 16.0, "Paste Note")
+	UiIcons.apply_button_icon(btn_paste_note, "paste", 16.0, "Paste")
 	btn_paste_note.focus_mode = Control.FOCUS_NONE
 	btn_paste_note.tooltip_text = "Paste copied note into current folder (Ctrl+V)"
 	btn_paste_note.pressed.connect(func():
 		paste_note(selected_manager_notebook)
 	)
-	header.add_child(btn_paste_note)
+	header_actions.add_child(btn_paste_note)
 
 	var b_import_pdf := Button.new()
 	UiIcons.apply_button_icon(b_import_pdf, "import_pdf", 16.0, "PDF / .np")
 	b_import_pdf.focus_mode = Control.FOCUS_NONE
 	b_import_pdf.tooltip_text = "Import a PDF or .np file as a new note"
 	b_import_pdf.pressed.connect(_on_import_pdf_as_note_pressed)
-	header.add_child(b_import_pdf)
+	header_actions.add_child(b_import_pdf)
 
 	var b_new_note := Button.new()
 	UiIcons.apply_button_icon(b_new_note, "plus", 16.0, "New Note")
@@ -2416,16 +2659,7 @@ func _build_ui() -> void:
 			new_note_created.emit(dst_nb, clean)
 		)
 	)
-	header.add_child(b_new_note)
-
-	var b_close := Button.new()
-	UiIcons.apply_button_icon(b_close, "close", 18.0)
-	b_close.focus_mode = Control.FOCUS_NONE
-	b_close.tooltip_text = "Close Notes Browser (Esc)"
-	b_close.custom_minimum_size = Vector2(36, 32)
-	b_close.pressed.connect(close_manager)
-	header.add_child(b_close)
-	_btn_close_manager = b_close
+	header_actions.add_child(b_new_note)
 
 	vbox.add_child(HSeparator.new())
 
@@ -2438,6 +2672,7 @@ func _build_ui() -> void:
 
 	# Left Sidepane: Collapsible Folder Tree
 	var left_panel := PanelContainer.new()
+	_left_panel = left_panel
 	left_panel.custom_minimum_size = Vector2(210, 0)
 	var lp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	lp_style.bg_color = Color(0.125, 0.135, 0.165, 1.0)
@@ -2505,9 +2740,11 @@ func _build_ui() -> void:
 
 	# Right Sidepane: Notes Grid
 	var right_panel := PanelContainer.new()
+	_right_panel = right_panel
 	right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var rp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_right_panel_style = rp_style
 	rp_style.bg_color = Color(0.11, 0.12, 0.145, 1.0)
 	rp_style.corner_radius_top_left = 8
 	rp_style.corner_radius_top_right = 8
@@ -2534,6 +2771,8 @@ func _build_ui() -> void:
 	lbl_notes_section_title.text = "Notes in General"
 	lbl_notes_section_title.add_theme_font_size_override("font_size", 16)
 	lbl_notes_section_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_notes_section_title.clip_text = true
+	lbl_notes_section_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	notes_header.add_child(lbl_notes_section_title)
 
 	btn_select_mode = Button.new()
@@ -2548,7 +2787,8 @@ func _build_ui() -> void:
 	notes_header.add_child(btn_select_mode)
 
 	var hint_lbl := Label.new()
-	hint_lbl.text = "Drag notes or folders onto folders to organize"
+	_hint_lbl = hint_lbl
+	hint_lbl.text = "Hold & drag notes onto folders to organize"
 	hint_lbl.modulate = Color(1, 1, 1, 0.45)
 	hint_lbl.add_theme_font_size_override("font_size", 12)
 	notes_header.add_child(hint_lbl)
@@ -2574,8 +2814,10 @@ func _build_ui() -> void:
 	bulk_action_bar.add_theme_stylebox_override("panel", ba_style)
 	right_col.add_child(bulk_action_bar)
 
-	var ba_row := HBoxContainer.new()
-	ba_row.add_theme_constant_override("separation", 8)
+	var ba_row := HFlowContainer.new()
+	ba_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ba_row.add_theme_constant_override("h_separation", 8)
+	ba_row.add_theme_constant_override("v_separation", 6)
 	bulk_action_bar.add_child(ba_row)
 
 	lbl_bulk_count = Label.new()
@@ -2647,6 +2889,11 @@ func _build_ui() -> void:
 	_build_context_menus()
 	_build_prompt_popup()
 	_build_drag_ghost()
+	_drag_hold_timer = Timer.new()
+	_drag_hold_timer.one_shot = true
+	_drag_hold_timer.wait_time = NOTE_DRAG_HOLD_SEC
+	_drag_hold_timer.timeout.connect(_on_drag_hold_timeout)
+	add_child(_drag_hold_timer)
 
 
 func _build_drag_ghost() -> void:
@@ -2694,8 +2941,12 @@ func _build_drag_ghost() -> void:
 
 
 func _clear_browser_drag() -> void:
+	if _drag_hold_timer != null:
+		_drag_hold_timer.stop()
 	_drag_candidate.clear()
 	_drag_active = false
+	_drag_hold_ready = false
+	_drag_scrolling = false
 	if _drag_ghost != null:
 		_drag_ghost.visible = false
 	_set_drag_hover_target(null)
@@ -2717,7 +2968,62 @@ func _begin_drag_candidate(payload: Dictionary, global_pos: Vector2, touch_idx: 
 	_clear_browser_drag()
 	_drag_candidate = payload.duplicate()
 	_drag_candidate["start_pos"] = global_pos
+	_drag_candidate["cur_pos"] = global_pos
 	_drag_candidate["touch_idx"] = touch_idx
+	var dtype := str(_drag_candidate.get("type", ""))
+	var needs_hold := (dtype == "note") or bool(_drag_candidate.get("from_grid", false))
+	_drag_candidate["needs_hold"] = needs_hold
+	_drag_hold_ready = not needs_hold
+	_drag_scrolling = false
+	_drag_scroll_start_val = notes_scroll.scroll_vertical if notes_scroll != null else 0
+	if needs_hold and _drag_hold_timer != null:
+		_drag_hold_timer.start(NOTE_DRAG_HOLD_SEC)
+
+
+func _activate_browser_drag(global_pos: Vector2) -> void:
+	if _drag_active or _drag_candidate.is_empty():
+		return
+	if str(_drag_candidate.get("type", "")) == "folder" and str(_drag_candidate.get("path", "")) == DEFAULT_FOLDER:
+		return
+	_drag_active = true
+	var dtype := str(_drag_candidate.get("type", ""))
+	if dtype == "note":
+		var dragged_t := str(_drag_candidate.get("title", ""))
+		if _selected_notes.has(dragged_t) and _selected_notes.size() > 1:
+			dtype = "notes_bulk"
+			_drag_candidate["type"] = "notes_bulk"
+			_drag_candidate["titles"] = _selected_notes.keys()
+	if _drag_ghost != null:
+		if dtype == "notes_bulk":
+			var thumb_t: Variant = _drag_candidate.get("thumb", null)
+			_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
+			_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
+			_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
+			_drag_ghost_label.text = "Move %d notes" % (_drag_candidate.get("titles", []) as Array).size()
+		elif dtype == "note":
+			var thumb_t: Variant = _drag_candidate.get("thumb", null)
+			_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
+			_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
+			_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
+			_drag_ghost_label.text = str(_drag_candidate.get("title", ""))
+		else:
+			_drag_ghost_thumb.visible = false
+			_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
+			_drag_ghost_label.text = str(_drag_candidate.get("path", "")).get_file()
+		_drag_ghost.reset_size()
+		_drag_ghost.position = global_pos + Vector2(14, 14)
+		_drag_ghost.visible = true
+
+
+func _on_drag_hold_timeout() -> void:
+	if _drag_candidate.is_empty() or _drag_scrolling or _drag_active:
+		return
+	var cur_pos: Vector2 = _drag_candidate.get("cur_pos", _drag_candidate.get("start_pos", Vector2.ZERO))
+	var start_pos: Vector2 = _drag_candidate.get("start_pos", cur_pos)
+	if cur_pos.distance_to(start_pos) > DRAG_THRESHOLD_PX:
+		return
+	_drag_hold_ready = true
+	_activate_browser_drag(cur_pos)
 
 
 func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
@@ -2758,39 +3064,24 @@ func _find_browser_drop_target(global_pos: Vector2, payload: Dictionary) -> Cont
 
 
 func _update_browser_drag(global_pos: Vector2) -> void:
+	_drag_candidate["cur_pos"] = global_pos
 	var start_pos: Vector2 = _drag_candidate.get("start_pos", global_pos)
 	if not _drag_active:
+		if bool(_drag_candidate.get("needs_hold", false)) and not _drag_hold_ready:
+			if not _drag_scrolling and global_pos.distance_to(start_pos) >= DRAG_THRESHOLD_PX:
+				if _drag_hold_timer != null:
+					_drag_hold_timer.stop()
+				_drag_scrolling = true
+			if _drag_scrolling and notes_scroll != null:
+				notes_scroll.scroll_vertical = maxi(0, _drag_scroll_start_val - roundi(global_pos.y - start_pos.y))
+				if get_viewport() != null:
+					get_viewport().set_input_as_handled()
+			return
 		if global_pos.distance_to(start_pos) < DRAG_THRESHOLD_PX:
 			return
-		if str(_drag_candidate.get("type", "")) == "folder" and str(_drag_candidate.get("path", "")) == DEFAULT_FOLDER:
+		_activate_browser_drag(global_pos)
+		if not _drag_active:
 			return
-		_drag_active = true
-		var dtype := str(_drag_candidate.get("type", ""))
-		if dtype == "note":
-			var dragged_t := str(_drag_candidate.get("title", ""))
-			if _selected_notes.has(dragged_t) and _selected_notes.size() > 1:
-				dtype = "notes_bulk"
-				_drag_candidate["type"] = "notes_bulk"
-				_drag_candidate["titles"] = _selected_notes.keys()
-		if _drag_ghost != null:
-			if dtype == "notes_bulk":
-				var thumb_t: Variant = _drag_candidate.get("thumb", null)
-				_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
-				_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
-				_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
-				_drag_ghost_label.text = "Move %d notes" % (_drag_candidate.get("titles", []) as Array).size()
-			elif dtype == "note":
-				var thumb_t: Variant = _drag_candidate.get("thumb", null)
-				_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
-				_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
-				_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
-				_drag_ghost_label.text = str(_drag_candidate.get("title", ""))
-			else:
-				_drag_ghost_thumb.visible = false
-				_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
-				_drag_ghost_label.text = str(_drag_candidate.get("path", "")).get_file()
-			_drag_ghost.reset_size()
-			_drag_ghost.visible = true
 
 	if _drag_ghost != null:
 		_drag_ghost.position = global_pos + Vector2(14, 14)
@@ -2804,8 +3095,13 @@ func _update_browser_drag(global_pos: Vector2) -> void:
 func _finish_browser_drag(global_pos: Vector2) -> void:
 	var payload := _drag_candidate.duplicate()
 	var was_active := _drag_active
+	var was_scrolling := _drag_scrolling
 	_clear_browser_drag()
 	if payload.is_empty():
+		return
+	if was_scrolling:
+		if get_viewport() != null:
+			get_viewport().set_input_as_handled()
 		return
 
 	var dtype := str(payload.get("type", ""))
@@ -2843,6 +3139,9 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 				_clear_multi_selection(true)
 				_set_selected_folder(next_folder, true)
 				refresh_dialog(false)
+			if _is_compact_layout and _portrait_folders_open:
+				_portrait_folders_open = false
+				_update_responsive_layout()
 
 
 func _build_context_menus() -> void:
@@ -2926,13 +3225,93 @@ func _on_grid_context_id(id: int) -> void:
 			_on_import_pdf_as_note_pressed()
 
 
+func _update_responsive_layout() -> void:
+	if _left_panel == null or _right_panel == null:
+		return
+	var sz := size
+	if sz.x <= 1.0 or sz.y <= 1.0:
+		sz = get_viewport_rect().size
+	var compact := (sz.x < 700.0) or (sz.y > sz.x * 1.05 and sz.x < 850.0)
+	_is_compact_layout = compact
+	if not compact:
+		_portrait_folders_open = false
+
+	if _btn_toggle_folders != null:
+		_btn_toggle_folders.visible = compact
+		UiIcons.apply_button_icon(_btn_toggle_folders, "arrow_left" if _portrait_folders_open else "folder", 15.0, "Notes" if _portrait_folders_open else "Folders")
+
+	if _modal_card_style != null:
+		var top_pad := 8.0 if compact else 14.0
+		if OS.get_name() in ["iOS", "Android"]:
+			var win := get_window()
+			var sf := win.content_scale_factor if win != null else 1.0
+			var safe := DisplayServer.get_display_safe_area()
+			var inset := float(safe.position.y) / maxf(1.0, sf)
+			if inset > 0.0:
+				top_pad += inset
+		var h_pad := 8.0 if compact else 18.0
+		_modal_card_style.content_margin_left = h_pad
+		_modal_card_style.content_margin_right = h_pad
+		_modal_card_style.content_margin_top = top_pad
+		_modal_card_style.content_margin_bottom = 8.0 if compact else 14.0
+
+	if _right_panel_style != null:
+		var rp_h := 8.0 if compact else 14.0
+		var rp_v := 8.0 if compact else 12.0
+		_right_panel_style.content_margin_left = rp_h
+		_right_panel_style.content_margin_right = rp_h
+		_right_panel_style.content_margin_top = rp_v
+		_right_panel_style.content_margin_bottom = rp_v
+
+	if compact:
+		_left_panel.custom_minimum_size.x = 0.0
+		_left_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_left_panel.visible = _portrait_folders_open
+		_right_panel.visible = not _portrait_folders_open
+		if _hint_lbl != null:
+			_hint_lbl.visible = false
+		if _header_title_lbl != null:
+			_header_title_lbl.text = "Notes"
+	else:
+		_left_panel.custom_minimum_size.x = 210.0
+		_left_panel.size_flags_horizontal = Control.SIZE_FILL
+		_left_panel.visible = true
+		_right_panel.visible = true
+		if _hint_lbl != null:
+			_hint_lbl.visible = true
+		if _header_title_lbl != null:
+			_header_title_lbl.text = "Notes Browser"
+
+	_update_grid_columns()
+
+
 func _update_grid_columns() -> void:
 	if notes_scroll == null or notes_grid == null:
 		return
 	var avail := notes_scroll.size.x
 	if avail <= 10.0:
-		avail = 900.0
-	notes_grid.columns = maxi(1, int(floor((avail - 16.0) / 224.0)))
+		avail = (size.x - 32.0) if (size.x > 10.0 and _is_compact_layout) else 900.0
+	var cols := 2
+	var card_w := 210.0
+	if avail < 480.0:
+		cols = 2
+		notes_grid.add_theme_constant_override("h_separation", 8)
+		notes_grid.add_theme_constant_override("v_separation", 8)
+		card_w = clampf(floor((avail - 20.0) / 2.0), 120.0, 210.0)
+	else:
+		notes_grid.add_theme_constant_override("h_separation", 14)
+		notes_grid.add_theme_constant_override("v_separation", 14)
+		cols = maxi(2, int(floor((avail - 16.0) / 224.0)))
+		card_w = 210.0
+	notes_grid.columns = cols
+	if not is_equal_approx(_current_card_w, card_w):
+		_current_card_w = card_w
+		for fc in _folder_cards:
+			if is_instance_valid(fc):
+				(fc as _FolderCard).apply_card_width(card_w)
+		for nc in _card_by_title.values():
+			if is_instance_valid(nc):
+				(nc as _NoteCard).apply_card_width(card_w)
 
 
 func _sync_paste_button() -> void:
@@ -3022,6 +3401,7 @@ func _update_prompt_popup_position() -> void:
 	var area := size
 	if area.x <= 1.0 or area.y <= 1.0:
 		area = get_viewport_rect().size
+	prompt_popup.custom_minimum_size.x = minf(340.0, maxf(240.0, area.x - 24.0))
 	var pop_sz := prompt_popup.size.max(prompt_popup.get_combined_minimum_size())
 	var win := get_window()
 	var sf := win.content_scale_factor if win != null else 1.0
@@ -3301,6 +3681,7 @@ func _rebuild_notes_grid() -> void:
 
 	for sf in subfolders:
 		var fc := _FolderCard.new(self, sf)
+		fc.apply_card_width(_current_card_w)
 		_folder_cards.append(fc)
 		notes_grid.add_child(fc)
 
@@ -3313,6 +3694,7 @@ func _rebuild_notes_grid() -> void:
 		var n: Dictionary = notes[i]
 		var t := str(n["title"])
 		var card := _NoteCard.new(self, selected_manager_notebook, n, true)
+		card.apply_card_width(_current_card_w)
 		_card_by_title[t] = card
 		if valid_sel.has(t):
 			card.set_selected(true)
@@ -3590,6 +3972,7 @@ class _FolderCard:
 
 	var manager: NotesManager
 	var folder_path: String
+	var _icon_frame: PanelContainer
 
 	func _init(p_mgr: NotesManager, p_folder_path: String) -> void:
 		_ensure_shared_styles()
@@ -3606,15 +3989,15 @@ class _FolderCard:
 		vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(vbox)
 
-		var icon_frame := PanelContainer.new()
-		icon_frame.custom_minimum_size = Vector2(180, 240)
-		icon_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		icon_frame.add_theme_stylebox_override("panel", _sb_icon_frame)
-		vbox.add_child(icon_frame)
+		_icon_frame = PanelContainer.new()
+		_icon_frame.custom_minimum_size = Vector2(180, 240)
+		_icon_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_icon_frame.add_theme_stylebox_override("panel", _sb_icon_frame)
+		vbox.add_child(_icon_frame)
 
 		var center := CenterContainer.new()
 		center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		icon_frame.add_child(center)
+		_icon_frame.add_child(center)
 
 		var f_icon := UiIcons.make_icon_rect("folder", 64.0, Color(0.75, 0.85, 1.0))
 		center.add_child(f_icon)
@@ -3634,6 +4017,14 @@ class _FolderCard:
 		lbl_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vbox.add_child(lbl_sub)
 
+	func apply_card_width(card_w: float) -> void:
+		var cw := maxf(120.0, card_w)
+		var fw := maxf(96.0, cw - 20.0)
+		var fh := roundf(fw * 1.25)
+		custom_minimum_size = Vector2(cw, fh + 52.0)
+		if _icon_frame != null:
+			_icon_frame.custom_minimum_size = Vector2(fw, fh)
+
 	func set_drop_highlight(active: bool) -> void:
 		add_theme_stylebox_override("panel", _sb_drop if active else _sb_normal)
 
@@ -3641,9 +4032,9 @@ class _FolderCard:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			if event.device == InputEvent.DEVICE_ID_EMULATION:
 				return
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, -1)
+			manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, -1)
 		elif event is InputEventScreenTouch and event.pressed:
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, event.index)
+			manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, event.index)
 
 
 class _NoteCard:
@@ -3700,6 +4091,7 @@ class _NoteCard:
 	var note_title: String
 	var _thumb_tex: Texture2D
 	var _thumb_rect: TextureRect
+	var _preview_frame: PanelContainer
 	var _check_badge: PanelContainer
 	var _lbl_sub: Label
 	var _mod_str: String = ""
@@ -3728,11 +4120,11 @@ class _NoteCard:
 		add_child(vbox)
 
 		# Preview area with overlaid check badge, pin & menu buttons
-		var preview_frame := PanelContainer.new()
-		preview_frame.custom_minimum_size = Vector2(180, 240)
-		preview_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		preview_frame.add_theme_stylebox_override("panel", _sb_preview_frame)
-		vbox.add_child(preview_frame)
+		_preview_frame = PanelContainer.new()
+		_preview_frame.custom_minimum_size = Vector2(180, 240)
+		_preview_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_preview_frame.add_theme_stylebox_override("panel", _sb_preview_frame)
+		vbox.add_child(_preview_frame)
 
 		_thumb_rect = TextureRect.new()
 		_thumb_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -3741,13 +4133,13 @@ class _NoteCard:
 		_thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_thumb_tex = manager.request_card_preview(folder_path, note_title, self, defer_preview_process)
 		_thumb_rect.texture = _thumb_tex
-		preview_frame.add_child(_thumb_rect)
+		_preview_frame.add_child(_thumb_rect)
 
 		var overlay_bar := HBoxContainer.new()
 		overlay_bar.alignment = BoxContainer.ALIGNMENT_END
 		overlay_bar.add_theme_constant_override("separation", 3)
 		overlay_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		preview_frame.add_child(overlay_bar)
+		_preview_frame.add_child(overlay_bar)
 
 		_check_badge = PanelContainer.new()
 		_check_badge.visible = false
@@ -3832,6 +4224,14 @@ class _NoteCard:
 			add_theme_stylebox_override("panel", _sb_active)
 		else:
 			add_theme_stylebox_override("panel", _sb_normal)
+
+	func apply_card_width(card_w: float) -> void:
+		var cw := maxf(120.0, card_w)
+		var fw := maxf(96.0, cw - 20.0)
+		var fh := roundf(fw * 1.25)
+		custom_minimum_size = Vector2(cw, fh + 52.0)
+		if _preview_frame != null:
+			_preview_frame.custom_minimum_size = Vector2(fw, fh)
 
 	func set_preview_texture(tex: Texture2D) -> void:
 		_thumb_tex = tex

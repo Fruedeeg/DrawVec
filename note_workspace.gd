@@ -444,11 +444,19 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
+func _sync_ios_status_bar() -> void:
+	if OS.get_name() != "iOS":
+		return
+	var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
+	var dark_top := (tab_panel != null and tab_panel.visible) or bool(workspace_settings.get("dark_mode", false))
+	IOSBridge.set_status_bar_hidden(fs_on, dark_top)
+
+
 func toggle_fullscreen() -> void:
 	if OS.get_name() == "iOS":
 		var next_fs := not bool(workspace_settings.get("ios_fullscreen", true))
 		workspace_settings["ios_fullscreen"] = next_fs
-		IOSBridge.set_status_bar_hidden(next_fs)
+		_sync_ios_status_bar()
 		_update_safe_area_top_padding()
 		_sync_toolbar()
 		return
@@ -660,7 +668,7 @@ func _exit_tree() -> void:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_save_workspace()
 		if notes_manager != null:
 			notes_manager.wait_pending_writes()
@@ -1416,10 +1424,10 @@ func _make_single_tab_chip_style() -> StyleBoxFlat:
 	ps.border_width_top = 1
 	ps.border_width_right = 1
 	ps.border_width_bottom = 2
-	ps.corner_radius_top_left = 7
-	ps.corner_radius_top_right = 7
-	ps.corner_radius_bottom_left = 4
-	ps.corner_radius_bottom_right = 4
+	ps.corner_radius_top_left = 10
+	ps.corner_radius_top_right = 10
+	ps.corner_radius_bottom_left = 10
+	ps.corner_radius_bottom_right = 10
 	ps.content_margin_left = 12
 	ps.content_margin_right = 6
 	ps.content_margin_top = 3
@@ -1433,6 +1441,7 @@ func _update_single_tab_mode() -> void:
 	var single := canvases.size() == 1
 	if tab_panel.visible == single:
 		tab_panel.visible = not single
+		_sync_ios_status_bar()
 	if not single:
 		if _single_tab_chip != null:
 			_single_tab_chip.visible = false
@@ -3135,7 +3144,9 @@ func _apply_global_setting(key: String, val) -> void:
 				c.pan_inertia_enabled = bool(val)
 				if not c.pan_inertia_enabled:
 					c._stop_pan_inertia()
-			"dark_mode": c.set_dark_mode(bool(val))
+			"dark_mode":
+				c.set_dark_mode(bool(val))
+				_sync_ios_status_bar()
 			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
@@ -5009,9 +5020,7 @@ func _save_workspace() -> void:
 			"eraser": eraser_presets
 		}
 	}
-	var f := FileAccess.open(WORKSPACE_SAVE_PATH, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(data))
+	NotesManager.atomic_write_text(WORKSPACE_SAVE_PATH, JSON.stringify(data))
 
 
 func _load_preset_array(src: Array, target: Array[float]) -> void:
@@ -5067,7 +5076,7 @@ func _load_workspace() -> void:
 		floating_toolbox.position = Vector2(float(parsed.get("toolbox_x", 0.0)), float(parsed.get("toolbox_y", 12.0)))
 	_rebuild_toolbox_layout()
 	if OS.get_name() == "iOS":
-		IOSBridge.set_status_bar_hidden(bool(workspace_settings.get("ios_fullscreen", true)))
+		_sync_ios_status_bar()
 		_update_safe_area_top_padding()
 	elif OS.get_name() == "Android":
 		var fs_on := bool(workspace_settings.get("android_fullscreen", true))

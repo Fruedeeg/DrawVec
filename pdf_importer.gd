@@ -5,7 +5,7 @@ static var _docs := {}  # global_path -> PDFDocument
 static var _pdf_mutex: Mutex = Mutex.new()
 static var _thumb_dir_ready := false
 const MAX_TEX_SIDE := 4096
-const THUMB_SCALE := 0.35
+const THUMB_SCALE := 0.75
 
 
 static func _get_doc_unlocked(global_path: String):
@@ -116,8 +116,22 @@ static func _ensure_pdf_thumbs_dir() -> String:
 static func get_thumb_cache_path(global_path: String, page_index: int, mtime_override: int = -1) -> String:
 	var gp := ProjectSettings.globalize_path(global_path)
 	var mtime := mtime_override if mtime_override >= 0 else (int(FileAccess.get_modified_time(gp)) if FileAccess.file_exists(gp) else 0)
-	var key := ("%s|%d|%d" % [gp, mtime, page_index]).md5_text()
+	var key := ("%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
 	return "%s/%s.jpg" % [_pdf_thumbs_dir(), key]
+
+
+static func save_thumb_image(global_path: String, page_index: int, img: Image) -> void:
+	if img == null or img.is_empty():
+		return
+	var tdir := _ensure_pdf_thumbs_dir()
+	var cp := get_thumb_cache_path(global_path, page_index)
+	var cp_gp := ProjectSettings.globalize_path(cp)
+	var tmp_gp := ProjectSettings.globalize_path("%s/.tmp_%d_%d.jpg" % [tdir, page_index, OS.get_thread_caller_id()])
+	if img.save_jpg(tmp_gp, 0.85) == OK:
+		if FileAccess.file_exists(cp_gp):
+			DirAccess.remove_absolute(cp_gp)
+		if DirAccess.rename_absolute(tmp_gp, cp_gp) != OK:
+			DirAccess.remove_absolute(tmp_gp)
 
 
 static func load_cached_thumb_image(global_path: String, page_index: int, mtime_override: int = -1) -> Image:
@@ -136,15 +150,7 @@ static func load_or_render_thumb_image(global_path: String, page_index: int) -> 
 		return cached
 	var img := render_page(global_path, page_index, THUMB_SCALE)
 	if img != null and not img.is_empty():
-		var tdir := _ensure_pdf_thumbs_dir()
-		var cp := get_thumb_cache_path(global_path, page_index)
-		var cp_gp := ProjectSettings.globalize_path(cp)
-		var tmp_gp := ProjectSettings.globalize_path("%s/.tmp_%d_%d.jpg" % [tdir, page_index, OS.get_thread_caller_id()])
-		if img.save_jpg(tmp_gp, 0.80) == OK:
-			if FileAccess.file_exists(cp_gp):
-				DirAccess.remove_absolute(cp_gp)
-			if DirAccess.rename_absolute(tmp_gp, cp_gp) != OK:
-				DirAccess.remove_absolute(tmp_gp)
+		save_thumb_image(global_path, page_index, img)
 	return img
 
 

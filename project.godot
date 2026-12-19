@@ -12,7 +12,7 @@ config_version=5
 
 config/name="InkNotes"
 run/main_scene="uid://cksj3ondfhanp"
-config/features=PackedStringArray("4.7")
+config/features=PackedStringArray("4.7", "Mobile")
 run/low_processor_mode=true
 config/icon="uid://cwtcjtealnnql"
 
@@ -42,6 +42,6 @@ common/physics_ticks_per_second=10
 
 [rendering]
 
-renderer/rendering_method="gl_compatibility"
+renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
 anti_aliasing/quality/msaa_2d=2

@@ -192,7 +192,9 @@ var _pdf_timer: Timer
 var _pdf_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
 var _pdf_inflight: Dictionary = {}
 var _pdf_task_ids: Array[int] = []
-const MAX_PDF_WORKERS := 3
+var _last_pdf_update_msec := -10000
+var _last_pdf_view_center := Vector2.ZERO
+const MAX_PDF_WORKERS := 4
 
 var _img_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
 var _img_load_queue: Array[Dictionary] = []
@@ -283,6 +285,8 @@ var selection_rot_angle := 0.0
 # Touch & Palm Rejection
 var active_touches: Dictionary = {}
 var touch_last_seen: Dictionary = {}
+var _ignored_edge_touches: Dictionary = {}
+const IOS_BOTTOM_EDGE_IGNORE_PX := 30.0
 var last_pen_time_msec := -100000
 var last_touch_time_msec := -100000
 var single_touch_start_pos := Vector2.ZERO
@@ -428,7 +432,7 @@ func _ready() -> void:
 	
 	_pdf_timer = Timer.new()
 	_pdf_timer.one_shot = true
-	_pdf_timer.wait_time = 0.12
+	_pdf_timer.wait_time = 0.06
 	_pdf_timer.timeout.connect(_update_pdf_pages)
 	add_child(_pdf_timer)
 
@@ -1551,7 +1555,11 @@ func _visible_world_rect() -> Rect2:
 	return Rect2(_render_origin(), sz / zoom)
 	
 func _on_view_changed() -> void:
-	_pdf_timer.start()
+	var now := Time.get_ticks_msec()
+	if now - _last_pdf_update_msec >= 50:
+		_update_pdf_pages()
+	if _pdf_timer != null:
+		_pdf_timer.start()
 	
 func _on_mouse_entered() -> void:
 	cursor_inside = true
@@ -1629,12 +1637,12 @@ func _wanted_pdf_scale(item: NoteImage) -> float:
 	var px_per_world := 1.25 * zoom * content_sc
 	var needed_px := item.rect.size.x * px_per_world
 	var scale := needed_px / maxf(1.0, item.pdf_base_size.x)
-	if scale <= 0.35:
+	if scale <= PDFImporter.THUMB_SCALE:
 		if item.pdf_thumb != null:
 			return 0.0
 		return PDFImporter.THUMB_SCALE
 	# Quantize up cleanly so small zoom changes don't re-render
-	var steps := [0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
+	var steps := [0.75, 1.0, 1.5, 2.0, 3.0, 4.0]
 	var q: float = steps[-1]
 	for s in steps:
 		if s >= scale:
@@ -1646,19 +1654,36 @@ func _wanted_pdf_scale(item: NoteImage) -> float:
 
 
 func _update_pdf_pages() -> void:
+	_last_pdf_update_msec = Time.get_ticks_msec()
 	var view := _visible_world_rect()
-	var margin := minf(maxf(view.size.x, view.size.y) * 0.35, 1600.0)
+	var c := view.get_center()
+	var scroll_delta := c - _last_pdf_view_center
+	_last_pdf_view_center = c
+	var lookahead := Vector2.ZERO
+	if _pan_inertia_active and _pan_vel_px.length_squared() > 100.0:
+		lookahead = (_pan_vel_px / maxf(0.05, zoom)) * 0.35
+	elif scroll_delta.length_squared() > 16.0:
+		lookahead = scroll_delta * 2.5
+	var max_la := maxf(view.size.x, view.size.y) * 1.5
+	if lookahead.length() > max_la:
+		lookahead = lookahead.normalized() * max_la
+	var margin := minf(maxf(view.size.x, view.size.y) * 0.65, 2400.0)
 	var near := view.grow(margin)
-	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * 0.75)
+	if lookahead != Vector2.ZERO:
+		near = near.merge(Rect2(view.position + lookahead, view.size).grow(margin * 0.5))
+	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * 1.25)
 	_pdf_queue.clear()
-	var thumb_q: Array[NoteImage] = []
-	var hires_q: Array[NoteImage] = []
+	var vis_thumb_q: Array[NoteImage] = []
+	var near_thumb_q: Array[NoteImage] = []
+	var vis_hires_q: Array[NoteImage] = []
+	var near_hires_q: Array[NoteImage] = []
 	var warm_q: Array[NoteImage] = []
 	var fell_back := false
 	for item in images:
 		if not item.is_pdf_page or item.pdf_base_size == Vector2.ZERO:
 			continue
 		if item.rect.intersects(near):
+			var on_screen := item.rect.intersects(view)
 			var want := _wanted_pdf_scale(item)
 			if want <= 0.0:
 				if item.pdf_tex_scale > 0.0:
@@ -1666,9 +1691,15 @@ func _update_pdf_pages() -> void:
 					item.pdf_tex_scale = 0.0
 					fell_back = true
 			elif item.pdf_thumb == null:
-				thumb_q.append(item)
+				if on_screen:
+					vis_thumb_q.append(item)
+				else:
+					near_thumb_q.append(item)
 			elif not is_equal_approx(item.pdf_tex_scale, want):
-				hires_q.append(item)
+				if on_screen:
+					vis_hires_q.append(item)
+				else:
+					near_hires_q.append(item)
 		else:
 			if item.pdf_tex_scale > 0.0 and not item.rect.intersects(keep_rect):
 				# Far off-screen: free the big texture, fall back to the thumbnail
@@ -1680,15 +1711,21 @@ func _update_pdf_pages() -> void:
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_queue_base_layers_redraw()
-	var c := view.get_center()
+	var target_c := c + lookahead * 0.5
 	var sort_by_dist := func(a: NoteImage, b: NoteImage) -> bool:
 		return a.rect.get_center().distance_squared_to(c) < b.rect.get_center().distance_squared_to(c)
-	thumb_q.sort_custom(sort_by_dist)
-	hires_q.sort_custom(sort_by_dist)
-	warm_q.sort_custom(sort_by_dist)
-	_pdf_queue.append_array(thumb_q)
-	_pdf_queue.append_array(hires_q)
-	var warm_cap := mini(12, warm_q.size())
+	var sort_by_target := func(a: NoteImage, b: NoteImage) -> bool:
+		return a.rect.get_center().distance_squared_to(target_c) < b.rect.get_center().distance_squared_to(target_c)
+	vis_thumb_q.sort_custom(sort_by_dist)
+	near_thumb_q.sort_custom(sort_by_target)
+	vis_hires_q.sort_custom(sort_by_dist)
+	near_hires_q.sort_custom(sort_by_target)
+	warm_q.sort_custom(sort_by_target)
+	_pdf_queue.append_array(vis_thumb_q)
+	_pdf_queue.append_array(near_thumb_q)
+	_pdf_queue.append_array(vis_hires_q)
+	_pdf_queue.append_array(near_hires_q)
+	var warm_cap := mini(24, warm_q.size())
 	for wi in range(warm_cap):
 		_pdf_queue.append(warm_q[wi])
 	_update_process_state()
@@ -1784,17 +1821,20 @@ func _process(delta: float) -> void:
 	_reap_async_asset_tasks()
 	var uploaded_any := false
 
-	# 1. Drain completed PDF renders (up to 3 per frame)
+	# 1. Drain completed PDF renders (up to 6 per frame)
 	var pdf_done: Array[Dictionary] = []
 	var p_mtx: Mutex = _pdf_state["mutex"]
 	p_mtx.lock()
 	var p_res_arr: Array = _pdf_state["results"]
-	var take_pdf := mini(3, p_res_arr.size())
+	var take_pdf := mini(6, p_res_arr.size())
 	for _i in range(take_pdf):
 		pdf_done.append(p_res_arr.pop_front())
 	var cur_pdf_gen := int(_pdf_state["gen"])
 	var active_pdf_w := int(_pdf_state["active"])
 	p_mtx.unlock()
+
+	var view := _visible_world_rect()
+	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
 
 	for res in pdf_done:
 		var item: NoteImage = res["item"]
@@ -1805,14 +1845,18 @@ func _process(delta: float) -> void:
 		if res_img is Image and not (res_img as Image).is_empty():
 			var tex := ImageTexture.create_from_image(res_img as Image)
 			var rscale := float(res["scale"])
-			item.texture = tex
-			item.pdf_tex_scale = rscale if rscale > PDFImporter.THUMB_SCALE + 0.02 else 0.0
+			var is_thumb_res := rscale <= PDFImporter.THUMB_SCALE + 0.02
+			if not is_thumb_res or item.pdf_tex_scale <= 0.0 or item.texture == null or item.texture == NoteImage.get_pdf_placeholder_texture():
+				item.texture = tex
+				item.pdf_tex_scale = 0.0 if is_thumb_res else rscale
 			var thumb_img = res.get("thumb_img", null)
 			if item.pdf_thumb == null:
-				if rscale <= 0.55:
+				if is_thumb_res:
 					item.pdf_thumb = tex
 				elif thumb_img is Image and not (thumb_img as Image).is_empty():
 					item.pdf_thumb = ImageTexture.create_from_image(thumb_img as Image)
+			if is_thumb_res and view.intersects(item.rect) and _wanted_pdf_scale(item) > PDFImporter.THUMB_SCALE + 0.02 and not _pdf_queue.has(item):
+				_pdf_queue.append(item)
 			uploaded_any = true
 
 	# 2. Drain completed deferred non-PDF images (up to 3 per frame)
@@ -1836,28 +1880,29 @@ func _process(delta: float) -> void:
 			item.texture = ImageTexture.create_from_image(im as Image)
 			uploaded_any = true
 		else:
-			images.erase(item)
-			draw_order.erase(item)
+			if item.texture == null:
+				item.texture = NoteImage.get_pdf_placeholder_texture()
+			push_warning("Image asset failed to load (kept in note to prevent data loss): %s" % item.rel_path)
 
 	if uploaded_any and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_queue_base_layers_redraw()
 
 	# 3. Dispatch new PDF render tasks to WorkerThreadPool
-	var view := _visible_world_rect()
-	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 120)
+	var deferred_hires: Array[NoteImage] = []
 	while active_pdf_w < MAX_PDF_WORKERS and not _pdf_queue.is_empty():
 		var cand: NoteImage = _pdf_queue.pop_front()
 		if not images.has(cand) or _pdf_inflight.has(cand):
 			continue
 		var want := _wanted_pdf_scale(cand)
-		if cand.pdf_thumb == null and want <= 0.0:
-			want = PDFImporter.THUMB_SCALE
-		if want <= 0.0:
+		if cand.pdf_thumb == null:
+			if is_navigating or not view.intersects(cand.rect) or want <= PDFImporter.THUMB_SCALE + 0.02:
+				want = PDFImporter.THUMB_SCALE
+		elif want <= 0.0:
 			continue
 		if is_navigating and cand.pdf_thumb != null and want > PDFImporter.THUMB_SCALE + 0.02:
-			_pdf_queue.push_back(cand)
-			break
+			deferred_hires.append(cand)
+			continue
 		_pdf_inflight[cand] = want
 		p_mtx.lock()
 		_pdf_state["active"] = int(_pdf_state["active"]) + 1
@@ -1889,6 +1934,7 @@ func _process(delta: float) -> void:
 							var tw := maxi(16, roundi(float(out_img.get_width()) * (PDFImporter.THUMB_SCALE / want)))
 							var th := maxi(16, roundi(float(out_img.get_height()) * (PDFImporter.THUMB_SCALE / want)))
 							out_thumb.resize(tw, th, Image.INTERPOLATE_BILINEAR)
+							PDFImporter.save_thumb_image(gp, page_i, out_thumb)
 							if not out_thumb.has_mipmaps():
 								out_thumb.generate_mipmaps()
 				if out_img != null and not out_img.is_empty():
@@ -1907,6 +1953,8 @@ func _process(delta: float) -> void:
 			pmtx.unlock()
 		)
 		_pdf_task_ids.append(ptid)
+	if not deferred_hires.is_empty():
+		_pdf_queue.append_array(deferred_hires)
 
 	# 4. Dispatch deferred off-screen image loads (prioritize newly visible ones)
 	while active_img_w < MAX_IMG_WORKERS and not _img_load_queue.is_empty():
@@ -2229,6 +2277,7 @@ func _build_fast_snapshot() -> Dictionary:
 		"title": current_note,
 		"view_origin": origin,
 		"view_zoom": zoom,
+		"view_size": (size if size.x > 1.0 and size.y > 1.0 else Vector2(1280.0, 800.0)),
 		"items": items_out,
 		"grid_type": int(grid_type),
 		"grid_spacing": grid_spacing,
@@ -2267,13 +2316,20 @@ func save_notes(async_write: bool = false) -> void:
 	notes_manager.ensure_note_created(current_notebook, current_note)
 	if not _is_content_dirty() and FileAccess.file_exists(path) and not notes_manager._has_pending_write(path):
 		if origin != _last_saved_origin or not is_equal_approx(zoom, _last_saved_zoom):
-			notes_manager.set_note_view(current_notebook, current_note, origin, zoom)
+			var vsz := size if size.x > 1.0 and size.y > 1.0 else Vector2(1280.0, 800.0)
+			notes_manager.set_note_view(current_notebook, current_note, origin, zoom, vsz)
 			_last_saved_origin = origin
 			_last_saved_zoom = zoom
 		return
 
 	_note_initialized = true
 	var fast_snap := _build_fast_snapshot()
+	var snap_items: Array = fast_snap.get("items", [])
+	if snap_items.is_empty() and undo_stack.is_empty() and FileAccess.file_exists(path):
+		var existing_len := NotesManager._get_file_length(path)
+		if existing_len > 256:
+			push_warning("Blocked accidental empty overwrite of non-empty note: %s (%d bytes)" % [path, existing_len])
+			return
 	_content_dirty = false
 	_saved_state_sig = _capture_state_sig()
 	_last_saved_origin = origin
@@ -2326,6 +2382,15 @@ func load_notes() -> void:
 	var parsed: Dictionary = {}
 	if cache_ver == 0:
 		var parsed_raw = JSON.parse_string(FileAccess.get_file_as_string(path))
+		if typeof(parsed_raw) != TYPE_DICTIONARY:
+			var bak_p := NotesManager.get_note_backup_path(path)
+			if FileAccess.file_exists(bak_p):
+				var bak_txt := FileAccess.get_file_as_string(bak_p)
+				var bak_raw = JSON.parse_string(bak_txt)
+				if typeof(bak_raw) == TYPE_DICTIONARY:
+					push_warning("Recovered note '%s' from backup after corrupt/truncated JSON." % path)
+					parsed_raw = bak_raw
+					NotesManager.atomic_write_text(path, bak_txt)
 		if typeof(parsed_raw) != TYPE_DICTIONARY:
 			return
 		parsed = parsed_raw
@@ -2828,6 +2893,17 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_begin_stylus_touch(e.position, IOSBridge.pencil_pressure)
 			return
 
+	if _ignored_edge_touches.has(e.index):
+		if not e.pressed or e.is_canceled():
+			_ignored_edge_touches.erase(e.index)
+		return
+	if e.pressed and not e.is_canceled() and OS.get_name() == "iOS":
+		var vp_h := get_viewport_rect().size.y
+		var gy := global_position.y + e.position.y
+		if vp_h > 100.0 and gy >= vp_h - IOS_BOTTOM_EDGE_IGNORE_PX:
+			_ignored_edge_touches[e.index] = true
+			return
+
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
 		if _finger_drawing or live != null:
 			_cancel_live_drawing()
@@ -3006,6 +3082,12 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_touch_gesture_max_fingers = 0
 			_touch_gesture_start_pos.clear()
 			_touch_gesture_moved = false
+			if e.is_canceled():
+				_stop_pan_inertia(true)
+				if was_dragging and max_f <= 1:
+					origin = _stylus_pre_pan_origin
+					_refresh_navigation()
+				return
 			if touch_multitap_undo_redo and not moved and elapsed <= MULTI_TAP_MAX_MS:
 				if max_f == 2:
 					gesture_initial_dist = 0.0
@@ -3052,6 +3134,9 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 				return
 		else:
 			return
+
+	if _ignored_edge_touches.has(e.index):
+		return
 
 	var is_screen_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))
 	if not is_screen_stylus and OS.get_name() != "Android":
@@ -7594,7 +7679,8 @@ func rename_current_note(new_title: String) -> bool:
 		if FileAccess.file_exists(new_p):
 			return false
 		if FileAccess.file_exists(old_p):
-			DirAccess.rename_absolute(old_p, new_p)
+			if DirAccess.rename_absolute(old_p, new_p) != OK:
+				return false
 	var old_assets := _get_note_assets_dir()
 	var old_rel := _get_note_assets_rel_dir()
 	current_note = new_clean

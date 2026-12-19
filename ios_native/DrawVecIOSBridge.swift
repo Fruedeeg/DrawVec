@@ -31,6 +31,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private static var didSwizzleSendEvent = false
 	fileprivate static var statusBarHidden: Bool = true
+	fileprivate static var statusBarLightContent: Bool = true
 	private static var swizzledStatusBarClasses: Set<ObjectIdentifier> = []
 
 	func start() {
@@ -270,7 +271,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			return ["ok": true]
 		case "set_status_bar_hidden":
 			let hidden = req["hidden"] as? Bool ?? true
-			setStatusBarHidden(hidden)
+			let lightContent = req["light_content"] as? Bool ?? DrawVecIOSBridge.statusBarLightContent
+			setStatusBarHidden(hidden, lightContent: lightContent)
 			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
 		case "get_status_bar_hidden":
 			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
@@ -376,7 +378,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func attachToMainWindowIfNeeded() {
 		swizzleWindowSendEventIfNeeded()
-		guard let win = activeKeyWindow(), let rootView = win.rootViewController?.view else { return }
+		guard let win = activeKeyWindow(), let rootVC = win.rootViewController, let rootView = rootVC.view else { return }
+		swizzleStatusBarIfNeeded(for: rootVC)
+		rootVC.setNeedsStatusBarAppearanceUpdate()
 
 		lock.lock()
 		observedWindow = win
@@ -414,42 +418,65 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		], queueFallback: false)
 	}
 
+	private func collectViewControllers(_ vc: UIViewController?, into out: inout [UIViewController]) {
+		guard let cur = vc else { return }
+		out.append(cur)
+		for ch in cur.children {
+			collectViewControllers(ch, into: &out)
+		}
+		if let pres = cur.presentedViewController, pres !== cur {
+			collectViewControllers(pres, into: &out)
+		}
+	}
+
 	private func swizzleStatusBarIfNeeded(for vc: UIViewController?) {
-		let origSel = #selector(getter: UIViewController.prefersStatusBarHidden)
-		let swizSel = #selector(getter: UIViewController.drawvec_prefersStatusBarHidden)
-		guard let swizM = class_getInstanceMethod(UIViewController.self, swizSel) else { return }
-		let imp = method_getImplementation(swizM)
-		let enc = method_getTypeEncoding(swizM)
+		let origHiddenSel = #selector(getter: UIViewController.prefersStatusBarHidden)
+		let swizHiddenSel = #selector(getter: UIViewController.drawvec_prefersStatusBarHidden)
+		guard let swizHiddenM = class_getInstanceMethod(UIViewController.self, swizHiddenSel) else { return }
+		let hiddenImp = method_getImplementation(swizHiddenM)
+		let hiddenEnc = method_getTypeEncoding(swizHiddenM)
+
+		let origStyleSel = #selector(getter: UIViewController.preferredStatusBarStyle)
+		let swizStyleSel = #selector(getter: UIViewController.drawvec_preferredStatusBarStyle)
+		let swizStyleM = class_getInstanceMethod(UIViewController.self, swizStyleSel)
+		let styleImp = swizStyleM.map { method_getImplementation($0) }
+		let styleEnc = swizStyleM.map { method_getTypeEncoding($0) }
 
 		var classes: [AnyClass] = [UIViewController.self]
-		if let targetVC = vc {
-			classes.append(type(of: targetVC))
+		var vcs: [UIViewController] = []
+		collectViewControllers(vc, into: &vcs)
+		for item in vcs {
+			classes.append(type(of: item))
 		}
 		lock.lock()
 		for cls in classes {
 			let oid = ObjectIdentifier(cls)
 			if !DrawVecIOSBridge.swizzledStatusBarClasses.contains(oid) {
 				DrawVecIOSBridge.swizzledStatusBarClasses.insert(oid)
-				class_replaceMethod(cls, origSel, imp, enc)
+				class_replaceMethod(cls, origHiddenSel, hiddenImp, hiddenEnc)
+				if let sImp = styleImp, let sEnc = styleEnc {
+					class_replaceMethod(cls, origStyleSel, sImp, sEnc)
+				}
 			}
 		}
 		lock.unlock()
 	}
 
-	private func setStatusBarHidden(_ hidden: Bool) {
+	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool = true) {
 		DrawVecIOSBridge.statusBarHidden = hidden
+		DrawVecIOSBridge.statusBarLightContent = lightContent
 		DispatchQueue.main.async {
 			for scene in UIApplication.shared.connectedScenes {
 				guard let ws = scene as? UIWindowScene else { continue }
 				for win in ws.windows {
 					if let rootVC = win.rootViewController {
 						self.swizzleStatusBarIfNeeded(for: rootVC)
-						if let pres = rootVC.presentedViewController {
-							self.swizzleStatusBarIfNeeded(for: pres)
-						}
+						var vcs: [UIViewController] = []
+						self.collectViewControllers(rootVC, into: &vcs)
 						UIView.animate(withDuration: 0.2) {
-							rootVC.setNeedsStatusBarAppearanceUpdate()
-							rootVC.presentedViewController?.setNeedsStatusBarAppearanceUpdate()
+							for item in vcs {
+								item.setNeedsStatusBarAppearanceUpdate()
+							}
 						}
 					}
 				}
@@ -1048,5 +1075,8 @@ extension UIWindow {
 extension UIViewController {
 	@objc dynamic var drawvec_prefersStatusBarHidden: Bool {
 		return DrawVecIOSBridge.statusBarHidden
+	}
+	@objc dynamic var drawvec_preferredStatusBarStyle: UIStatusBarStyle {
+		return DrawVecIOSBridge.statusBarLightContent ? .lightContent : .darkContent
 	}
 }
