@@ -57,6 +57,7 @@ var pdf_outline_popup: PanelContainer
 var _pdf_outline_scroll: ScrollContainer
 var _pdf_outline_vbox: VBoxContainer
 var _pdf_outline_rows: Array = []
+var _pdf_outline_hl_idx := -1
 var _pdf_outline_collapsed_by_key: Dictionary = {}
 var _pdf_outline_cur_key: String = ""
 var _pdf_outline_count_lbl: Label
@@ -1879,6 +1880,8 @@ func _sync_pdf_nav_ui() -> void:
 			new_key = str(c.get_instance_id())
 		if new_key != _pdf_outline_cur_key:
 			_populate_pdf_outline_for_canvas(c)
+	if pdf_outline_popup != null and pdf_outline_popup.visible and has_outline:
+		_update_pdf_outline_current()
 	if vis_changed and top_right_menu != null:
 		top_right_menu.reset_size()
 		call_deferred("_layout_floating_hud")
@@ -2012,6 +2015,8 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 			_pdf_outline_vbox.add_child(row)
 			_pdf_outline_rows.append({
 				"idx": i,
+				"page": p_idx,
+				"title_btn": title_btn,
 				"depth": depth,
 				"has_children": has_ch,
 				"row": row,
@@ -2024,7 +2029,66 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 	if _pdf_outline_count_lbl != null:
 		_pdf_outline_count_lbl.text = ("%d items" % clean_items.size()) if not clean_items.is_empty() else ""
 		_pdf_outline_count_lbl.add_theme_color_override("font_color", sub_col)
+	_pdf_outline_hl_idx = -1
+	_update_pdf_outline_current(true)
 	return _refresh_pdf_outline_visibility()
+
+
+func _update_pdf_outline_current(reveal: bool = false) -> void:
+	if _pdf_outline_rows.is_empty():
+		return
+	var c := get_active_canvas()
+	if c == null or not is_instance_valid(c):
+		return
+	var cur_page := int(c.get_pdf_page_stats().get("current", 0))  # 1-based
+	var best := -1
+	for k in range(_pdf_outline_rows.size()):
+		var pg := int((_pdf_outline_rows[k] as Dictionary).get("page", -1))
+		if pg >= 0 and pg + 1 <= cur_page:
+			best = k
+	if best == _pdf_outline_hl_idx and not reveal:
+		return
+	if _pdf_outline_hl_idx >= 0 and _pdf_outline_hl_idx < _pdf_outline_rows.size():
+		var old_b: Button = (_pdf_outline_rows[_pdf_outline_hl_idx] as Dictionary).get("title_btn", null)
+		if old_b != null and is_instance_valid(old_b):
+			for sn in ["normal", "hover", "pressed"]:
+				old_b.remove_theme_stylebox_override(sn)
+	_pdf_outline_hl_idx = best
+	if best < 0:
+		return
+	var pal := _get_active_theme_def()
+	var acc: Color = pal.get("accent", Color(0.42, 0.68, 1.0))
+	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	sb.bg_color = Color(acc.r, acc.g, acc.b, 0.24)
+	sb.border_color = acc
+	sb.border_width_left = 3
+	sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))
+	sb.content_margin_left = 6
+	var hb: Button = (_pdf_outline_rows[best] as Dictionary).get("title_btn", null)
+	if hb != null and is_instance_valid(hb):
+		for sn in ["normal", "hover", "pressed"]:
+			hb.add_theme_stylebox_override(sn, sb)
+	if reveal:
+		var col_map: Dictionary = _pdf_outline_collapsed_by_key.get(_pdf_outline_cur_key, {})
+		var d := int((_pdf_outline_rows[best] as Dictionary)["depth"])
+		for j in range(best - 1, -1, -1):
+			var dj := int((_pdf_outline_rows[j] as Dictionary)["depth"])
+			if dj < d:
+				col_map[int((_pdf_outline_rows[j] as Dictionary)["idx"])] = false
+				d = dj
+		_pdf_outline_collapsed_by_key[_pdf_outline_cur_key] = col_map
+		_refresh_pdf_outline_visibility()
+		call_deferred("_scroll_outline_to_current")
+
+
+func _scroll_outline_to_current() -> void:
+	if _pdf_outline_scroll == null or _pdf_outline_hl_idx < 0 or _pdf_outline_hl_idx >= _pdf_outline_rows.size():
+		return
+	var r: Control = (_pdf_outline_rows[_pdf_outline_hl_idx] as Dictionary).get("row", null)
+	if r != null and is_instance_valid(r) and r.visible:
+		await get_tree().process_frame
+		if is_instance_valid(r) and _pdf_outline_scroll != null:
+			_pdf_outline_scroll.ensure_control_visible(r)
 
 
 func _toggle_pdf_outline_popup() -> void:
@@ -7535,7 +7599,7 @@ func _sync_toolbar() -> void:
 
 	var s_tb := _get_effective_toolbar_scale()
 	var tool_icon_px := clampf(roundf(20.0 * s_tb), 10.0, 64.0)
-	var check_px := clampf(roundf(15.0 * s_tb), 8.0, 48.0)
+	var check_px := clampf(roundf(19.0 * s_tb), 10.0, 56.0)
 	btn_pen.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.PEN else Color(1, 1, 1, 0.7)
 	for si in range(mini(shape_slot_buttons.size(), shape_cnt)):
 		var sb_slot := shape_slot_buttons[si]
@@ -7575,12 +7639,10 @@ func _sync_toolbar() -> void:
 			style.bg_color = InkCanvas.dark_adapt_color(palette_colors[i]) if adapt_swatches else palette_colors[i]
 		style.set_corner_radius_all(theme_btn_rad)
 		if show_color_ring and i == active_col_idx:
-			style.set_border_width_all(2)
+			style.set_border_width_all(1)
 			style.set_expand_margin_all(0.0)
+			style.border_color = theme_border
 			var sc := style.bg_color
-			var lum := 0.2126 * UiIcons._srgb_to_lin(sc.r) + 0.7152 * UiIcons._srgb_to_lin(sc.g) + 0.0722 * UiIcons._srgb_to_lin(sc.b)
-			var ring_col := Color(1.0, 1.0, 1.0, 0.85) if lum < 0.34 else Color(0.08, 0.10, 0.14, 0.78)
-			style.border_color = ring_col
 			cb.icon = UiIcons.make_swatch_check_icon(sc, check_px)
 			cb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			cb.add_theme_color_override("icon_normal_color", Color.WHITE)

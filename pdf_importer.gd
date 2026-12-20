@@ -349,7 +349,7 @@ static func peek_pdf_title(global_path: String) -> String:
 	if info_id > 0:
 		var info_bytes := _pdf_get_obj_bytes(ctx, info_id)
 		if not info_bytes.is_empty():
-			title = _decode_pdf_title_bytes(info_bytes)
+			title = _decode_pdf_title_bytes(info_bytes, ctx)
 	f.close()
 	return title.strip_edges()
 
@@ -422,14 +422,17 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 	var catalog_txt := _bytes_to_safe_ascii(catalog_bytes)
 
 	var outlines_id := _pdf_ref_for_key(catalog_txt, "Outlines")
-	if outlines_id <= 0:
+	var outlines_txt := ""
+	if outlines_id > 0:
+		var outlines_bytes := _pdf_get_obj_bytes(ctx, outlines_id)
+		outlines_txt = _bytes_to_safe_ascii(outlines_bytes)
+	else:
+		var inl := _get_rx("/Outlines\\s*<<").search(catalog_txt)
+		if inl != null:
+			outlines_txt = catalog_txt.substr(inl.get_start())
+	if outlines_txt.is_empty():
 		f.close()
 		return []
-	var outlines_bytes := _pdf_get_obj_bytes(ctx, outlines_id)
-	if outlines_bytes.is_empty():
-		f.close()
-		return []
-	var outlines_txt := _bytes_to_safe_ascii(outlines_bytes)
 
 	# 2. Map page object numbers -> 0-based page index via /Pages tree
 	var page_obj_to_idx := {}
@@ -586,6 +589,11 @@ static func _parse_xref_stream(ctx: Dictionary, offset: int, visited: Dictionary
 		if rid > 0:
 			ctx["root_id"] = rid
 	var length_val := _pdf_int_for_key(hdr_txt, "Length")
+	var xlen_ref := _pdf_ref_for_key(hdr_txt, "Length")
+	if xlen_ref > 0:
+		var xlt := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, xlen_ref)).strip_edges()
+		if xlt.is_valid_int():
+			length_val = int(xlt)
 	if length_val <= 0:
 		return
 	var abs_s := offset + st_rel + 6
@@ -900,7 +908,7 @@ static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dic
 						out[nm] = int(mp.get_string(1))
 
 
-static func _decode_pdf_title_bytes(buf: PackedByteArray) -> String:
+static func _decode_pdf_title_bytes(buf: PackedByteArray, ctx: Dictionary = {}) -> String:
 	var t_pos := _find_ascii_in_bytes(buf, "/Title", 0)
 	if t_pos == -1:
 		return ""
@@ -910,6 +918,19 @@ static func _decode_pdf_title_bytes(buf: PackedByteArray) -> String:
 		i += 1
 	if i >= n:
 		return ""
+	# Indirect string: /Title 928 0 R
+	if buf[i] >= 48 and buf[i] <= 57 and not ctx.is_empty():
+		var ref_m := _get_rx("^(\\d+)\\s+\\d+\\s+R").search(_bytes_to_safe_ascii(buf.slice(i, mini(n, i + 32))))
+		if ref_m == null:
+			return ""
+		var sb := _pdf_get_obj_bytes(ctx, int(ref_m.get_string(1)))
+		buf = sb
+		n = buf.size()
+		i = 0
+		while i < n and (buf[i] == 32 or buf[i] == 9 or buf[i] == 13 or buf[i] == 10):
+			i += 1
+		if i >= n:
+			return ""
 	var raw_bytes := PackedByteArray()
 	if buf[i] == 40:  # '('
 		i += 1
@@ -976,6 +997,8 @@ static func _decode_pdf_title_bytes(buf: PackedByteArray) -> String:
 				out += char(code)
 			bi += 2
 		return out.strip_edges()
+	if raw_bytes.size() >= 3 and raw_bytes[0] == 0xEF and raw_bytes[1] == 0xBB and raw_bytes[2] == 0xBF:
+		return raw_bytes.slice(3).get_string_from_utf8().strip_edges()
 	var out_s := ""
 	for b in raw_bytes:
 		if b > 0:
@@ -988,6 +1011,13 @@ static func _resolve_outline_page_ctx(ctx: Dictionary, body: String, page_obj_to
 	var m := _get_rx("/Dest\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search(body)
 	if m != null:
 		return int(page_obj_to_idx.get(int(m.get_string(1)), -1))
+	# 1b. Indirect /Dest N 0 R (array or name object)
+	var mi := _get_rx("/Dest\\s+(\\d+)\\s+\\d+\\s+R").search(body)
+	if mi != null:
+		var ib := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, int(mi.get_string(1))))
+		var ip := _get_rx("\\[\\s*(\\d+)\\s+\\d+\\s+R").search(ib)
+		if ip != null:
+			return int(page_obj_to_idx.get(int(ip.get_string(1)), -1))
 	# 2. Named /Dest (name) or /Dest /name
 	var mn := _get_rx("/Dest\\s*(?:\\(([^)]*)\\)|/([^\\s/<>\\[\\]()]+))").search(body)
 	if mn != null:
@@ -1007,6 +1037,12 @@ static func _resolve_outline_page_ctx(ctx: Dictionary, body: String, page_obj_to
 		var mad := _get_rx("/D\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search(act_body)
 		if mad != null:
 			return int(page_obj_to_idx.get(int(mad.get_string(1)), -1))
+		var madi := _get_rx("/D\\s+(\\d+)\\s+\\d+\\s+R").search(act_body)
+		if madi != null:
+			var dib := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, int(madi.get_string(1))))
+			var dip := _get_rx("\\[\\s*(\\d+)\\s+\\d+\\s+R").search(dib)
+			if dip != null:
+				return int(page_obj_to_idx.get(int(dip.get_string(1)), -1))
 		var man := _get_rx("/D\\s*(?:\\(([^)]*)\\)|/([^\\s/<>\\[\\]()]+))").search(act_body)
 		if man != null:
 			var nm2 := man.get_string(1) if not man.get_string(1).is_empty() else man.get_string(2)
@@ -1023,7 +1059,7 @@ static func _walk_pdf_outline_ctx(ctx: Dictionary, cur_id: int, depth: int, page
 		if obj_b.is_empty():
 			break
 		var body := _bytes_to_safe_ascii(obj_b)
-		var title := _decode_pdf_title_bytes(obj_b)
+		var title := _decode_pdf_title_bytes(obj_b, ctx)
 		var page_idx := _resolve_outline_page_ctx(ctx, body, page_obj_to_idx, named_dests)
 		if not title.is_empty():
 			out.append({"title": title, "page": page_idx, "depth": depth})

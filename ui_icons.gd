@@ -404,12 +404,12 @@ static func _srgb_to_lin(c: float) -> float:
 
 static func make_swatch_check_icon(swatch_col: Color, size_px: float = 16.0) -> Texture2D:
 	var lum := 0.2126 * _srgb_to_lin(swatch_col.r) + 0.7152 * _srgb_to_lin(swatch_col.g) + 0.0722 * _srgb_to_lin(swatch_col.b)
-	var fg_hex := "#ffffff" if lum < 0.34 else "#0f172a"
-	var halo_hex := "#000000" if lum < 0.34 else "#ffffff"
-	var key := "swatch_chk_%s_%s_%.1f" % [fg_hex, halo_hex, size_px]
+	var fg_hex := "#ffffff"
+	var halo_hex := "#000000"
+	var key := "swatch_chk2_%s_%s_%.1f" % [fg_hex, halo_hex, size_px]
 	if _cache.has(key):
 		return _cache[key]
-	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-opacity=\"0.55\" stroke-width=\"4.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>" % [halo_hex, fg_hex]
+	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"5.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>" % [halo_hex, fg_hex]
 	var tex := DPITexture.create_from_string(svg, maxf(0.25, size_px / 24.0))
 	_cache[key] = tex
 	return tex
