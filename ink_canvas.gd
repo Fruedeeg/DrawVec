@@ -356,6 +356,7 @@ var _pdf_badge_style_dark: StyleBoxFlat
 var _pdf_badge_style_themed: StyleBoxFlat
 var _pdf_badge_text_color: Color = Color(0.96, 0.97, 0.99, 0.95)
 var _pdf_badge_has_theme := false
+var _pdf_badge_digit_metrics_cache := {}
 var _pan_vel_px := Vector2.ZERO
 var _pan_inertia_active := false
 var cursor_pos := Vector2(-100, -100)
@@ -8336,6 +8337,7 @@ func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
 	_pdf_badge_style_themed.set_corner_radius_all(badge_rad)
 	_pdf_badge_text_color = txt_col
 	_pdf_badge_has_theme = true
+	_pdf_badge_digit_metrics_cache.clear()
 	if overlay != null:
 		overlay.queue_redraw()
 	for pc_var in [selection_menu, text_format_menu, selection_top_bar, touch_context_menu]:
@@ -10573,6 +10575,27 @@ func _draw_hl_slot(slot: int) -> void:
 			var op_col := Color(ls.opacity, ls.opacity, ls.opacity, 1.0)
 			lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
 
+func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
+	var key := "%d_%d" % [f.get_instance_id(), fsz]
+	if _pdf_badge_digit_metrics_cache.has(key):
+		return _pdf_badge_digit_metrics_cache[key]
+	var ts := TextServerManager.get_primary_interface()
+	if ts != null:
+		for rid in f.get_rids():
+			var glyph_idx := ts.font_get_glyph_index(rid, fsz, ord("0"), 0)
+			if glyph_idx != 0:
+				var gsz := ts.font_get_glyph_size(rid, Vector2i(fsz, 0), glyph_idx)
+				var goff := ts.font_get_glyph_offset(rid, Vector2i(fsz, 0), glyph_idx)
+				if gsz.y > 0.5:
+					var res := Vector2(goff.y, gsz.y)
+					_pdf_badge_digit_metrics_cache[key] = res
+					return res
+	var cap_h := maxf(float(fsz) * 0.68, f.get_ascent(fsz) * 0.72)
+	var fb := Vector2(-cap_h, cap_h)
+	_pdf_badge_digit_metrics_cache[key] = fb
+	return fb
+
+
 func _draw_overlay() -> void:
 	_check_emit_pdf_view_changed()
 	# Subtle page number badge at bottom-right of each visible PDF page
@@ -10606,13 +10629,15 @@ func _draw_overlay() -> void:
 			var p_txt := str(img.pdf_page_index + 1)
 			var fsz := 11
 			var tsz := f_badge.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
-			var bw := maxf(22.0, tsz.x + 12.0)
-			var bh := 18.0
+			var dm := _get_badge_digit_metrics(f_badge, fsz)
+			var digit_top := dm.x
+			var digit_h := dm.y
+			var bh := maxf(18.0, ceilf(digit_h + 8.0))
+			var bw := maxf(bh, ceilf(tsz.x) + 10.0)
 			var brect := Rect2(br.x - bw - 6.0, br.y - bh - 6.0, bw, bh)
 			overlay.draw_style_box(b_style, brect)
-			var tx := brect.position.x + (bw - tsz.x) * 0.5
-			var ty := brect.position.y + (bh + f_badge.get_ascent(fsz) - f_badge.get_descent(fsz)) * 0.5
-			overlay.draw_string(f_badge, Vector2(tx, ty), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, b_txt_col)
+			var baseline_y := brect.position.y + bh * 0.5 - (digit_top + digit_h * 0.5)
+			overlay.draw_string(f_badge, Vector2(brect.position.x, baseline_y), p_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, fsz, b_txt_col)
 
 	if live != null and not live.is_highlighter:
 		live.update_mesh()

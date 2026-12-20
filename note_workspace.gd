@@ -50,6 +50,7 @@ var btn_finger_draw: Button
 var pdf_page_box: HBoxContainer
 var edit_pdf_page: LineEdit
 var lbl_pdf_page_total: Label
+var _pdf_total_pages: int = 1
 var btn_pdf_outline: Button
 var _top_right_sep: VSeparator
 var pdf_outline_popup: PanelContainer
@@ -64,6 +65,41 @@ var _pdf_outline_btn_collapse_all: Button
 var _pdf_outline_btn_pin: Button
 var _pdf_outline_pinned := false
 var _pdf_outline_owner_canvas: InkCanvas = null
+var slider_outline_font_size: HSlider
+var lbl_outline_font_size_val: Label
+var outline_settings_popup: PanelContainer
+var slider_ol_quick_font: HSlider
+var lbl_ol_quick_font_val: Label
+var chk_ol_quick_pin: CheckButton
+var _outline_hdr_hold_timer: Timer
+var _outline_hdr_hold_active := false
+var _outline_hdr_hold_pos := Vector2.ZERO
+
+# Toolbar & Tabbar quick-settings popups (long press)
+var toolbar_settings_popup: PanelContainer
+var slider_tb_quick_scale: HSlider
+var lbl_tb_quick_scale_val: Label
+var opt_tb_quick_lines: OptionButton
+var chk_tb_quick_dock: CheckButton
+var chk_tb_quick_edge_float: CheckButton
+var chk_tb_quick_autofit: CheckButton
+var _grip_hold_timer: Timer
+var _grip_pending_drag := false
+var _grip_press_pos := Vector2.ZERO
+
+var tabbar_settings_popup: PanelContainer
+var slider_tab_quick_scale: HSlider
+var lbl_tab_quick_scale_val: Label
+var chk_tab_compact: CheckButton
+var chk_tab_hide_single: CheckButton
+var chk_tab_show_close: CheckButton
+var chk_tab_show_rename: CheckButton
+var slider_tab_hold_delay: HSlider
+var lbl_tab_hold_delay_val: Label
+var btn_tab_quick_unsplit: Button
+var _tabbar_hold_timer: Timer
+var _tabbar_hold_active := false
+var _tabbar_hold_pos := Vector2.ZERO
 var _pdf_outline_grip_bl: Control
 var _pdf_outline_grip_br: Control
 var _pdf_outline_resizing := false
@@ -608,6 +644,7 @@ var chk_finger_draw: CheckButton
 var slider_ui_scale: HSlider
 var lbl_ui_scale_val: Label
 var _ui_scale_dragging := false
+var _ui_scale_apply_msec: int = -1000
 var slider_toolbar_scale: HSlider
 var lbl_toolbar_scale_val: Label
 var _toolbar_scale_dragging := false
@@ -761,6 +798,12 @@ func _get_default_settings() -> Dictionary:
 		"toolbar_scale": 1.0,
 		"outline_popup_w": 0.0,
 		"outline_popup_h": 0.0,
+		"outline_font_size": 11,
+		"tab_compact_mode": false,
+		"tab_hide_single": true,
+		"tab_show_close_btn": true,
+		"tab_show_rename_btn": true,
+		"tab_hold_delay": 0.25,
 		"zoom_step_factor": 1.1,
 		"pan_inertia_enabled": true,
 		"pan_inertia_decay": 2.6,
@@ -879,6 +922,44 @@ func _input(event: InputEvent) -> void:
 				workspace_settings["outline_popup_h"] = _pdf_outline_custom_size.y
 			get_viewport().set_input_as_handled()
 			return
+
+	if _grip_pending_drag:
+		if event is InputEventMouseMotion:
+			if get_global_mouse_position().distance_to(_grip_press_pos) > 8.0:
+				if _grip_hold_timer != null:
+					_grip_hold_timer.stop()
+				_grip_pending_drag = false
+				_hide_all_popups()
+				_toolbox_dragging = true
+				_move_toolbox_to(canvas_area.get_local_mouse_position() - _toolbox_drag_offset)
+				get_viewport().set_input_as_handled()
+				return
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			if _grip_hold_timer != null:
+				_grip_hold_timer.stop()
+			_grip_pending_drag = false
+
+	if _tabbar_hold_active:
+		if event is InputEventMouseMotion:
+			if get_global_mouse_position().distance_to(_tabbar_hold_pos) > 10.0:
+				if _tabbar_hold_timer != null:
+					_tabbar_hold_timer.stop()
+				_tabbar_hold_active = false
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			if _tabbar_hold_timer != null:
+				_tabbar_hold_timer.stop()
+			_tabbar_hold_active = false
+
+	if _outline_hdr_hold_active:
+		if event is InputEventMouseMotion:
+			if get_global_mouse_position().distance_to(_outline_hdr_hold_pos) > 10.0:
+				if _outline_hdr_hold_timer != null:
+					_outline_hdr_hold_timer.stop()
+				_outline_hdr_hold_active = false
+		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+			if _outline_hdr_hold_timer != null:
+				_outline_hdr_hold_timer.stop()
+			_outline_hdr_hold_active = false
 
 	if _toolbox_dragging:
 		if event is InputEventMouseMotion:
@@ -1172,16 +1253,19 @@ func _setup_ui() -> void:
 	tp_style.content_margin_bottom = 4
 	_tab_panel_style = tp_style
 	tab_panel.add_theme_stylebox_override("panel", tp_style)
+	tab_panel.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	vbox.add_child(tab_panel)
 
 	tab_bar_row = HBoxContainer.new()
 	tab_bar_row.add_theme_constant_override("separation", 8)
+	tab_bar_row.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	tab_panel.add_child(tab_bar_row)
 
 	tab_center_box = HBoxContainer.new()
 	tab_center_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	tab_center_box.add_theme_constant_override("separation", 6)
+	tab_center_box.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	tab_bar_row.add_child(tab_center_box)
 
 	tab_scroll = ScrollContainer.new()
@@ -1190,14 +1274,7 @@ func _setup_ui() -> void:
 	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	tab_scroll.custom_minimum_size = Vector2(0, 42)
-	tab_scroll.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
-			_tab_drag_idx = -2
-			_tab_drag_start = get_global_mouse_position()
-			_tab_bar_scroll_start_x = _tab_drag_start.x
-			_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal
-			_tab_bar_scrolling = true
-	)
+	tab_scroll.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, true))
 	tab_center_box.add_child(tab_scroll)
 
 	tab_strip = HBoxContainer.new()
@@ -1216,9 +1293,41 @@ func _setup_ui() -> void:
 
 	_tab_hold_timer = Timer.new()
 	_tab_hold_timer.one_shot = true
-	_tab_hold_timer.wait_time = 0.25
+	_tab_hold_timer.wait_time = clampf(float(workspace_settings.get("tab_hold_delay", 0.25)), 0.10, 0.60)
 	_tab_hold_timer.timeout.connect(_on_tab_hold_timeout)
 	add_child(_tab_hold_timer)
+
+	_grip_hold_timer = Timer.new()
+	_grip_hold_timer.one_shot = true
+	_grip_hold_timer.wait_time = 0.42
+	_grip_hold_timer.timeout.connect(func():
+		if _grip_pending_drag:
+			_grip_pending_drag = false
+			_open_toolbar_settings_popup()
+	)
+	add_child(_grip_hold_timer)
+
+	_tabbar_hold_timer = Timer.new()
+	_tabbar_hold_timer.one_shot = true
+	_tabbar_hold_timer.wait_time = 0.42
+	_tabbar_hold_timer.timeout.connect(func():
+		if _tabbar_hold_active:
+			_tabbar_hold_active = false
+			_tab_bar_scrolling = false
+			_tab_drag_idx = -1
+			_open_tabbar_settings_popup(_tabbar_hold_pos)
+	)
+	add_child(_tabbar_hold_timer)
+
+	_outline_hdr_hold_timer = Timer.new()
+	_outline_hdr_hold_timer.one_shot = true
+	_outline_hdr_hold_timer.wait_time = 0.40
+	_outline_hdr_hold_timer.timeout.connect(func():
+		if _outline_hdr_hold_active:
+			_outline_hdr_hold_active = false
+			_open_outline_settings_popup()
+	)
+	add_child(_outline_hdr_hold_timer)
 
 	_tab_drop_indicator = ColorRect.new()
 	_tab_drop_indicator.color = Color(0.35, 0.72, 1.0, 0.95)
@@ -1263,6 +1372,9 @@ func _setup_ui() -> void:
 	_setup_color_popup()
 	_setup_settings_popup()
 	_setup_export_pdf_popup()
+	_setup_toolbar_settings_popup()
+	_setup_outline_settings_popup()
+	_setup_tabbar_settings_popup()
 
 	# Drop-zone & Split-collapse overlay
 	split_drop_overlay = Control.new()
@@ -1378,9 +1490,8 @@ func _setup_top_right_menu() -> void:
 	edit_pdf_page = LineEdit.new()
 	edit_pdf_page.text = "1"
 	edit_pdf_page.alignment = HORIZONTAL_ALIGNMENT_CENTER
-	edit_pdf_page.custom_minimum_size = Vector2(24, 24)
+	edit_pdf_page.custom_minimum_size = Vector2(28, 26)
 	edit_pdf_page.add_theme_constant_override("minimum_character_width", 1)
-	edit_pdf_page.add_theme_font_size_override("font_size", 12)
 	edit_pdf_page.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	edit_pdf_page.select_all_on_focus = true
 	edit_pdf_page.tooltip_text = "Current PDF page (edit & press Enter to jump)"
@@ -1437,11 +1548,17 @@ func _setup_pdf_outline_popup() -> void:
 
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 4)
+	hdr.mouse_filter = Control.MOUSE_FILTER_STOP
+	hdr.tooltip_text = "Hold for outline settings"
+	hdr.gui_input.connect(_on_outline_hdr_gui_input)
 	ov.add_child(hdr)
 
 	var lbl_ot := Label.new()
 	lbl_ot.text = "Outline"
 	lbl_ot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_ot.mouse_filter = Control.MOUSE_FILTER_STOP
+	lbl_ot.tooltip_text = "Hold for outline settings"
+	lbl_ot.gui_input.connect(_on_outline_hdr_gui_input)
 	lbl_ot.add_theme_font_size_override("font_size", 12)
 	hdr.add_child(lbl_ot)
 
@@ -1633,16 +1750,69 @@ func _commit_pdf_page_jump(raw_txt: String) -> void:
 	_sync_pdf_nav_ui()
 
 
+func _on_outline_hdr_gui_input(ev: InputEvent) -> void:
+	if ev is InputEventMouseButton:
+		var mb := ev as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_open_outline_settings_popup()
+			accept_event()
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_outline_hdr_hold_active = true
+				_outline_hdr_hold_pos = get_global_mouse_position()
+				if _outline_hdr_hold_timer != null:
+					_outline_hdr_hold_timer.start()
+				accept_event()
+			else:
+				if _outline_hdr_hold_timer != null:
+					_outline_hdr_hold_timer.stop()
+				_outline_hdr_hold_active = false
+
+
 func _update_pdf_page_edit_width(txt: String) -> void:
 	if edit_pdf_page == null:
 		return
-	var digits := maxi(1, txt.strip_edges().length())
-	var want_w := clampf(float(digits) * 8.5 + 14.0, 24.0, 72.0)
+	var f: Font = edit_pdf_page.get_theme_font("font")
+	if f == null:
+		f = ThemeDB.fallback_font
+	var fsz := edit_pdf_page.get_theme_font_size("font_size")
+	var ref_len := maxi(str(maxi(1, _pdf_total_pages)).length(), maxi(1, txt.strip_edges().length()))
+	var sample := "0".repeat(ref_len)
+	var text_w := f.get_string_size(sample, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x if f != null else float(ref_len) * 9.0
+	var want_w := clampf(ceilf(text_w) + 14.0, 26.0, 96.0)
 	if not is_equal_approx(edit_pdf_page.custom_minimum_size.x, want_w):
-		edit_pdf_page.custom_minimum_size = Vector2(want_w, 24)
+		edit_pdf_page.custom_minimum_size = Vector2(want_w, 26)
 		if top_right_menu != null:
 			top_right_menu.reset_size()
 			call_deferred("_layout_floating_hud")
+
+
+func _apply_outline_font_size(sz: int) -> void:
+	var cl := clampi(sz, 8, 20)
+	workspace_settings["outline_font_size"] = cl
+	if slider_outline_font_size != null:
+		slider_outline_font_size.set_value_no_signal(float(cl))
+	if lbl_outline_font_size_val != null:
+		lbl_outline_font_size_val.text = "%dpx" % cl
+	if slider_ol_quick_font != null:
+		slider_ol_quick_font.set_value_no_signal(float(cl))
+	if lbl_ol_quick_font_val != null:
+		lbl_ol_quick_font_val.text = "%dpx" % cl
+	var row_h := maxf(20.0, float(cl) + 11.0)
+	var page_fs := maxi(8, cl - 1)
+	for rd_var in _pdf_outline_rows:
+		var rd: Dictionary = rd_var
+		var tbtn: Button = rd.get("toggle_btn", null)
+		if tbtn != null:
+			tbtn.custom_minimum_size.y = row_h
+		var row_c: Control = rd.get("row", null)
+		if row_c != null:
+			for ch in row_c.get_children():
+				if ch is Button and ch != tbtn:
+					(ch as Button).add_theme_font_size_override("font_size", cl)
+					(ch as Button).custom_minimum_size.y = row_h
+				elif ch is Label:
+					(ch as Label).add_theme_font_size_override("font_size", page_fs)
 
 
 func _update_pdf_outline_pin_style() -> void:
@@ -1694,9 +1864,11 @@ func _sync_pdf_nav_ui() -> void:
 	if _top_right_sep != null:
 		_top_right_sep.visible = (has_pdf or has_outline)
 	if has_pdf:
+		_pdf_total_pages = maxi(1, cnt)
 		_syncing_pdf_page_edit = true
 		if edit_pdf_page != null and not edit_pdf_page.has_focus():
 			edit_pdf_page.text = str(cur)
+		if edit_pdf_page != null:
 			_update_pdf_page_edit_width(edit_pdf_page.text)
 		if lbl_pdf_page_total != null:
 			lbl_pdf_page_total.text = "/ %d" % cnt
@@ -1756,6 +1928,9 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 		empty_lbl.add_theme_color_override("font_color", sub_col)
 		_pdf_outline_vbox.add_child(empty_lbl)
 	else:
+		var ol_fs := clampi(int(workspace_settings.get("outline_font_size", 11)), 8, 20)
+		var ol_row_h := maxf(20.0, float(ol_fs) + 11.0)
+		var ol_page_fs := maxi(8, ol_fs - 1)
 		for i in range(clean_items.size()):
 			var it := clean_items[i]
 			var title := str(it["title"])
@@ -1777,7 +1952,7 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 				tbtn = Button.new()
 				tbtn.flat = true
 				tbtn.focus_mode = Control.FOCUS_NONE
-				tbtn.custom_minimum_size = Vector2(20, 22)
+				tbtn.custom_minimum_size = Vector2(20, ol_row_h)
 				tbtn.tooltip_text = "Expand / Collapse"
 				var row_idx := i
 				tbtn.pressed.connect(func():
@@ -1796,10 +1971,10 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 			title_btn.flat = true
 			title_btn.focus_mode = Control.FOCUS_NONE
 			title_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			title_btn.custom_minimum_size = Vector2(0, 22)
+			title_btn.custom_minimum_size = Vector2(0, ol_row_h)
 			title_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 			title_btn.clip_text = true
-			title_btn.add_theme_font_size_override("font_size", 11)
+			title_btn.add_theme_font_size_override("font_size", ol_fs)
 			title_btn.text = title
 			title_btn.tooltip_text = title + ((" (Page %d)" % (p_idx + 1)) if p_idx >= 0 else "")
 			if p_idx >= 0:
@@ -1829,7 +2004,7 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 			if p_idx >= 0:
 				var p_lbl := Label.new()
 				p_lbl.text = str(p_idx + 1)
-				p_lbl.add_theme_font_size_override("font_size", 10)
+				p_lbl.add_theme_font_size_override("font_size", ol_page_fs)
 				p_lbl.add_theme_color_override("font_color", sub_col)
 				p_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 				row.add_child(p_lbl)
@@ -1892,8 +2067,8 @@ func _setup_floating_toolbox() -> void:
 	btn_drag_grip.flat = true
 	btn_drag_grip.focus_mode = Control.FOCUS_NONE
 	btn_drag_grip.mouse_default_cursor_shape = Control.CURSOR_MOVE
-	btn_drag_grip.tooltip_text = "Drag to move toolbox"
-	btn_drag_grip.gui_input.connect(_on_toolbox_drag_input)
+	btn_drag_grip.tooltip_text = "Drag to move toolbox (hold for toolbar settings)"
+	btn_drag_grip.gui_input.connect(_on_grip_drag_input)
 
 	btn_flip_toolbox = Button.new()
 	UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
@@ -2069,8 +2244,8 @@ func _is_toolbox_single_line() -> bool:
 	var n_items := 11 + extra_shape + color_buttons.size() + size_preset_buttons.size()
 	var s_tb := _get_effective_toolbar_scale()
 	if vert:
-		var top_pad := _get_single_tab_dock_top() if canvases.size() == 1 else (8.0 if _top_menus_docked else 56.0)
-		var avail_h := area_sz.y - ((top_pad + 8.0) if _use_floating_edge_toolbar() else (top_pad if canvases.size() == 1 else 0.0))
+		var top_pad := _get_single_tab_dock_top() if _is_single_tab_hidden() else (8.0 if _top_menus_docked else 56.0)
+		var avail_h := area_sz.y - ((top_pad + 8.0) if _use_floating_edge_toolbar() else (top_pad if _is_single_tab_hidden() else 0.0))
 		var needed_h := (float(n_items) * 34.0 + 44.0) * s_tb
 		return avail_h >= needed_h
 	else:
@@ -2079,8 +2254,12 @@ func _is_toolbox_single_line() -> bool:
 		return avail_w >= needed_w
 
 
+func _is_single_tab_hidden() -> bool:
+	return canvases.size() == 1 and bool(workspace_settings.get("tab_hide_single", true))
+
+
 func _use_floating_edge_toolbar() -> bool:
-	return _toolbox_dock_edge != "" and (canvases.size() == 1 or bool(workspace_settings.get("toolbar_edge_floating", false)))
+	return _toolbox_dock_edge != "" and (_is_single_tab_hidden() or bool(workspace_settings.get("toolbar_edge_floating", false)))
 
 
 func _apply_toolbox_style() -> void:
@@ -2228,6 +2407,28 @@ func _rebuild_toolbox_layout() -> void:
 	call_deferred("_layout_floating_hud")
 
 
+func _on_grip_drag_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_open_toolbar_settings_popup()
+			accept_event()
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_grip_pending_drag = true
+				_grip_press_pos = get_global_mouse_position()
+				_toolbox_drag_offset = canvas_area.get_local_mouse_position() - floating_toolbox.position
+				if _grip_hold_timer != null:
+					_grip_hold_timer.start()
+				accept_event()
+			else:
+				if _grip_hold_timer != null:
+					_grip_hold_timer.stop()
+				_grip_pending_drag = false
+				_toolbox_dragging = false
+				accept_event()
+
+
 func _on_toolbox_drag_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -2318,9 +2519,14 @@ func _toggle_toolbox_orientation() -> void:
 func _on_canvas_area_resized() -> void:
 	if OS.get_name() in ["iOS", "Android"]:
 		_update_safe_area_top_padding()
+	var from_ui_scale := (Time.get_ticks_msec() - _ui_scale_apply_msec) < 300
 	_layout_floating_hud()
 	_clamp_settings_popup_size()
-	_hide_all_popups()
+	if not from_ui_scale:
+		_hide_all_popups()
+	if tabbar_settings_popup != null and tabbar_settings_popup.visible and canvas_area != null:
+		var tsz := tabbar_settings_popup.get_combined_minimum_size()
+		tabbar_settings_popup.position = Vector2(clampf(tabbar_settings_popup.position.x, 8.0, maxf(8.0, canvas_area.size.x - tsz.x - 8.0)), 8.0)
 	if pdf_outline_popup != null and pdf_outline_popup.visible:
 		_apply_outline_popup_size(pdf_outline_popup.size)
 
@@ -2328,7 +2534,7 @@ func _on_canvas_area_resized() -> void:
 func _update_top_menus_docking() -> void:
 	if tab_panel == null or tab_bar_row == null or tab_center_box == null or canvas_area == null or top_left_menu == null or top_right_menu == null:
 		return
-	var single_tab := canvases.size() <= 1
+	var single_tab := _is_single_tab_hidden()
 	var bar_w := tab_panel.size.x - 16.0
 	if bar_w <= 1.0:
 		bar_w = canvas_area.size.x - 16.0
@@ -2427,7 +2633,7 @@ func _make_single_tab_chip_style() -> StyleBoxFlat:
 func _update_single_tab_mode() -> void:
 	if tab_panel == null or canvas_area == null:
 		return
-	var single := canvases.size() == 1
+	var single := _is_single_tab_hidden()
 	if tab_panel.visible == single:
 		tab_panel.visible = not single
 		_sync_ios_status_bar()
@@ -2512,7 +2718,7 @@ func _update_single_tab_mode() -> void:
 
 
 func _get_single_tab_dock_top() -> float:
-	if canvases.size() != 1:
+	if not _is_single_tab_hidden():
 		return 0.0
 	var top_y := 10.0 + _top_safe_inset()
 	var row_h := 40.0
@@ -2537,7 +2743,7 @@ func _layout_floating_hud() -> void:
 		_rebuild_toolbox_layout()
 	_apply_toolbox_style()
 
-	var single_tab := (canvases.size() == 1)
+	var single_tab := _is_single_tab_hidden()
 	var edge_floating := _use_floating_edge_toolbar()
 	var dock_top_y := _get_single_tab_dock_top()
 	var top_clearance := (10.0 + _top_safe_inset()) if single_tab else 12.0
@@ -4374,6 +4580,13 @@ func _setup_settings_popup() -> void:
 	slider_pdf_col_gap = r_pcg["slider"]
 	lbl_pdf_col_gap_val = r_pcg["val"]
 
+	var r_ol_fs := _add_labeled_slider(sec_pdf, "Outline Font Size", 8.0, 20.0, 1.0, 11.0, func(v: float):
+		_apply_outline_font_size(roundi(v))
+	)
+	slider_outline_font_size = r_ol_fs["slider"]
+	lbl_outline_font_size_val = r_ol_fs["val"]
+	lbl_outline_font_size_val.text = "11px"
+
 	var b_reflow := Button.new()
 	b_reflow.text = "Reflow PDFs in Current Note"
 	b_reflow.focus_mode = Control.FOCUS_NONE
@@ -5565,6 +5778,8 @@ func _apply_ui_theme_and_icons() -> void:
 	if _pdf_outline_grip_br != null:
 		_pdf_outline_grip_br.queue_redraw()
 	_update_pdf_outline_pin_style()
+	if edit_pdf_page != null:
+		_update_pdf_page_edit_width(edit_pdf_page.text)
 	_layout_theme_canvas_badge()
 
 
@@ -5834,6 +6049,7 @@ func _apply_toolbar_scale(scale_val: float) -> void:
 func _apply_ui_scale(scale_val: float) -> void:
 	var cl := clampf(snappedf(scale_val, 0.05), 0.50, 2.00)
 	workspace_settings["ui_scale"] = cl
+	_ui_scale_apply_msec = Time.get_ticks_msec()
 	var win := get_window()
 	if win != null:
 		win.content_scale_factor = cl
@@ -5854,6 +6070,11 @@ func _on_ui_scale_applied() -> void:
 	_layout_floating_hud()
 	if settings_popup != null and settings_popup.visible:
 		_clamp_settings_popup_size()
+	if tabbar_settings_popup != null and tabbar_settings_popup.visible and canvas_area != null:
+		var tsz := tabbar_settings_popup.get_combined_minimum_size()
+		tabbar_settings_popup.position = Vector2(clampf(tabbar_settings_popup.position.x, 8.0, maxf(8.0, canvas_area.size.x - tsz.x - 8.0)), 8.0)
+	if pdf_outline_popup != null and pdf_outline_popup.visible:
+		_apply_outline_popup_size(pdf_outline_popup.size)
 
 
 func _reset_settings_to_defaults() -> void:
@@ -5886,6 +6107,9 @@ func _any_popup_visible() -> bool:
 		or (color_popup != null and color_popup.visible)
 		or (settings_popup != null and settings_popup.visible)
 		or (export_pdf_popup != null and export_pdf_popup.visible)
+		or (toolbar_settings_popup != null and toolbar_settings_popup.visible)
+		or (outline_settings_popup != null and outline_settings_popup.visible)
+		or (tabbar_settings_popup != null and tabbar_settings_popup.visible)
 		or (pdf_outline_popup != null and pdf_outline_popup.visible and not _pdf_outline_pinned)
 	)
 
@@ -5906,9 +6130,380 @@ func _hide_all_popups(force_outline: bool = false) -> void:
 		settings_popup.visible = false
 	if export_pdf_popup != null:
 		export_pdf_popup.visible = false
+	if toolbar_settings_popup != null:
+		toolbar_settings_popup.visible = false
+	if outline_settings_popup != null:
+		outline_settings_popup.visible = false
+	if tabbar_settings_popup != null:
+		tabbar_settings_popup.visible = false
 	if pdf_outline_popup != null and (force_outline or not _pdf_outline_pinned):
 		pdf_outline_popup.visible = false
 	_pdf_outline_resizing = false
+
+
+func _setup_toolbar_settings_popup() -> void:
+	toolbar_settings_popup = PanelContainer.new()
+	toolbar_settings_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	toolbar_settings_popup.visible = false
+	toolbar_settings_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 12, 10))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.custom_minimum_size = Vector2(250, 0)
+	toolbar_settings_popup.add_child(v)
+
+	var lbl := Label.new()
+	lbl.text = "Toolbar Settings"
+	lbl.add_theme_font_size_override("font_size", 13)
+	v.add_child(lbl)
+
+	var r_sc := _add_labeled_slider(v, "Toolbar Scale", 0.50, 2.00, 0.05, 1.00, func(val: float):
+		lbl_tb_quick_scale_val.text = "%d%%" % roundi(val * 100.0)
+		_apply_toolbar_scale(val)
+	)
+	slider_tb_quick_scale = r_sc["slider"]
+	lbl_tb_quick_scale_val = r_sc["val"]
+	slider_tb_quick_scale.drag_started.connect(func(): _toolbar_scale_dragging = true)
+	slider_tb_quick_scale.drag_ended.connect(func(_changed: bool):
+		_toolbar_scale_dragging = false
+		_apply_toolbar_scale(slider_tb_quick_scale.value)
+	)
+
+	var line_row := HBoxContainer.new()
+	line_row.add_theme_constant_override("separation", 8)
+	var line_lbl := Label.new()
+	line_lbl.text = "Lines"
+	line_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	line_lbl.add_theme_font_size_override("font_size", 12)
+	line_row.add_child(line_lbl)
+	opt_tb_quick_lines = OptionButton.new()
+	opt_tb_quick_lines.focus_mode = Control.FOCUS_NONE
+	opt_tb_quick_lines.add_item("Auto (1 Line Docked)", 0)
+	opt_tb_quick_lines.add_item("1 Line", 1)
+	opt_tb_quick_lines.add_item("2 Lines", 2)
+	opt_tb_quick_lines.item_selected.connect(func(idx: int):
+		if _syncing_toolbar:
+			return
+		workspace_settings["toolbar_line_mode"] = idx
+		_rebuild_toolbox_layout()
+		_sync_toolbar()
+	)
+	line_row.add_child(opt_tb_quick_lines)
+	v.add_child(line_row)
+
+	chk_tb_quick_dock = CheckButton.new()
+	chk_tb_quick_dock.text = "Auto-Dock Toolbar to Edges"
+	chk_tb_quick_dock.focus_mode = Control.FOCUS_NONE
+	chk_tb_quick_dock.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["toolbar_docking_enabled"] = on
+		if not on and _toolbox_dock_edge != "":
+			_toolbox_dock_edge = ""
+			toolbox_vertical = false
+			_rebuild_toolbox_layout()
+		_sync_toolbar()
+	)
+	v.add_child(chk_tb_quick_dock)
+
+	chk_tb_quick_edge_float = CheckButton.new()
+	chk_tb_quick_edge_float.text = "Float Toolbar at Screen Edges"
+	chk_tb_quick_edge_float.focus_mode = Control.FOCUS_NONE
+	chk_tb_quick_edge_float.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["toolbar_edge_floating"] = on
+		_rebuild_toolbox_layout()
+		_layout_floating_hud()
+		_sync_toolbar()
+	)
+	v.add_child(chk_tb_quick_edge_float)
+
+	chk_tb_quick_autofit = CheckButton.new()
+	chk_tb_quick_autofit.text = "Auto-Fit Lines to Screen Size"
+	chk_tb_quick_autofit.focus_mode = Control.FOCUS_NONE
+	chk_tb_quick_autofit.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["toolbar_auto_fit_dimensions"] = on
+		_rebuild_toolbox_layout()
+		_layout_floating_hud()
+		_sync_toolbar()
+	)
+	v.add_child(chk_tb_quick_autofit)
+
+	var act := HBoxContainer.new()
+	act.add_theme_constant_override("separation", 6)
+	var b_flip := Button.new()
+	b_flip.text = "Flip (H / V)"
+	b_flip.focus_mode = Control.FOCUS_NONE
+	b_flip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_flip.pressed.connect(func():
+		_toggle_toolbox_orientation()
+	)
+	act.add_child(b_flip)
+	var b_rst := Button.new()
+	b_rst.text = "Reset Position"
+	b_rst.focus_mode = Control.FOCUS_NONE
+	b_rst.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_rst.pressed.connect(func():
+		_toolbox_dock_edge = ""
+		_toolbox_has_custom_pos = false
+		toolbox_vertical = false
+		_rebuild_toolbox_layout()
+		_layout_floating_hud()
+		_sync_toolbar()
+	)
+	act.add_child(b_rst)
+	v.add_child(act)
+	canvas_area.add_child(toolbar_settings_popup)
+
+
+func _open_toolbar_settings_popup() -> void:
+	if toolbar_settings_popup == null or btn_drag_grip == null:
+		return
+	_hide_all_popups()
+	_sync_toolbar()
+	_position_popup_near(toolbar_settings_popup, btn_drag_grip)
+
+
+func _setup_outline_settings_popup() -> void:
+	outline_settings_popup = PanelContainer.new()
+	outline_settings_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	outline_settings_popup.visible = false
+	outline_settings_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 12, 10))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.custom_minimum_size = Vector2(230, 0)
+	outline_settings_popup.add_child(v)
+
+	var lbl := Label.new()
+	lbl.text = "Outline Settings"
+	lbl.add_theme_font_size_override("font_size", 13)
+	v.add_child(lbl)
+
+	var r_fs := _add_labeled_slider(v, "Font Size", 8.0, 20.0, 1.0, 11.0, func(val: float):
+		_apply_outline_font_size(roundi(val))
+	)
+	slider_ol_quick_font = r_fs["slider"]
+	lbl_ol_quick_font_val = r_fs["val"]
+	lbl_ol_quick_font_val.text = "11px"
+
+	chk_ol_quick_pin = CheckButton.new()
+	chk_ol_quick_pin.text = "Pin Outline Open"
+	chk_ol_quick_pin.focus_mode = Control.FOCUS_NONE
+	chk_ol_quick_pin.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		_pdf_outline_pinned = on
+		_update_pdf_outline_pin_style()
+	)
+	v.add_child(chk_ol_quick_pin)
+
+	var act := HBoxContainer.new()
+	act.add_theme_constant_override("separation", 4)
+	var b_rst := Button.new()
+	b_rst.text = "Reset Size"
+	b_rst.focus_mode = Control.FOCUS_NONE
+	b_rst.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_rst.pressed.connect(func():
+		_pdf_outline_custom_size = Vector2.ZERO
+		workspace_settings["outline_popup_w"] = 0.0
+		workspace_settings["outline_popup_h"] = 0.0
+		if pdf_outline_popup != null and pdf_outline_popup.visible:
+			_apply_outline_popup_size(Vector2(300.0, 360.0))
+	)
+	act.add_child(b_rst)
+	var b_exp := Button.new()
+	b_exp.text = "Expand"
+	b_exp.focus_mode = Control.FOCUS_NONE
+	b_exp.pressed.connect(func(): _set_all_pdf_outline_collapsed(false))
+	act.add_child(b_exp)
+	var b_col := Button.new()
+	b_col.text = "Collapse"
+	b_col.focus_mode = Control.FOCUS_NONE
+	b_col.pressed.connect(func(): _set_all_pdf_outline_collapsed(true))
+	act.add_child(b_col)
+	v.add_child(act)
+	canvas_area.add_child(outline_settings_popup)
+
+
+func _open_outline_settings_popup() -> void:
+	if outline_settings_popup == null or pdf_outline_popup == null:
+		return
+	var was_open := pdf_outline_popup.visible
+	_hide_all_popups()
+	if was_open:
+		pdf_outline_popup.visible = true
+	_sync_toolbar()
+	_position_popup_near(outline_settings_popup, pdf_outline_popup)
+
+
+func _setup_tabbar_settings_popup() -> void:
+	tabbar_settings_popup = PanelContainer.new()
+	tabbar_settings_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	tabbar_settings_popup.visible = false
+	tabbar_settings_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 12, 10))
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.custom_minimum_size = Vector2(260, 0)
+	tabbar_settings_popup.add_child(v)
+
+	var lbl := Label.new()
+	lbl.text = "Tab Bar Settings"
+	lbl.add_theme_font_size_override("font_size", 13)
+	v.add_child(lbl)
+
+	var r_sc := _add_labeled_slider(v, "Tab Bar & UI Scale", 0.50, 2.00, 0.05, 1.00, func(val: float):
+		lbl_tab_quick_scale_val.text = "%d%%" % roundi(val * 100.0)
+		if not _ui_scale_dragging:
+			_apply_ui_scale(val)
+	)
+	slider_tab_quick_scale = r_sc["slider"]
+	lbl_tab_quick_scale_val = r_sc["val"]
+	slider_tab_quick_scale.drag_started.connect(func(): _ui_scale_dragging = true)
+	slider_tab_quick_scale.drag_ended.connect(func(_changed: bool):
+		_ui_scale_dragging = false
+		_apply_ui_scale(slider_tab_quick_scale.value)
+	)
+
+	chk_tab_compact = CheckButton.new()
+	chk_tab_compact.text = "Compact Tabs"
+	chk_tab_compact.focus_mode = Control.FOCUS_NONE
+	chk_tab_compact.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["tab_compact_mode"] = on
+		_rebuild_tabs_ui()
+		call_deferred("_layout_floating_hud")
+	)
+	v.add_child(chk_tab_compact)
+
+	chk_tab_hide_single = CheckButton.new()
+	chk_tab_hide_single.text = "Hide Tab Bar with 1 Note"
+	chk_tab_hide_single.focus_mode = Control.FOCUS_NONE
+	chk_tab_hide_single.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["tab_hide_single"] = on
+		_update_single_tab_mode()
+		_rebuild_toolbox_layout()
+		call_deferred("_layout_floating_hud")
+	)
+	v.add_child(chk_tab_hide_single)
+
+	chk_tab_show_close = CheckButton.new()
+	chk_tab_show_close.text = "Show Close Buttons on Tabs"
+	chk_tab_show_close.focus_mode = Control.FOCUS_NONE
+	chk_tab_show_close.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["tab_show_close_btn"] = on
+		_rebuild_tabs_ui()
+	)
+	v.add_child(chk_tab_show_close)
+
+	chk_tab_show_rename = CheckButton.new()
+	chk_tab_show_rename.text = "Show Rename Buttons on Tabs"
+	chk_tab_show_rename.focus_mode = Control.FOCUS_NONE
+	chk_tab_show_rename.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["tab_show_rename_btn"] = on
+		_rebuild_tabs_ui()
+	)
+	v.add_child(chk_tab_show_rename)
+
+	var r_hd := _add_labeled_slider(v, "Tab Hold-to-Drag", 0.10, 0.60, 0.05, 0.25, func(val: float):
+		var cl := clampf(snappedf(val, 0.05), 0.10, 0.60)
+		workspace_settings["tab_hold_delay"] = cl
+		lbl_tab_hold_delay_val.text = "%.2fs" % cl
+		if _tab_hold_timer != null:
+			_tab_hold_timer.wait_time = cl
+	)
+	slider_tab_hold_delay = r_hd["slider"]
+	lbl_tab_hold_delay_val = r_hd["val"]
+	lbl_tab_hold_delay_val.text = "0.25s"
+
+	var act := HBoxContainer.new()
+	act.add_theme_constant_override("separation", 6)
+	var b_new := Button.new()
+	b_new.text = "New Tab"
+	b_new.focus_mode = Control.FOCUS_NONE
+	b_new.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_new.pressed.connect(func():
+		_hide_all_popups()
+		_on_new_tab_pressed()
+	)
+	act.add_child(b_new)
+	var b_co := Button.new()
+	b_co.text = "Close Others"
+	b_co.focus_mode = Control.FOCUS_NONE
+	b_co.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b_co.pressed.connect(func():
+		_hide_all_popups()
+		_close_other_tabs()
+	)
+	act.add_child(b_co)
+	v.add_child(act)
+
+	btn_tab_quick_unsplit = Button.new()
+	btn_tab_quick_unsplit.text = "Exit Split View"
+	btn_tab_quick_unsplit.focus_mode = Control.FOCUS_NONE
+	btn_tab_quick_unsplit.visible = false
+	btn_tab_quick_unsplit.pressed.connect(func():
+		_exit_split_keep(active_tab_idx)
+		_hide_all_popups()
+	)
+	v.add_child(btn_tab_quick_unsplit)
+	canvas_area.add_child(tabbar_settings_popup)
+
+
+func _on_tabbar_empty_gui_input(ev: InputEvent, allow_scroll: bool) -> void:
+	if ev is InputEventMouseButton:
+		var mb := ev as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_open_tabbar_settings_popup(get_global_mouse_position())
+			accept_event()
+		elif mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_tabbar_hold_active = true
+				_tabbar_hold_pos = get_global_mouse_position()
+				if _tabbar_hold_timer != null:
+					_tabbar_hold_timer.start()
+				if allow_scroll and tab_scroll != null:
+					_tab_drag_idx = -2
+					_tab_drag_start = _tabbar_hold_pos
+					_tab_bar_scroll_start_x = _tab_drag_start.x
+					_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal
+					_tab_bar_scrolling = true
+			else:
+				if _tabbar_hold_timer != null:
+					_tabbar_hold_timer.stop()
+				_tabbar_hold_active = false
+
+
+func _open_tabbar_settings_popup(gpos: Vector2) -> void:
+	if tabbar_settings_popup == null or canvas_area == null:
+		return
+	_hide_all_popups()
+	_sync_toolbar()
+	tabbar_settings_popup.visible = true
+	tabbar_settings_popup.reset_size()
+	var ps := tabbar_settings_popup.get_combined_minimum_size()
+	var lp := gpos - canvas_area.global_position
+	var px := clampf(lp.x - ps.x * 0.5, 8.0, maxf(8.0, canvas_area.size.x - ps.x - 8.0))
+	tabbar_settings_popup.position = Vector2(px, 8.0)
+
+
+func _close_other_tabs() -> void:
+	if canvases.size() <= 1:
+		return
+	for i in range(canvases.size() - 1, -1, -1):
+		if i == active_tab_idx:
+			continue
+		if current_mode == ViewMode.SPLIT and (i == split_left_idx or i == split_right_idx):
+			continue
+		_close_tab(i, true)
 
 
 func _setup_export_pdf_popup() -> void:
@@ -6852,11 +7447,55 @@ func _sync_toolbar() -> void:
 		slider_ui_scale.set_value_no_signal(uis)
 		if lbl_ui_scale_val != null:
 			lbl_ui_scale_val.text = "%d%%" % roundi(uis * 100.0)
+	if slider_tab_quick_scale != null and not _ui_scale_dragging:
+		var tuis := float(workspace_settings.get("ui_scale", 1.0))
+		slider_tab_quick_scale.set_value_no_signal(tuis)
+		if lbl_tab_quick_scale_val != null:
+			lbl_tab_quick_scale_val.text = "%d%%" % roundi(tuis * 100.0)
 	if slider_toolbar_scale != null and not _toolbar_scale_dragging:
 		var tbs := float(workspace_settings.get("toolbar_scale", 1.0))
 		slider_toolbar_scale.set_value_no_signal(tbs)
 		if lbl_toolbar_scale_val != null:
 			lbl_toolbar_scale_val.text = "%d%%" % roundi(tbs * 100.0)
+	if slider_tb_quick_scale != null and not _toolbar_scale_dragging:
+		var qtbs := float(workspace_settings.get("toolbar_scale", 1.0))
+		slider_tb_quick_scale.set_value_no_signal(qtbs)
+		if lbl_tb_quick_scale_val != null:
+			lbl_tb_quick_scale_val.text = "%d%%" % roundi(qtbs * 100.0)
+	if opt_tb_quick_lines != null:
+		opt_tb_quick_lines.select(clampi(int(workspace_settings.get("toolbar_line_mode", 0)), 0, 2))
+	if chk_tb_quick_dock != null:
+		chk_tb_quick_dock.set_pressed_no_signal(bool(workspace_settings.get("toolbar_docking_enabled", true)))
+	if chk_tb_quick_edge_float != null:
+		chk_tb_quick_edge_float.set_pressed_no_signal(bool(workspace_settings.get("toolbar_edge_floating", false)))
+	if chk_tb_quick_autofit != null:
+		chk_tb_quick_autofit.set_pressed_no_signal(bool(workspace_settings.get("toolbar_auto_fit_dimensions", true)))
+	var ol_fs_sync := clampi(int(workspace_settings.get("outline_font_size", 11)), 8, 20)
+	if slider_outline_font_size != null:
+		slider_outline_font_size.set_value_no_signal(float(ol_fs_sync))
+	if lbl_outline_font_size_val != null:
+		lbl_outline_font_size_val.text = "%dpx" % ol_fs_sync
+	if slider_ol_quick_font != null:
+		slider_ol_quick_font.set_value_no_signal(float(ol_fs_sync))
+	if lbl_ol_quick_font_val != null:
+		lbl_ol_quick_font_val.text = "%dpx" % ol_fs_sync
+	if chk_ol_quick_pin != null:
+		chk_ol_quick_pin.set_pressed_no_signal(_pdf_outline_pinned)
+	if chk_tab_compact != null:
+		chk_tab_compact.set_pressed_no_signal(bool(workspace_settings.get("tab_compact_mode", false)))
+	if chk_tab_hide_single != null:
+		chk_tab_hide_single.set_pressed_no_signal(bool(workspace_settings.get("tab_hide_single", true)))
+	if chk_tab_show_close != null:
+		chk_tab_show_close.set_pressed_no_signal(bool(workspace_settings.get("tab_show_close_btn", true)))
+	if chk_tab_show_rename != null:
+		chk_tab_show_rename.set_pressed_no_signal(bool(workspace_settings.get("tab_show_rename_btn", true)))
+	if slider_tab_hold_delay != null:
+		var hd := clampf(float(workspace_settings.get("tab_hold_delay", 0.25)), 0.10, 0.60)
+		slider_tab_hold_delay.set_value_no_signal(hd)
+		if lbl_tab_hold_delay_val != null:
+			lbl_tab_hold_delay_val.text = "%.2fs" % hd
+	if btn_tab_quick_unsplit != null:
+		btn_tab_quick_unsplit.visible = (current_mode == ViewMode.SPLIT)
 	var theme_pal := _get_active_theme_def()
 	var theme_btn_rad := int(theme_pal.get("btn_radius", 6))
 	var theme_accent: Color = theme_pal.get("accent", Color(0.42, 0.68, 1.0, 0.95))
@@ -6925,11 +7564,10 @@ func _sync_toolbar() -> void:
 		dashed_on = active_c.selected_strokes[0].is_dashed
 	btn_dashed.modulate = Color(1.35, 1.35, 1.35) if dashed_on else Color(1, 1, 1, 0.65)
 
-	# Highlight active color button with a crisp contrasting check icon + subtle ring
+	# Highlight active color button with a crisp high-contrast check icon (with halo) + ring
 	var show_color_ring := _is_color_ring_visible(active_c)
 	var active_col_idx := active_c.get_active_color_index()
 	var adapt_swatches := active_c.dark_mode and active_c.current_tool != InkCanvas.Tool.HIGHLIGHTER and active_c.current_tool != InkCanvas.Tool.HULL_HIGHLIGHTER
-	var check_tex := UiIcons.get_icon("check", check_px)
 	for i in range(color_buttons.size()):
 		var cb := color_buttons[i]
 		var style: StyleBoxFlat = cb.get_theme_stylebox("normal").duplicate()
@@ -6940,18 +7578,14 @@ func _sync_toolbar() -> void:
 			style.set_border_width_all(2)
 			style.set_expand_margin_all(0.0)
 			var sc := style.bg_color
-			var lum := 0.299 * sc.r + 0.587 * sc.g + 0.114 * sc.b
-			var check_col := Color(0.98, 0.99, 1.0, 0.96) if lum < 0.56 else Color(0.08, 0.10, 0.14, 0.94)
-			var ring_col := Color(theme_text.r, theme_text.g, theme_text.b, 0.62)
-			var dist_ring := absf(sc.r - ring_col.r) + absf(sc.g - ring_col.g) + absf(sc.b - ring_col.b)
-			if dist_ring < 0.45:
-				ring_col = check_col
+			var lum := 0.2126 * UiIcons._srgb_to_lin(sc.r) + 0.7152 * UiIcons._srgb_to_lin(sc.g) + 0.0722 * UiIcons._srgb_to_lin(sc.b)
+			var ring_col := Color(1.0, 1.0, 1.0, 0.85) if lum < 0.34 else Color(0.08, 0.10, 0.14, 0.78)
 			style.border_color = ring_col
-			cb.icon = check_tex
+			cb.icon = UiIcons.make_swatch_check_icon(sc, check_px)
 			cb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			cb.add_theme_color_override("icon_normal_color", check_col)
-			cb.add_theme_color_override("icon_hover_color", check_col)
-			cb.add_theme_color_override("icon_pressed_color", check_col)
+			cb.add_theme_color_override("icon_normal_color", Color.WHITE)
+			cb.add_theme_color_override("icon_hover_color", Color.WHITE)
+			cb.add_theme_color_override("icon_pressed_color", Color.WHITE)
 		else:
 			style.set_border_width_all(1)
 			style.set_expand_margin_all(0.0)
@@ -7213,6 +7847,13 @@ func _rebuild_tabs_ui() -> void:
 		tab_strip.remove_child(ch)
 		ch.queue_free()
 
+	var compact_tabs := bool(workspace_settings.get("tab_compact_mode", false))
+	var show_ren_btn := bool(workspace_settings.get("tab_show_rename_btn", true))
+	var show_cls_btn := bool(workspace_settings.get("tab_show_close_btn", true))
+	var tab_font_sz := 13 if compact_tabs else 15
+	var tab_icon_px := 13.0 if compact_tabs else 15.0
+	var tab_btn_sz := Vector2(24, 24) if compact_tabs else Vector2(28, 28)
+
 	for i in range(canvases.size()):
 		var c := canvases[i]
 		var idx := i
@@ -7248,18 +7889,18 @@ func _rebuild_tabs_ui() -> void:
 			ps.shadow_size = int(pal.get("shadow_size", 0))
 			ps.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
 			ps.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))
-		ps.content_margin_left = 14
-		ps.content_margin_right = 8
-		ps.content_margin_top = 7
-		ps.content_margin_bottom = 7
+		ps.content_margin_left = 9 if compact_tabs else 14
+		ps.content_margin_right = 6 if compact_tabs else 8
+		ps.content_margin_top = 4 if compact_tabs else 7
+		ps.content_margin_bottom = 4 if compact_tabs else 7
 		pill.add_theme_stylebox_override("panel", ps)
 
 		var hb := HBoxContainer.new()
-		hb.add_theme_constant_override("separation", 6)
+		hb.add_theme_constant_override("separation", 4 if compact_tabs else 6)
 		pill.add_child(hb)
 
 		if is_left or is_right:
-			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 14.0, pal["accent"]))
+			hb.add_child(UiIcons.make_icon_rect("panel_left" if is_left else "panel_right", 13.0 if compact_tabs else 14.0, pal["accent"]))
 
 		if _renaming_tab_idx == idx:
 			var le := LineEdit.new()
@@ -7276,29 +7917,35 @@ func _rebuild_tabs_ui() -> void:
 		else:
 			var lbl_t := Label.new()
 			lbl_t.text = c.current_note
-			lbl_t.add_theme_font_size_override("font_size", 15)
+			lbl_t.add_theme_font_size_override("font_size", tab_font_sz)
+			if compact_tabs:
+				lbl_t.custom_minimum_size.x = minf(110.0, lbl_t.get_theme_font("font").get_string_size(c.current_note, HORIZONTAL_ALIGNMENT_LEFT, -1, tab_font_sz).x + 2.0)
+				lbl_t.clip_text = true
+				lbl_t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(1.0, 1.0, 1.0, 0.72)
 			hb.add_child(lbl_t)
 
-		var b_ren := Button.new()
-		UiIcons.apply_button_icon(b_ren, "pen", 15.0)
-		b_ren.flat = true
-		b_ren.focus_mode = Control.FOCUS_NONE
-		b_ren.custom_minimum_size = Vector2(28, 28)
-		b_ren.tooltip_text = "Rename Note"
-		b_ren.modulate = Color(1.0, 1.0, 1.0, 0.78)
-		b_ren.pressed.connect(func(): _start_inline_rename(idx))
-		hb.add_child(b_ren)
+		if show_ren_btn:
+			var b_ren := Button.new()
+			UiIcons.apply_button_icon(b_ren, "pen", tab_icon_px)
+			b_ren.flat = true
+			b_ren.focus_mode = Control.FOCUS_NONE
+			b_ren.custom_minimum_size = tab_btn_sz
+			b_ren.tooltip_text = "Rename Note"
+			b_ren.modulate = Color(1.0, 1.0, 1.0, 0.78)
+			b_ren.pressed.connect(func(): _start_inline_rename(idx))
+			hb.add_child(b_ren)
 
-		var b_close := Button.new()
-		UiIcons.apply_button_icon(b_close, "close", 15.0)
-		b_close.flat = true
-		b_close.focus_mode = Control.FOCUS_NONE
-		b_close.custom_minimum_size = Vector2(28, 28)
-		b_close.tooltip_text = "Close Tab"
-		b_close.modulate = Color(1.0, 1.0, 1.0, 0.85)
-		b_close.pressed.connect(func(): _close_tab(idx, true))
-		hb.add_child(b_close)
+		if show_cls_btn:
+			var b_close := Button.new()
+			UiIcons.apply_button_icon(b_close, "close", tab_icon_px)
+			b_close.flat = true
+			b_close.focus_mode = Control.FOCUS_NONE
+			b_close.custom_minimum_size = tab_btn_sz
+			b_close.tooltip_text = "Close Tab"
+			b_close.modulate = Color(1.0, 1.0, 1.0, 0.85)
+			b_close.pressed.connect(func(): _close_tab(idx, true))
+			hb.add_child(b_close)
 
 		pill.gui_input.connect(func(ev: InputEvent):
 			if _renaming_tab_idx == idx:
@@ -7974,6 +8621,8 @@ func _load_workspace() -> void:
 	var ol_h := float(workspace_settings.get("outline_popup_h", 0.0))
 	if ol_w >= 220.0 and ol_h >= 150.0:
 		_pdf_outline_custom_size = Vector2(ol_w, ol_h)
+	if _tab_hold_timer != null:
+		_tab_hold_timer.wait_time = clampf(float(workspace_settings.get("tab_hold_delay", 0.25)), 0.10, 0.60)
 	_apply_runtime_performance_settings(false, true)
 
 	if parsed.has("presets") and typeof(parsed["presets"]) == TYPE_DICTIONARY:
