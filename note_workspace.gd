@@ -8387,7 +8387,8 @@ func _import_np_as_new_note(np_path: String) -> void:
 
 
 func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
-	if pdf_path.get_extension().to_lower() == "np" and NPImporter.is_bulk_np(pdf_path) and notes_manager != null:
+	var is_np := (NotesManager.resolve_import_filename(pdf_path).get_extension().to_lower() == "np" or pdf_path.get_extension().to_lower() == "np")
+	if is_np and NPImporter.is_bulk_np(pdf_path) and notes_manager != null:
 		_import_bulk_np_archive(nb, pdf_path)
 		return
 	var final_title := title
@@ -8399,7 +8400,7 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 	var idx := _create_canvas_tab(nb, final_title, false)
 	var c := canvases[idx]
 	c._clear_canvas_for_new_note()
-	if pdf_path.get_extension().to_lower() == "np":
+	if is_np:
 		var res := NPImporter.import_np_into_canvas(c, pdf_path)
 		var cb: Rect2 = res.get("content_bounds", Rect2())
 		c.zoom = 0.8

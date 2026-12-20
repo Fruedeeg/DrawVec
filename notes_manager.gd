@@ -4345,9 +4345,127 @@ func import_picked_pdf_as_note(path: String) -> void:
 	_on_pdf_file_selected(path)
 
 
+static func _query_android_content_display_name(uri_str: String) -> String:
+	if OS.get_name() != "Android" or not uri_str.begins_with("content://"):
+		return ""
+	if not Engine.has_singleton("AndroidRuntime"):
+		return ""
+	var android_rt = Engine.get_singleton("AndroidRuntime")
+	if android_rt == null:
+		return ""
+	var activity = android_rt.getActivity()
+	if activity == null:
+		return ""
+	var resolver = activity.getContentResolver()
+	if resolver == null:
+		return ""
+	var uri_cls = JavaClassWrapper.wrap("android.net.Uri")
+	if uri_cls == null:
+		return ""
+	var uri = uri_cls.parse(uri_str)
+	if uri == null:
+		return ""
+	var cursor = resolver.query(uri, PackedStringArray(["_display_name"]), null, null, null)
+	if cursor == null:
+		cursor = resolver.query(uri, null, null, null, null)
+	if cursor == null:
+		return ""
+	var disp := ""
+	if cursor.moveToFirst():
+		var col_idx := int(cursor.getColumnIndex("_display_name"))
+		if col_idx >= 0:
+			var val = cursor.getString(col_idx)
+			if val != null:
+				disp = str(val).strip_edges()
+	cursor.close()
+	return disp
+
+
+static func _is_opaque_android_id(name_str: String) -> bool:
+	var s := name_str.strip_edges().to_lower()
+	if s.is_empty():
+		return true
+	if s.is_valid_int():
+		return true
+	var rx := RegEx.new()
+	rx.compile("^(msf|document|image|video|audio|downloads|raw):\\d+$")
+	return rx.search(s) != null
+
+
+static func _peek_opaque_import_filename(path: String) -> String:
+	var gp := ProjectSettings.globalize_path(path)
+	var open_p := path if FileAccess.file_exists(path) else (gp if FileAccess.file_exists(gp) else "")
+	if not open_p.is_empty():
+		var f := FileAccess.open(open_p, FileAccess.READ)
+		if f != null:
+			var head := f.get_buffer(5).get_string_from_ascii()
+			f.close()
+			if head.begins_with("%PDF-"):
+				var pt := PDFImporter.peek_pdf_title(open_p)
+				if not pt.is_empty():
+					return pt + ".pdf"
+				return "Imported PDF.pdf"
+			elif head.begins_with("PK"):
+				var nt := NPImporter.peek_note_title(open_p)
+				if not nt.is_empty():
+					return nt + ".np"
+				return "Imported Note.np"
+	return "Imported PDF.pdf"
+
+
+static func resolve_import_filename(path: String) -> String:
+	if path.is_empty():
+		return ""
+	if OS.get_name() == "Android" and path.begins_with("content://"):
+		var disp := _query_android_content_display_name(path)
+		if not disp.is_empty():
+			return disp.replace("\\", "/").get_file().strip_edges()
+
+	var cleaned := path.strip_edges()
+	if cleaned.begins_with("content://") or cleaned.begins_with("file://"):
+		var q_pos := cleaned.find("?")
+		if q_pos != -1:
+			cleaned = cleaned.substr(0, q_pos)
+		var h_pos := cleaned.find("#")
+		if h_pos != -1:
+			cleaned = cleaned.substr(0, h_pos)
+
+	var decoded := cleaned
+	for _i in range(2):
+		var next_d := decoded.uri_decode()
+		if next_d == decoded:
+			break
+		decoded = next_d
+
+	var seg := decoded.replace("\\", "/").get_file().strip_edges()
+	var colon_pos := seg.rfind(":")
+	if colon_pos != -1:
+		if _is_opaque_android_id(seg):
+			return _peek_opaque_import_filename(path)
+		seg = seg.substr(colon_pos + 1).strip_edges()
+	if _is_opaque_android_id(seg):
+		return _peek_opaque_import_filename(path)
+	return seg
+
+
+static func resolve_import_note_title(path: String) -> String:
+	var fname := resolve_import_filename(path)
+	var ext_l := fname.get_extension().to_lower()
+	var base := fname.get_basename() if (ext_l in ["pdf", "np"]) else fname
+	if path.find("drawvec_inbox") != -1:
+		var rx_uid := RegEx.new()
+		rx_uid.compile("_[0-9A-Fa-f]{8}$")
+		var m := rx_uid.search(base)
+		if m != null and m.get_start() > 0:
+			base = base.substr(0, m.get_start())
+	return base.strip_edges()
+
+
 func _on_pdf_file_selected(path: String) -> void:
-	var raw_name := path.get_file().get_basename()
-	if path.get_extension().to_lower() == "np":
+	var resolved_file := resolve_import_filename(path)
+	var is_np := (resolved_file.get_extension().to_lower() == "np" or path.get_extension().to_lower() == "np")
+	var raw_name := resolve_import_note_title(path)
+	if is_np:
 		if NPImporter.is_bulk_np(path):
 			pdf_note_imported.emit(selected_manager_notebook, sanitize_name(raw_name), path)
 			return

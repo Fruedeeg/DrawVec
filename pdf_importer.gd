@@ -302,6 +302,58 @@ static func get_outline(global_path: String) -> Array:
 	return items
 
 
+static func peek_pdf_title(global_path: String) -> String:
+	if global_path.is_empty():
+		return ""
+	var gp := ProjectSettings.globalize_path(global_path)
+	if not FileAccess.file_exists(gp):
+		return ""
+	var f := FileAccess.open(gp, FileAccess.READ)
+	if f == null:
+		return ""
+	var file_len := f.get_length()
+	if file_len < 32:
+		f.close()
+		return ""
+	var hdr := f.get_buffer(5).get_string_from_ascii()
+	if not hdr.begins_with("%PDF-"):
+		f.close()
+		return ""
+	var tail_sz := mini(4096, file_len)
+	f.seek(file_len - tail_sz)
+	var tail_txt := _bytes_to_safe_ascii(f.get_buffer(tail_sz))
+	var info_id := _pdf_ref_for_key(tail_txt, "Info")
+	var startxref_off := -1
+	var sx_all := _get_rx("startxref\\s+(\\d+)").search_all(tail_txt)
+	if not sx_all.is_empty():
+		startxref_off = int(sx_all[-1].get_string(1))
+	if startxref_off < 0 or startxref_off >= file_len:
+		f.close()
+		return ""
+	var ctx := {
+		"file": f,
+		"file_len": file_len,
+		"xref": {},
+		"obj_cache": {},
+		"objstm_loaded": {},
+		"root_id": -1
+	}
+	_load_xref_chain(ctx, startxref_off, {})
+	if info_id <= 0:
+		var back_sz := mini(2048, file_len - startxref_off)
+		if back_sz > 0:
+			f.seek(startxref_off)
+			var x_txt := _bytes_to_safe_ascii(f.get_buffer(back_sz))
+			info_id = _pdf_ref_for_key(x_txt, "Info")
+	var title := ""
+	if info_id > 0:
+		var info_bytes := _pdf_get_obj_bytes(ctx, info_id)
+		if not info_bytes.is_empty():
+			title = _decode_pdf_title_bytes(info_bytes)
+	f.close()
+	return title.strip_edges()
+
+
 static func _get_rx(pattern: String) -> RegEx:
 	var rx: RegEx = _rx_cache.get(pattern, null)
 	if rx == null:

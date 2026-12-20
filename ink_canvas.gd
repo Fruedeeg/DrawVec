@@ -9423,7 +9423,11 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	if not DirAccess.dir_exists_absolute(assets_dir):
 		DirAccess.make_dir_recursive_absolute(assets_dir)
 
-	var pdf_filename := pdf_source_path.get_file()
+	var pdf_filename := NotesManager.resolve_import_filename(pdf_source_path).validate_filename().strip_edges()
+	if pdf_filename.is_empty():
+		pdf_filename = "imported.pdf"
+	if pdf_filename.get_extension().to_lower() != "pdf":
+		pdf_filename += ".pdf"
 	var dest_pdf := assets_dir + "/" + pdf_filename
 	var global_dest_pdf := ProjectSettings.globalize_path(dest_pdf)
 	if global_source.simplify_path() != global_dest_pdf.simplify_path():

@@ -994,8 +994,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			ext = "bin"
 		}
 
-		let dst = inboxDir().appendingPathComponent("\(safeBase)_\(uid).\(ext)")
+		let subDir = inboxDir().appendingPathComponent(String(uid), isDirectory: true)
 		do {
+			try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+			let dst = subDir.appendingPathComponent("\(safeBase).\(ext)")
 			if FileManager.default.fileExists(atPath: dst.path) {
 				try FileManager.default.removeItem(at: dst)
 			}
