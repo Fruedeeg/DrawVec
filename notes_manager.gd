@@ -1528,7 +1528,8 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		"paper_color": pcol.to_html(false),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
-		"pdf_locked": bool(snap.get("pdf_locked", false))
+		"pdf_locked": bool(snap.get("pdf_locked", false)),
+		"images_locked": bool(snap.get("images_locked", false))
 	}
 
 
@@ -1651,6 +1652,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
+		"images_locked": bool(snap.get("images_locked", false)),
 		"s_pts": s_pts,
 		"s_ws": s_ws,
 		"s_offs": s_offs,

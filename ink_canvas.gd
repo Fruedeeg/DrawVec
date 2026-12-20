@@ -97,6 +97,8 @@ var ink_layer: Node2D
 @export var zoom_step_factor := 1.1
 @export var pan_inertia_enabled := true
 @export_range(0.5, 8.0) var pan_inertia_decay := 2.6
+@export var vertical_scroll_lock_enabled := true
+@export_range(5.0, 45.0) var vertical_scroll_lock_angle := 22.0
 @export var palm_rejection_ms := 400
 @export var finger_draw_mode := false
 @export var touch_hold_menu_delay := 0.28:
@@ -107,6 +109,7 @@ var ink_layer: Node2D
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
 @export var pdf_locked := false
+@export var images_locked := false
 @export var pdf_page_width := 850.0
 @export var pdf_page_gap := 40.0
 @export var pdf_column_gap := 28.0
@@ -148,6 +151,7 @@ var current_notebook := "General"
 var current_note := "Quick Note"
 
 signal tool_changed
+signal pdf_view_changed
 @export var show_internal_toolbar: bool = true
 # To this:
 
@@ -260,6 +264,7 @@ var btn_sel_dashed: Button
 var btn_sel_pdf_dual: Button
 var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
+var btn_sel_lock_img: Button
 var btn_sel_arrange_grid: Button
 const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
@@ -342,6 +347,15 @@ const PAN_INERTIA_STOP_PX := 12.0
 const PAN_INERTIA_MAX_SPEED_PX := 14000.0
 var _pan_samples: Array[Dictionary] = []
 var _pan_last_sample_usec: int = 0
+var _pan_axis_accum := Vector2.ZERO
+var _pan_axis_unlocked_x := false
+var _last_reported_pdf_page: int = -1
+var _last_reported_pdf_count: int = -1
+var _pdf_badge_style_light: StyleBoxFlat
+var _pdf_badge_style_dark: StyleBoxFlat
+var _pdf_badge_style_themed: StyleBoxFlat
+var _pdf_badge_text_color: Color = Color(0.96, 0.97, 0.99, 0.95)
+var _pdf_badge_has_theme := false
 var _pan_vel_px := Vector2.ZERO
 var _pan_inertia_active := false
 var cursor_pos := Vector2(-100, -100)
@@ -1095,7 +1109,7 @@ func _sync_live_resize_offset() -> void:
 	origin.x = _live_resize_start_origin_x + (position.x - _live_resize_start_x) / zoom
 	if _is_editing_text():
 		_sync_text_editor_layout()
-	if _has_selection() or _is_editing_text():
+	if overlay != null:
 		overlay.queue_redraw()
 
 
@@ -1813,6 +1827,113 @@ func _update_process_state() -> void:
 func _reset_pan_samples() -> void:
 	_pan_samples.clear()
 	_pan_last_sample_usec = Time.get_ticks_usec()
+	_pan_axis_accum = Vector2.ZERO
+	_pan_axis_unlocked_x = false
+
+
+func _is_note_taller_than_wide() -> bool:
+	var has_b := false
+	var b := Rect2()
+	for img in images:
+		var ib := img.get_bounds()
+		b = ib if not has_b else b.merge(ib)
+		has_b = true
+	for s in strokes:
+		if s.bounds.size != Vector2.ZERO:
+			b = s.bounds if not has_b else b.merge(s.bounds)
+			has_b = true
+	for txt in texts:
+		var tb := txt.get_bounds()
+		b = tb if not has_b else b.merge(tb)
+		has_b = true
+	if not has_b:
+		return false
+	return b.size.y > b.size.x * 1.05
+
+
+func _filter_pan_delta(delta_screen: Vector2) -> Vector2:
+	if not vertical_scroll_lock_enabled or delta_screen == Vector2.ZERO:
+		return delta_screen
+	if not _is_note_taller_than_wide():
+		return delta_screen
+	_pan_axis_accum += delta_screen
+	if _pan_axis_unlocked_x:
+		return delta_screen
+	var thresh := tan(deg_to_rad(clampf(vertical_scroll_lock_angle, 5.0, 45.0)))
+	var ax := absf(_pan_axis_accum.x)
+	var ay := absf(_pan_axis_accum.y)
+	if ax > 16.0 and ax > ay * thresh:
+		_pan_axis_unlocked_x = true
+		return delta_screen
+	if absf(delta_screen.x) <= absf(delta_screen.y) * thresh or (ay >= 6.0 and ax <= ay * thresh):
+		return Vector2(0.0, delta_screen.y)
+	return delta_screen
+
+
+func get_pdf_page_stats() -> Dictionary:
+	var pdfs: Array[NoteImage] = []
+	for img in images:
+		if img.is_pdf_document_page():
+			pdfs.append(img)
+	if pdfs.is_empty():
+		return {"count": 0, "current": 0, "pdf_path": ""}
+	var view_center := origin + (size * 0.5) / maxf(0.01, zoom)
+	var best_img: NoteImage = pdfs[0]
+	var best_dist := INF
+	for p in pdfs:
+		var c := p.rect.get_center()
+		var d := absf(c.y - view_center.y) + absf(c.x - view_center.x) * 0.35
+		if d < best_dist:
+			best_dist = d
+			best_img = p
+	var gp := ""
+	if best_img.pdf_global_path != "":
+		gp = ProjectSettings.globalize_path(best_img.pdf_global_path)
+	elif best_img.rel_path != "":
+		gp = ProjectSettings.globalize_path(_get_note_base_dir() + "/" + best_img.rel_path)
+	return {"count": pdfs.size(), "current": best_img.pdf_page_index + 1, "pdf_path": gp}
+
+
+func get_pdf_outline() -> Array:
+	var st := get_pdf_page_stats()
+	var gp: String = str(st.get("pdf_path", ""))
+	if gp.is_empty():
+		return []
+	return PDFImporter.get_outline(gp)
+
+
+func jump_to_pdf_page(page_num_1based: int) -> bool:
+	var pdfs: Array[NoteImage] = []
+	for img in images:
+		if img.is_pdf_document_page():
+			pdfs.append(img)
+	if pdfs.is_empty():
+		return false
+	pdfs.sort_custom(func(a: NoteImage, b: NoteImage) -> bool: return a.pdf_page_index < b.pdf_page_index)
+	var target_idx := clampi(page_num_1based - 1, 0, pdfs.size() - 1)
+	var target: NoteImage = null
+	for p in pdfs:
+		if p.pdf_page_index == target_idx:
+			target = p
+			break
+	if target == null:
+		target = pdfs[target_idx]
+	_stop_pan_inertia(true)
+	var z := maxf(0.05, zoom)
+	origin = Vector2(target.rect.get_center().x - (size.x * 0.5) / z, target.rect.position.y - 16.0 / z)
+	_refresh()
+	pdf_view_changed.emit()
+	return true
+
+
+func _check_emit_pdf_view_changed() -> void:
+	var st := get_pdf_page_stats()
+	var cnt: int = int(st["count"])
+	var cur: int = int(st["current"])
+	if cnt != _last_reported_pdf_count or cur != _last_reported_pdf_page:
+		_last_reported_pdf_count = cnt
+		_last_reported_pdf_page = cur
+		pdf_view_changed.emit()
 
 
 func _record_pan_sample(origin_delta_screen_px: Vector2) -> void:
@@ -2263,6 +2384,7 @@ func _clear_canvas_for_new_note() -> void:
 	texts.clear()
 	_note_initialized = true
 	pdf_locked = false
+	images_locked = false
 	origin = Vector2.ZERO
 	zoom = 1.0
 	_content_dirty = true
@@ -2296,7 +2418,8 @@ func _capture_state_sig() -> Dictionary:
 		"pc": paper_color,
 		"pdp": pdf_dual_page,
 		"pca": pdf_cover_alone,
-		"plk": pdf_locked
+		"plk": pdf_locked,
+		"ilk": images_locked
 	}
 
 
@@ -2348,7 +2471,8 @@ func _build_fast_snapshot() -> Dictionary:
 		"paper_color": paper_color,
 		"pdf_dual_page": pdf_dual_page,
 		"pdf_cover_alone": pdf_cover_alone,
-		"pdf_locked": pdf_locked
+		"pdf_locked": pdf_locked,
+		"images_locked": images_locked
 	}
 
 
@@ -2482,6 +2606,7 @@ func load_notes() -> void:
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
+		images_locked = bool(cached_snap.get("images_locked", false))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
 
@@ -2586,6 +2711,7 @@ func load_notes() -> void:
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
+		images_locked = bool(cached_snap.get("images_locked", false))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
 
@@ -2623,6 +2749,7 @@ func load_notes() -> void:
 		pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
 		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(parsed.get("pdf_locked", false))
+		images_locked = bool(parsed.get("images_locked", false))
 
 		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
 			var v: Dictionary = parsed["view"]
@@ -3300,9 +3427,10 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		elif touch_drag_handle != -1:
 			_handle_lasso_select_motion(e.position)
 		else:
-			origin -= e.relative / zoom
+			var pd := _filter_pan_delta(e.relative)
+			origin -= pd / zoom
 			if _touch_gesture_max_fingers <= 1:
-				_record_pan_sample(-e.relative)
+				_record_pan_sample(-pd)
 			else:
 				_reset_pan_samples()
 			_refresh_navigation()
@@ -3965,8 +4093,9 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 		mouse_default_cursor_shape = Control.CURSOR_ARROW
 
 	if panning:
-		origin -= e.relative / zoom
-		_record_pan_sample(-e.relative)
+		var pd := _filter_pan_delta(e.relative)
+		origin -= pd / zoom
+		_record_pan_sample(-pd)
 		_refresh_navigation()
 	elif line_active:
 		_update_line(e.position)
@@ -4205,7 +4334,8 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		else:
 			live = null
 			panning = true
-			origin -= e.relative / zoom
+			var pd := _filter_pan_delta(e.relative)
+			origin -= pd / zoom
 			_refresh_navigation()
 			return
 	elif pen_stroke:
@@ -6746,11 +6876,26 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	selected_texts.clear()
 
 	if cand_strokes.is_empty() and cand_texts.is_empty():
-		selected_images = cand_images
+		if images_locked:
+			var pdf_only: Array[NoteImage] = []
+			var non_pdf_only: Array[NoteImage] = []
+			for img in cand_images:
+				if img.is_pdf_document_page():
+					pdf_only.append(img)
+				else:
+					non_pdf_only.append(img)
+			if pdf_only.is_empty() and non_pdf_only.size() == 1:
+				selected_images = non_pdf_only
+			else:
+				selected_images = pdf_only
+		else:
+			selected_images = cand_images
 	else:
 		selected_strokes = cand_strokes
 		selected_texts = cand_texts
 		for img in cand_images:
+			if images_locked and not img.is_pdf_document_page():
+				continue
 			var only_inside := _is_selection_only_inside_image(img, sel_poly)
 			if not only_inside:
 				selected_images.append(img)
@@ -8177,10 +8322,22 @@ func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
 	var hud_bg: Color = pal.get("hud_bg", Color(0.12, 0.14, 0.18, 0.95))
 	var border_col: Color = pal.get("border", Color(1, 1, 1, 0.14))
 	var rad := int(pal.get("hud_radius", 8))
+	var btn_rad := int(pal.get("btn_radius", 5))
+	var txt_col: Color = pal.get("text", Color(0.96, 0.97, 0.99, 0.95))
 	var bw := int(pal.get("border_w", 1))
 	var sh_sz := int(pal.get("shadow_size", 0))
 	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
 	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	var badge_rad := mini(btn_rad, 6)
+	_pdf_badge_style_themed = UiIcons.smooth_stylebox(StyleBoxFlat.new(), 12 if badge_rad > 0 else 1, 1.0 if badge_rad > 0 else 0.0)
+	_pdf_badge_style_themed.bg_color = Color(hud_bg.r, hud_bg.g, hud_bg.b, clampf(hud_bg.a, 0.86, 0.96))
+	_pdf_badge_style_themed.border_color = border_col
+	_pdf_badge_style_themed.set_border_width_all(maxi(1, bw))
+	_pdf_badge_style_themed.set_corner_radius_all(badge_rad)
+	_pdf_badge_text_color = txt_col
+	_pdf_badge_has_theme = true
+	if overlay != null:
+		overlay.queue_redraw()
 	for pc_var in [selection_menu, text_format_menu, selection_top_bar, touch_context_menu]:
 		var pc := pc_var as PanelContainer
 		if pc == null:
@@ -8979,6 +9136,15 @@ func set_pdf_dual_page(enabled: bool, reflow_existing: bool = true) -> void:
 		reflow_pdf_pages(true)
 	else:
 		_refresh()
+
+
+func set_images_locked(locked: bool) -> void:
+	if images_locked == locked:
+		return
+	images_locked = locked
+	mark_content_dirty()
+	_update_selection_menu()
+	tool_changed.emit()
 
 
 func set_pdf_locked(locked: bool) -> void:
@@ -10408,6 +10574,46 @@ func _draw_hl_slot(slot: int) -> void:
 			lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
 
 func _draw_overlay() -> void:
+	_check_emit_pdf_view_changed()
+	# Subtle page number badge at bottom-right of each visible PDF page
+	var view_ov := _visible_world_rect()
+	var f_badge: Font = get_theme_default_font()
+	if f_badge == null:
+		f_badge = ThemeDB.fallback_font
+	if f_badge != null:
+		if _pdf_badge_style_light == null:
+			_pdf_badge_style_light = StyleBoxFlat.new()
+			_pdf_badge_style_light.bg_color = Color(0.10, 0.12, 0.16, 0.72)
+			_pdf_badge_style_light.border_color = Color(1.0, 1.0, 1.0, 0.18)
+			_pdf_badge_style_light.set_border_width_all(1)
+			_pdf_badge_style_light.set_corner_radius_all(5)
+		if _pdf_badge_style_dark == null:
+			_pdf_badge_style_dark = StyleBoxFlat.new()
+			_pdf_badge_style_dark.bg_color = Color(0.92, 0.94, 0.98, 0.78)
+			_pdf_badge_style_dark.border_color = Color(0.0, 0.0, 0.0, 0.20)
+			_pdf_badge_style_dark.set_border_width_all(1)
+			_pdf_badge_style_dark.set_corner_radius_all(5)
+		var b_style := _pdf_badge_style_themed if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (_pdf_badge_style_dark if dark_mode else _pdf_badge_style_light)
+		var b_txt_col := _pdf_badge_text_color if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (Color(0.10, 0.12, 0.16, 0.95) if dark_mode else Color(0.96, 0.97, 0.99, 0.95))
+		for img: NoteImage in _ordered_images:
+			if not img.is_pdf_document_page():
+				continue
+			if not view_ov.intersects(img.get_bounds()):
+				continue
+			if img.rect.size.x * zoom < 64.0:
+				continue
+			var br := to_screen(img.rect.position + img.rect.size)
+			var p_txt := str(img.pdf_page_index + 1)
+			var fsz := 11
+			var tsz := f_badge.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+			var bw := maxf(22.0, tsz.x + 12.0)
+			var bh := 18.0
+			var brect := Rect2(br.x - bw - 6.0, br.y - bh - 6.0, bw, bh)
+			overlay.draw_style_box(b_style, brect)
+			var tx := brect.position.x + (bw - tsz.x) * 0.5
+			var ty := brect.position.y + (bh + f_badge.get_ascent(fsz) - f_badge.get_descent(fsz)) * 0.5
+			overlay.draw_string(f_badge, Vector2(tx, ty), p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, b_txt_col)
+
 	if live != null and not live.is_highlighter:
 		live.update_mesh()
 		if live.has_geometry():
@@ -10795,6 +11001,10 @@ func _update_selection_menu() -> void:
 			btn_sel_whole_pdf.visible = has_pdf_sel
 		if btn_sel_lock_pdf != null:
 			btn_sel_lock_pdf.visible = has_pdf_sel and not pdf_locked
+		if btn_sel_lock_img != null:
+			btn_sel_lock_img.visible = (non_pdf_count > 0)
+			if btn_sel_lock_img.visible:
+				UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 16.0, "Unlock Images" if images_locked else "Lock Images")
 		if btn_sel_arrange_grid != null:
 			btn_sel_arrange_grid.visible = (selected_images.size() >= 2 and non_pdf_count > 0)
 	elif btn_sel_arrange_grid != null:
@@ -11386,6 +11596,14 @@ func _setup_gui() -> void:
 	btn_sel_lock_pdf.visible = false
 	btn_sel_lock_pdf.pressed.connect(func(): set_pdf_locked(true))
 	m_hbox.add_child(btn_sel_lock_pdf)
+
+	btn_sel_lock_img = Button.new()
+	UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 16.0, "Lock Images")
+	btn_sel_lock_img.focus_mode = Control.FOCUS_NONE
+	btn_sel_lock_img.tooltip_text = "Lock images in this note (only selectable when alone in selection)"
+	btn_sel_lock_img.visible = false
+	btn_sel_lock_img.pressed.connect(func(): set_images_locked(not images_locked))
+	m_hbox.add_child(btn_sel_lock_img)
 
 	btn_sel_arrange_grid = Button.new()
 	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")

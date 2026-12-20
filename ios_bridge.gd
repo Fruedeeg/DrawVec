@@ -207,6 +207,17 @@ static func pdf_page_sizes(global_path: String) -> PackedVector2Array:
 	return out
 
 
+static func pdf_outline(global_path: String) -> Array:
+	if not is_available() or global_path.is_empty():
+		return []
+	var gp := ProjectSettings.globalize_path(global_path)
+	var res := _rpc_call({"cmd": "pdf_outline", "path": gp}, 6000)
+	if not bool(res.get("ok", false)):
+		return []
+	var items: Variant = res.get("items", [])
+	return items if items is Array else []
+
+
 static func pdf_render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if not is_available() or global_path.is_empty():
 		return null

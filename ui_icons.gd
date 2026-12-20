@@ -46,6 +46,7 @@ const SVG_DATA: Dictionary = {
 	"plus": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M5 12h14\" /><path d=\"M12 5v14\" /></svg>",
 	"minus": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M5 12h14\" /></svg>",
 	"check": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M20 6 9 17l-5-5\" /></svg>",
+	"outline": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"8\" y1=\"6\" x2=\"21\" y2=\"6\"/><line x1=\"8\" y1=\"12\" x2=\"21\" y2=\"12\"/><line x1=\"8\" y1=\"18\" x2=\"21\" y2=\"18\"/><circle cx=\"4\" cy=\"6\" r=\"1\" fill=\"#ffffff\"/><circle cx=\"4\" cy=\"12\" r=\"1\" fill=\"#ffffff\"/><circle cx=\"4\" cy=\"18\" r=\"1\" fill=\"#ffffff\"/></svg>",
 	"redo": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m15 14 5-5-5-5\" /><path d=\"M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13\" /></svg>",
 	"rotate_cw": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\" /><path d=\"M21 3v5h-5\" /></svg>",
 	"send_back": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M12 17V3\" /><path d=\"m6 11 6 6 6-6\" /><path d=\"M19 21H5\" /></svg>",
@@ -373,6 +374,25 @@ static func make_toggle_icon(on: bool, track_col: Color, knob_col: Color, border
 	var krx := 0 if sharp else 6
 	var kx := 19 if on else 5
 	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"20\" viewBox=\"0 0 36 20\"><rect x=\"1\" y=\"1\" width=\"34\" height=\"18\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1.6\"/><rect x=\"%d\" y=\"4\" width=\"12\" height=\"12\" rx=\"%d\" ry=\"%d\" fill=\"%s\"/></svg>" % [rx, rx, th, bh, kx, krx, krx, kh]
+	var tex := DPITexture.create_from_string(svg, 1.0)
+	_cache[key] = tex
+	return tex
+
+
+static func make_split_grabber(pill_col: Color, border_col: Color, dot_col: Color, sharp: bool) -> Texture2D:
+	var ph := "#" + pill_col.to_html(false)
+	var bh := "#" + border_col.to_html(false)
+	var dh := "#" + dot_col.to_html(false)
+	var key := "sgrab_%s_%s_%s_%d" % [ph, bh, dh, 1 if sharp else 0]
+	if _cache.has(key):
+		return _cache[key]
+	var rx := 0 if sharp else 4
+	var dots := ""
+	if sharp:
+		dots = "<rect x=\"3\" y=\"13\" width=\"4\" height=\"2\" fill=\"%s\"/><rect x=\"3\" y=\"19\" width=\"4\" height=\"2\" fill=\"%s\"/><rect x=\"3\" y=\"25\" width=\"4\" height=\"2\" fill=\"%s\"/>" % [dh, dh, dh]
+	else:
+		dots = "<circle cx=\"5\" cy=\"14\" r=\"1.3\" fill=\"%s\"/><circle cx=\"5\" cy=\"20\" r=\"1.3\" fill=\"%s\"/><circle cx=\"5\" cy=\"26\" r=\"1.3\" fill=\"%s\"/>" % [dh, dh, dh]
+	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"40\" viewBox=\"0 0 10 40\"><rect x=\"1\" y=\"2\" width=\"8\" height=\"36\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"1.2\"/>%s</svg>" % [rx, rx, ph, bh, dots]
 	var tex := DPITexture.create_from_string(svg, 1.0)
 	_cache[key] = tex
 	return tex

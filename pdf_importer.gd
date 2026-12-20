@@ -2,6 +2,8 @@ class_name PDFImporter
 extends RefCounted
 
 static var _docs := {}  # global_path -> PDFDocument
+static var _outline_cache := {}  # global_path -> Array[Dictionary]
+static var _rx_cache := {}  # pattern -> RegEx
 static var _pdf_mutex: Mutex = Mutex.new()
 static var _thumb_dir_ready := false
 const MAX_TEX_SIDE := 4096
@@ -281,3 +283,699 @@ for ($i=0; $i -lt $d.PageCount; $i++) {
 static func _render_pdftoppm(pdf_path: String, out_dir: String) -> bool:
 	var out: Array = []
 	return OS.execute("pdftoppm", ["-png", "-r", "120", pdf_path, out_dir + "/page"], out, true) == 0
+
+
+# ---------------------------------------------------------------- PDF Outline / TOC Extraction
+
+static func get_outline(global_path: String) -> Array:
+	if global_path.is_empty():
+		return []
+	var gp := ProjectSettings.globalize_path(global_path)
+	if _outline_cache.has(gp):
+		return _outline_cache[gp]
+	var items: Array = []
+	if IOSBridge.is_available():
+		items = IOSBridge.pdf_outline(gp)
+	if items.is_empty() and FileAccess.file_exists(gp):
+		items = _parse_pdf_outline_gdscript(gp)
+	_outline_cache[gp] = items
+	return items
+
+
+static func _get_rx(pattern: String) -> RegEx:
+	var rx: RegEx = _rx_cache.get(pattern, null)
+	if rx == null:
+		rx = RegEx.new()
+		rx.compile(pattern)
+		_rx_cache[pattern] = rx
+	return rx
+
+
+static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
+	var f := FileAccess.open(global_path, FileAccess.READ)
+	if f == null:
+		return []
+	var file_len := f.get_length()
+	if file_len < 32:
+		f.close()
+		return []
+
+	var ctx := {
+		"file": f,
+		"file_len": file_len,
+		"xref": {},        # obj_num -> [type, field1, field2]
+		"obj_cache": {},   # obj_num -> PackedByteArray
+		"objstm_loaded": {},
+		"root_id": -1
+	}
+
+	# 1. Read startxref from tail of file and parse XRef table/stream chain (with /Prev & /XRefStm)
+	var tail_sz := mini(4096, file_len)
+	f.seek(file_len - tail_sz)
+	var tail_txt := _bytes_to_safe_ascii(f.get_buffer(tail_sz))
+	var startxref_off := -1
+	var sx_all := _get_rx("startxref\\s+(\\d+)").search_all(tail_txt)
+	if not sx_all.is_empty():
+		startxref_off = int(sx_all[-1].get_string(1))
+
+	if startxref_off >= 0 and startxref_off < file_len:
+		_load_xref_chain(ctx, startxref_off, {})
+
+	# Fallback for simple/synthetic PDFs without an xref table
+	if int(ctx["root_id"]) <= 0 or (ctx["xref"] as Dictionary).is_empty():
+		if file_len <= 2 * 1024 * 1024:
+			f.seek(0)
+			var all_bytes := f.get_buffer(file_len)
+			var all_txt := _bytes_to_safe_ascii(all_bytes)
+			for m in _get_rx("(?m)(?:^|\\r|\\n)(\\d+)\\s+\\d+\\s+obj\\b").search_all(all_txt):
+				var onum := int(m.get_string(1))
+				var s_pos := m.get_end()
+				var e_pos := all_txt.find("endobj", s_pos)
+				if e_pos != -1:
+					var bslice := all_bytes.slice(s_pos, e_pos)
+					ctx["obj_cache"][onum] = bslice
+					var btxt := all_txt.substr(s_pos, mini(512, e_pos - s_pos))
+					if btxt.find("/Catalog") != -1 and (btxt.find("/Outlines") != -1 or btxt.find("/Pages") != -1):
+						ctx["root_id"] = onum
+
+	var root_id: int = int(ctx["root_id"])
+	if root_id <= 0:
+		f.close()
+		return []
+
+	var catalog_bytes := _pdf_get_obj_bytes(ctx, root_id)
+	if catalog_bytes.is_empty():
+		f.close()
+		return []
+	var catalog_txt := _bytes_to_safe_ascii(catalog_bytes)
+
+	var outlines_id := _pdf_ref_for_key(catalog_txt, "Outlines")
+	if outlines_id <= 0:
+		f.close()
+		return []
+	var outlines_bytes := _pdf_get_obj_bytes(ctx, outlines_id)
+	if outlines_bytes.is_empty():
+		f.close()
+		return []
+	var outlines_txt := _bytes_to_safe_ascii(outlines_bytes)
+
+	# 2. Map page object numbers -> 0-based page index via /Pages tree
+	var page_obj_to_idx := {}
+	var pages_id := _pdf_ref_for_key(catalog_txt, "Pages")
+	if pages_id > 0:
+		var page_order: Array[int] = []
+		_collect_pdf_page_ids_ctx(ctx, pages_id, page_order, {})
+		for i in range(page_order.size()):
+			page_obj_to_idx[page_order[i]] = i
+
+	# 3. Collect named destinations (/Dests and /Names -> /Dests)
+	var named_dests := {}
+	var dests_id := _pdf_ref_for_key(catalog_txt, "Dests")
+	if dests_id > 0:
+		_collect_named_dests_from_dict(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, dests_id)), named_dests)
+	var names_id := _pdf_ref_for_key(catalog_txt, "Names")
+	if names_id > 0:
+		var nd_id := _pdf_ref_for_key(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, names_id)), "Dests")
+		if nd_id > 0:
+			_collect_name_tree_dests_ctx(ctx, nd_id, named_dests, {})
+
+	# 4. Traverse outline tree from /Outlines -> /First
+	var out_items: Array = []
+	var first_id := _pdf_ref_for_key(outlines_txt, "First")
+	if first_id > 0:
+		_walk_pdf_outline_ctx(ctx, first_id, 0, page_obj_to_idx, named_dests, out_items, {})
+	f.close()
+	return out_items
+
+
+static func _bytes_to_safe_ascii(b: PackedByteArray) -> String:
+	if b.is_empty():
+		return ""
+	if b.find(0) == -1:
+		return b.get_string_from_ascii()
+	var cp := b.duplicate()
+	for i in range(cp.size()):
+		var v := cp[i]
+		if v == 0 or v >= 128:
+			cp[i] = 32
+	return cp.get_string_from_ascii()
+
+
+static func _find_ascii_in_bytes(buf: PackedByteArray, needle_str: String, from_pos: int = 0) -> int:
+	if buf.find(0) == -1:
+		return buf.get_string_from_ascii().find(needle_str, from_pos)
+	var needle := needle_str.to_ascii_buffer()
+	var nlen := needle.size()
+	var blen := buf.size()
+	if nlen == 0 or from_pos + nlen > blen:
+		return -1
+	var first_b := needle[0]
+	var limit := blen - nlen
+	var i := maxi(0, from_pos)
+	while i <= limit:
+		if buf[i] == first_b:
+			var ok := true
+			for k in range(1, nlen):
+				if buf[i + k] != needle[k]:
+					ok = false
+					break
+			if ok:
+				return i
+		i += 1
+	return -1
+
+
+static func _load_xref_chain(ctx: Dictionary, offset: int, visited: Dictionary) -> void:
+	if offset < 0 or offset >= int(ctx["file_len"]) or visited.has(offset):
+		return
+	visited[offset] = true
+	var f: FileAccess = ctx["file"]
+	var file_len: int = int(ctx["file_len"])
+	f.seek(offset)
+	var peek := _bytes_to_safe_ascii(f.get_buffer(mini(32, file_len - offset))).strip_edges()
+	if peek.begins_with("xref"):
+		_parse_classic_xref_table(ctx, offset, visited)
+	else:
+		_parse_xref_stream(ctx, offset, visited)
+
+
+static func _parse_classic_xref_table(ctx: Dictionary, offset: int, visited: Dictionary) -> void:
+	var f: FileAccess = ctx["file"]
+	var file_len: int = int(ctx["file_len"])
+	var xref: Dictionary = ctx["xref"]
+	f.seek(offset)
+	var chunk_sz := mini(512 * 1024, file_len - offset)
+	var buf := f.get_buffer(chunk_sz)
+	var txt := buf.get_string_from_ascii()
+	while txt.find("trailer") == -1 and offset + buf.size() < file_len and buf.size() < 4 * 1024 * 1024:
+		var more := f.get_buffer(mini(512 * 1024, file_len - (offset + buf.size())))
+		if more.is_empty():
+			break
+		buf.append_array(more)
+		txt = buf.get_string_from_ascii()
+
+	var tr_pos := txt.find("trailer")
+	var table_txt := txt.substr(0, tr_pos) if tr_pos != -1 else txt
+	var lines := table_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n", false)
+	var cur_obj := -1
+	var rem := 0
+	for raw_ln in lines:
+		var ln := raw_ln.strip_edges()
+		if ln.is_empty() or ln == "xref":
+			continue
+		if rem > 0:
+			if ln.length() >= 18 and ln[17] == "n":
+				if not xref.has(cur_obj):
+					xref[cur_obj] = [1, ln.substr(0, 10).to_int(), ln.substr(11, 5).to_int()]
+				cur_obj += 1
+				rem -= 1
+			elif ln.length() >= 18 and ln[17] == "f":
+				cur_obj += 1
+				rem -= 1
+			else:
+				var parts := ln.split(" ", false)
+				if parts.size() >= 3 and parts[0].is_valid_int():
+					if parts[2] == "n" and not xref.has(cur_obj):
+						xref[cur_obj] = [1, int(parts[0]), int(parts[1])]
+					cur_obj += 1
+					rem -= 1
+		else:
+			var hdr_p := ln.split(" ", false)
+			if hdr_p.size() >= 2 and hdr_p[0].is_valid_int() and hdr_p[1].is_valid_int():
+				cur_obj = int(hdr_p[0])
+				rem = int(hdr_p[1])
+
+	if tr_pos != -1:
+		var tr_tail := txt.substr(tr_pos, mini(2048, txt.length() - tr_pos))
+		if int(ctx["root_id"]) <= 0:
+			var rid := _pdf_ref_for_key(tr_tail, "Root")
+			if rid > 0:
+				ctx["root_id"] = rid
+		var xstm := _pdf_int_for_key(tr_tail, "XRefStm")
+		if xstm > 0:
+			_load_xref_chain(ctx, xstm, visited)
+		var prev := _pdf_int_for_key(tr_tail, "Prev")
+		if prev > 0:
+			_load_xref_chain(ctx, prev, visited)
+
+
+static func _parse_xref_stream(ctx: Dictionary, offset: int, visited: Dictionary) -> void:
+	var f: FileAccess = ctx["file"]
+	var file_len: int = int(ctx["file_len"])
+	var xref: Dictionary = ctx["xref"]
+	f.seek(offset)
+	var hdr_buf := f.get_buffer(mini(2048, file_len - offset))
+	var st_rel := _find_ascii_in_bytes(hdr_buf, "stream", 0)
+	if st_rel == -1:
+		return
+	var hdr_txt := _bytes_to_safe_ascii(hdr_buf.slice(0, st_rel))
+	if int(ctx["root_id"]) <= 0:
+		var rid := _pdf_ref_for_key(hdr_txt, "Root")
+		if rid > 0:
+			ctx["root_id"] = rid
+	var length_val := _pdf_int_for_key(hdr_txt, "Length")
+	if length_val <= 0:
+		return
+	var abs_s := offset + st_rel + 6
+	f.seek(abs_s)
+	var b0 := f.get_8()
+	if b0 == 13:
+		abs_s += 1
+		if f.get_8() == 10:
+			abs_s += 1
+	elif b0 == 10:
+		abs_s += 1
+	f.seek(abs_s)
+	var stream_bytes := f.get_buffer(mini(length_val, file_len - abs_s))
+	if hdr_txt.find("/FlateDecode") != -1:
+		stream_bytes = stream_bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE)
+	if stream_bytes.is_empty():
+		return
+
+	# Parse /W [w0 w1 w2]
+	var w_vals: Array[int] = []
+	var w_pos := hdr_txt.find("/W")
+	if w_pos != -1:
+		var lb := hdr_txt.find("[", w_pos)
+		var rb := hdr_txt.find("]", lb) if lb != -1 else -1
+		if lb != -1 and rb != -1:
+			for tok in hdr_txt.substr(lb + 1, rb - lb - 1).split(" ", false):
+				if tok.is_valid_int():
+					w_vals.append(int(tok))
+	if w_vals.size() < 3:
+		return
+	var w0 := w_vals[0]
+	var w1 := w_vals[1]
+	var w2 := w_vals[2]
+	var row_bytes := w0 + w1 + w2
+	if row_bytes <= 0:
+		return
+
+	# Decode PNG predictor if /Predictor >= 10
+	var predictor := _pdf_int_for_key(hdr_txt, "Predictor")
+	if predictor >= 10:
+		var cols := _pdf_int_for_key(hdr_txt, "Columns")
+		if cols <= 0:
+			cols = row_bytes
+		stream_bytes = _decode_png_predictor(stream_bytes, cols)
+
+	# Parse /Index [start count ...] or default [0 Size]
+	var ranges: Array = []
+	var idx_pos := hdr_txt.find("/Index")
+	if idx_pos != -1:
+		var lb := hdr_txt.find("[", idx_pos)
+		var rb := hdr_txt.find("]", lb) if lb != -1 else -1
+		if lb != -1 and rb != -1:
+			var toks := hdr_txt.substr(lb + 1, rb - lb - 1).split(" ", false)
+			var ti := 0
+			while ti + 1 < toks.size():
+				if toks[ti].is_valid_int() and toks[ti + 1].is_valid_int():
+					ranges.append([int(toks[ti]), int(toks[ti + 1])])
+					ti += 2
+				else:
+					ti += 1
+	if ranges.is_empty():
+		var sz_val := _pdf_int_for_key(hdr_txt, "Size")
+		if sz_val > 0:
+			ranges.append([0, sz_val])
+
+	var cursor := 0
+	var slen := stream_bytes.size()
+	for rng in ranges:
+		var start_num: int = rng[0]
+		var cnt: int = rng[1]
+		for i in range(cnt):
+			if cursor + row_bytes > slen:
+				break
+			var f0 := 1 if w0 == 0 else _read_be_uint(stream_bytes, cursor, w0)
+			var f1 := _read_be_uint(stream_bytes, cursor + w0, w1)
+			var f2 := _read_be_uint(stream_bytes, cursor + w0 + w1, w2)
+			cursor += row_bytes
+			var obj_num := start_num + i
+			if not xref.has(obj_num) and (f0 == 1 or f0 == 2):
+				xref[obj_num] = [f0, f1, f2]
+
+	var prev := _pdf_int_for_key(hdr_txt, "Prev")
+	if prev > 0:
+		_load_xref_chain(ctx, prev, visited)
+
+
+static func _read_be_uint(buf: PackedByteArray, off: int, nbytes: int) -> int:
+	var v := 0
+	for i in range(nbytes):
+		v = (v << 8) | int(buf[off + i])
+	return v
+
+
+static func _decode_png_predictor(data: PackedByteArray, cols: int) -> PackedByteArray:
+	var stride := cols + 1
+	if stride <= 1 or data.size() < stride:
+		return data
+	var rows := int(data.size() / stride)
+	var out := PackedByteArray()
+	out.resize(rows * cols)
+	var prev := PackedByteArray()
+	prev.resize(cols)
+	prev.fill(0)
+	for r in range(rows):
+		var src_off := r * stride
+		var dst_off := r * cols
+		var ftype := data[src_off]
+		for c in range(cols):
+			var x := int(data[src_off + 1 + c])
+			var left := int(out[dst_off + c - 1]) if c > 0 else 0
+			var up := int(prev[c])
+			var ul := int(prev[c - 1]) if c > 0 else 0
+			var val := x
+			if ftype == 1:
+				val = (x + left) & 0xFF
+			elif ftype == 2:
+				val = (x + up) & 0xFF
+			elif ftype == 3:
+				val = (x + ((left + up) >> 1)) & 0xFF
+			elif ftype == 4:
+				var p := left + up - ul
+				var pa := absi(p - left)
+				var pb := absi(p - up)
+				var pc := absi(p - ul)
+				var pr := left if (pa <= pb and pa <= pc) else (up if pb <= pc else ul)
+				val = (x + pr) & 0xFF
+			out[dst_off + c] = val
+		for c in range(cols):
+			prev[c] = out[dst_off + c]
+	return out
+
+
+static func _pdf_get_obj_bytes(ctx: Dictionary, obj_num: int) -> PackedByteArray:
+	var cache: Dictionary = ctx["obj_cache"]
+	if cache.has(obj_num):
+		return cache[obj_num]
+	var xref: Dictionary = ctx["xref"]
+	if not xref.has(obj_num):
+		return PackedByteArray()
+	var entry: Array = xref[obj_num]
+	var etype: int = entry[0]
+	var f1: int = entry[1]
+	var f: FileAccess = ctx["file"]
+	var file_len: int = int(ctx["file_len"])
+	if etype == 1:
+		if f1 < 0 or f1 >= file_len:
+			return PackedByteArray()
+		f.seek(f1)
+		var buf := f.get_buffer(mini(768, file_len - f1))
+		var obj_pos := _find_ascii_in_bytes(buf, "obj", 0)
+		if obj_pos == -1:
+			return PackedByteArray()
+		var body_start := obj_pos + 3
+		var end_pos := _find_ascii_in_bytes(buf, "endobj", body_start)
+		var st_pos := _find_ascii_in_bytes(buf, "stream", body_start)
+		if st_pos != -1 and (end_pos == -1 or st_pos < end_pos):
+			end_pos = st_pos
+		while end_pos == -1 and f1 + buf.size() < file_len and buf.size() < 256 * 1024:
+			var more := f.get_buffer(mini(16384, file_len - (f1 + buf.size())))
+			if more.is_empty():
+				break
+			var prev_sz := buf.size()
+			buf.append_array(more)
+			end_pos = _find_ascii_in_bytes(buf, "endobj", maxi(body_start, prev_sz - 12))
+			var st2 := _find_ascii_in_bytes(buf, "stream", maxi(body_start, prev_sz - 12))
+			if st2 != -1 and (end_pos == -1 or st2 < end_pos):
+				end_pos = st2
+		var slice_end := end_pos if end_pos != -1 else buf.size()
+		var res := buf.slice(body_start, slice_end)
+		cache[obj_num] = res
+		return res
+	elif etype == 2:
+		var loaded: Dictionary = ctx["objstm_loaded"]
+		if not loaded.has(f1):
+			loaded[f1] = true
+			_load_objstm_by_num(ctx, f1)
+		return cache.get(obj_num, PackedByteArray())
+	return PackedByteArray()
+
+
+static func _load_objstm_by_num(ctx: Dictionary, stm_obj_num: int) -> void:
+	var xref: Dictionary = ctx["xref"]
+	if not xref.has(stm_obj_num):
+		return
+	var entry: Array = xref[stm_obj_num]
+	if int(entry[0]) != 1:
+		return
+	var offset: int = int(entry[1])
+	var f: FileAccess = ctx["file"]
+	var file_len: int = int(ctx["file_len"])
+	if offset < 0 or offset >= file_len:
+		return
+	f.seek(offset)
+	var hdr_buf := f.get_buffer(mini(2048, file_len - offset))
+	var st_rel := _find_ascii_in_bytes(hdr_buf, "stream", 0)
+	if st_rel == -1:
+		return
+	var hdr_txt := _bytes_to_safe_ascii(hdr_buf.slice(0, st_rel))
+	var n_val := _pdf_int_for_key(hdr_txt, "N")
+	var first_off := _pdf_int_for_key(hdr_txt, "First")
+	var length_val := _pdf_int_for_key(hdr_txt, "Length")
+	if length_val <= 0:
+		var len_ref := _pdf_ref_for_key(hdr_txt, "Length")
+		if len_ref > 0:
+			var lt := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, len_ref)).strip_edges()
+			if lt.is_valid_int():
+				length_val = int(lt)
+	if n_val <= 0 or first_off <= 0 or length_val <= 0:
+		return
+	var abs_s := offset + st_rel + 6
+	f.seek(abs_s)
+	var b0 := f.get_8()
+	if b0 == 13:
+		abs_s += 1
+		if f.get_8() == 10:
+			abs_s += 1
+	elif b0 == 10:
+		abs_s += 1
+	f.seek(abs_s)
+	var raw_stm := f.get_buffer(mini(length_val, file_len - abs_s))
+	if hdr_txt.find("/FlateDecode") != -1:
+		raw_stm = raw_stm.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE)
+	if raw_stm.size() < first_off:
+		return
+	var header_part := _bytes_to_safe_ascii(raw_stm.slice(0, first_off)).strip_edges()
+	var tokens := header_part.replace("\r", " ").replace("\n", " ").replace("\t", " ").split(" ", false)
+	var pair_nums: Array[int] = []
+	var pair_offs: Array[int] = []
+	var ti := 0
+	while ti + 1 < tokens.size() and pair_nums.size() < n_val:
+		if tokens[ti].is_valid_int() and tokens[ti + 1].is_valid_int():
+			pair_nums.append(int(tokens[ti]))
+			pair_offs.append(int(tokens[ti + 1]))
+			ti += 2
+		else:
+			ti += 1
+	var cache: Dictionary = ctx["obj_cache"]
+	for i in range(pair_nums.size()):
+		var o_start := first_off + pair_offs[i]
+		var o_end := (first_off + pair_offs[i + 1]) if (i + 1 < pair_nums.size()) else raw_stm.size()
+		if o_start >= 0 and o_end > o_start and o_end <= raw_stm.size():
+			if not cache.has(pair_nums[i]):
+				cache[pair_nums[i]] = raw_stm.slice(o_start, o_end)
+
+
+static func _pdf_ref_for_key(body: String, key: String) -> int:
+	var m := _get_rx("/" + key + "\\s+(\\d+)\\s+\\d+\\s+R\\b").search(body)
+	return int(m.get_string(1)) if m != null else -1
+
+
+static func _pdf_int_for_key(body: String, key: String) -> int:
+	var m := _get_rx("/" + key + "\\s+(\\d+)\\b").search(body)
+	return int(m.get_string(1)) if m != null else -1
+
+
+static func _collect_pdf_page_ids_ctx(ctx: Dictionary, node_id: int, out: Array[int], visited: Dictionary) -> void:
+	if visited.has(node_id):
+		return
+	visited[node_id] = true
+	var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, node_id))
+	if body.is_empty():
+		return
+	var kids_pos := body.find("/Kids")
+	if kids_pos == -1:
+		out.append(node_id)
+		return
+	var lb := body.find("[", kids_pos)
+	var rb := body.find("]", lb) if lb != -1 else -1
+	if lb == -1 or rb == -1:
+		out.append(node_id)
+		return
+	var kids_str := body.substr(lb + 1, rb - lb - 1)
+	for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(kids_str):
+		_collect_pdf_page_ids_ctx(ctx, int(m.get_string(1)), out, visited)
+
+
+static func _collect_named_dests_from_dict(body: String, out: Dictionary) -> void:
+	for m in _get_rx("/([^\\s/\\[\\]<>()]+)\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search_all(body):
+		out[m.get_string(1)] = int(m.get_string(2))
+
+
+static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dictionary, visited: Dictionary) -> void:
+	if visited.has(node_id):
+		return
+	visited[node_id] = true
+	var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, node_id))
+	if body.is_empty():
+		return
+	var kids_pos := body.find("/Kids")
+	if kids_pos != -1:
+		var lb := body.find("[", kids_pos)
+		var rb := body.find("]", lb) if lb != -1 else -1
+		if lb != -1 and rb != -1:
+			for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(body.substr(lb + 1, rb - lb - 1)):
+				_collect_name_tree_dests_ctx(ctx, int(m.get_string(1)), out, visited)
+	var names_pos := body.find("/Names")
+	if names_pos != -1:
+		var lb := body.find("[", names_pos)
+		if lb != -1:
+			var sub := body.substr(lb + 1)
+			for m in _get_rx("\\(([^)]*)\\)\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search_all(sub):
+				out[m.get_string(1)] = int(m.get_string(2))
+			for m in _get_rx("\\(([^)]*)\\)\\s*(\\d+)\\s+\\d+\\s+R").search_all(sub):
+				var nm := m.get_string(1)
+				if out.has(nm):
+					continue
+				var target_id := int(m.get_string(2))
+				var tb := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, target_id))
+				if not tb.is_empty():
+					var mp := _get_rx("\\[\\s*(\\d+)\\s+\\d+\\s+R").search(tb)
+					if mp != null:
+						out[nm] = int(mp.get_string(1))
+
+
+static func _decode_pdf_title_bytes(buf: PackedByteArray) -> String:
+	var t_pos := _find_ascii_in_bytes(buf, "/Title", 0)
+	if t_pos == -1:
+		return ""
+	var i := t_pos + 6
+	var n := buf.size()
+	while i < n and (buf[i] == 32 or buf[i] == 9 or buf[i] == 13 or buf[i] == 10):
+		i += 1
+	if i >= n:
+		return ""
+	var raw_bytes := PackedByteArray()
+	if buf[i] == 40:  # '('
+		i += 1
+		var depth := 1
+		while i < n and depth > 0:
+			var b := buf[i]
+			if b == 92:  # '\\'
+				i += 1
+				if i >= n:
+					break
+				var eb := buf[i]
+				if eb == 110: raw_bytes.append(10)      # n
+				elif eb == 114: raw_bytes.append(13)    # r
+				elif eb == 116: raw_bytes.append(9)     # t
+				elif eb == 98: raw_bytes.append(8)      # b
+				elif eb == 102: raw_bytes.append(12)    # f
+				elif eb == 40 or eb == 41 or eb == 92: raw_bytes.append(eb)
+				elif eb >= 48 and eb <= 55:
+					var v := eb - 48
+					for _k in range(2):
+						if i + 1 < n and buf[i + 1] >= 48 and buf[i + 1] <= 55:
+							i += 1
+							v = v * 8 + (buf[i] - 48)
+						else:
+							break
+					raw_bytes.append(v & 0xFF)
+				else:
+					raw_bytes.append(eb)
+				i += 1
+			elif b == 40:
+				depth += 1
+				raw_bytes.append(40)
+				i += 1
+			elif b == 41:
+				depth -= 1
+				if depth > 0:
+					raw_bytes.append(41)
+				i += 1
+			else:
+				raw_bytes.append(b)
+				i += 1
+	elif buf[i] == 60:  # '<'
+		var end_h := -1
+		for k in range(i + 1, n):
+			if buf[k] == 62:  # '>'
+				end_h = k
+				break
+		if end_h == -1:
+			return ""
+		var hex := _bytes_to_safe_ascii(buf.slice(i + 1, end_h)).replace(" ", "").replace("\n", "").replace("\r", "").replace("\t", "")
+		if hex.length() % 2 == 1:
+			hex += "0"
+		for hi in range(0, hex.length(), 2):
+			raw_bytes.append(("0x" + hex.substr(hi, 2)).hex_to_int() & 0xFF)
+	else:
+		return ""
+
+	if raw_bytes.size() >= 2 and raw_bytes[0] == 0xFE and raw_bytes[1] == 0xFF:
+		var out := ""
+		var bi := 2
+		while bi + 1 < raw_bytes.size():
+			var code := (int(raw_bytes[bi]) << 8) | int(raw_bytes[bi + 1])
+			if code > 0:
+				out += char(code)
+			bi += 2
+		return out.strip_edges()
+	var out_s := ""
+	for b in raw_bytes:
+		if b > 0:
+			out_s += char(b)
+	return out_s.strip_edges()
+
+
+static func _resolve_outline_page_ctx(ctx: Dictionary, body: String, page_obj_to_idx: Dictionary, named_dests: Dictionary) -> int:
+	# 1. Direct /Dest [N 0 R ...]
+	var m := _get_rx("/Dest\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search(body)
+	if m != null:
+		return int(page_obj_to_idx.get(int(m.get_string(1)), -1))
+	# 2. Named /Dest (name) or /Dest /name
+	var mn := _get_rx("/Dest\\s*(?:\\(([^)]*)\\)|/([^\\s/<>\\[\\]()]+))").search(body)
+	if mn != null:
+		var nm := mn.get_string(1) if not mn.get_string(1).is_empty() else mn.get_string(2)
+		if named_dests.has(nm):
+			return int(page_obj_to_idx.get(int(named_dests[nm]), -1))
+	# 3. Action /A N 0 R or inline /A << ... /D ... >>
+	var act_body := ""
+	var act_id := _pdf_ref_for_key(body, "A")
+	if act_id > 0:
+		act_body = _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, act_id))
+	else:
+		var a_pos := body.find("/A")
+		if a_pos != -1:
+			act_body = body.substr(a_pos)
+	if not act_body.is_empty():
+		var mad := _get_rx("/D\\s*\\[\\s*(\\d+)\\s+\\d+\\s+R").search(act_body)
+		if mad != null:
+			return int(page_obj_to_idx.get(int(mad.get_string(1)), -1))
+		var man := _get_rx("/D\\s*(?:\\(([^)]*)\\)|/([^\\s/<>\\[\\]()]+))").search(act_body)
+		if man != null:
+			var nm2 := man.get_string(1) if not man.get_string(1).is_empty() else man.get_string(2)
+			if named_dests.has(nm2):
+				return int(page_obj_to_idx.get(int(named_dests[nm2]), -1))
+	return -1
+
+
+static func _walk_pdf_outline_ctx(ctx: Dictionary, cur_id: int, depth: int, page_obj_to_idx: Dictionary, named_dests: Dictionary, out: Array, visited: Dictionary) -> void:
+	var id := cur_id
+	while id > 0 and not visited.has(id) and out.size() < 2000:
+		visited[id] = true
+		var obj_b := _pdf_get_obj_bytes(ctx, id)
+		if obj_b.is_empty():
+			break
+		var body := _bytes_to_safe_ascii(obj_b)
+		var title := _decode_pdf_title_bytes(obj_b)
+		var page_idx := _resolve_outline_page_ctx(ctx, body, page_obj_to_idx, named_dests)
+		if not title.is_empty():
+			out.append({"title": title, "page": page_idx, "depth": depth})
+		var child_id := _pdf_ref_for_key(body, "First")
+		if child_id > 0:
+			_walk_pdf_outline_ctx(ctx, child_id, depth + 1, page_obj_to_idx, named_dests, out, visited)
+		id = _pdf_ref_for_key(body, "Next")

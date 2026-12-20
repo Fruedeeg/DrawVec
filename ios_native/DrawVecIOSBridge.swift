@@ -4,6 +4,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 import CoreGraphics
 import ImageIO
+import PDFKit
 import Darwin
 import ObjectiveC
 
@@ -292,6 +293,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		case "pdf_page_sizes":
 			let path = req["path"] as? String ?? ""
 			return getPDFPageSizes(path: path)
+		case "pdf_outline":
+			let path = req["path"] as? String ?? ""
+			return getPDFOutline(path: path)
 		case "pdf_render_page":
 			let path = req["path"] as? String ?? ""
 			let pageIdx = req["page"] as? Int ?? 0
@@ -1052,6 +1056,47 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 		pdfRenderLock.unlock()
 		return ["ok": true, "sizes": sizes]
+	}
+
+	private func collectPDFOutlineItems(_ node: PDFOutline, doc: PDFDocument, depth: Int, out: inout [[String: Any]]) {
+		if out.count >= 2000 {
+			return
+		}
+		for i in 0..<node.numberOfChildren {
+			guard let ch = node.child(at: i) else { continue }
+			let title = (ch.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+			var pageIdx = -1
+			if let destPage = ch.destination?.page {
+				let idx = doc.index(for: destPage)
+				if idx != NSNotFound {
+					pageIdx = idx
+				}
+			} else if let gotoAct = ch.action as? PDFActionGoTo, let destPage = gotoAct.destination.page {
+				let idx = doc.index(for: destPage)
+				if idx != NSNotFound {
+					pageIdx = idx
+				}
+			}
+			if !title.isEmpty {
+				out.append(["title": title, "page": pageIdx, "depth": depth])
+			}
+			if ch.numberOfChildren > 0 {
+				collectPDFOutlineItems(ch, doc: doc, depth: depth + 1, out: &out)
+			}
+		}
+	}
+
+	private func getPDFOutline(path: String) -> [String: Any] {
+		guard !path.isEmpty else {
+			return ["ok": false, "items": []]
+		}
+		let url = URL(fileURLWithPath: path)
+		guard let doc = PDFDocument(url: url), let root = doc.outlineRoot else {
+			return ["ok": true, "items": []]
+		}
+		var items: [[String: Any]] = []
+		collectPDFOutlineItems(root, doc: doc, depth: 0, out: &items)
+		return ["ok": true, "items": items]
 	}
 
 	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String, rawMode: Bool = false) -> [String: Any] {
