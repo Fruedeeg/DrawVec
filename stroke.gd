@@ -43,6 +43,8 @@ var color := Color.BLACK
 var bounds := Rect2()
 var mesh: ArrayMesh = null
 var cached_tris := PackedVector2Array()
+var cached_fill_tris := PackedVector2Array()
+var fill_mesh: ArrayMesh = null
 var _mesh_dirty := false
 
 var _dirty := false
@@ -68,6 +70,7 @@ var is_hull := false
 var is_dashed := false
 var dash_scale: float = 1.0
 var gap_scale: float = 1.0
+var fill_alpha: float = 0.0
 #var opacity := 0.48
 var hl_layer := 0  # -1 = behind images, 0 = middle (Mixbox), 1 = above ink
 
@@ -76,6 +79,9 @@ var shape_type: String = ""
 var shape_center := Vector2.ZERO
 var shape_half_size := Vector2.ZERO
 var shape_rotation := 0.0
+var shape_corner_radius := 0.0
+var arrow_head_scale := 1.0
+var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle
 var shape_control_points := PackedVector2Array()
 
 func ensure_tris() -> PackedVector2Array:
@@ -84,16 +90,32 @@ func ensure_tris() -> PackedVector2Array:
 		_stale = false
 		_reset_incremental_bake()
 		cached_tris = _generate_continuous_mesh(points, widths)
+		cached_fill_tris = _generate_fill_tris(points) if (fill_alpha > 0.001 and not is_hull) else PackedVector2Array()
 		_recalculate_bounds()
 		_mesh_dirty = true
 	return cached_tris
 
 
+func ensure_fill_tris() -> PackedVector2Array:
+	if fill_alpha <= 0.001 or is_hull:
+		return PackedVector2Array()
+	if _stale or _dirty:
+		ensure_tris()
+	elif cached_fill_tris.is_empty() and points.size() >= 3 and shape_type != "line":
+		cached_fill_tris = _generate_fill_tris(points)
+	return cached_fill_tris
+
+
 func ensure_mesh() -> void:
 	if _stale or _dirty:
 		_rebuild_mesh()
-	elif _mesh_dirty or (mesh == null and not cached_tris.is_empty()):
+	elif _mesh_dirty or (mesh == null and not cached_tris.is_empty()) or (fill_alpha > 0.001 and not is_hull and fill_mesh == null and not cached_fill_tris.is_empty()):
 		_build(cached_tris)
+		_build_fill(cached_fill_tris)
+
+
+func has_fill_geometry() -> bool:
+	return fill_alpha > 0.001 and not is_hull and fill_mesh != null and fill_mesh.get_surface_count() > 0
 
 
 func last_point() -> Vector2:
@@ -139,8 +161,12 @@ func translate(delta: Vector2) -> void:
 	if not _stale and not cached_tris.is_empty():
 		for i in range(cached_tris.size()):
 			cached_tris[i] += delta
+		for i in range(cached_fill_tris.size()):
+			cached_fill_tris[i] += delta
 		if mesh != null:
 			_build(cached_tris)
+			if fill_alpha > 0.001 and not is_hull:
+				_build_fill(cached_fill_tris)
 		else:
 			_mesh_dirty = true
 	else:
@@ -162,7 +188,7 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 				maxf(2.0, shape_half_size.x * absf(factor.x)),
 				maxf(2.0, shape_half_size.y * absf(factor.y))
 			)
-	elif shape_type == "triangle" or shape_type == "curve":
+	elif shape_type == "triangle" or shape_type == "curve" or shape_type == "arrow":
 		var sum_c := Vector2.ZERO
 		for i in range(shape_control_points.size()):
 			shape_control_points[i] = pivot + (shape_control_points[i] - pivot) * factor
@@ -215,6 +241,52 @@ static func eval_catmull_rom(p0: Vector2, p1: Vector2, p2: Vector2, p3: Vector2,
 	return b1 * ((t2 - u) / (t2 - t1)) + b2 * ((u - t1) / (t2 - t1))
 
 
+static func solve_natural_spline(cps: PackedVector2Array) -> Dictionary:
+	# C2 Natural Cubic Spline with centripetal parameterization (smooth continuous curvature,
+	# zero straight-leg endpoint distortion, and no overshoot on uneven handle spacing).
+	var n := cps.size()
+	var h := PackedFloat32Array()
+	var m := PackedVector2Array()
+	m.resize(n)
+	m.fill(Vector2.ZERO)
+	if n < 3:
+		return {"h": h, "m": m}
+	h.resize(n - 1)
+	for i in range(n - 1):
+		h[i] = maxf(1e-3, sqrt(cps[i].distance_to(cps[i + 1])))
+	var interior := n - 2
+	var c_prime := PackedFloat32Array()
+	var d_prime := PackedVector2Array()
+	c_prime.resize(interior)
+	d_prime.resize(interior)
+	for k in range(interior):
+		var i := k + 1
+		var a_k := h[i - 1]
+		var b_k := 2.0 * (h[i - 1] + h[i])
+		var c_k := h[i]
+		var rhs := 6.0 * ((cps[i + 1] - cps[i]) / h[i] - (cps[i] - cps[i - 1]) / h[i - 1])
+		if k == 0:
+			c_prime[0] = c_k / b_k
+			d_prime[0] = rhs / b_k
+		else:
+			var denom := b_k - a_k * c_prime[k - 1]
+			c_prime[k] = (c_k / denom) if (k < interior - 1) else 0.0
+			d_prime[k] = (rhs - a_k * d_prime[k - 1]) / denom
+	m[n - 2] = d_prime[interior - 1]
+	for k in range(interior - 2, -1, -1):
+		m[k + 1] = d_prime[k] - c_prime[k] * m[k + 2]
+	return {"h": h, "m": m}
+
+
+static func eval_natural_spline_span(cps: PackedVector2Array, sp: Dictionary, s_i: int, t: float) -> Vector2:
+	var h_arr: PackedFloat32Array = sp["h"]
+	var m_arr: PackedVector2Array = sp["m"]
+	var hi := h_arr[s_i]
+	var u := 1.0 - t
+	var coeff := (hi * hi) / 6.0
+	return u * cps[s_i] + t * cps[s_i + 1] + coeff * ((u * u * u - u) * m_arr[s_i] + (t * t * t - t) * m_arr[s_i + 1])
+
+
 static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector2Array:
 	var out := PackedVector2Array()
 	var n := cps.size()
@@ -228,15 +300,12 @@ static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector
 		for i in range(segs + 1):
 			out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
 		return out
+	var sp := solve_natural_spline(cps)
 	out.append(cps[0])
 	for s_i in range(n - 1):
-		var p1 := cps[s_i]
-		var p2 := cps[s_i + 1]
-		var p0 := cps[s_i - 1] if s_i > 0 else (2.0 * p1 - p2)
-		var p3 := cps[s_i + 2] if (s_i + 2 < n) else (2.0 * p2 - p1)
-		var span_segs := clampi(roundi(p1.distance_to(p2) * 0.4), 20, 40)
+		var span_segs := clampi(roundi(cps[s_i].distance_to(cps[s_i + 1]) * 0.45), 24, 48)
 		for k in range(1, span_segs + 1):
-			out.append(eval_catmull_rom(p0, p1, p2, p3, float(k) / float(span_segs)))
+			out.append(eval_natural_spline_span(cps, sp, s_i, float(k) / float(span_segs)))
 	return out
 
 
@@ -248,21 +317,65 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 		if points.size() >= 2:
 			points = PackedVector2Array([points[0], points[points.size() - 1]])
 			widths = PackedFloat32Array([w, w])
+	elif shape_type == "arrow":
+		var p0 := shape_control_points[0] if shape_control_points.size() >= 2 else (points[0] if points.size() >= 2 else Vector2.ZERO)
+		var p1 := shape_control_points[1] if shape_control_points.size() >= 2 else (points[1] if points.size() >= 2 else Vector2.ZERO)
+		shape_control_points = PackedVector2Array([p0, p1])
+		var d := p1 - p0
+		var len_d := d.length()
+		var dir := (d / len_d) if len_d > 0.001 else Vector2.RIGHT
+		var perp := Vector2(-dir.y, dir.x)
+		var base_head := maxf(6.0, w * 5.2)
+		if len_d > 0.001:
+			base_head = minf(base_head, maxf(10.0, len_d * 0.38))
+		var head_len := base_head * clampf(arrow_head_scale, 0.35, 3.5)
+		if len_d > 0.001:
+			head_len = minf(head_len, len_d * 0.85)
+		var head_half_w := head_len * 0.48
+		var lw := p1 - dir * head_len + perp * head_half_w
+		var rw := p1 - dir * head_len - perp * head_half_w
+		points = PackedVector2Array([p0, p1, lw, p1, rw])
+		widths = PackedFloat32Array([w, w, w, w, w])
+		shape_center = (p0 + p1) * 0.5
+		shape_rotation = dir.angle()
 	elif shape_type == "rect":
 		var hw := maxf(2.0, shape_half_size.x)
 		var hh := maxf(2.0, shape_half_size.y)
-		var corners := [
-			Vector2(-hw, -hh),
-			Vector2(hw, -hh),
-			Vector2(hw, hh),
-			Vector2(-hw, hh),
-			Vector2(-hw, -hh)
-		]
-		points.resize(5)
-		widths.resize(5)
-		for i in range(5):
-			points[i] = shape_center + corners[i].rotated(shape_rotation)
-			widths[i] = w
+		var cr := minf(maxf(0.0, shape_corner_radius), minf(hw, hh))
+		if cr > 0.25:
+			const ARC_STEPS := 7
+			var pts_out := PackedVector2Array()
+			var centers := [
+				Vector2(hw - cr, -hh + cr),
+				Vector2(hw - cr, hh - cr),
+				Vector2(-hw + cr, hh - cr),
+				Vector2(-hw + cr, -hh + cr)
+			]
+			var start_angs := [-PI * 0.5, 0.0, PI * 0.5, PI]
+			for ci in range(4):
+				var cc: Vector2 = centers[ci]
+				var a0: float = start_angs[ci]
+				for k in range(ARC_STEPS + 1):
+					var a := a0 + (PI * 0.5) * float(k) / float(ARC_STEPS)
+					var lp := cc + Vector2(cos(a) * cr, sin(a) * cr)
+					pts_out.append(shape_center + lp.rotated(shape_rotation))
+			pts_out.append(pts_out[0])
+			points = pts_out
+			widths.resize(points.size())
+			widths.fill(w)
+		else:
+			var corners := [
+				Vector2(-hw, -hh),
+				Vector2(hw, -hh),
+				Vector2(hw, hh),
+				Vector2(-hw, hh),
+				Vector2(-hw, -hh)
+			]
+			points.resize(5)
+			widths.resize(5)
+			for i in range(5):
+				points[i] = shape_center + corners[i].rotated(shape_rotation)
+				widths[i] = w
 	elif shape_type == "circle":
 		var rx := maxf(2.0, shape_half_size.x)
 		var ry := maxf(2.0, shape_half_size.y)
@@ -436,6 +549,13 @@ func update_mesh() -> void:
 		if has_start:
 			_append_disc(cur_p, cur_r, out_tris)
 		_build(out_tris)
+		if fill_alpha > 0.001 and not is_hull:
+			var fpts := points.duplicate()
+			if not _pv.is_empty():
+				fpts.append_array(_pv)
+			_build_fill(_generate_fill_tris(fpts))
+		elif fill_mesh != null:
+			fill_mesh.clear_surfaces()
 		return
 
 	var pts := points.duplicate()
@@ -446,6 +566,10 @@ func update_mesh() -> void:
 			ws.append(_pw[i])
 
 	_build(_generate_continuous_mesh(pts, ws))
+	if fill_alpha > 0.001 and not is_hull:
+		_build_fill(_generate_fill_tris(pts))
+	elif fill_mesh != null:
+		fill_mesh.clear_surfaces()
 
 
 func finalize() -> void:
@@ -458,6 +582,12 @@ func _rebuild_mesh() -> void:
 	_stale = false
 	_reset_incremental_bake()
 	_build(_generate_continuous_mesh(points, widths))
+	if fill_alpha > 0.001 and not is_hull:
+		_build_fill(_generate_fill_tris(points))
+	else:
+		cached_fill_tris = PackedVector2Array()
+		if fill_mesh != null:
+			fill_mesh.clear_surfaces()
 	_recalculate_bounds()
 
 
@@ -483,18 +613,104 @@ static func _arc_step(r: float) -> float:
 	return clampf(step, TAU / float(max_circle_segs), TAU / float(min_circle_segs))
 
 
+func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if pts_in.size() < 3 or shape_type == "line":
+		return out
+	if shape_type == "arrow" and pts_in.size() >= 5:
+		if arrow_head_style == 3:
+			return out
+		return PackedVector2Array([pts_in[2], pts_in[3], pts_in[4]])
+	var poly := PackedVector2Array()
+	poly.resize(pts_in.size())
+	var n := 0
+	for i in range(pts_in.size()):
+		var p := pts_in[i]
+		if n > 0 and p.distance_squared_to(poly[n - 1]) < 0.25:
+			continue
+		poly[n] = p
+		n += 1
+	while n > 1 and poly[n - 1].distance_squared_to(poly[0]) < 0.25:
+		n -= 1
+	if n < 3:
+		return out
+	poly.resize(n)
+	var idx := Geometry2D.triangulate_polygon(poly)
+	if not idx.is_empty():
+		out.resize(idx.size())
+		for i in range(idx.size()):
+			out[i] = poly[idx[i]]
+		return out
+	# Self-intersecting freehand polygon fallback (Xournal++ style clean fill via Clipper2)
+	var simple_polys := Geometry2D.merge_polygons(poly, PackedVector2Array())
+	if simple_polys.is_empty():
+		simple_polys = Geometry2D.offset_polygon(poly, 0.05)
+	for sp in simple_polys:
+		if sp.size() < 3:
+			continue
+		var sidx := Geometry2D.triangulate_polygon(sp)
+		if sidx.is_empty():
+			continue
+		var base := out.size()
+		out.resize(base + sidx.size())
+		for i in range(sidx.size()):
+			out[base + i] = sp[sidx[i]]
+	return out
+
+
 func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array) -> PackedVector2Array:
 	if is_hull:
-		var tris_hull := PackedVector2Array()
-		if pts_in.size() >= 3:
-			var idx := Geometry2D.triangulate_polygon(pts_in)
-			tris_hull.resize(idx.size())
-			for i in idx.size():
-				tris_hull[i] = pts_in[idx[i]]
-		return tris_hull
+		return _generate_fill_tris(pts_in)
 
 	var tris := PackedVector2Array()
 	if pts_in.is_empty():
+		return tris
+
+	if shape_type == "arrow" and pts_in.size() >= 5:
+		var p0 := pts_in[0]
+		var p1 := pts_in[1]
+		var lw := pts_in[2]
+		var tip := pts_in[3]
+		var rw := pts_in[4]
+		var base_mid := (lw + rw) * 0.5
+		var shaft_end := p1
+		if arrow_head_style == 1:
+			shaft_end = tip.lerp(base_mid, 0.72)
+		elif arrow_head_style == 2 or arrow_head_style == 3:
+			shaft_end = base_mid
+		var shaft_dir := p1 - p0
+		if (shaft_end - p0).dot(shaft_dir) > 0.0:
+			var shaft_pts := PackedVector2Array([p0, shaft_end])
+			var shaft_ws := PackedFloat32Array([ws_in[0], ws_in[1]])
+			if is_dashed:
+				var avg_w := (ws_in[0] + ws_in[1]) * 0.5
+				var dash_len := maxf(4.0, avg_w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+				var gap_len := maxf(3.0, avg_w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+				var seg_len := p0.distance_to(shaft_end)
+				var pos := 0.0
+				var in_dash := true
+				while pos < seg_len - 0.0001:
+					var take := minf(dash_len if in_dash else gap_len, seg_len - pos)
+					if in_dash:
+						var pa := p0.lerp(shaft_end, pos / maxf(0.0001, seg_len))
+						var pb := p0.lerp(shaft_end, (pos + take) / maxf(0.0001, seg_len))
+						_append_polyline_mesh(PackedVector2Array([pa, pb]), PackedFloat32Array([avg_w, avg_w]), tris)
+					pos += take
+					in_dash = not in_dash
+			else:
+				_append_polyline_mesh(shaft_pts, shaft_ws, tris)
+		if arrow_head_style == 2 or arrow_head_style == 3:
+			var head_pts := PackedVector2Array([lw, tip, rw, lw])
+			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4], ws_in[2]])
+			_append_polyline_mesh(head_pts, head_ws, tris)
+			if arrow_head_style == 3:
+				tris.append(lw)
+				tris.append(tip)
+				tris.append(rw)
+		else:
+			var head_pts := PackedVector2Array([lw, tip, rw])
+			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4]])
+			_append_polyline_mesh(head_pts, head_ws, tris)
 		return tris
 
 	if is_dashed and pts_in.size() >= 2:
@@ -744,6 +960,22 @@ func _build(v: PackedVector2Array) -> void:
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
+func _build_fill(v: PackedVector2Array) -> void:
+	cached_fill_tris = v
+	if v.is_empty():
+		if fill_mesh != null:
+			fill_mesh.clear_surfaces()
+		return
+	if fill_mesh == null:
+		fill_mesh = ArrayMesh.new()
+	else:
+		fill_mesh.clear_surfaces()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = v
+	fill_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+
 # ---------------------------------------------------------------- Hit testing
 func touches_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> bool:
 	if poly.size() < 3 or points.is_empty():
@@ -917,6 +1149,8 @@ func hit_select_click(p: Vector2, r: float) -> bool:
 		return false
 	if is_hull:
 		return points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points)
+	if fill_alpha > 0.001 and shape_type != "line" and points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points):
+		return true
 	if points.size() == 1:
 		return points[0].distance_to(p) <= r + widths[0] * 0.5
 	for i in range(points.size() - 1):
@@ -1174,12 +1408,20 @@ func to_dict() -> Dictionary:
 		d["ds"] = snappedf(dash_scale, 0.01)
 	if not is_equal_approx(gap_scale, 1.0):
 		d["gs"] = snappedf(gap_scale, 0.01)
+	if fill_alpha > 0.001:
+		d["fa"] = snappedf(fill_alpha, 0.01)
 	if shape_type != "":
 		d["shape"] = shape_type
 		d["sc"] = [snappedf(shape_center.x, 0.01), snappedf(shape_center.y, 0.01)]
 		d["sh"] = [snappedf(shape_half_size.x, 0.01), snappedf(shape_half_size.y, 0.01)]
 		if not is_zero_approx(shape_rotation):
 			d["sr"] = snappedf(shape_rotation, 0.0001)
+		if shape_corner_radius > 0.01:
+			d["scr"] = snappedf(shape_corner_radius, 0.01)
+		if not is_equal_approx(arrow_head_scale, 1.0):
+			d["ahs"] = snappedf(arrow_head_scale, 0.01)
+		if arrow_head_style != 0:
+			d["ahy"] = arrow_head_style
 		if not shape_control_points.is_empty():
 			var cp_n := shape_control_points.size()
 			var scp := []
@@ -1212,12 +1454,20 @@ func to_fast_dict() -> Dictionary:
 		fd["ds"] = dash_scale
 	if not is_equal_approx(gap_scale, 1.0):
 		fd["gs"] = gap_scale
+	if fill_alpha > 0.001:
+		fd["fa"] = fill_alpha
 	if shape_type != "":
 		fd["st"] = shape_type
 		fd["sc"] = shape_center
 		fd["sh"] = shape_half_size
 		if not is_zero_approx(shape_rotation):
 			fd["sr"] = shape_rotation
+		if shape_corner_radius > 0.01:
+			fd["scr"] = shape_corner_radius
+		if not is_equal_approx(arrow_head_scale, 1.0):
+			fd["ahs"] = arrow_head_scale
+		if arrow_head_style != 0:
+			fd["ahy"] = arrow_head_style
 		if not shape_control_points.is_empty():
 			fd["scp"] = shape_control_points.duplicate()
 	return fd
@@ -1239,11 +1489,15 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 	s.is_dashed = bool(fd.get("da", false))
 	s.dash_scale = float(fd.get("ds", 1.0))
 	s.gap_scale = float(fd.get("gs", 1.0))
+	s.fill_alpha = clampf(float(fd.get("fa", 0.0)), 0.0, 1.0)
 	s.shape_type = str(fd.get("st", ""))
 	if s.shape_type != "":
 		s.shape_center = fd.get("sc", Vector2.ZERO)
 		s.shape_half_size = fd.get("sh", Vector2.ZERO)
 		s.shape_rotation = float(fd.get("sr", 0.0))
+		s.shape_corner_radius = float(fd.get("scr", 0.0))
+		s.arrow_head_scale = clampf(float(fd.get("ahs", 1.0)), 0.35, 3.5)
+		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 3)
 		s.shape_control_points = fd.get("scp", PackedVector2Array())
 	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
 		s.bounds = fd["b"]
@@ -1283,6 +1537,9 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 	var gs := float(fd.get("gs", 1.0))
 	if not is_equal_approx(gs, 1.0):
 		d["gs"] = snappedf(gs, 0.01)
+	var fa := float(fd.get("fa", 0.0))
+	if fa > 0.001:
+		d["fa"] = snappedf(fa, 0.01)
 	var st := str(fd.get("st", ""))
 	if st != "":
 		d["shape"] = st
@@ -1293,6 +1550,15 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 		var sr := float(fd.get("sr", 0.0))
 		if not is_zero_approx(sr):
 			d["sr"] = snappedf(sr, 0.0001)
+		var scr := float(fd.get("scr", 0.0))
+		if scr > 0.01:
+			d["scr"] = snappedf(scr, 0.01)
+		var ahs := float(fd.get("ahs", 1.0))
+		if not is_equal_approx(ahs, 1.0):
+			d["ahs"] = snappedf(ahs, 0.01)
+		var ahy := int(fd.get("ahy", 0))
+		if ahy != 0:
+			d["ahy"] = ahy
 		var scps: PackedVector2Array = fd.get("scp", PackedVector2Array())
 		if not scps.is_empty():
 			var cp_n := scps.size()
@@ -1314,6 +1580,7 @@ static func from_dict(d: Dictionary) -> Stroke:
 	s.is_dashed = d.get("dashed", false)
 	s.dash_scale = float(d.get("ds", 1.0))
 	s.gap_scale = float(d.get("gs", 1.0))
+	s.fill_alpha = clampf(float(d.get("fa", 0.0)), 0.0, 1.0)
 	s.hl_layer = int(d.get("hl_layer", 0))
 	s.opacity = float(d.get("op", 0.48))
 	s.shape_type = str(d.get("shape", ""))
@@ -1325,6 +1592,9 @@ static func from_dict(d: Dictionary) -> Stroke:
 		if typeof(sh) == TYPE_ARRAY and sh.size() >= 2:
 			s.shape_half_size = Vector2(float(sh[0]), float(sh[1]))
 		s.shape_rotation = float(d.get("sr", 0.0))
+		s.shape_corner_radius = float(d.get("scr", 0.0))
+		s.arrow_head_scale = clampf(float(d.get("ahs", 1.0)), 0.35, 3.5)
+		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 3)
 		var scp = d.get("scp", [])
 		if typeof(scp) == TYPE_ARRAY and scp.size() >= 2:
 			var cp_cnt := int(scp.size() / 2.0)

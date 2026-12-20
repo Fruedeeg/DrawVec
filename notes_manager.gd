@@ -1595,7 +1595,8 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			var hll := clampi(int(fd.get("hll", 0)), -1, 1) + 1
 			var st := str(fd.get("st", ""))
 			var is_da := bool(fd.get("da", false))
-			var has_ex := (st != "") or is_da
+			var fa := float(fd.get("fa", 0.0))
+			var has_ex := (st != "") or is_da or (fa > 0.001)
 			var flg := (1 if bool(fd.get("hl", false)) else 0) \
 				| (2 if bool(fd.get("hu", false)) else 0) \
 				| (4 if is_da else 0) \
@@ -1610,12 +1611,20 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 						ex["ds"] = fd["ds"]
 					if fd.has("gs"):
 						ex["gs"] = fd["gs"]
+				if fa > 0.001:
+					ex["fa"] = fa
 				if st != "":
 					ex["st"] = st
 					ex["sc"] = fd.get("sc", Vector2.ZERO)
 					ex["sh"] = fd.get("sh", Vector2.ZERO)
 					if fd.has("sr"):
 						ex["sr"] = fd["sr"]
+					if fd.has("scr"):
+						ex["scr"] = fd["scr"]
+					if fd.has("ahs"):
+						ex["ahs"] = fd["ahs"]
+					if fd.has("ahy"):
+						ex["ahy"] = fd["ahy"]
 					if fd.has("scp"):
 						ex["scp"] = fd["scp"]
 				s_extras[si] = ex
@@ -2367,7 +2376,9 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					var is_b := (px == x0 or px == x1 - 1 or py == y0 or py == y1 - 1)
 					img.set_pixel(px, py, page_border if is_b else page_fill)
 
-	# 2. Draw highlighters & solid ink strokes
+	# 2. Draw highlighters (uniform per-color masks, no self-overlap, filled hulls) & solid ink strokes (with Xournal++ fill)
+	var hl_masks_mid := {}
+	var hl_masks_top := {}
 	if has_bin:
 		var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
 		var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
@@ -2376,17 +2387,35 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
 		var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
 		var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
-		for pass_hl in [true, false]:
-			for si in range(s_offs.size()):
-				var is_hl := (s_flags[si] & 1) != 0
-				if is_hl != pass_hl:
-					continue
-				_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], s_ops[si], is_hl, scale, off_x, off_y)
+		var s_extras: Dictionary = bin_d.get("s_extras", {})
+		for si in range(s_offs.size()):
+			var flg := s_flags[si]
+			if (flg & 1) == 0:
+				continue
+			var is_hull := (flg & 2) != 0
+			var hl_lyr := ((flg >> 4) & 3) - 1
+			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
+			_preview_raster_packed_hl(target_masks, w, h, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], s_ops[si], is_hull, scale, off_x, off_y)
+		_preview_composite_hl_masks(img, hl_masks_mid)
+		for si in range(s_offs.size()):
+			var flg := s_flags[si]
+			if (flg & 1) != 0:
+				continue
+			var fa := 0.0
+			if (flg & 8) != 0:
+				var ex: Dictionary = s_extras.get(si, {})
+				fa = float(ex.get("fa", 0.0))
+			_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], fa, scale, off_x, off_y)
+		_preview_composite_hl_masks(img, hl_masks_top)
 	else:
 		for sdata in hl_dicts:
-			_preview_draw_stroke(img, sdata, scale, off_x, off_y, true)
+			var hl_lyr := int(sdata.get("hl_layer", 0))
+			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
+			_preview_raster_dict_hl(target_masks, w, h, sdata, scale, off_x, off_y)
+		_preview_composite_hl_masks(img, hl_masks_mid)
 		for sdata in ink_dicts:
-			_preview_draw_stroke(img, sdata, scale, off_x, off_y, false)
+			_preview_draw_stroke(img, sdata, scale, off_x, off_y)
+		_preview_composite_hl_masks(img, hl_masks_top)
 
 	# 4. Draw text representations
 	for tdata in txt_dicts:
@@ -2413,26 +2442,192 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 	return img
 
 
-func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, op: float, is_hl: bool, scale: float, off_x: float, off_y: float) -> void:
+func _preview_get_hl_mask(hl_masks: Dictionary, w: int, h: int, col: Color) -> PackedByteArray:
+	var key := col.to_html(false)
+	if not hl_masks.has(key):
+		var m := PackedByteArray()
+		m.resize(w * h)
+		m.fill(0)
+		hl_masks[key] = {"color": col, "mask": m}
+	return hl_masks[key]["mask"]
+
+
+func _preview_composite_hl_masks(img: Image, hl_masks: Dictionary) -> void:
+	if hl_masks.is_empty():
+		return
+	var w := img.get_width()
+	var h := img.get_height()
+	for entry_var in hl_masks.values():
+		var entry: Dictionary = entry_var
+		var col: Color = entry["color"]
+		var mask: PackedByteArray = entry["mask"]
+		for py in range(h):
+			var row_off := py * w
+			for px in range(w):
+				var mv := mask[row_off + px]
+				if mv == 0:
+					continue
+				var a := float(mv) / 255.0
+				var bg := img.get_pixel(px, py)
+				var target := Color(bg.r * col.r, bg.g * col.g, bg.b * col.b, 1.0)
+				img.set_pixel(px, py, bg.lerp(target, a))
+
+
+func _preview_mask_disc(mask: PackedByteArray, w: int, h: int, cx: int, cy: int, r: int, op_byte: int) -> void:
+	if r <= 0:
+		if cx >= 0 and cx < w and cy >= 0 and cy < h:
+			var idx := cy * w + cx
+			if op_byte > mask[idx]:
+				mask[idx] = op_byte
+		return
+	var r2 := r * r
+	var y0 := maxi(0, cy - r)
+	var y1 := mini(h - 1, cy + r)
+	for py in range(y0, y1 + 1):
+		var dy := py - cy
+		var row_off := py * w
+		var x0 := maxi(0, cx - r)
+		var x1 := mini(w - 1, cx + r)
+		for px in range(x0, x1 + 1):
+			var dx := px - cx
+			if dx * dx + dy * dy <= r2:
+				var idx := row_off + px
+				if op_byte > mask[idx]:
+					mask[idx] = op_byte
+
+
+func _preview_mask_segment(mask: PackedByteArray, w: int, h: int, p0: Vector2i, p1: Vector2i, r: int, op_byte: int) -> void:
+	var dx := absi(p1.x - p0.x)
+	var dy := absi(p1.y - p0.y)
+	var sx := 1 if p0.x < p1.x else -1
+	var sy := 1 if p0.y < p1.y else -1
+	var err := dx - dy
+	var x := p0.x
+	var y := p0.y
+	var guard := 0
+	while guard < 1024:
+		guard += 1
+		_preview_mask_disc(mask, w, h, x, y, r, op_byte)
+		if x == p1.x and y == p1.y:
+			break
+		var e2 := 2 * err
+		if e2 > -dy:
+			err -= dy
+			x += sx
+		if e2 < dx:
+			err += dx
+			y += sy
+
+
+func _preview_fill_polygon_mask(mask: PackedByteArray, w: int, h: int, poly: PackedVector2Array, op_byte: int) -> void:
+	var n := poly.size()
+	if n < 3:
+		return
+	var min_y := poly[0].y
+	var max_y := poly[0].y
+	for p in poly:
+		min_y = minf(min_y, p.y)
+		max_y = maxf(max_y, p.y)
+	var y0 := clampi(floori(min_y), 0, h - 1)
+	var y1 := clampi(ceili(max_y), 0, h - 1)
+	var xs: Array[float] = []
+	for py in range(y0, y1 + 1):
+		var scan_y := float(py) + 0.5
+		xs.clear()
+		var j := n - 1
+		for i in range(n):
+			var pi := poly[i]
+			var pj := poly[j]
+			if (pi.y > scan_y) != (pj.y > scan_y):
+				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
+				xs.append(ix)
+			j = i
+		if xs.size() < 2:
+			continue
+		xs.sort()
+		var row_off := py * w
+		var k := 0
+		while k + 1 < xs.size():
+			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
+			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
+			if x_start <= x_end:
+				for px in range(x_start, x_end + 1):
+					var idx := row_off + px
+					if op_byte > mask[idx]:
+						mask[idx] = op_byte
+			k += 2
+
+
+func _preview_fill_polygon_alpha(img: Image, poly: PackedVector2Array, col: Color, alpha: float) -> void:
+	var n := poly.size()
+	if n < 3 or alpha <= 0.001:
+		return
+	var w := img.get_width()
+	var h := img.get_height()
+	var min_y := poly[0].y
+	var max_y := poly[0].y
+	for p in poly:
+		min_y = minf(min_y, p.y)
+		max_y = maxf(max_y, p.y)
+	var y0 := clampi(floori(min_y), 0, h - 1)
+	var y1 := clampi(ceili(max_y), 0, h - 1)
+	var xs: Array[float] = []
+	var fill_c := Color(col.r, col.g, col.b, 1.0)
+	for py in range(y0, y1 + 1):
+		var scan_y := float(py) + 0.5
+		xs.clear()
+		var j := n - 1
+		for i in range(n):
+			var pi := poly[i]
+			var pj := poly[j]
+			if (pi.y > scan_y) != (pj.y > scan_y):
+				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
+				xs.append(ix)
+			j = i
+		if xs.size() < 2:
+			continue
+		xs.sort()
+		var k := 0
+		while k + 1 < xs.size():
+			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
+			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
+			if x_start <= x_end:
+				for px in range(x_start, x_end + 1):
+					var bg := img.get_pixel(px, py)
+					img.set_pixel(px, py, bg.lerp(fill_c, alpha))
+			k += 2
+
+
+func _preview_raster_packed_hl(hl_masks: Dictionary, w: int, h: int, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, op: float, is_hull: bool, scale: float, off_x: float, off_y: float) -> void:
 	if cnt <= 0 or off + cnt > pts.size():
 		return
-	var col := base_col
-	col.a = clampf(op, 0.15, 0.65) if is_hl else 1.0
+	var mask := _preview_get_hl_mask(hl_masks, w, h, base_col)
+	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
+	if is_hull and cnt >= 3:
+		var poly := PackedVector2Array()
+		var step := maxi(1, cnt / 96)
+		var idx := 0
+		while idx < cnt:
+			var p := pts[off + idx]
+			poly.append(Vector2(p.x * scale + off_x, p.y * scale + off_y))
+			if idx == cnt - 1:
+				break
+			idx = mini(cnt - 1, idx + step)
+		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
+		return
 	var step := maxi(1, cnt / 64)
 	var prev_set := false
 	var prev_pt := Vector2i.ZERO
 	var idx := 0
 	while idx < cnt:
 		var p := pts[off + idx]
-		var w_val := ws[off + idx] if (off + idx < ws.size()) else 3.0
+		var w_val := ws[off + idx] if (off + idx < ws.size()) else 12.0
 		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
-		var radius := maxi(0, roundi(w_val * scale * 0.45))
-		if is_hl:
-			radius = maxi(1, radius)
+		var radius := maxi(1, roundi(w_val * scale * 0.45))
 		if prev_set:
-			_preview_draw_segment(img, prev_pt, sp, col, radius, is_hl)
+			_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
 		else:
-			_preview_draw_disc(img, sp.x, sp.y, radius, col, is_hl)
+			_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
 			prev_set = true
 		prev_pt = sp
 		if idx == cnt - 1:
@@ -2440,33 +2635,57 @@ func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: Packed
 		idx = mini(cnt - 1, idx + step)
 
 
-func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: float, off_y: float, is_hl: bool) -> void:
+func _preview_raster_dict_hl(hl_masks: Dictionary, w: int, h: int, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
 	var pts: Array = sdata.get("pts", [])
 	if pts.is_empty():
 		return
-	var col := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
-	var op := float(sdata.get("op", 0.35 if is_hl else 1.0))
-	col.a = clampf(op, 0.15, 0.65) if is_hl else 1.0
-
+	var col := Color.html(str(sdata.get("color", sdata.get("col", "#facc15"))))
+	var op := float(sdata.get("op", 0.48))
+	var is_hull := bool(sdata.get("hull", false))
+	var mask := _preview_get_hl_mask(hl_masks, w, h, col)
+	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
+	if is_hull:
+		var poly := PackedVector2Array()
+		if pts[0] is Array:
+			var n := pts.size()
+			var step := maxi(1, n / 96)
+			var idx := 0
+			while idx < n:
+				var p = pts[idx]
+				if p is Array and p.size() >= 2:
+					poly.append(Vector2(float(p[0]) * scale + off_x, float(p[1]) * scale + off_y))
+				if idx == n - 1:
+					break
+				idx = mini(n - 1, idx + step)
+		else:
+			var pt_count := int(pts.size() / 3)
+			var step := maxi(1, pt_count / 96)
+			var idx := 0
+			while idx < pt_count:
+				var base := idx * 3
+				poly.append(Vector2(float(pts[base]) * scale + off_x, float(pts[base + 1]) * scale + off_y))
+				if idx == pt_count - 1:
+					break
+				idx = mini(pt_count - 1, idx + step)
+		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
+		return
 	var max_samples := 64
 	var prev_set := false
 	var prev_pt := Vector2i.ZERO
 	if pts[0] is Array:
-		var base_w := float(sdata.get("base_w", 3.0))
-		var radius := maxi(0, roundi(base_w * scale * 0.45))
-		if is_hl:
-			radius = maxi(1, radius)
-		var step := maxi(1, pts.size() / max_samples)
+		var base_w := float(sdata.get("base_w", 12.0))
+		var radius := maxi(1, roundi(base_w * scale * 0.45))
 		var n := pts.size()
+		var step := maxi(1, n / max_samples)
 		var idx := 0
 		while idx < n:
 			var p = pts[idx]
 			if p is Array and p.size() >= 2:
 				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
 				if prev_set:
-					_preview_draw_segment(img, prev_pt, sp, col, radius, is_hl)
+					_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
 				else:
-					_preview_draw_disc(img, sp.x, sp.y, radius, col, is_hl)
+					_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
 					prev_set = true
 				prev_pt = sp
 			if idx == n - 1:
@@ -2478,17 +2697,123 @@ func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: fl
 		var idx := 0
 		while idx < pt_count:
 			var base := idx * 3
+			var sp := Vector2i(roundi(float(pts[base]) * scale + off_x), roundi(float(pts[base + 1]) * scale + off_y))
+			var radius := maxi(1, roundi(float(pts[base + 2]) * scale * 0.45))
+			if prev_set:
+				_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
+			else:
+				_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
+				prev_set = true
+			prev_pt = sp
+			if idx == pt_count - 1:
+				break
+			idx = mini(pt_count - 1, idx + step)
+
+
+func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, fill_alpha: float, scale: float, off_x: float, off_y: float) -> void:
+	if cnt <= 0 or off + cnt > pts.size():
+		return
+	var col := Color(base_col.r, base_col.g, base_col.b, 1.0)
+	if fill_alpha > 0.001 and cnt >= 3:
+		var poly := PackedVector2Array()
+		var fstep := maxi(1, cnt / 96)
+		var fidx := 0
+		while fidx < cnt:
+			var fp := pts[off + fidx]
+			poly.append(Vector2(fp.x * scale + off_x, fp.y * scale + off_y))
+			if fidx == cnt - 1:
+				break
+			fidx = mini(cnt - 1, fidx + fstep)
+		_preview_fill_polygon_alpha(img, poly, col, clampf(fill_alpha, 0.0, 1.0))
+	var step := maxi(1, cnt / 64)
+	var prev_set := false
+	var prev_pt := Vector2i.ZERO
+	var idx := 0
+	while idx < cnt:
+		var p := pts[off + idx]
+		var w_val := ws[off + idx] if (off + idx < ws.size()) else 3.0
+		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
+		var radius := maxi(0, roundi(w_val * scale * 0.45))
+		if prev_set:
+			_preview_draw_segment(img, prev_pt, sp, col, radius, false)
+		else:
+			_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
+			prev_set = true
+		prev_pt = sp
+		if idx == cnt - 1:
+			break
+		idx = mini(cnt - 1, idx + step)
+
+
+func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
+	var pts: Array = sdata.get("pts", [])
+	if pts.is_empty():
+		return
+	var col := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
+	col.a = 1.0
+	var fill_alpha := clampf(float(sdata.get("fa", 0.0)), 0.0, 1.0)
+
+	var max_samples := 64
+	var prev_set := false
+	var prev_pt := Vector2i.ZERO
+	if pts[0] is Array:
+		if fill_alpha > 0.001 and pts.size() >= 3:
+			var poly := PackedVector2Array()
+			var fn := pts.size()
+			var fstep := maxi(1, fn / 96)
+			var fidx := 0
+			while fidx < fn:
+				var fp = pts[fidx]
+				if fp is Array and fp.size() >= 2:
+					poly.append(Vector2(float(fp[0]) * scale + off_x, float(fp[1]) * scale + off_y))
+				if fidx == fn - 1:
+					break
+				fidx = mini(fn - 1, fidx + fstep)
+			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
+		var base_w := float(sdata.get("base_w", 3.0))
+		var radius := maxi(0, roundi(base_w * scale * 0.45))
+		var step := maxi(1, pts.size() / max_samples)
+		var n := pts.size()
+		var idx := 0
+		while idx < n:
+			var p = pts[idx]
+			if p is Array and p.size() >= 2:
+				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
+				if prev_set:
+					_preview_draw_segment(img, prev_pt, sp, col, radius, false)
+				else:
+					_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
+					prev_set = true
+				prev_pt = sp
+			if idx == n - 1:
+				break
+			idx = mini(n - 1, idx + step)
+	else:
+		var pt_count := int(pts.size() / 3)
+		if fill_alpha > 0.001 and pt_count >= 3:
+			var poly := PackedVector2Array()
+			var fstep := maxi(1, pt_count / 96)
+			var fidx := 0
+			while fidx < pt_count:
+				var fb := fidx * 3
+				poly.append(Vector2(float(pts[fb]) * scale + off_x, float(pts[fb + 1]) * scale + off_y))
+				if fidx == pt_count - 1:
+					break
+				fidx = mini(pt_count - 1, fidx + fstep)
+			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
+		var step := maxi(1, pt_count / max_samples)
+		var idx := 0
+		while idx < pt_count:
+			var base := idx * 3
 			var sp := Vector2i(
 				roundi(float(pts[base]) * scale + off_x),
 				roundi(float(pts[base + 1]) * scale + off_y)
 			)
 			var radius := maxi(0, roundi(float(pts[base + 2]) * scale * 0.45))
-			if is_hl:
-				radius = maxi(1, radius)
 			if prev_set:
-				_preview_draw_segment(img, prev_pt, sp, col, radius, is_hl)
+				_preview_draw_segment(img, prev_pt, sp, col, radius, false)
 			else:
-				_preview_draw_disc(img, sp.x, sp.y, radius, col, is_hl)
+				_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
 				prev_set = true
 			prev_pt = sp
 			if idx == pt_count - 1:

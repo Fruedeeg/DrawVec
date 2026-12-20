@@ -65,17 +65,26 @@ var ink_layer: Node2D
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
 @export var selection_fill_enabled := false
+@export var select_strokes := true
 @export var select_highlights := true
 @export var select_images := true
 @export var select_pdfs := true
 @export var selection_rect_mode := false
+@export var hull_highlighter_rect_mode := false
+@export_range(0.0, 50.0) var hull_highlighter_radius := 8.0
+@export_range(0.0, 48.0) var rect_highlight_corner_radius := 0.0
+@export var pen_fill_enabled := false
+@export var shape_fill_enabled := false
+@export_range(0.05, 1.0) var fill_opacity := 0.35
 @export var eraser_radius_px := 14.0
 @export var eraser_partial := true
 @export var eraser_affects_highlighters := true
 @export var pen_inverted_uses_whole_stroke := true
 @export var auto_select_inserted := true
 @export var touch_multitap_undo_redo := true
-@export var line_shape_mode: String = "line"   # "line", "rect", "circle", "triangle", "curve"
+@export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve"
+@export_range(0.35, 3.0) var arrow_head_scale := 1.0
+@export var arrow_head_style := 0
 @export var line_dashed := false
 @export var dash_length_scale := 1.0
 @export var dash_gap_scale := 1.0
@@ -257,6 +266,9 @@ var _last_text_size_undo_msec := -10000
 var _last_select_text_tap_item: NoteText = null
 var _last_select_text_tap_msec: int = -10000
 var _last_select_text_tap_screen := Vector2.ZERO
+var _last_curve_pt_tap_msec: int = -10000
+var _last_curve_pt_tap_stroke: Stroke = null
+var _last_curve_pt_tap_idx := -1
 
 # Selection state
 var selected_strokes: Array[Stroke] = []
@@ -289,6 +301,7 @@ var selection_rot_angle := 0.0
 var active_touches: Dictionary = {}
 var touch_last_seen: Dictionary = {}
 var _ignored_edge_touches: Dictionary = {}
+var _snap_modifier_touches: Dictionary = {}
 const IOS_BOTTOM_EDGE_IGNORE_PX := 30.0
 var last_pen_time_msec := -100000
 var last_touch_time_msec := -100000
@@ -340,6 +353,29 @@ var _hl_pool: Array[Dictionary] = []  # pooled {vp, layer, strokes} (max 8)
 var selection_opacity_row: HBoxContainer
 var selection_opacity_slider: HSlider
 var lbl_selection_opacity: Label
+var selection_fill_opacity_row: HBoxContainer
+var selection_fill_opacity_slider: HSlider
+var lbl_selection_fill_opacity: Label
+var _last_fill_op_undo_msec := -10000
+var selection_arrow_size_row: HBoxContainer
+var selection_arrow_size_slider: HSlider
+var lbl_selection_arrow_size: Label
+var selection_arrow_style_row: HBoxContainer
+var selection_arrow_style_buttons: Array[Button] = []
+var _last_arrow_undo_msec := -10000
+const ARROW_STYLE_ORDER := [3, 2, 0, 1]
+const ARROW_STYLE_ICONS := {
+	3: "arrow_head_filled",
+	2: "arrow_head_triangle",
+	0: "arrow_head_open",
+	1: "arrow_head_detached"
+}
+const ARROW_STYLE_TOOLTIPS := {
+	3: "Filled Triangle Head",
+	2: "Line Triangle Head",
+	0: "Open V Head (Connected)",
+	1: "Open V Head (Detached)"
+}
 var selection_size_row: HBoxContainer
 var selection_size_slider: HSlider
 var lbl_selection_size: Label
@@ -874,7 +910,7 @@ func _select_at_click(wp: Vector2) -> void:
 	for i in range(draw_order.size() - 1, -1, -1):
 		var item = draw_order[i]
 		if item is Stroke and not item.is_highlighter:
-			if item.hit_select_click(wp, hit_r):
+			if select_strokes and item.hit_select_click(wp, hit_r):
 				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
@@ -2487,11 +2523,15 @@ func load_notes() -> void:
 					var ex: Dictionary = s_extras.get(si, {})
 					s.dash_scale = float(ex.get("ds", 1.0))
 					s.gap_scale = float(ex.get("gs", 1.0))
+					s.fill_alpha = clampf(float(ex.get("fa", 0.0)), 0.0, 1.0)
 					s.shape_type = str(ex.get("st", ""))
 					if s.shape_type != "":
 						s.shape_center = ex.get("sc", Vector2.ZERO)
 						s.shape_half_size = ex.get("sh", Vector2.ZERO)
 						s.shape_rotation = float(ex.get("sr", 0.0))
+						s.shape_corner_radius = float(ex.get("scr", 0.0))
+						s.arrow_head_scale = clampf(float(ex.get("ahs", 1.0)), 0.35, 3.5)
+						s.arrow_head_style = clampi(int(ex.get("ahy", 0)), 0, 3)
 						s.shape_control_points = ex.get("scp", PackedVector2Array())
 				s._stale = true
 				decoded_strokes[si] = s
@@ -2892,6 +2932,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				last_pen_time_msec = Time.get_ticks_msec()
 				_end_stylus_touch(e.position)
 				_stylus_touch_idx = -1
+				_snap_modifier_touches.clear()
 				return
 			force_end_stuck_stylus()
 		else:
@@ -2902,7 +2943,15 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			if stale_stylus:
 				force_end_stuck_stylus()
 			else:
-				# Active stylus rejects simultaneous palm/finger touches.
+				# Simultaneous finger held while stylus draws/edits a shape acts as Shift/Snap modifier.
+				if e.pressed and not e.is_canceled():
+					if line_active or _shape_snapped or selection_drag_mode == 4:
+						_snap_modifier_touches[e.index] = true
+						_reapply_active_shape_snap()
+				else:
+					if _snap_modifier_touches.has(e.index):
+						_snap_modifier_touches.erase(e.index)
+						_reapply_active_shape_snap()
 				return
 
 	if e.pressed and not e.is_canceled() and IOSBridge.is_available():
@@ -2910,6 +2959,11 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		if IOSBridge.is_pencil_touch_near(global_position + e.position, vp_sz):
 			last_pen_time_msec = Time.get_ticks_msec()
 			_cancel_touch_hold()
+			_snap_modifier_touches.clear()
+			if not active_touches.is_empty():
+				for tidx in active_touches.keys():
+					if tidx != e.index:
+						_snap_modifier_touches[tidx] = true
 			active_touches.clear()
 			touch_last_seen.clear()
 			_finger_drawing = false
@@ -2918,6 +2972,12 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_stylus_touch_idx = e.index
 			_begin_stylus_touch(e.position, IOSBridge.pencil_pressure)
 			return
+
+	if _snap_modifier_touches.has(e.index):
+		if not e.pressed or e.is_canceled():
+			_snap_modifier_touches.erase(e.index)
+			_reapply_active_shape_snap()
+		return
 
 	if _ignored_edge_touches.has(e.index):
 		if not e.pressed or e.is_canceled():
@@ -3047,6 +3107,12 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				_touch_hold_timer.start(touch_hold_menu_delay)
 
 		elif active_touches.size() >= 2:
+			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 4):
+				active_touches.erase(e.index)
+				touch_last_seen.erase(e.index)
+				_snap_modifier_touches[e.index] = true
+				_reapply_active_shape_snap()
+				return
 			_stop_pan_inertia(true)
 			_cancel_touch_hold()
 			touch_drag_selection = false
@@ -3162,7 +3228,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		else:
 			return
 
-	if _ignored_edge_touches.has(e.index):
+	if _ignored_edge_touches.has(e.index) or _snap_modifier_touches.has(e.index):
 		return
 
 	var is_screen_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))
@@ -3295,9 +3361,9 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_finger_erase_pending = false
 			cursor_pos = e.position
 
-			if current_tool == Tool.LINE:
+			if current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
 				_begin_line(e.position)
-				overlay.queue_redraw()
+				_refresh_live_stroke()
 			elif current_tool == Tool.TEXT:
 				_begin_text_drag(e.position)
 				overlay.queue_redraw()
@@ -3324,6 +3390,12 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				_refresh_live_stroke()
 
 		elif active_touches.size() >= 2:
+			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 4):
+				active_touches.erase(e.index)
+				touch_last_seen.erase(e.index)
+				_snap_modifier_touches[e.index] = true
+				_reapply_active_shape_snap()
+				return
 			_stop_pan_inertia(true)
 			_cancel_touch_hold()
 			_finger_drawing = false
@@ -3471,9 +3543,9 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	cursor_inside = true
 	cursor_pos = screen_p
 
-	if current_tool == Tool.LINE:
+	if current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
 		_begin_line(screen_p)
-		overlay.queue_redraw()
+		_refresh_live_stroke()
 	elif current_tool == Tool.TEXT:
 		_begin_text_drag(screen_p)
 		overlay.queue_redraw()
@@ -3746,9 +3818,9 @@ func _on_button(e: InputEventMouseButton) -> void:
 				if space_down:
 					panning = true
 					_reset_pan_samples()
-				elif current_tool == Tool.LINE:
+				elif current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
 					_begin_line(e.position)
-					overlay.queue_redraw()
+					_refresh_live_stroke()
 					return
 				elif current_tool == Tool.TEXT:
 					_begin_text_drag(e.position)
@@ -3932,9 +4004,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k.keycode == KEY_SPACE:
 		space_down = k.pressed
 		return
-	if k.keycode == KEY_SHIFT and line_active:
-		_update_line(cursor_pos)
-		_refresh()
+	if k.keycode == KEY_SHIFT and (line_active or _shape_snapped or selection_drag_mode == 4):
+		_reapply_active_shape_snap()
 		return
 	if not k.pressed:
 		return
@@ -4077,6 +4148,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	live.is_dashed = line_dashed
 	live.dash_scale = dash_length_scale
 	live.gap_scale = dash_gap_scale
+	live.fill_alpha = fill_opacity if (not live.is_highlighter and pen_fill_enabled) else 0.0
 
 	if live.is_highlighter:
 		live.opacity = highlighter_opacity
@@ -4368,6 +4440,74 @@ func _recognize_and_snap_shape() -> void:
 		_apply_snapped_shape_points(p0, _shape_base_pts, avg_w)
 		_refresh()
 		return
+
+	# 1b. Hand-drawn Arrow test (straight shaft p0 -> tip, followed by localized barbed V-head at tip)
+	var arrow_tip_idx := -1
+	var arrow_max_d := 0.0
+	var raw_n := raw_pts.size()
+	for i in range(1, raw_n):
+		var d_i := p0.distance_to(raw_pts[i])
+		if d_i > arrow_max_d:
+			arrow_max_d = d_i
+			arrow_tip_idx = i
+	if arrow_tip_idx >= 2 and arrow_tip_idx <= raw_n - 3 and arrow_max_d >= maxf(24.0 / zoom, avg_w * 3.0):
+		var tip_pt := raw_pts[arrow_tip_idx]
+		var shaft_len := arrow_max_d
+		var shaft_path_len := 0.0
+		var shaft_max_dev := 0.0
+		for i in range(1, arrow_tip_idx + 1):
+			shaft_path_len += raw_pts[i - 1].distance_to(raw_pts[i])
+			var cp := Geometry2D.get_closest_point_to_segment(raw_pts[i], p0, tip_pt)
+			shaft_max_dev = maxf(shaft_max_dev, cp.distance_to(raw_pts[i]))
+		if shaft_len >= shaft_path_len * 0.78 and shaft_max_dev <= maxf(shaft_len * 0.14, 12.0 / zoom):
+			var head_path_len := 0.0
+			var head_max_dist := 0.0
+			var dir_a := (tip_pt - p0) / shaft_len
+			var perp_a := Vector2(-dir_a.y, dir_a.x)
+			var min_along := 0.0
+			var max_along := 0.0
+			var min_side := 0.0
+			var max_side := 0.0
+			for i in range(arrow_tip_idx + 1, raw_n):
+				head_path_len += raw_pts[i - 1].distance_to(raw_pts[i])
+				var rel := raw_pts[i] - tip_pt
+				head_max_dist = maxf(head_max_dist, rel.length())
+				var along := rel.dot(dir_a)
+				var side := rel.dot(perp_a)
+				min_along = minf(min_along, along)
+				max_along = maxf(max_along, along)
+				min_side = minf(min_side, side)
+				max_side = maxf(max_side, side)
+			var min_wing := maxf(4.0 / zoom, shaft_len * 0.05)
+			var min_back := maxf(6.0 / zoom, shaft_len * 0.07)
+			if head_max_dist <= shaft_len * 0.58 \
+					and head_path_len >= shaft_len * 0.14 and head_path_len <= shaft_len * 1.65 \
+					and min_along <= -min_back and max_along <= maxf(8.0 / zoom, shaft_len * 0.14) \
+					and max_side >= min_wing and min_side <= -min_wing \
+					and maxf(max_side, -min_side) <= shaft_len * 0.50:
+				var d_a := tip_pt - p0
+				var ang_a := d_a.angle()
+				var snapped_card_a := snappedf(ang_a, PI * 0.5)
+				if shaft_len * zoom >= 24.0 and absf(wrapf(ang_a - snapped_card_a, -PI, PI)) <= deg_to_rad(1.8):
+					tip_pt = p0 + Vector2.from_angle(snapped_card_a) * shaft_len
+				_shape_snapped = true
+				_shape_kind = "arrow"
+				_shape_origin = p0
+				_shape_width = avg_w
+				_shape_ref_vec = tip_pt - p0
+				live.is_dashed = line_dashed
+				live.dash_scale = dash_length_scale
+				live.gap_scale = dash_gap_scale
+				live.shape_type = "arrow"
+				live.arrow_head_scale = arrow_head_scale
+				live.arrow_head_style = arrow_head_style
+				live.shape_control_points = PackedVector2Array([p0, tip_pt])
+				live.shape_half_size = Vector2.ZERO
+				live.clear_preview()
+				live.rebuild_shape_geometry(avg_w, false)
+				live._dirty = true
+				_refresh()
+				return
 
 	# 2. Closed shape test (Circle/Ellipse vs Square/Rectangle vs Triangle)
 	var close_gap := p0.distance_to(p1)
@@ -4666,16 +4806,17 @@ func _eval_spline_span_error(res_pts: PackedVector2Array, indices: PackedInt32Ar
 	var n_idx := indices.size()
 	var i_a := indices[span_idx]
 	var i_b := indices[span_idx + 1]
-	var p1 := res_pts[i_a]
-	var p2 := res_pts[i_b]
-	var p0 := res_pts[indices[span_idx - 1]] if span_idx > 0 else (2.0 * p1 - p2)
-	var p3 := res_pts[indices[span_idx + 2]] if (span_idx + 2 < n_idx) else (2.0 * p2 - p1)
+	var cps := PackedVector2Array()
+	cps.resize(n_idx)
+	for k in range(n_idx):
+		cps[k] = res_pts[indices[k]]
+	var sp := Stroke.solve_natural_spline(cps)
 
 	const SPAN_SUBDIV := 16
 	var span_poly := PackedVector2Array()
 	span_poly.resize(SPAN_SUBDIV + 1)
 	for k in range(SPAN_SUBDIV + 1):
-		span_poly[k] = Stroke.eval_catmull_rom(p0, p1, p2, p3, float(k) / float(SPAN_SUBDIV))
+		span_poly[k] = Stroke.eval_natural_spline_span(cps, sp, span_idx, float(k) / float(SPAN_SUBDIV))
 
 	var max_dist := 0.0
 	var split_dist := 0.0
@@ -4769,14 +4910,14 @@ func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: floa
 				if err_quad <= 0.055 and max_quad_dev <= quad_max_cap:
 					return PackedVector2Array([q_p0, q_p1, q_p2])
 
-	# 2. Balanced Centripetal Catmull-Rom fit (beautifies tremor, avoids over-segmentation)
-	var tol := clampf(curve_scale * 0.026, maxf(avg_w * 1.0, 5.0 / zoom), maxf(avg_w * 2.8, 12.0 / zoom))
-	var max_cps := clampi(roundi(path_len / maxf(65.0 / zoom, avg_w * 15.0)) + 4, 6, 16)
+	# 2. C2 Natural Cubic Spline fit (smooth continuous curvature, minimal knots, zero straight-leg kinks)
+	var tol := clampf(curve_scale * 0.015, maxf(avg_w * 0.65, 2.5 / zoom), maxf(avg_w * 1.8, 7.0 / zoom))
+	var max_cps := clampi(roundi(path_len / maxf(55.0 / zoom, avg_w * 13.0)) + 4, 6, 16)
 	var min_idx_gap := clampi(roundi(float(n_res) / float(max_cps * 3)), 3, 7)
 
-	# Prefer clean evenly spaced 4-point or 5-point splines whenever within tolerance
+	# Prefer clean evenly spaced C2 splines (4..7 knots) whenever within tolerance
 	var indices := PackedInt32Array()
-	for u_count in [4, 5]:
+	for u_count in [4, 5, 6, 7]:
 		if u_count <= max_cps and u_count <= n_res:
 			var u_idx := _make_uniform_knot_indices(n_res, u_count)
 			if _max_spline_error(res_smooth, u_idx, min_idx_gap) <= tol:
@@ -4904,21 +5045,22 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 		return
 	var wp := to_world(screen_p)
 	live_tip = wp
-	if _shape_kind == "line":
+	if _shape_kind == "line" or _shape_kind == "arrow":
 		var p1 := wp
 		var d := p1 - _shape_origin
 		var len_d := d.length()
-		if len_d > 0.001:
+		if len_d > 0.001 and _is_shape_snap_active():
 			var ang := d.angle()
-			if Input.is_key_pressed(KEY_SHIFT):
-				p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
-			else:
-				var snapped_card := snappedf(ang, PI * 0.5)
-				if len_d * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.6):
-					p1 = _shape_origin + Vector2.from_angle(snapped_card) * len_d
-		live.shape_center = (_shape_origin + p1) * 0.5
-		live.shape_rotation = (p1 - _shape_origin).angle()
-		_apply_snapped_shape_points(_shape_origin, PackedVector2Array([Vector2.ZERO, p1 - _shape_origin]), _shape_width)
+			p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
+		if _shape_kind == "arrow":
+			live.shape_control_points = PackedVector2Array([_shape_origin, p1])
+			live.clear_preview()
+			live.rebuild_shape_geometry(_shape_width, false)
+			live._dirty = true
+		else:
+			live.shape_center = (_shape_origin + p1) * 0.5
+			live.shape_rotation = (p1 - _shape_origin).angle()
+			_apply_snapped_shape_points(_shape_origin, PackedVector2Array([Vector2.ZERO, p1 - _shape_origin]), _shape_width)
 	else:
 		var ref_len := _shape_ref_vec.length()
 		var cur_vec := wp - _shape_origin
@@ -4951,8 +5093,23 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 
 # ---------------------------------------------------------------- Line Tool
 
+func _is_shape_snap_active() -> bool:
+	return Input.is_key_pressed(KEY_SHIFT) or not _snap_modifier_touches.is_empty()
+
+
+func _reapply_active_shape_snap() -> void:
+	if line_active:
+		_update_line(cursor_pos)
+		overlay.queue_redraw()
+	elif _shape_snapped:
+		_update_snapped_shape(cursor_pos)
+		_refresh()
+	elif selection_drag_mode == 4:
+		_handle_lasso_select_motion(cursor_pos)
+
+
 func _compute_line_end(raw_world: Vector2) -> Vector2:
-	if not Input.is_key_pressed(KEY_SHIFT):
+	if not _is_shape_snap_active():
 		return raw_world
 	var d := raw_world - line_start
 	var len_d := d.length()
@@ -4964,9 +5121,10 @@ func _compute_line_end(raw_world: Vector2) -> Vector2:
 
 func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode: String, w: float) -> void:
 	target.shape_type = mode
+	var snap_on := _is_shape_snap_active()
 	if mode == "rect" or mode == "circle":
 		var span := p1 - p0
-		if Input.is_key_pressed(KEY_SHIFT):
+		if snap_on:
 			var side := maxf(absf(span.x), absf(span.y))
 			span = Vector2((1.0 if span.x >= 0.0 else -1.0) * side, (1.0 if span.y >= 0.0 else -1.0) * side)
 		var end_pt := p0 + span
@@ -4978,7 +5136,7 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 		target.rebuild_shape_geometry(w, false)
 	elif mode == "triangle":
 		var span := p1 - p0
-		if Input.is_key_pressed(KEY_SHIFT):
+		if snap_on:
 			var side := maxf(absf(span.x), absf(span.y) / 0.8660254)
 			span = Vector2((1.0 if span.x >= 0.0 else -1.0) * side, (1.0 if span.y >= 0.0 else -1.0) * side * 0.8660254)
 		var end_pt := p0 + span
@@ -4999,9 +5157,12 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 		var l := d.length()
 		var mid := (p0 + p1) * 0.5
 		var perp := Vector2(-d.y, d.x).normalized() if l > 0.001 else Vector2.UP
-		var bend := 0.0 if Input.is_key_pressed(KEY_SHIFT) else l * 0.2
+		var bend := 0.0 if snap_on else l * 0.2
 		target.shape_control_points = PackedVector2Array([p0, mid + perp * bend, p1])
 		target.shape_rotation = 0.0
+		target.rebuild_shape_geometry(w, false)
+	elif mode == "arrow":
+		target.shape_control_points = PackedVector2Array([p0, p1])
 		target.rebuild_shape_geometry(w, false)
 	else:
 		target.points = PackedVector2Array([p0, p1])
@@ -5019,19 +5180,37 @@ func _begin_line(screen_p: Vector2) -> void:
 	line_start = to_world(screen_p)
 	line_end = line_start
 	live = Stroke.new()
-	live.is_highlighter = false
-	live.is_dashed = line_dashed
-	live.dash_scale = dash_length_scale
-	live.gap_scale = dash_gap_scale
-	live.color = _safe_color(color_index)
-	_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
+	var is_rect_hl := (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode)
+	if is_rect_hl:
+		live.is_highlighter = true
+		live.is_hull = true
+		live.is_dashed = false
+		live.opacity = hull_highlighter_opacity
+		live.fill_alpha = 0.0
+		live.shape_corner_radius = rect_highlight_corner_radius
+		live.color = _safe_color(highlighter_color_index)
+		_apply_direct_shape_geometry(live, line_start, line_end, "rect", 1.0)
+	else:
+		live.is_highlighter = false
+		live.is_dashed = line_dashed
+		live.dash_scale = dash_length_scale
+		live.gap_scale = dash_gap_scale
+		live.fill_alpha = fill_opacity if (shape_fill_enabled and line_shape_mode != "line") else 0.0
+		live.arrow_head_scale = arrow_head_scale
+		live.arrow_head_style = arrow_head_style
+		live.color = _safe_color(color_index)
+		_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
 
 
 func _update_line(screen_p: Vector2) -> void:
 	var raw_w := to_world(screen_p)
-	line_end = _compute_line_end(raw_w) if line_shape_mode == "line" else raw_w
+	var is_rect_hl := (live != null and live.is_highlighter and live.is_hull)
+	var eff_mode := "rect" if is_rect_hl else line_shape_mode
+	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
 	if live != null:
-		_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
+		_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else brush_size)
+		if is_rect_hl:
+			_refresh_live_stroke()
 
 
 func _end_line(screen_p: Vector2) -> int:
@@ -5039,22 +5218,29 @@ func _end_line(screen_p: Vector2) -> int:
 		line_active = false
 		live = null
 		return 0
+	var is_rect_hl := (live.is_highlighter and live.is_hull)
+	var eff_mode := "rect" if is_rect_hl else line_shape_mode
 	var raw_w := to_world(screen_p)
-	line_end = _compute_line_end(raw_w) if line_shape_mode == "line" else raw_w
+	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
 	line_active = false
 	if to_screen(line_start).distance_to(to_screen(line_end)) < 1.5:
 		live = null
+		if is_rect_hl:
+			_refresh_highlighters()
 		return 0
-	_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
+	_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else brush_size)
 	live.finalize()
 	var committed := live
 	strokes.append(committed)
-	draw_order.append(committed)
+	if committed.is_highlighter:
+		_insert_highlight_in_draw_order(committed)
+	else:
+		draw_order.append(committed)
 	undo_stack.append({"type": "add_stroke", "stroke": committed})
 	redo_stack.clear()
 	live = null
 	var mask := _append_stroke_to_batches(committed)
-	if committed.shape_type == "curve":
+	if not committed.is_highlighter and committed.shape_type == "curve":
 		selected_strokes = [committed]
 		selected_images.clear()
 		selected_texts.clear()
@@ -5803,6 +5989,8 @@ func _get_selected_editable_shape() -> Stroke:
 		return null
 	if s.shape_type == "line" and s.points.size() != 2:
 		return null
+	if s.shape_type == "arrow" and s.shape_control_points.size() < 2 and s.points.size() < 2:
+		return null
 	return s
 
 
@@ -5811,6 +5999,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 	if s.shape_type == "line":
 		handles.append(to_screen(xform * s.points[0]))
 		handles.append(to_screen(xform * s.points[1]))
+	elif s.shape_type == "arrow":
+		var ap0 := s.shape_control_points[0] if s.shape_control_points.size() >= 2 else s.points[0]
+		var ap1 := s.shape_control_points[1] if s.shape_control_points.size() >= 2 else s.points[1]
+		handles.append(to_screen(xform * ap0))
+		handles.append(to_screen(xform * ap1))
 	elif s.shape_type == "rect":
 		var c := s.shape_center
 		var hw := s.shape_half_size.x
@@ -5870,14 +6063,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 			handles.append(to_screen(xform * Stroke.eval_quad_bezier(p0, p1, p2, 0.25)))
 			handles.append(to_screen(xform * Stroke.eval_quad_bezier(p0, p1, p2, 0.75)))
 		else:
+			var sp := Stroke.solve_natural_spline(s.shape_control_points)
 			for i in range(n):
 				handles.append(to_screen(xform * s.shape_control_points[i]))
 			for s_i in range(n - 1):
-				var p1 := s.shape_control_points[s_i]
-				var p2 := s.shape_control_points[s_i + 1]
-				var p0 := s.shape_control_points[s_i - 1] if s_i > 0 else (2.0 * p1 - p2)
-				var p3 := s.shape_control_points[s_i + 2] if (s_i + 2 < n) else (2.0 * p2 - p1)
-				handles.append(to_screen(xform * Stroke.eval_catmull_rom(p0, p1, p2, p3, 0.5)))
+				handles.append(to_screen(xform * Stroke.eval_natural_spline_span(s.shape_control_points, sp, s_i, 0.5)))
 	return handles
 
 
@@ -5895,7 +6085,7 @@ func _hit_shape_handle(s: Stroke, screen_p: Vector2) -> int:
 
 func _is_point_on_editable_shape(s: Stroke, wp: Vector2) -> bool:
 	var pad := 10.0 / zoom
-	if s.shape_type == "line":
+	if s.shape_type == "line" or s.shape_type == "arrow":
 		return s.hit_select_click(wp, pad)
 	elif s.shape_type == "rect":
 		var lp := (wp - s.shape_center).rotated(-s.shape_rotation)
@@ -5935,7 +6125,7 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 			var rx := sh.shape_half_size.x + (10.0 + zone) / zoom
 			var ry := sh.shape_half_size.y + (10.0 + zone) / zoom
 			return (lp.x * lp.x) / (rx * rx) + (lp.y * lp.y) / (ry * ry) <= 1.0
-		elif sh.shape_type == "line" and sh.points.size() >= 2:
+		elif (sh.shape_type == "line" or sh.shape_type == "arrow") and sh.points.size() >= 2:
 			var a := to_screen(sh.points[0])
 			var b := to_screen(sh.points[1])
 			var closest := Geometry2D.get_closest_point_to_segment(screen_p, a, b)
@@ -5972,11 +6162,8 @@ func _handle_curve_insert_handle_press(sh: Stroke, sh_idx: int) -> void:
 			selection_drag_handle = 2
 	else:
 		var seg := clampi(sh_idx - n, 0, n - 2)
-		var p1 := sh.shape_control_points[seg]
-		var p2 := sh.shape_control_points[seg + 1]
-		var p0 := sh.shape_control_points[seg - 1] if seg > 0 else (2.0 * p1 - p2)
-		var p3 := sh.shape_control_points[seg + 2] if (seg + 2 < n) else (2.0 * p2 - p1)
-		var mid_pt := Stroke.eval_catmull_rom(p0, p1, p2, p3, 0.5)
+		var sp := Stroke.solve_natural_spline(sh.shape_control_points)
+		var mid_pt := Stroke.eval_natural_spline_span(sh.shape_control_points, sp, seg, 0.5)
 		sh.shape_control_points.insert(seg + 1, mid_pt)
 		selection_drag_handle = seg + 1
 	sh.rebuild_shape_geometry(-1.0, false)
@@ -5990,6 +6177,39 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 		if sh != null:
 			var sh_idx := _hit_shape_handle(sh, screen_p)
 			if sh_idx != -1:
+				if sh.shape_type == "curve" and sh_idx < sh.shape_control_points.size() and sh.shape_control_points.size() > 3:
+					var now_ms := Time.get_ticks_msec()
+					if _last_curve_pt_tap_stroke == sh and _last_curve_pt_tap_idx == sh_idx and (now_ms - _last_curve_pt_tap_msec) <= 420:
+						_last_curve_pt_tap_stroke = null
+						_last_curve_pt_tap_idx = -1
+						_last_curve_pt_tap_msec = -10000
+						_detach_selected_strokes_for_edit()
+						_cache_selection_original_data()
+						sh.shape_control_points.remove_at(sh_idx)
+						if sh.shape_control_points.size() == 3:
+							var p0 := sh.shape_control_points[0]
+							var pm := sh.shape_control_points[1]
+							var p2 := sh.shape_control_points[2]
+							sh.shape_control_points[1] = 2.0 * pm - 0.5 * (p0 + p2)
+						sh.rebuild_shape_geometry(-1.0, true)
+						_recalculate_selection_bounds()
+						_record_transform_undo()
+						selection_orig_strokes_data.clear()
+						selection_orig_images_data.clear()
+						selection_orig_texts_data.clear()
+						var re_m := _reattach_detached_selected_strokes()
+						_update_selection_menu()
+						if re_m != 0:
+							_refresh_erase_mask(re_m)
+						else:
+							_refresh()
+						return
+					_last_curve_pt_tap_msec = now_ms
+					_last_curve_pt_tap_stroke = sh
+					_last_curve_pt_tap_idx = sh_idx
+				else:
+					_last_curve_pt_tap_stroke = null
+					_last_curve_pt_tap_idx = -1
 				selection_drag_mode = 4
 				selection_drag_handle = sh_idx
 				selection_drag_start = wp
@@ -6071,36 +6291,41 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		_detach_selected_strokes_for_edit()
 
 	if selection_drag_mode == 4:
+		if wp.distance_to(selection_drag_start) * zoom > 4.0:
+			_last_curve_pt_tap_stroke = null
+			_last_curve_pt_tap_idx = -1
 		var sh := _get_selected_editable_shape()
 		if sh == null or selection_orig_strokes_data.is_empty():
 			return
 		var orig: Dictionary = selection_orig_strokes_data[0]
-		if sh.shape_type == "line":
+		if sh.shape_type == "line" or sh.shape_type == "arrow":
 			var opp_idx := 1 if selection_drag_handle == 0 else 0
-			var opp_pt := sh.points[opp_idx]
+			var opp_pt := (sh.shape_control_points[opp_idx] if (sh.shape_type == "arrow" and sh.shape_control_points.size() >= 2) else sh.points[opp_idx])
 			var end_pt := wp
 			var d := end_pt - opp_pt
 			var len_d := d.length()
-			if len_d > 0.001:
+			var snap_on := _is_shape_snap_active()
+			if len_d > 0.001 and snap_on:
 				var ang := d.angle()
-				if Input.is_key_pressed(KEY_SHIFT):
-					end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
-				else:
-					var snapped_card := snappedf(ang, PI * 0.5)
-					if len_d * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.6):
-						end_pt = opp_pt + Vector2.from_angle(snapped_card) * len_d
-			sh.points[selection_drag_handle] = end_pt
-			sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
-			sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
+				end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
+			if sh.shape_type == "arrow":
+				if sh.shape_control_points.size() < 2:
+					sh.shape_control_points = PackedVector2Array([sh.points[0], sh.points[1]])
+				sh.shape_control_points[selection_drag_handle] = end_pt
+			else:
+				sh.points[selection_drag_handle] = end_pt
+				sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
+				sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
 			sh.rebuild_shape_geometry(-1.0, false)
 		elif sh.shape_type == "rect":
 			var c0: Vector2 = orig["shape_center"]
 			var hs0: Vector2 = orig["shape_half_size"]
 			var rot: float = float(orig["shape_rotation"])
+			var snap_on := _is_shape_snap_active()
 			if selection_drag_handle == 8:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
-				if Input.is_key_pressed(KEY_SHIFT):
+				if snap_on:
 					diff = snappedf(diff, deg_to_rad(15.0))
 				sh.shape_rotation = wrapf(rot + diff, -PI, PI)
 			else:
@@ -6113,39 +6338,55 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 					0:
 						min_x = minf(lp.x, max_x - 8.0)
 						min_y = minf(lp.y, max_y - 8.0)
-						if Input.is_key_pressed(KEY_SHIFT):
+						if snap_on:
 							var side := maxf(max_x - min_x, max_y - min_y)
 							min_x = max_x - side
 							min_y = max_y - side
 					1:
 						max_x = maxf(lp.x, min_x + 8.0)
 						min_y = minf(lp.y, max_y - 8.0)
-						if Input.is_key_pressed(KEY_SHIFT):
+						if snap_on:
 							var side := maxf(max_x - min_x, max_y - min_y)
 							max_x = min_x + side
 							min_y = max_y - side
 					2:
 						max_x = maxf(lp.x, min_x + 8.0)
 						max_y = maxf(lp.y, min_y + 8.0)
-						if Input.is_key_pressed(KEY_SHIFT):
+						if snap_on:
 							var side := maxf(max_x - min_x, max_y - min_y)
 							max_x = min_x + side
 							max_y = min_y + side
 					3:
 						min_x = minf(lp.x, max_x - 8.0)
 						max_y = maxf(lp.y, min_y + 8.0)
-						if Input.is_key_pressed(KEY_SHIFT):
+						if snap_on:
 							var side := maxf(max_x - min_x, max_y - min_y)
 							min_x = max_x - side
 							max_y = min_y + side
 					4:
 						min_y = minf(lp.y, max_y - 8.0)
+						if snap_on:
+							var side := max_y - min_y
+							min_x = -0.5 * side
+							max_x = 0.5 * side
 					5:
 						max_x = maxf(lp.x, min_x + 8.0)
+						if snap_on:
+							var side := max_x - min_x
+							min_y = -0.5 * side
+							max_y = 0.5 * side
 					6:
 						max_y = maxf(lp.y, min_y + 8.0)
+						if snap_on:
+							var side := max_y - min_y
+							min_x = -0.5 * side
+							max_x = 0.5 * side
 					7:
 						min_x = minf(lp.x, max_x - 8.0)
+						if snap_on:
+							var side := max_x - min_x
+							min_y = -0.5 * side
+							max_y = 0.5 * side
 				var mid_local := Vector2(0.5 * (min_x + max_x), 0.5 * (min_y + max_y))
 				sh.shape_center = c0 + mid_local.rotated(rot)
 				sh.shape_half_size = Vector2(0.5 * (max_x - min_x), 0.5 * (max_y - min_y))
@@ -6154,25 +6395,30 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			var c0: Vector2 = orig["shape_center"]
 			var hs0: Vector2 = orig["shape_half_size"]
 			var rot: float = float(orig["shape_rotation"])
+			var snap_on := _is_shape_snap_active()
 			if selection_drag_handle == 5:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
-				if Input.is_key_pressed(KEY_SHIFT):
+				if snap_on:
 					diff = snappedf(diff, deg_to_rad(15.0))
 				sh.shape_rotation = wrapf(rot + diff, -PI, PI)
 			elif selection_drag_handle == 4:
 				var r0_dist := maxf(4.0, selection_drag_start.distance_to(c0))
 				var ratio := maxf(0.1, wp.distance_to(c0) / r0_dist)
-				sh.shape_half_size = Vector2(maxf(4.0, hs0.x * ratio), maxf(4.0, hs0.y * ratio))
+				if snap_on:
+					var rad := maxf(4.0, maxf(hs0.x, hs0.y) * ratio)
+					sh.shape_half_size = Vector2(rad, rad)
+				else:
+					sh.shape_half_size = Vector2(maxf(4.0, hs0.x * ratio), maxf(4.0, hs0.y * ratio))
 			else:
 				var lp := (wp - c0).rotated(-rot)
 				if selection_drag_handle in [0, 1]:
 					sh.shape_half_size.x = maxf(4.0, absf(lp.x))
-					if Input.is_key_pressed(KEY_SHIFT):
+					if snap_on:
 						sh.shape_half_size.y = sh.shape_half_size.x
 				else:
 					sh.shape_half_size.y = maxf(4.0, absf(lp.y))
-					if Input.is_key_pressed(KEY_SHIFT):
+					if snap_on:
 						sh.shape_half_size.x = sh.shape_half_size.y
 			sh.rebuild_shape_geometry(-1.0, false)
 		elif sh.shape_type == "triangle":
@@ -6181,7 +6427,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			if selection_drag_handle == 3:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
-				if Input.is_key_pressed(KEY_SHIFT):
+				if _is_shape_snap_active():
 					diff = snappedf(diff, deg_to_rad(15.0))
 				for k in range(3):
 					sh.shape_control_points[k] = c0 + (cps0[k] - c0).rotated(diff)
@@ -6472,7 +6718,10 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 
 	var cand_strokes: Array[Stroke] = []
 	for s in strokes:
-		if s.is_highlighter and not select_highlights:
+		if s.is_highlighter:
+			if not select_highlights:
+				continue
+		elif not select_strokes:
 			continue
 		if s.bounds.intersects(lasso_bounds) and s.touches_polygon(sel_poly, lasso_bounds):
 			cand_strokes.append(s)
@@ -6621,9 +6870,12 @@ func _finish_hull_highlight() -> void:
 		_refresh()
 		return
 
-	var expand_world := maxf(6.0, highlighter_size * 0.6)
-	var expanded := Geometry2D.offset_polygon(hull, expand_world, Geometry2D.JOIN_ROUND)
-	var final_poly: PackedVector2Array = expanded[0] if (not expanded.is_empty() and expanded[0].size() >= 3) else hull
+	var expand_world := maxf(0.0, hull_highlighter_radius)
+	var final_poly: PackedVector2Array = hull
+	if expand_world >= 0.25:
+		var expanded := Geometry2D.offset_polygon(hull, expand_world, Geometry2D.JOIN_ROUND)
+		if not expanded.is_empty() and expanded[0].size() >= 3:
+			final_poly = expanded[0]
 
 	# 5. Add permanent highlight polygon to the note
 	var hl := Stroke.new()
@@ -6933,9 +7185,31 @@ func _has_resizable_strokes_selected() -> bool:
 	return false
 
 
-func _get_selected_stroke_size() -> float:
+func _has_any_highlights_selected() -> bool:
 	for s in selected_strokes:
-		if not s.is_hull:
+		if s.is_highlighter:
+			return true
+	return false
+
+
+func _has_non_highlight_strokes_selected() -> bool:
+	for s in selected_strokes:
+		if not s.is_highlighter and not s.is_hull:
+			return true
+	return false
+
+
+func _get_selected_highlight_opacity() -> float:
+	for s in selected_strokes:
+		if s.is_highlighter:
+			return s.opacity
+	return highlighter_opacity
+
+
+func _get_selected_stroke_size() -> float:
+	var skip_hl := _has_non_highlight_strokes_selected()
+	for s in selected_strokes:
+		if not s.is_hull and (not skip_hl or not s.is_highlighter):
 			var wmax := 0.0
 			for w in s.widths:
 				wmax = maxf(wmax, w)
@@ -6950,25 +7224,29 @@ func _change_selected_strokes_size(new_size: float) -> void:
 	_detach_selected_strokes_for_edit()
 	var clamped_size := maxf(0.2, new_size)
 	var now := Time.get_ticks_msec()
+	var skip_hl := _has_non_highlight_strokes_selected()
+	var targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if not s.is_hull and (not skip_hl or not s.is_highlighter):
+			targets.append(s)
+	if targets.is_empty():
+		return
 
 	# Coalesce rapid slider drags / bracket key presses into one undo step
 	var coalesce : bool = (
 		not undo_stack.is_empty()
 		and undo_stack[-1]["type"] == "size_change"
-		and undo_stack[-1]["strokes"] == selected_strokes
+		and undo_stack[-1]["strokes"] == targets
 		and now - _last_size_undo_msec < 600
 	)
 
 	var old_widths: Array = []
 	if not coalesce:
-		for s in selected_strokes:
-			if not s.is_hull:
-				old_widths.append({"stroke": s, "widths": s.widths.duplicate()})
+		for s in targets:
+			old_widths.append({"stroke": s, "widths": s.widths.duplicate()})
 
 	var new_widths: Array = []
-	for s in selected_strokes:
-		if s.is_hull:
-			continue
+	for s in targets:
 		var wmax := 0.0
 		for w in s.widths:
 			wmax = maxf(wmax, w)
@@ -6980,8 +7258,11 @@ func _change_selected_strokes_size(new_size: float) -> void:
 			for i in range(s.widths.size()):
 				s.widths[i] = clamped_size
 
-		s._recalculate_bounds()
-		s._stale = true
+		if s.shape_type == "arrow":
+			s.rebuild_shape_geometry(-1.0, false)
+		else:
+			s._recalculate_bounds()
+			s._stale = true
 		new_widths.append({"stroke": s, "widths": s.widths.duplicate()})
 
 	if coalesce:
@@ -6990,7 +7271,7 @@ func _change_selected_strokes_size(new_size: float) -> void:
 	else:
 		undo_stack.append({
 			"type": "size_change",
-			"strokes": selected_strokes.duplicate(),
+			"strokes": targets.duplicate(),
 			"old_widths": old_widths,
 			"new_widths": new_widths
 		})
@@ -7300,10 +7581,14 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.is_dashed = s.is_dashed
 	cloned.dash_scale = s.dash_scale
 	cloned.gap_scale = s.gap_scale
+	cloned.fill_alpha = s.fill_alpha
 	cloned.shape_type = s.shape_type
 	cloned.shape_center = s.shape_center
 	cloned.shape_half_size = s.shape_half_size
 	cloned.shape_rotation = s.shape_rotation
+	cloned.shape_corner_radius = s.shape_corner_radius
+	cloned.arrow_head_scale = s.arrow_head_scale
+	cloned.arrow_head_style = s.arrow_head_style
 	cloned.shape_control_points = s.shape_control_points.duplicate()
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
@@ -7348,7 +7633,11 @@ func _is_only_highlights_selected() -> bool:
 
 
 func _change_selected_highlights_opacity(new_op: float) -> void:
-	if not _is_only_highlights_selected():
+	var hl_targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if s.is_highlighter:
+			hl_targets.append(s)
+	if hl_targets.is_empty():
 		return
 	_detach_selected_strokes_for_edit()
 	var clamped := clampf(new_op, 0.05, 1.0)
@@ -7357,16 +7646,16 @@ func _change_selected_highlights_opacity(new_op: float) -> void:
 	var coalesce: bool = (
 		not undo_stack.is_empty()
 		and undo_stack[-1]["type"] == "opacity_change"
-		and undo_stack[-1]["strokes"] == selected_strokes
+		and undo_stack[-1]["strokes"] == hl_targets
 		and now - _last_opacity_undo_msec < 600
 	)
 
 	var old_ops: Array = []
 	if not coalesce:
-		for s in selected_strokes:
+		for s in hl_targets:
 			old_ops.append({"stroke": s, "opacity": s.opacity})
 
-	for s in selected_strokes:
+	for s in hl_targets:
 		s.opacity = clamped
 
 	if coalesce:
@@ -7375,12 +7664,128 @@ func _change_selected_highlights_opacity(new_op: float) -> void:
 	else:
 		undo_stack.append({
 			"type": "opacity_change",
-			"strokes": selected_strokes.duplicate(),
+			"strokes": hl_targets.duplicate(),
 			"old_ops": old_ops,
 			"new_opacity": clamped
 		})
 
 	_last_opacity_undo_msec = now
+	redo_stack.clear()
+	_refresh_selection_edit()
+
+
+func _has_arrows_selected() -> bool:
+	for s in selected_strokes:
+		if s.shape_type == "arrow":
+			return true
+	return false
+
+
+func _get_selected_arrow_head_scale() -> float:
+	for s in selected_strokes:
+		if s.shape_type == "arrow":
+			return s.arrow_head_scale
+	return arrow_head_scale
+
+
+func _get_selected_arrow_head_style() -> int:
+	for s in selected_strokes:
+		if s.shape_type == "arrow":
+			return s.arrow_head_style
+	return arrow_head_style
+
+
+func _change_selected_arrows_head(new_scale: float, new_style: int) -> void:
+	var targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if s.shape_type == "arrow":
+			targets.append(s)
+	if targets.is_empty():
+		return
+	_detach_selected_strokes_for_edit()
+	var now := Time.get_ticks_msec()
+	var coalesce: bool = (
+		not undo_stack.is_empty()
+		and undo_stack[-1]["type"] == "arrow_head_change"
+		and undo_stack[-1]["strokes"] == targets
+		and now - _last_arrow_undo_msec < 600
+	)
+	var old_states: Array = []
+	if not coalesce:
+		for s in targets:
+			old_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style})
+	var new_states: Array = []
+	for s in targets:
+		if new_scale > 0.0:
+			s.arrow_head_scale = clampf(new_scale, 0.35, 3.0)
+		if new_style >= 0:
+			s.arrow_head_style = clampi(new_style, 0, 3)
+		s.rebuild_shape_geometry(-1.0, false)
+		new_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style})
+	if coalesce:
+		undo_stack[-1]["new_states"] = new_states
+		mark_content_dirty()
+	else:
+		undo_stack.append({
+			"type": "arrow_head_change",
+			"strokes": targets.duplicate(),
+			"old_states": old_states,
+			"new_states": new_states
+		})
+	_last_arrow_undo_msec = now
+	redo_stack.clear()
+	_recalculate_selection_bounds()
+	_refresh_selection_edit()
+
+
+func _has_filled_strokes_selected() -> bool:
+	for s in selected_strokes:
+		if not s.is_highlighter and not s.is_hull and s.fill_alpha > 0.001 and s.shape_type != "line":
+			return true
+	return false
+
+
+func _get_selected_fill_opacity() -> float:
+	for s in selected_strokes:
+		if not s.is_highlighter and not s.is_hull and s.fill_alpha > 0.001 and s.shape_type != "line":
+			return s.fill_alpha
+	return fill_opacity
+
+
+func _change_selected_fill_opacity(new_op: float) -> void:
+	var targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if not s.is_highlighter and not s.is_hull and s.fill_alpha > 0.001 and s.shape_type != "line":
+			targets.append(s)
+	if targets.is_empty():
+		return
+	_detach_selected_strokes_for_edit()
+	var clamped := clampf(new_op, 0.05, 1.0)
+	var now := Time.get_ticks_msec()
+	var coalesce: bool = (
+		not undo_stack.is_empty()
+		and undo_stack[-1]["type"] == "fill_opacity_change"
+		and undo_stack[-1]["strokes"] == targets
+		and now - _last_fill_op_undo_msec < 600
+	)
+	var old_ops: Array = []
+	if not coalesce:
+		for s in targets:
+			old_ops.append({"stroke": s, "fill_alpha": s.fill_alpha})
+	for s in targets:
+		s.fill_alpha = clamped
+		s._stale = true
+	if coalesce:
+		undo_stack[-1]["new_fill_alpha"] = clamped
+		mark_content_dirty()
+	else:
+		undo_stack.append({
+			"type": "fill_opacity_change",
+			"strokes": targets.duplicate(),
+			"old_ops": old_ops,
+			"new_fill_alpha": clamped
+		})
+	_last_fill_op_undo_msec = now
 	redo_stack.clear()
 	_refresh_selection_edit()
 	
@@ -9172,8 +9577,11 @@ func undo() -> void:
 			for item in a["old_widths"]:
 				var s: Stroke = item["stroke"]
 				s.widths = item["widths"].duplicate()
-				s._recalculate_bounds()
-				s._stale = true
+				if s.shape_type == "arrow":
+					s.rebuild_shape_geometry(-1.0, false)
+				else:
+					s._recalculate_bounds()
+					s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
 		"text_size_change":
@@ -9194,6 +9602,20 @@ func undo() -> void:
 			for item in a["old_states"]:
 				var s: Stroke = item["stroke"]
 				s.is_dashed = item["dashed"]
+				s._stale = true
+				mask |= _mark_stroke_chunk_dirty(s)
+		"arrow_head_change":
+			for item in a["old_states"]:
+				var s: Stroke = item["stroke"]
+				s.arrow_head_scale = float(item["scale"])
+				s.arrow_head_style = int(item["style"])
+				s.rebuild_shape_geometry(-1.0, false)
+				mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
+		"fill_opacity_change":
+			for item in a["old_ops"]:
+				var s: Stroke = item["stroke"]
+				s.fill_alpha = float(item["fill_alpha"])
 				s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
 		"pdf_layout":
@@ -9382,8 +9804,11 @@ func redo() -> void:
 			for item in a["new_widths"]:
 				var s: Stroke = item["stroke"]
 				s.widths = item["widths"].duplicate()
-				s._recalculate_bounds()
-				s._stale = true
+				if s.shape_type == "arrow":
+					s.rebuild_shape_geometry(-1.0, false)
+				else:
+					s._recalculate_bounds()
+					s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
 		"text_size_change":
@@ -9401,6 +9826,20 @@ func redo() -> void:
 			for item in a["old_states"]:
 				var s: Stroke = item["stroke"]
 				s.is_dashed = a["new_dashed"]
+				s._stale = true
+				mask |= _mark_stroke_chunk_dirty(s)
+		"arrow_head_change":
+			for item in a["new_states"]:
+				var s: Stroke = item["stroke"]
+				s.arrow_head_scale = float(item["scale"])
+				s.arrow_head_style = int(item["style"])
+				s.rebuild_shape_geometry(-1.0, false)
+				mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
+		"fill_opacity_change":
+			for item in a["old_ops"]:
+				var s: Stroke = item["stroke"]
+				s.fill_alpha = float(a["new_fill_alpha"])
 				s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
 		"pdf_layout":
@@ -9540,6 +9979,15 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 				tris = arr[Mesh.ARRAY_VERTEX]
 		if tris.is_empty():
 			continue
+		if not use_op and s.fill_alpha > 0.001 and not s.is_hull:
+			var ftris := s.ensure_fill_tris()
+			if not ftris.is_empty():
+				var fcol := Color(s.color.r, s.color.g, s.color.b, s.fill_alpha)
+				var f_sz := ftris.size()
+				verts.append_array(ftris)
+				col_buf.resize(f_sz)
+				col_buf.fill(fcol)
+				cols.append_array(col_buf)
 		var col := Color(s.opacity, s.opacity, s.opacity, 1.0) if use_op else s.color
 		var add_sz := tris.size()
 		verts.append_array(tris)
@@ -9737,6 +10185,8 @@ func _draw_ink() -> void:
 				s.ensure_mesh()
 				if s.has_geometry():
 					var xform := selection_transform if is_selected else Transform2D.IDENTITY
+					if s.has_fill_geometry():
+						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
 		else:
 			var txt: NoteText = entry["text"]
@@ -9755,12 +10205,16 @@ func _draw_ink() -> void:
 			s.ensure_mesh()
 			if s.has_geometry():
 				var xform := selection_transform if is_selected else Transform2D.IDENTITY
+				if s.has_fill_geometry():
+					ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 				ink_layer.draw_mesh(s.mesh, null, xform, s.color)
 
 	for s: Stroke in _erase_dynamic_ink:
 		if view.intersects(s.bounds):
 			s.ensure_mesh()
 			if s.has_geometry():
+				if s.has_fill_geometry():
+					ink_layer.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 				ink_layer.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
 
 	# 2. Highlights explicitly brought to Top (in front of ink)
@@ -9958,7 +10412,10 @@ func _draw_overlay() -> void:
 		live.update_mesh()
 		if live.has_geometry():
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, _display_color(live.color))
+			var disp_col := _display_color(live.color)
+			if live.has_fill_geometry():
+				overlay.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if live != null and not _shape_snapped and smoothing > 0.01 and smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING:
@@ -9969,9 +10426,9 @@ func _draw_overlay() -> void:
 
 	if _shape_snapped and live != null:
 		var anchor_col := Color(0.2, 0.5, 0.95, 0.9)
-		if _shape_kind == "line" and live.points.size() >= 2:
+		if (_shape_kind == "line" or _shape_kind == "arrow") and live.points.size() >= 2:
 			var p0 := to_screen(live.points[0])
-			var p1 := to_screen(live.points[live.points.size() - 1])
+			var p1 := to_screen(live.points[1] if _shape_kind == "arrow" else live.points[live.points.size() - 1])
 			overlay.draw_circle(p0, 3.5, Color.WHITE)
 			overlay.draw_arc(p0, 3.5, 0.0, TAU, 16, anchor_col, 1.5, true)
 			overlay.draw_circle(p1, 3.5, Color.WHITE)
@@ -10038,12 +10495,12 @@ func _draw_overlay() -> void:
 			var blue := Color(0.2, 0.5, 0.95, 0.9)
 			var sh_xform := selection_transform if (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY) else Transform2D.IDENTITY
 			var handles := _get_shape_handles_screen(sh, sh_xform)
-			if sh.shape_type == "line" and handles.size() >= 2:
+			if (sh.shape_type == "line" or sh.shape_type == "arrow") and handles.size() >= 2:
 				overlay.draw_line(handles[0], handles[1], Color(0.2, 0.5, 0.95, 0.45), 1.5, true)
 				for h in handles:
 					overlay.draw_circle(h, 4.5, Color.WHITE)
 					overlay.draw_arc(h, 4.5, 0.0, TAU, 16, blue, 1.8, true)
-				if selection_drag_mode == 4 and Input.is_key_pressed(KEY_SHIFT):
+				if selection_drag_mode == 4 and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
 						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
@@ -10345,10 +10802,11 @@ func _update_selection_menu() -> void:
 
 	var has_size := _has_resizable_strokes_selected()
 	var only_hl := _is_only_highlights_selected()
+	var has_hl := _has_any_highlights_selected()
 	var show_size_popup := has_size and (selection_size_slider_mode == SliderPlacement.POPUP or selection_size_slider_mode == SliderPlacement.BOTH)
 	var show_size_top := has_size and (selection_size_slider_mode == SliderPlacement.TOP or selection_size_slider_mode == SliderPlacement.BOTH)
-	var show_op_popup := only_hl and (selection_opacity_slider_mode == SliderPlacement.POPUP or selection_opacity_slider_mode == SliderPlacement.BOTH)
-	var show_op_top := only_hl and (selection_opacity_slider_mode == SliderPlacement.TOP or selection_opacity_slider_mode == SliderPlacement.BOTH)
+	var show_op_popup := has_hl and (selection_opacity_slider_mode == SliderPlacement.POPUP or selection_opacity_slider_mode == SliderPlacement.BOTH)
+	var show_op_top := has_hl and (selection_opacity_slider_mode == SliderPlacement.TOP or selection_opacity_slider_mode == SliderPlacement.BOTH)
 
 	_syncing_sel_sliders = true
 	if has_size:
@@ -10367,8 +10825,8 @@ func _update_selection_menu() -> void:
 			lbl_selection_size.text = sz_txt
 		if lbl_top_size != null:
 			lbl_top_size.text = sz_txt
-	if only_hl:
-		var op := selected_strokes[0].opacity
+	if has_hl:
+		var op := _get_selected_highlight_opacity()
 		var op_txt := "%d%%" % roundi(op * 100.0)
 		for sld in [selection_opacity_slider, top_opacity_slider]:
 			if sld != null:
@@ -10377,12 +10835,35 @@ func _update_selection_menu() -> void:
 			lbl_selection_opacity.text = op_txt
 		if lbl_top_opacity != null:
 			lbl_top_opacity.text = op_txt
+	var has_fill := _has_filled_strokes_selected()
+	if has_fill:
+		var fop := _get_selected_fill_opacity()
+		if selection_fill_opacity_slider != null:
+			selection_fill_opacity_slider.set_value_no_signal(fop)
+		if lbl_selection_fill_opacity != null:
+			lbl_selection_fill_opacity.text = "%d%%" % roundi(fop * 100.0)
+	var has_arrow := _has_arrows_selected()
+	if has_arrow:
+		var ah_sc := _get_selected_arrow_head_scale()
+		var ah_st := _get_selected_arrow_head_style()
+		if selection_arrow_size_slider != null:
+			selection_arrow_size_slider.set_value_no_signal(ah_sc)
+		if lbl_selection_arrow_size != null:
+			lbl_selection_arrow_size.text = "%.1fx" % ah_sc
+		for i in range(selection_arrow_style_buttons.size()):
+			selection_arrow_style_buttons[i].modulate = Color(1.35, 1.35, 1.35) if ah_st == ARROW_STYLE_ORDER[i] else Color(1, 1, 1, 0.65)
 	_syncing_sel_sliders = false
 
 	if selection_size_row != null:
 		selection_size_row.visible = show_size_popup
 	if selection_opacity_row != null:
 		selection_opacity_row.visible = show_op_popup
+	if selection_fill_opacity_row != null:
+		selection_fill_opacity_row.visible = has_fill
+	if selection_arrow_size_row != null:
+		selection_arrow_size_row.visible = has_arrow
+	if selection_arrow_style_row != null:
+		selection_arrow_style_row.visible = has_arrow
 	if top_size_row != null:
 		top_size_row.visible = show_size_top
 	if top_opacity_row != null:
@@ -10711,6 +11192,109 @@ func _setup_gui() -> void:
 	lbl_selection_opacity.text = "48%"
 	lbl_selection_opacity.custom_minimum_size = Vector2(36, 0)
 	selection_opacity_row.add_child(lbl_selection_opacity)
+
+	# Fill Opacity slider row (visible when any filled stroke/shape is selected)
+	selection_fill_opacity_row = HBoxContainer.new()
+	selection_fill_opacity_row.add_theme_constant_override("separation", 6)
+	selection_fill_opacity_row.visible = false
+	m_vbox.add_child(selection_fill_opacity_row)
+
+	var l_fop := Label.new()
+	l_fop.text = "Fill Op"
+	l_fop.custom_minimum_size = Vector2(48, 0)
+	selection_fill_opacity_row.add_child(l_fop)
+
+	selection_fill_opacity_slider = HSlider.new()
+	selection_fill_opacity_slider.focus_mode = Control.FOCUS_NONE
+	selection_fill_opacity_slider.min_value = 0.05
+	selection_fill_opacity_slider.max_value = 1.0
+	selection_fill_opacity_slider.step = 0.05
+	selection_fill_opacity_slider.value = 0.35
+	selection_fill_opacity_slider.custom_minimum_size = Vector2(96, 0)
+	selection_fill_opacity_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	selection_fill_opacity_slider.drag_started.connect(func(): _sel_slider_dragging = true)
+	selection_fill_opacity_slider.drag_ended.connect(func(_vc: bool):
+		_sel_slider_dragging = false
+		_update_selection_menu()
+	)
+	selection_fill_opacity_slider.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		lbl_selection_fill_opacity.text = "%d%%" % roundi(v * 100.0)
+		_change_selected_fill_opacity(v)
+	)
+	selection_fill_opacity_row.add_child(UiIcons.make_slider_step_button(selection_fill_opacity_slider, -1.0))
+	selection_fill_opacity_row.add_child(selection_fill_opacity_slider)
+	selection_fill_opacity_row.add_child(UiIcons.make_slider_step_button(selection_fill_opacity_slider, 1.0))
+
+	lbl_selection_fill_opacity = Label.new()
+	lbl_selection_fill_opacity.text = "35%"
+	lbl_selection_fill_opacity.custom_minimum_size = Vector2(36, 0)
+	selection_fill_opacity_row.add_child(lbl_selection_fill_opacity)
+
+	# Arrow head size & style rows (visible when an arrow is selected)
+	selection_arrow_size_row = HBoxContainer.new()
+	selection_arrow_size_row.add_theme_constant_override("separation", 6)
+	selection_arrow_size_row.visible = false
+	m_vbox.add_child(selection_arrow_size_row)
+
+	var l_ah := Label.new()
+	l_ah.text = "Head"
+	l_ah.custom_minimum_size = Vector2(48, 0)
+	selection_arrow_size_row.add_child(l_ah)
+
+	selection_arrow_size_slider = HSlider.new()
+	selection_arrow_size_slider.focus_mode = Control.FOCUS_NONE
+	selection_arrow_size_slider.min_value = 0.4
+	selection_arrow_size_slider.max_value = 2.5
+	selection_arrow_size_slider.step = 0.1
+	selection_arrow_size_slider.value = 1.0
+	selection_arrow_size_slider.custom_minimum_size = Vector2(96, 0)
+	selection_arrow_size_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	selection_arrow_size_slider.drag_started.connect(func(): _sel_slider_dragging = true)
+	selection_arrow_size_slider.drag_ended.connect(func(_vc: bool):
+		_sel_slider_dragging = false
+		_update_selection_menu()
+	)
+	selection_arrow_size_slider.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		lbl_selection_arrow_size.text = "%.1fx" % v
+		_change_selected_arrows_head(v, -1)
+	)
+	selection_arrow_size_row.add_child(UiIcons.make_slider_step_button(selection_arrow_size_slider, -1.0))
+	selection_arrow_size_row.add_child(selection_arrow_size_slider)
+	selection_arrow_size_row.add_child(UiIcons.make_slider_step_button(selection_arrow_size_slider, 1.0))
+
+	lbl_selection_arrow_size = Label.new()
+	lbl_selection_arrow_size.text = "1.0x"
+	lbl_selection_arrow_size.custom_minimum_size = Vector2(36, 0)
+	selection_arrow_size_row.add_child(lbl_selection_arrow_size)
+
+	selection_arrow_style_row = HBoxContainer.new()
+	selection_arrow_style_row.add_theme_constant_override("separation", 4)
+	selection_arrow_style_row.visible = false
+	m_vbox.add_child(selection_arrow_style_row)
+
+	var l_ahs := Label.new()
+	l_ahs.text = "Style"
+	l_ahs.custom_minimum_size = Vector2(48, 0)
+	selection_arrow_style_row.add_child(l_ahs)
+
+	selection_arrow_style_buttons.clear()
+	for st_id in ARROW_STYLE_ORDER:
+		var ab := Button.new()
+		UiIcons.apply_button_icon(ab, str(ARROW_STYLE_ICONS[st_id]), 18.0)
+		ab.tooltip_text = str(ARROW_STYLE_TOOLTIPS[st_id])
+		ab.focus_mode = Control.FOCUS_NONE
+		ab.custom_minimum_size = Vector2(32, 28)
+		var sid: int = st_id
+		ab.pressed.connect(func():
+			_change_selected_arrows_head(-1.0, sid)
+			_update_selection_menu()
+		)
+		selection_arrow_style_row.add_child(ab)
+		selection_arrow_style_buttons.append(ab)
 	
 	#m_hbox.add_theme_constant_override("separation", 6)
 	#selection_menu.add_child(m_hbox)
