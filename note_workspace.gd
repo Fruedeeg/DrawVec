@@ -7310,33 +7310,46 @@ func _on_tool_button_pressed(tool_type: InkCanvas.Tool, anchor_btn: Button, has_
 		c._set_tool(tool_type)
 
 
+func _get_effective_main_select_submode() -> String:
+	var sep_rect := bool(workspace_settings.get("separate_rect_select_btn", false))
+	var sep_vs := bool(workspace_settings.get("separate_vspace_btn", false))
+	if _select_main_submode == "vspace" and not sep_vs:
+		return "vspace"
+	if _select_main_submode == "rect" and not sep_rect:
+		return "rect"
+	return "lasso"
+
+
+func _is_main_select_active(c: InkCanvas) -> bool:
+	var sep_rect := bool(workspace_settings.get("separate_rect_select_btn", false))
+	var sep_vs := bool(workspace_settings.get("separate_vspace_btn", false))
+	if c.current_tool == InkCanvas.Tool.VERTICAL_SPACE:
+		return not sep_vs
+	if c.current_tool == InkCanvas.Tool.LASSO_SELECT:
+		if sep_rect:
+			return not c.selection_rect_mode
+		return true
+	return false
+
+
 func _on_select_main_pressed() -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
-	var sep_rect := bool(workspace_settings.get("separate_rect_select_btn", false))
-	var sep_vs := bool(workspace_settings.get("separate_vspace_btn", false))
-	var active_is_main := false
-	if _select_main_submode == "vspace" and not sep_vs:
-		active_is_main = (c.current_tool == InkCanvas.Tool.VERTICAL_SPACE)
-	elif _select_main_submode == "rect" and not sep_rect:
-		active_is_main = (c.current_tool == InkCanvas.Tool.LASSO_SELECT and c.selection_rect_mode)
-	else:
-		active_is_main = (c.current_tool == InkCanvas.Tool.LASSO_SELECT and (not c.selection_rect_mode or sep_rect))
-	if active_is_main:
+	if _is_main_select_active(c):
 		_toggle_tool_popup(InkCanvas.Tool.LASSO_SELECT, btn_select)
 	else:
 		_hide_all_popups()
-		if _select_main_submode == "vspace" and not sep_vs:
+		var eff := _get_effective_main_select_submode()
+		if eff == "vspace":
 			c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
-		elif _select_main_submode == "rect" and not sep_rect:
+		elif eff == "rect":
 			workspace_settings["selection_rect_mode"] = true
 			_apply_global_setting("selection_rect_mode", true)
 			c._set_tool(InkCanvas.Tool.LASSO_SELECT)
 		else:
-			if sep_rect:
-				workspace_settings["selection_rect_mode"] = false
-				_apply_global_setting("selection_rect_mode", false)
+			workspace_settings["selection_rect_mode"] = false
+			_apply_global_setting("selection_rect_mode", false)
 			c._set_tool(InkCanvas.Tool.LASSO_SELECT)
 		_sync_toolbar()
 
@@ -7359,9 +7372,12 @@ func _on_vspace_pressed() -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
-	_hide_all_popups()
-	c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
-	_sync_toolbar()
+	if c.current_tool == InkCanvas.Tool.VERTICAL_SPACE:
+		_toggle_tool_popup(InkCanvas.Tool.LASSO_SELECT, btn_vspace)
+	else:
+		_hide_all_popups()
+		c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
+		_sync_toolbar()
 
 
 func _select_subtool(mode: String) -> void:
@@ -7383,6 +7399,7 @@ func _select_subtool(mode: String) -> void:
 		workspace_settings["selection_rect_mode"] = false
 		_apply_global_setting("selection_rect_mode", false)
 		c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+	workspace_settings["select_main_submode"] = _select_main_submode
 	_sync_toolbar()
 
 
@@ -7392,6 +7409,7 @@ func _toggle_separate_selection_tool(which: String) -> void:
 	workspace_settings[key] = next_on
 	if next_on and _select_main_submode == which:
 		_select_main_submode = "lasso"
+	workspace_settings["select_main_submode"] = _select_main_submode
 	_rebuild_toolbox_layout()
 	_sync_toolbar()
 	_save_workspace()
@@ -8208,20 +8226,23 @@ func _sync_toolbar() -> void:
 	UiIcons.apply_button_icon(btn_lasso_eraser, "rect_eraser" if active_c.lasso_eraser_rect_mode else "lasso_eraser", tool_icon_px)
 	btn_lasso_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_ERASER else Color(1, 1, 1, 0.7)
 	var sep_rect_tb := bool(workspace_settings.get("separate_rect_select_btn", false))
-	var sep_vs_tb := bool(workspace_settings.get("separate_vspace_btn", false))
+	var main_sel_active := _is_main_select_active(active_c)
 	var main_sel_icon := "lasso"
-	var main_sel_active := false
-	if _select_main_submode == "vspace" and not sep_vs_tb:
-		main_sel_icon = "vertical_space"
-		main_sel_active = (active_c.current_tool == InkCanvas.Tool.VERTICAL_SPACE)
-	elif _select_main_submode == "rect" and not sep_rect_tb:
-		main_sel_icon = "select_square"
-		main_sel_active = (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode)
-	else:
-		main_sel_icon = "lasso"
-		main_sel_active = (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and (not active_c.selection_rect_mode or not sep_rect_tb))
-		if active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode and not sep_rect_tb:
+	if main_sel_active:
+		if active_c.current_tool == InkCanvas.Tool.VERTICAL_SPACE:
+			main_sel_icon = "vertical_space"
+		elif active_c.selection_rect_mode and not sep_rect_tb:
 			main_sel_icon = "select_square"
+		else:
+			main_sel_icon = "lasso"
+	else:
+		var eff_sub := _get_effective_main_select_submode()
+		if eff_sub == "vspace":
+			main_sel_icon = "vertical_space"
+		elif eff_sub == "rect":
+			main_sel_icon = "select_square"
+		else:
+			main_sel_icon = "lasso"
 	UiIcons.apply_button_icon(btn_select, main_sel_icon, tool_icon_px)
 	btn_select.modulate = Color(1.3, 1.3, 1.3) if main_sel_active else Color(1, 1, 1, 0.7)
 	if btn_rect_select != null:
@@ -9572,6 +9593,19 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
+	var saved_sub := str(workspace_settings.get("select_main_submode", ""))
+	var sep_r_load := bool(workspace_settings.get("separate_rect_select_btn", false))
+	var sep_v_load := bool(workspace_settings.get("separate_vspace_btn", false))
+	if saved_sub == "vspace" and not sep_v_load:
+		_select_main_submode = "vspace"
+	elif saved_sub == "rect" and not sep_r_load:
+		_select_main_submode = "rect"
+	elif saved_sub == "lasso":
+		_select_main_submode = "lasso"
+	elif bool(workspace_settings.get("selection_rect_mode", false)) and not sep_r_load:
+		_select_main_submode = "rect"
+	else:
+		_select_main_submode = "lasso"
 	var ol_w := float(workspace_settings.get("outline_popup_w", 0.0))
 	var ol_h := float(workspace_settings.get("outline_popup_h", 0.0))
 	if ol_w >= 220.0 and ol_h >= 150.0:
