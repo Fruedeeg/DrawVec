@@ -9,6 +9,9 @@ signal pdf_note_imported(notebook: String, note_title: String, pdf_path: String)
 signal note_moved(old_folder: String, old_title: String, new_folder: String, new_title: String)
 signal folder_moved(old_folder_path: String, new_folder_path: String)
 signal folder_deleted(folder_path: String)
+signal local_files_changed()
+signal sync_requested()
+signal backup_requested()
 
 const PREVIEW_W := 360
 const PREVIEW_H := 480
@@ -33,7 +36,8 @@ var _meta: Dictionary = {
 	"last_folder": "",
 	"notes": {}
 }
-var _clipboard_note: Dictionary = {}   # {"folder": String, "title": String}
+var _clipboard_note: Dictionary = {}   # {"folder": String, "title": String} (legacy single-note mirror)
+var _clipboard_items: Array[Dictionary] = [] # [{"type": "note", "folder", "title"} | {"type": "folder", "path"}]
 var _preview_cache: Dictionary = {}    # note_path -> {"mtime": int, "tex": ImageTexture, "stale": bool}
 
 # Background write & async preview pipeline
@@ -59,13 +63,20 @@ var _rendered_titles := PackedStringArray()
 var _rendered_sort_mode: String = ""
 var can_close_to_canvas: bool = true
 var _btn_close_manager: Button
+var _btn_sync_manager: Button
+var sync_badge_enabled: bool = false
+var synced_folder_path: String = ""
 
 # Multi-select & bulk actions state
 var _multi_select_mode: bool = false
 var _selected_notes: Dictionary = {}        # title -> true
+var _selected_folders: Dictionary = {}      # full_folder_path -> true
+var _displayed_subfolders: Array[String] = []
 var _displayed_note_titles: Array[String] = []
 var _last_selected_note_title: String = ""
 var _card_by_title: Dictionary = {}         # title -> _NoteCard
+var _folder_card_by_path: Dictionary = {}   # folder_path -> _FolderCard
+var _folder_row_by_path: Dictionary = {}    # folder_path -> _FolderRow
 
 # UI Node References
 var modal_backdrop: ColorRect
@@ -74,12 +85,17 @@ var lbl_breadcrumb: Label
 var sort_option: OptionButton
 var btn_paste_note: Button
 var btn_select_mode: Button
+var btn_backup_all: Button
 var bulk_action_bar: PanelContainer
 var lbl_bulk_count: Label
 var btn_bulk_all: Button
+var btn_bulk_copy: Button
+var btn_bulk_duplicate: Button
 var btn_bulk_move: Button
 var btn_bulk_delete: Button
 var bulk_move_menu: PopupMenu
+var _lbl_browser_status: Label
+var _status_timer: Timer
 var folder_tree_box: VBoxContainer
 var root_drop_zone: Control
 var notes_scroll: ScrollContainer
@@ -109,9 +125,11 @@ var prompt_action_callable: Callable
 
 # Context menus
 var note_context_menu: PopupMenu
+var folder_context_menu: PopupMenu
 var grid_context_menu: PopupMenu
 var _ctx_folder: String = ""
 var _ctx_title: String = ""
+var _ctx_target_folder: String = ""
 
 # Unified Mouse/Touch Drag-and-Drop State
 var _folder_rows: Array = []
@@ -189,14 +207,18 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			return
 		if event.keycode == KEY_ESCAPE:
-			if _multi_select_mode or not _selected_notes.is_empty():
+			if _multi_select_mode or not _selected_notes.is_empty() or not _selected_folders.is_empty():
 				_clear_multi_selection(true)
 			else:
 				close_manager()
 			get_viewport().set_input_as_handled()
-		elif event.ctrl_pressed and event.keycode == KEY_V:
-			if has_copied_note():
-				paste_note(selected_manager_notebook)
+		elif (event.ctrl_pressed or event.meta_pressed) and event.keycode == KEY_C:
+			if not _selected_folders.is_empty() or not _selected_notes.is_empty():
+				_on_bulk_copy_pressed()
+				get_viewport().set_input_as_handled()
+		elif (event.ctrl_pressed or event.meta_pressed) and event.keycode == KEY_V:
+			if has_clipboard_items():
+				paste_clipboard(selected_manager_notebook)
 				get_viewport().set_input_as_handled()
 
 
@@ -260,6 +282,8 @@ func close_manager(force: bool = false) -> void:
 		note_context_menu.hide()
 	if grid_context_menu != null:
 		grid_context_menu.hide()
+	if folder_context_menu != null:
+		folder_context_menu.hide()
 	if bulk_move_menu != null:
 		bulk_move_menu.hide()
 	_update_preview_process_state()
@@ -434,6 +458,30 @@ func _load_meta() -> void:
 func _save_meta() -> void:
 	ensure_notebooks_structure()
 	NotesManager.atomic_write_text(_meta_path(), JSON.stringify(_meta))
+
+
+func reload_meta_from_disk() -> void:
+	_meta_loaded = false
+	_load_meta()
+
+
+func set_sync_button_state(show_btn: bool, syncing: bool, tip: String) -> void:
+	if _btn_sync_manager == null:
+		return
+	_btn_sync_manager.visible = show_btn
+	_btn_sync_manager.disabled = syncing
+	_btn_sync_manager.tooltip_text = tip
+	_btn_sync_manager.modulate = Color(0.55, 0.85, 1.0, 0.85) if syncing else Color.WHITE
+
+
+func set_sync_folder_badge(enabled_flag: bool, local_folder: String) -> void:
+	var clean_f := local_folder.strip_edges()
+	if sync_badge_enabled == enabled_flag and synced_folder_path == clean_f:
+		return
+	sync_badge_enabled = enabled_flag
+	synced_folder_path = clean_f
+	if visible:
+		_rebuild_folder_tree()
 
 
 func _note_key(folder: String, title: String) -> String:
@@ -729,6 +777,147 @@ func _copy_dir_recursive(src_dir: String, dst_dir: String) -> bool:
 	return true
 
 
+func _copy_folder_tree(src_dir: String, dst_dir: String) -> bool:
+	if not DirAccess.dir_exists_absolute(src_dir):
+		return false
+	if not DirAccess.dir_exists_absolute(dst_dir):
+		if DirAccess.make_dir_recursive_absolute(dst_dir) != OK:
+			return false
+	var dir := DirAccess.open(src_dir)
+	if dir == null:
+		return false
+	for f in dir.get_files():
+		if f.ends_with(".tmp") or f.ends_with(".bak"):
+			continue
+		if DirAccess.copy_absolute(src_dir + "/" + f, dst_dir + "/" + f) != OK:
+			return false
+	for d in dir.get_directories():
+		if d.begins_with("."):
+			continue
+		if not _copy_folder_tree(src_dir + "/" + d, dst_dir + "/" + d):
+			return false
+	return true
+
+
+func show_status_message(msg: String, is_error: bool = false) -> void:
+	if _lbl_browser_status == null:
+		return
+	_lbl_browser_status.text = msg
+	_lbl_browser_status.modulate = Color(1.0, 0.58, 0.52, 0.98) if is_error else Color(0.75, 0.90, 1.0, 0.95)
+	_lbl_browser_status.visible = true
+	if _status_timer != null:
+		_status_timer.start(5.0)
+
+
+func _collect_backup_files(abs_dir: String, rel_prefix: String, out: Array[Dictionary]) -> void:
+	var dir := DirAccess.open(abs_dir)
+	if dir == null:
+		return
+	for f in dir.get_files():
+		if f.begins_with(".") or f.ends_with(".tmp") or f.ends_with(".bak"):
+			continue
+		var rel := f if rel_prefix == "" else (rel_prefix + "/" + f)
+		out.append({"abs": abs_dir + "/" + f, "rel": rel})
+	for d in dir.get_directories():
+		if d.begins_with("."):
+			continue
+		var next_rel := d if rel_prefix == "" else (rel_prefix + "/" + d)
+		_collect_backup_files(abs_dir + "/" + d, next_rel, out)
+
+
+static func _copy_file_chunked(src_path: String, dst_path: String) -> bool:
+	var rf := FileAccess.open(src_path, FileAccess.READ)
+	if rf == null:
+		return false
+	var expected_len := int(rf.get_length())
+	var wf := FileAccess.open(dst_path, FileAccess.WRITE)
+	if wf == null:
+		rf.close()
+		return false
+	var written := 0
+	const CHUNK := 262144
+	while rf.get_position() < rf.get_length():
+		var buf := rf.get_buffer(CHUNK)
+		if buf.is_empty():
+			break
+		wf.store_buffer(buf)
+		written += buf.size()
+	wf.flush()
+	wf.close()
+	rf.close()
+	return written == expected_len
+
+
+func backup_all_notes_to_zip(dest_zip_path: String) -> Dictionary:
+	wait_pending_writes()
+	ensure_notebooks_structure()
+	var root_abs := ProjectSettings.globalize_path(notebooks_root)
+	var entries: Array[Dictionary] = []
+	var meta_abs := root_abs + "/.browser_meta.json"
+	if FileAccess.file_exists(meta_abs):
+		entries.append({"abs": meta_abs, "rel": ".browser_meta.json"})
+	_collect_backup_files(root_abs, "", entries)
+	entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return str(a["rel"]) < str(b["rel"])
+	)
+
+	var tmp_zip := ProjectSettings.globalize_path("user://.backup_tmp.zip")
+	if FileAccess.file_exists(tmp_zip):
+		DirAccess.remove_absolute(tmp_zip)
+
+	var packer := ZIPPacker.new()
+	if packer.open(tmp_zip, ZIPPacker.APPEND_CREATE) != OK:
+		return {"ok": false, "files": 0, "bytes": 0, "path": dest_zip_path, "error": "Could not create zip archive"}
+
+	var packed_count := 0
+	for entry in entries:
+		var abs_f := str(entry["abs"])
+		var rel_f := str(entry["rel"])
+		var bytes := FileAccess.get_file_as_bytes(abs_f)
+		if FileAccess.get_open_error() != OK:
+			packer.close()
+			if FileAccess.file_exists(tmp_zip):
+				DirAccess.remove_absolute(tmp_zip)
+			return {"ok": false, "files": packed_count, "bytes": 0, "path": dest_zip_path, "error": "Could not read file: %s" % rel_f}
+		if packer.start_file(rel_f) != OK:
+			packer.close()
+			if FileAccess.file_exists(tmp_zip):
+				DirAccess.remove_absolute(tmp_zip)
+			return {"ok": false, "files": packed_count, "bytes": 0, "path": dest_zip_path, "error": "Failed to add file to zip: %s" % rel_f}
+		packer.write_file(bytes)
+		packer.close_file()
+		packed_count += 1
+
+	var close_err := packer.close()
+	if close_err != OK:
+		if FileAccess.file_exists(tmp_zip):
+			DirAccess.remove_absolute(tmp_zip)
+		return {"ok": false, "files": packed_count, "bytes": 0, "path": dest_zip_path, "error": "Failed to finalize zip archive"}
+
+	var zip_size := _get_file_length(tmp_zip)
+	if dest_zip_path.begins_with("content://"):
+		var ok_copy := _copy_file_chunked(tmp_zip, dest_zip_path)
+		if FileAccess.file_exists(tmp_zip):
+			DirAccess.remove_absolute(tmp_zip)
+		if not ok_copy:
+			return {"ok": false, "files": packed_count, "bytes": zip_size, "path": dest_zip_path, "error": "Could not write backup to selected destination"}
+	else:
+		var dest_abs := ProjectSettings.globalize_path(dest_zip_path)
+		var dest_dir := dest_abs.get_base_dir()
+		if dest_dir != "" and not DirAccess.dir_exists_absolute(dest_dir):
+			DirAccess.make_dir_recursive_absolute(dest_dir)
+		if FileAccess.file_exists(dest_abs):
+			DirAccess.remove_absolute(dest_abs)
+		if DirAccess.rename_absolute(tmp_zip, dest_abs) != OK:
+			var ok_fallback := _copy_file_chunked(tmp_zip, dest_abs)
+			if FileAccess.file_exists(tmp_zip):
+				DirAccess.remove_absolute(tmp_zip)
+			if not ok_fallback:
+				return {"ok": false, "files": packed_count, "bytes": zip_size, "path": dest_zip_path, "error": "Could not move backup zip to destination"}
+
+	return {"ok": true, "files": packed_count, "bytes": zip_size, "path": dest_zip_path, "error": ""}
+
+
 static func get_note_backup_path(note_path: String) -> String:
 	var gp := ProjectSettings.globalize_path(note_path)
 	return "user://.note_backups/%s.bak.json" % gp.md5_text()
@@ -894,6 +1083,126 @@ func _unique_paste_title(folder: String, base_title: String) -> String:
 	return cand1
 
 
+func _unique_paste_folder_name(dst_parent: String, base_leaf: String) -> String:
+	var clean_base := sanitize_name(base_leaf)
+	var p := "" if dst_parent.strip_edges() == "" else sanitize_folder_path(dst_parent)
+	var make_path := func(leaf: String) -> String:
+		return leaf if p == "" else (p + "/" + leaf)
+	var cand0: String = make_path.call(clean_base)
+	if not DirAccess.dir_exists_absolute(get_folder_dir(cand0)):
+		return cand0
+	var cand1: String = make_path.call("%s (Copy)" % clean_base)
+	if not DirAccess.dir_exists_absolute(get_folder_dir(cand1)):
+		return cand1
+	var n := 2
+	while true:
+		var cand: String = make_path.call("%s (Copy %d)" % [clean_base, n])
+		if not DirAccess.dir_exists_absolute(get_folder_dir(cand)):
+			return cand
+		n += 1
+	return cand1
+
+
+func _dedupe_nested_folders(folder_paths: Array) -> Array[String]:
+	var cleaned: Array[String] = []
+	for raw in folder_paths:
+		var c := sanitize_folder_path(str(raw))
+		if c != "" and not cleaned.has(c):
+			cleaned.append(c)
+	cleaned.sort_custom(func(a: String, b: String) -> bool:
+		return a.length() < b.length()
+	)
+	var out: Array[String] = []
+	for f in cleaned:
+		var covered := false
+		for anc in out:
+			if f.begins_with(anc + "/"):
+				covered = true
+				break
+		if not covered:
+			out.append(f)
+	return out
+
+
+func _update_clipboard_for_folder_move(old_clean: String, new_clean: String) -> void:
+	if _clipboard_note.has("folder"):
+		var cf := str(_clipboard_note["folder"])
+		if cf == old_clean:
+			_clipboard_note["folder"] = new_clean
+		elif cf.begins_with(old_clean + "/"):
+			_clipboard_note["folder"] = new_clean + cf.substr(old_clean.length())
+	for item in _clipboard_items:
+		var t := str(item.get("type", ""))
+		if t == "folder":
+			var p := str(item.get("path", ""))
+			if p == old_clean:
+				item["path"] = new_clean
+			elif p.begins_with(old_clean + "/"):
+				item["path"] = new_clean + p.substr(old_clean.length())
+		elif t == "note":
+			var nf := str(item.get("folder", ""))
+			if nf == old_clean:
+				item["folder"] = new_clean
+			elif nf.begins_with(old_clean + "/"):
+				item["folder"] = new_clean + nf.substr(old_clean.length())
+	var moved_sel: Dictionary = {}
+	for k in _selected_folders.keys():
+		var ks := str(k)
+		if ks == old_clean:
+			moved_sel[new_clean] = true
+		elif ks.begins_with(old_clean + "/"):
+			moved_sel[new_clean + ks.substr(old_clean.length())] = true
+		else:
+			moved_sel[ks] = true
+	_selected_folders = moved_sel
+
+
+func _erase_clipboard_under_folder(clean_prefix: String) -> void:
+	var slash := clean_prefix + "/"
+	if _clipboard_note.has("folder"):
+		var cf := str(_clipboard_note["folder"])
+		if cf == clean_prefix or cf.begins_with(slash):
+			_clipboard_note.clear()
+	var kept: Array[Dictionary] = []
+	for item in _clipboard_items:
+		var t := str(item.get("type", ""))
+		if t == "folder":
+			var p := str(item.get("path", ""))
+			if p == clean_prefix or p.begins_with(slash):
+				continue
+		elif t == "note":
+			var nf := str(item.get("folder", ""))
+			if nf == clean_prefix or nf.begins_with(slash):
+				continue
+		kept.append(item)
+	_clipboard_items = kept
+	for k in _selected_folders.keys():
+		var ks := str(k)
+		if ks == clean_prefix or ks.begins_with(slash):
+			_selected_folders.erase(k)
+
+
+func _update_clipboard_for_note_move(old_f: String, old_t: String, new_f: String, new_t: String) -> void:
+	if _clipboard_note.get("folder", "") == old_f and _clipboard_note.get("title", "") == old_t:
+		_clipboard_note["folder"] = new_f
+		_clipboard_note["title"] = new_t
+	for item in _clipboard_items:
+		if str(item.get("type", "")) == "note" and str(item.get("folder", "")) == old_f and str(item.get("title", "")) == old_t:
+			item["folder"] = new_f
+			item["title"] = new_t
+
+
+func _erase_clipboard_note(folder: String, title: String) -> void:
+	if _clipboard_note.get("folder", "") == folder and _clipboard_note.get("title", "") == title:
+		_clipboard_note.clear()
+	var kept: Array[Dictionary] = []
+	for item in _clipboard_items:
+		if str(item.get("type", "")) == "note" and str(item.get("folder", "")) == folder and str(item.get("title", "")) == title:
+			continue
+		kept.append(item)
+	_clipboard_items = kept
+
+
 func _rewrite_note_json_metadata(json_path: String, new_folder: String, old_title: String, new_title: String) -> void:
 	if not FileAccess.file_exists(json_path):
 		return
@@ -990,6 +1299,7 @@ func create_folder(parent_folder: String, raw_name: String) -> String:
 		set_folder_collapsed(p_clean, false)
 	_set_selected_folder(clean_path, true)
 	refresh_dialog(true)
+	local_files_changed.emit()
 	return clean_path
 
 
@@ -1023,14 +1333,10 @@ func rename_folder(old_folder_path: String, new_leaf_name: String) -> String:
 	elif current_notebook.begins_with(old_clean + "/"):
 		current_notebook = new_clean + current_notebook.substr(old_clean.length())
 
-	if _clipboard_note.has("folder"):
-		var cf := str(_clipboard_note["folder"])
-		if cf == old_clean:
-			_clipboard_note["folder"] = new_clean
-		elif cf.begins_with(old_clean + "/"):
-			_clipboard_note["folder"] = new_clean + cf.substr(old_clean.length())
+	_update_clipboard_for_folder_move(old_clean, new_clean)
 
 	folder_moved.emit(old_clean, new_clean)
+	local_files_changed.emit()
 	refresh_dialog(true)
 	return new_clean
 
@@ -1072,14 +1378,10 @@ func move_folder(src_folder_path: String, dst_parent_path: String) -> String:
 	elif current_notebook.begins_with(src_clean + "/"):
 		current_notebook = new_clean + current_notebook.substr(src_clean.length())
 
-	if _clipboard_note.has("folder"):
-		var cf := str(_clipboard_note["folder"])
-		if cf == src_clean:
-			_clipboard_note["folder"] = new_clean
-		elif cf.begins_with(src_clean + "/"):
-			_clipboard_note["folder"] = new_clean + cf.substr(src_clean.length())
+	_update_clipboard_for_folder_move(src_clean, new_clean)
 
 	folder_moved.emit(src_clean, new_clean)
+	local_files_changed.emit()
 	refresh_dialog(true)
 	return new_clean
 
@@ -1126,6 +1428,7 @@ func delete_folder(folder_path: String) -> bool:
 		var ks := str(k)
 		if ks == clean or ks.begins_with(prefix):
 			cf.erase(k)
+	_erase_clipboard_under_folder(clean)
 	_save_meta()
 
 	ensure_notebooks_structure()
@@ -1133,6 +1436,7 @@ func delete_folder(folder_path: String) -> bool:
 	if selected_manager_notebook == clean or selected_manager_notebook.begins_with(prefix):
 		_set_selected_folder(all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER, true)
 	folder_deleted.emit(clean)
+	local_files_changed.emit()
 
 	if current_notebook == clean or current_notebook.begins_with(prefix):
 		current_notebook = selected_manager_notebook
@@ -1143,6 +1447,7 @@ func delete_folder(folder_path: String) -> bool:
 		else:
 			current_note = "Quick Note"
 			new_note_created.emit(current_notebook, current_note)
+			local_files_changed.emit()
 
 	refresh_dialog(true)
 	return true
@@ -1224,9 +1529,7 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 		if current_notebook == src_clean and current_note == title_clean:
 			current_notebook = dst_clean
 			current_note = final_title
-		if _clipboard_note.get("folder", "") == src_clean and _clipboard_note.get("title", "") == title_clean:
-			_clipboard_note["folder"] = dst_clean
-			_clipboard_note["title"] = final_title
+		_update_clipboard_for_note_move(src_clean, title_clean, dst_clean, final_title)
 
 		moved_list.append({
 			"old_title": title_clean,
@@ -1239,6 +1542,7 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 	_save_meta()
 	for entry in moved_list:
 		note_moved.emit(src_clean, str(entry["old_title"]), dst_clean, str(entry["new_title"]))
+		local_files_changed.emit()
 	_clear_multi_selection(true)
 	refresh_dialog(false)
 	return moved_list
@@ -1268,8 +1572,7 @@ func delete_notes_bulk(nb_name: String, note_titles: Array) -> int:
 		if notes_dict.has(k):
 			notes_dict.erase(k)
 		invalidate_preview(clean_folder, clean_title)
-		if _clipboard_note.get("folder", "") == clean_folder and _clipboard_note.get("title", "") == clean_title:
-			_clipboard_note.clear()
+		_erase_clipboard_note(clean_folder, clean_title)
 		if current_notebook == clean_folder and current_note == clean_title:
 			deleted_active = true
 		if had_any:
@@ -1281,6 +1584,7 @@ func delete_notes_bulk(nb_name: String, note_titles: Array) -> int:
 	_save_meta()
 	for dt in deleted_titles:
 		note_deleted.emit(clean_folder, dt)
+		local_files_changed.emit()
 
 	if deleted_active:
 		var notes := get_notes_in_notebook(clean_folder)
@@ -1290,10 +1594,84 @@ func delete_notes_bulk(nb_name: String, note_titles: Array) -> int:
 		else:
 			current_note = "Quick Note"
 			new_note_created.emit(current_notebook, current_note)
+			local_files_changed.emit()
 
 	_clear_multi_selection(true)
 	refresh_dialog(false)
 	return deleted_titles.size()
+
+
+func _postprocess_duplicated_folder(src_root: String, dst_root: String, cur_dst_abs: String, rel_sub: String) -> void:
+	var dir := DirAccess.open(cur_dst_abs)
+	if dir == null:
+		return
+	var now := Time.get_unix_time_from_system()
+	var old_folder := src_root if rel_sub == "" else (src_root + "/" + rel_sub)
+	var new_folder := dst_root if rel_sub == "" else (dst_root + "/" + rel_sub)
+	var notes_dict: Dictionary = _meta["notes"]
+	for f in dir.get_files():
+		if f.ends_with(".json") and not f.begins_with("."):
+			var title := f.substr(0, f.length() - 5)
+			var dst_json := cur_dst_abs + "/" + f
+			var parsed = JSON.parse_string(FileAccess.get_file_as_string(dst_json))
+			if typeof(parsed) == TYPE_DICTIONARY:
+				var d: Dictionary = parsed
+				if str(d.get("notebook", "")) != new_folder:
+					d["notebook"] = new_folder
+					NotesManager.atomic_write_text(dst_json, JSON.stringify(d))
+			var old_key := _note_key(old_folder, title)
+			var new_key := _note_key(new_folder, title)
+			var entry := {
+				"created_at": now,
+				"last_opened_at": now,
+				"pinned": false
+			}
+			if notes_dict.has(old_key) and typeof(notes_dict[old_key]) == TYPE_DICTIONARY:
+				var old_entry: Dictionary = notes_dict[old_key]
+				if old_entry.has("view"):
+					entry["view"] = old_entry["view"].duplicate(true)
+			notes_dict[new_key] = entry
+			_copy_preview(get_note_path(old_folder, title), get_note_path(new_folder, title))
+	for d in dir.get_directories():
+		if d.begins_with(".") or d.ends_with("_assets"):
+			continue
+		var next_rel := d if rel_sub == "" else (rel_sub + "/" + d)
+		_postprocess_duplicated_folder(src_root, dst_root, cur_dst_abs + "/" + d, next_rel)
+
+
+func duplicate_folder_to(src_folder_path: String, dst_parent_path: String, do_refresh: bool = true) -> String:
+	_load_meta()
+	var src_clean := sanitize_folder_path(src_folder_path)
+	if src_clean == "":
+		return ""
+	var dst_parent := "" if dst_parent_path.strip_edges() == "" else sanitize_folder_path(dst_parent_path)
+	if dst_parent == src_clean or dst_parent.begins_with(src_clean + "/"):
+		return ""
+	var src_abs := get_folder_dir(src_clean)
+	if not DirAccess.dir_exists_absolute(src_abs):
+		return ""
+	wait_pending_writes(src_abs)
+	var new_clean := _unique_paste_folder_name(dst_parent, src_clean.get_file())
+	var dst_abs := get_folder_dir(new_clean)
+	if not _copy_folder_tree(src_abs, dst_abs):
+		return ""
+	_postprocess_duplicated_folder(src_clean, new_clean, dst_abs, "")
+	_save_meta()
+	if dst_parent != "":
+		set_folder_collapsed(dst_parent, false)
+	if do_refresh:
+		local_files_changed.emit()
+		refresh_dialog(true)
+	return new_clean
+
+
+func duplicate_folder(src_folder_path: String) -> String:
+	var src_clean := sanitize_folder_path(src_folder_path)
+	if src_clean == "":
+		return ""
+	var slash := src_clean.rfind("/")
+	var parent_path := "" if slash == -1 else src_clean.substr(0, slash)
+	return duplicate_folder_to(src_clean, parent_path, true)
 
 
 func copy_note(folder: String, note_title: String) -> void:
@@ -1302,32 +1680,150 @@ func copy_note(folder: String, note_title: String) -> void:
 	if not FileAccess.file_exists(get_note_path(clean_f, clean_t)):
 		return
 	_clipboard_note = {"folder": clean_f, "title": clean_t}
+	_clipboard_items = [{"type": "note", "folder": clean_f, "title": clean_t}]
 	_sync_paste_button()
+	show_status_message("Copied note \"%s\"" % clean_t)
+
+
+func copy_folder(folder_path: String) -> void:
+	var clean := sanitize_folder_path(folder_path)
+	if clean == "" or not DirAccess.dir_exists_absolute(get_folder_dir(clean)):
+		return
+	_clipboard_note.clear()
+	_clipboard_items = [{"type": "folder", "path": clean}]
+	_sync_paste_button()
+	show_status_message("Copied folder \"%s\"" % clean.get_file())
+
+
+func copy_selection(folders: Array, note_folder: String, note_titles: Array) -> void:
+	var items: Array[Dictionary] = []
+	var dedup_f := _dedupe_nested_folders(folders)
+	for f in dedup_f:
+		if DirAccess.dir_exists_absolute(get_folder_dir(f)):
+			items.append({"type": "folder", "path": f})
+	var clean_nf := sanitize_folder_path(note_folder)
+	var note_count := 0
+	var single_note: Dictionary = {}
+	for raw_t in note_titles:
+		var clean_t := sanitize_name(str(raw_t))
+		if clean_nf != "" and FileAccess.file_exists(get_note_path(clean_nf, clean_t)):
+			var item := {"type": "note", "folder": clean_nf, "title": clean_t}
+			items.append(item)
+			single_note = {"folder": clean_nf, "title": clean_t}
+			note_count += 1
+	if items.is_empty():
+		return
+	_clipboard_items = items
+	if note_count == 1 and dedup_f.is_empty():
+		_clipboard_note = single_note
+	else:
+		_clipboard_note.clear()
+	_sync_paste_button()
+	var fc := items.size() - note_count
+	if fc > 0 and note_count > 0:
+		show_status_message("Copied %d folder(s) & %d note(s)" % [fc, note_count])
+	elif fc > 0:
+		show_status_message("Copied %d folder(s)" % fc)
+	else:
+		show_status_message("Copied %d note(s)" % note_count)
 
 
 func has_copied_note() -> bool:
+	for item in _clipboard_items:
+		if str(item.get("type", "")) == "note":
+			var f := str(item.get("folder", ""))
+			var t := str(item.get("title", ""))
+			if f != "" and t != "" and FileAccess.file_exists(get_note_path(f, t)):
+				return true
 	if _clipboard_note.is_empty():
 		return false
-	var f := str(_clipboard_note.get("folder", ""))
-	var t := str(_clipboard_note.get("title", ""))
-	if f == "" or t == "":
-		return false
-	return FileAccess.file_exists(get_note_path(f, t))
+	var f0 := str(_clipboard_note.get("folder", ""))
+	var t0 := str(_clipboard_note.get("title", ""))
+	return f0 != "" and t0 != "" and FileAccess.file_exists(get_note_path(f0, t0))
+
+
+func has_copied_folder() -> bool:
+	for item in _clipboard_items:
+		if str(item.get("type", "")) == "folder":
+			var p := str(item.get("path", ""))
+			if p != "" and DirAccess.dir_exists_absolute(get_folder_dir(p)):
+				return true
+	return false
+
+
+func has_clipboard_items() -> bool:
+	return has_copied_note() or has_copied_folder()
+
+
+func paste_clipboard(dst_folder: String) -> Dictionary:
+	var dst_clean := "" if dst_folder.strip_edges() == "" else sanitize_folder_path(dst_folder)
+	var snapshot: Array[Dictionary] = []
+	for item in _clipboard_items:
+		snapshot.append(item.duplicate())
+	if snapshot.is_empty() and not _clipboard_note.is_empty():
+		snapshot.append({"type": "note", "folder": str(_clipboard_note.get("folder", "")), "title": str(_clipboard_note.get("title", ""))})
+
+	var pasted_folders: Array[String] = []
+	var pasted_notes: Array[String] = []
+	var skipped: Array[String] = []
+
+	for item in snapshot:
+		var t := str(item.get("type", ""))
+		if t == "folder":
+			var src_p := str(item.get("path", ""))
+			if src_p == "" or not DirAccess.dir_exists_absolute(get_folder_dir(src_p)):
+				continue
+			var res_f := duplicate_folder_to(src_p, dst_clean, false)
+			if res_f == "":
+				skipped.append(src_p)
+			else:
+				pasted_folders.append(res_f)
+		elif t == "note":
+			if dst_clean == "":
+				continue
+			var src_f := str(item.get("folder", ""))
+			var src_t := str(item.get("title", ""))
+			if src_f == "" or src_t == "" or not FileAccess.file_exists(get_note_path(src_f, src_t)):
+				continue
+			var res_n := duplicate_note_to(src_f, src_t, dst_clean, false)
+			if res_n != "":
+				pasted_notes.append(res_n)
+
+	if not pasted_folders.is_empty() or not pasted_notes.is_empty():
+		local_files_changed.emit()
+		refresh_dialog(not pasted_folders.is_empty())
+		var parts: Array[String] = []
+		if not pasted_folders.is_empty():
+			parts.append("%d folder(s)" % pasted_folders.size())
+		if not pasted_notes.is_empty():
+			parts.append("%d note(s)" % pasted_notes.size())
+		var target_lbl := "Top Level" if dst_clean == "" else dst_clean.replace("/", " / ")
+		var msg := "Pasted %s into %s" % [" & ".join(parts), target_lbl]
+		if not skipped.is_empty():
+			msg += " (%d skipped: cannot paste into itself)" % skipped.size()
+		show_status_message(msg)
+	elif not skipped.is_empty():
+		show_status_message("Cannot paste a folder inside itself.", true)
+
+	return {"folders": pasted_folders, "notes": pasted_notes, "skipped": skipped}
 
 
 func paste_note(dst_folder: String) -> String:
-	if not has_copied_note():
-		return ""
-	var src_f := str(_clipboard_note["folder"])
-	var src_t := str(_clipboard_note["title"])
-	return duplicate_note_to(src_f, src_t, dst_folder)
+	var res := paste_clipboard(dst_folder)
+	var pnotes: Array = res.get("notes", [])
+	if not pnotes.is_empty():
+		return str(pnotes[0])
+	var pfolders: Array = res.get("folders", [])
+	if not pfolders.is_empty():
+		return str(pfolders[0])
+	return ""
 
 
 func duplicate_note(folder: String, note_title: String) -> String:
 	return duplicate_note_to(folder, note_title, folder)
 
 
-func duplicate_note_to(src_folder: String, note_title: String, dst_folder: String) -> String:
+func duplicate_note_to(src_folder: String, note_title: String, dst_folder: String, do_refresh: bool = true) -> String:
 	_load_meta()
 	var src_clean := sanitize_folder_path(src_folder)
 	var dst_clean := sanitize_folder_path(dst_folder)
@@ -1363,7 +1859,9 @@ func duplicate_note_to(src_folder: String, note_title: String, dst_folder: Strin
 	}
 	_save_meta()
 	_copy_preview(src_p, dst_p)
-	refresh_dialog(false)
+	if do_refresh:
+		local_files_changed.emit()
+		refresh_dialog(false)
 	return final_title
 
 
@@ -1403,9 +1901,9 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 
 		if current_notebook == clean_folder and current_note == old_clean:
 			current_note = new_clean
-		if _clipboard_note.get("folder", "") == clean_folder and _clipboard_note.get("title", "") == old_clean:
-			_clipboard_note["title"] = new_clean
+		_update_clipboard_for_note_move(clean_folder, old_clean, clean_folder, new_clean)
 		note_renamed.emit(clean_folder, old_clean, new_clean)
+		local_files_changed.emit()
 		refresh_dialog(false)
 		return new_clean
 	refresh_dialog(false)
@@ -1769,6 +2267,7 @@ func wait_pending_writes(path_prefix: String = "") -> void:
 
 func _on_async_note_write_done(note_path: String, _folder: String, _title: String) -> void:
 	_reap_completed_write_tasks()
+	local_files_changed.emit()
 	if not visible:
 		return
 	if _preview_card_map.has(note_path) and is_instance_valid(_preview_card_map[note_path]):
@@ -2953,6 +3452,16 @@ func _build_ui() -> void:
 	lbl_breadcrumb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	header_top.add_child(lbl_breadcrumb)
 
+	var b_sync := Button.new()
+	UiIcons.apply_button_icon(b_sync, "cloud_sync", 18.0)
+	b_sync.focus_mode = Control.FOCUS_NONE
+	b_sync.tooltip_text = "Sync with Nextcloud / WebDAV"
+	b_sync.custom_minimum_size = Vector2(36, 32)
+	b_sync.visible = false
+	b_sync.pressed.connect(func(): sync_requested.emit())
+	header_top.add_child(b_sync)
+	_btn_sync_manager = b_sync
+
 	var b_close := Button.new()
 	UiIcons.apply_button_icon(b_close, "close", 18.0)
 	b_close.focus_mode = Control.FOCUS_NONE
@@ -2989,9 +3498,9 @@ func _build_ui() -> void:
 	btn_paste_note = Button.new()
 	UiIcons.apply_button_icon(btn_paste_note, "paste", 16.0, "Paste")
 	btn_paste_note.focus_mode = Control.FOCUS_NONE
-	btn_paste_note.tooltip_text = "Paste copied note into current folder (Ctrl+V)"
+	btn_paste_note.tooltip_text = "Paste copied note or folder into current folder (Ctrl+V)"
 	btn_paste_note.pressed.connect(func():
-		paste_note(selected_manager_notebook)
+		paste_clipboard(selected_manager_notebook)
 	)
 	header_actions.add_child(btn_paste_note)
 
@@ -3012,11 +3521,120 @@ func _build_ui() -> void:
 			ensure_note_created(dst_nb, clean)
 			close_manager(true)
 			new_note_created.emit(dst_nb, clean)
+			local_files_changed.emit()
 		)
 	)
 	header_actions.add_child(b_new_note)
 
+	btn_select_mode = Button.new()
+	btn_select_mode.text = "Select"
+	btn_select_mode.toggle_mode = true
+	btn_select_mode.focus_mode = Control.FOCUS_NONE
+	btn_select_mode.tooltip_text = "Select multiple folders or notes for copy, duplicate, move, or delete (or Ctrl+Click)"
+	btn_select_mode.toggled.connect(func(pressed: bool):
+		if pressed != _multi_select_mode:
+			_toggle_multi_select_mode(pressed)
+	)
+	header_actions.add_child(btn_select_mode)
+
+	btn_backup_all = Button.new()
+	UiIcons.apply_button_icon(btn_backup_all, "backup", 16.0, "Backup All")
+	btn_backup_all.focus_mode = Control.FOCUS_NONE
+	btn_backup_all.tooltip_text = "Export all notebooks and notes as a single .zip backup"
+	btn_backup_all.pressed.connect(func():
+		backup_requested.emit()
+	)
+	header_actions.add_child(btn_backup_all)
+
 	vbox.add_child(HSeparator.new())
+
+	_lbl_browser_status = Label.new()
+	_lbl_browser_status.visible = false
+	_lbl_browser_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_lbl_browser_status.add_theme_font_size_override("font_size", 12)
+	vbox.add_child(_lbl_browser_status)
+
+	_status_timer = Timer.new()
+	_status_timer.one_shot = true
+	_status_timer.timeout.connect(func():
+		if _lbl_browser_status != null:
+			_lbl_browser_status.visible = false
+	)
+	add_child(_status_timer)
+
+	# Contextual Bulk Action Bar (works for folders and notes across both panes)
+	bulk_action_bar = PanelContainer.new()
+	bulk_action_bar.visible = false
+	var ba_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	ba_style.bg_color = Color(0.16, 0.21, 0.30, 0.96)
+	ba_style.border_color = Color(0.35, 0.56, 0.88, 0.85)
+	ba_style.border_width_left = 1
+	ba_style.border_width_right = 1
+	ba_style.border_width_top = 1
+	ba_style.border_width_bottom = 1
+	ba_style.corner_radius_top_left = 7
+	ba_style.corner_radius_top_right = 7
+	ba_style.corner_radius_bottom_left = 7
+	ba_style.corner_radius_bottom_right = 7
+	ba_style.content_margin_left = 10
+	ba_style.content_margin_right = 10
+	ba_style.content_margin_top = 6
+	ba_style.content_margin_bottom = 6
+	bulk_action_bar.add_theme_stylebox_override("panel", ba_style)
+	vbox.add_child(bulk_action_bar)
+
+	var ba_row := HFlowContainer.new()
+	ba_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ba_row.add_theme_constant_override("h_separation", 8)
+	ba_row.add_theme_constant_override("v_separation", 6)
+	bulk_action_bar.add_child(ba_row)
+
+	lbl_bulk_count = Label.new()
+	lbl_bulk_count.text = "Tap folders or notes to select"
+	lbl_bulk_count.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ba_row.add_child(lbl_bulk_count)
+
+	btn_bulk_all = Button.new()
+	btn_bulk_all.text = "Select All"
+	btn_bulk_all.focus_mode = Control.FOCUS_NONE
+	btn_bulk_all.pressed.connect(_on_bulk_select_all_pressed)
+	ba_row.add_child(btn_bulk_all)
+
+	btn_bulk_copy = Button.new()
+	UiIcons.apply_button_icon(btn_bulk_copy, "copy", 14.0, "Copy")
+	btn_bulk_copy.focus_mode = Control.FOCUS_NONE
+	btn_bulk_copy.pressed.connect(_on_bulk_copy_pressed)
+	ba_row.add_child(btn_bulk_copy)
+
+	btn_bulk_duplicate = Button.new()
+	UiIcons.apply_button_icon(btn_bulk_duplicate, "drag_duplicate", 14.0, "Duplicate")
+	btn_bulk_duplicate.focus_mode = Control.FOCUS_NONE
+	btn_bulk_duplicate.pressed.connect(_on_bulk_duplicate_pressed)
+	ba_row.add_child(btn_bulk_duplicate)
+
+	btn_bulk_move = Button.new()
+	UiIcons.apply_button_icon(btn_bulk_move, "folder", 14.0, "Move to...")
+	btn_bulk_move.focus_mode = Control.FOCUS_NONE
+	btn_bulk_move.pressed.connect(_open_bulk_move_menu)
+	ba_row.add_child(btn_bulk_move)
+
+	btn_bulk_delete = Button.new()
+	UiIcons.apply_button_icon(btn_bulk_delete, "trash", 14.0, "Delete")
+	btn_bulk_delete.focus_mode = Control.FOCUS_NONE
+	btn_bulk_delete.pressed.connect(_on_bulk_delete_pressed)
+	ba_row.add_child(btn_bulk_delete)
+
+	var b_bulk_done := Button.new()
+	b_bulk_done.text = "Done"
+	b_bulk_done.focus_mode = Control.FOCUS_NONE
+	b_bulk_done.pressed.connect(func():
+		_clear_multi_selection(true)
+	)
+	ba_row.add_child(b_bulk_done)
+
+	bulk_move_menu = PopupMenu.new()
+	bulk_move_menu.id_pressed.connect(_on_bulk_move_folder_id)
+	add_child(bulk_move_menu)
 
 	# --- Main Split Pane (Left Folder Tree + Right Note Grid) ---
 	var split := HSplitContainer.new()
@@ -3131,88 +3749,12 @@ func _build_ui() -> void:
 	lbl_notes_section_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	notes_header.add_child(lbl_notes_section_title)
 
-	btn_select_mode = Button.new()
-	btn_select_mode.text = "Select"
-	btn_select_mode.toggle_mode = true
-	btn_select_mode.focus_mode = Control.FOCUS_NONE
-	btn_select_mode.tooltip_text = "Select multiple notes for bulk move or delete (or Ctrl/Shift+Click)"
-	btn_select_mode.toggled.connect(func(pressed: bool):
-		if pressed != _multi_select_mode:
-			_toggle_multi_select_mode(pressed)
-	)
-	notes_header.add_child(btn_select_mode)
-
 	var hint_lbl := Label.new()
 	_hint_lbl = hint_lbl
-	hint_lbl.text = "Hold & drag notes onto folders to organize"
+	hint_lbl.text = "Hold & drag items onto folders to organize"
 	hint_lbl.modulate = Color(1, 1, 1, 0.45)
 	hint_lbl.add_theme_font_size_override("font_size", 12)
 	notes_header.add_child(hint_lbl)
-
-	# Contextual Bulk Action Bar
-	bulk_action_bar = PanelContainer.new()
-	bulk_action_bar.visible = false
-	var ba_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	ba_style.bg_color = Color(0.16, 0.21, 0.30, 0.96)
-	ba_style.border_color = Color(0.35, 0.56, 0.88, 0.85)
-	ba_style.border_width_left = 1
-	ba_style.border_width_right = 1
-	ba_style.border_width_top = 1
-	ba_style.border_width_bottom = 1
-	ba_style.corner_radius_top_left = 7
-	ba_style.corner_radius_top_right = 7
-	ba_style.corner_radius_bottom_left = 7
-	ba_style.corner_radius_bottom_right = 7
-	ba_style.content_margin_left = 10
-	ba_style.content_margin_right = 10
-	ba_style.content_margin_top = 6
-	ba_style.content_margin_bottom = 6
-	bulk_action_bar.add_theme_stylebox_override("panel", ba_style)
-	right_col.add_child(bulk_action_bar)
-
-	var ba_row := HFlowContainer.new()
-	ba_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ba_row.add_theme_constant_override("h_separation", 8)
-	ba_row.add_theme_constant_override("v_separation", 6)
-	bulk_action_bar.add_child(ba_row)
-
-	lbl_bulk_count = Label.new()
-	lbl_bulk_count.text = "Tap notes to select"
-	lbl_bulk_count.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ba_row.add_child(lbl_bulk_count)
-
-	btn_bulk_all = Button.new()
-	btn_bulk_all.text = "Select All"
-	btn_bulk_all.focus_mode = Control.FOCUS_NONE
-	btn_bulk_all.pressed.connect(_on_bulk_select_all_pressed)
-	ba_row.add_child(btn_bulk_all)
-
-	btn_bulk_move = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_move, "folder", 14.0, "Move to...")
-	btn_bulk_move.focus_mode = Control.FOCUS_NONE
-	btn_bulk_move.pressed.connect(_open_bulk_move_menu)
-	ba_row.add_child(btn_bulk_move)
-
-	btn_bulk_delete = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_delete, "trash", 14.0, "Delete")
-	btn_bulk_delete.focus_mode = Control.FOCUS_NONE
-	btn_bulk_delete.pressed.connect(func():
-		if not _selected_notes.is_empty():
-			delete_notes_bulk(selected_manager_notebook, _selected_notes.keys())
-	)
-	ba_row.add_child(btn_bulk_delete)
-
-	var b_bulk_done := Button.new()
-	b_bulk_done.text = "Done"
-	b_bulk_done.focus_mode = Control.FOCUS_NONE
-	b_bulk_done.pressed.connect(func():
-		_clear_multi_selection(true)
-	)
-	ba_row.add_child(b_bulk_done)
-
-	bulk_move_menu = PopupMenu.new()
-	bulk_move_menu.id_pressed.connect(_on_bulk_move_folder_id)
-	add_child(bulk_move_menu)
 
 	notes_scroll = ScrollContainer.new()
 	notes_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3345,12 +3887,32 @@ func _activate_browser_drag(global_pos: Vector2) -> void:
 	var dtype := str(_drag_candidate.get("type", ""))
 	if dtype == "note":
 		var dragged_t := str(_drag_candidate.get("title", ""))
-		if _selected_notes.has(dragged_t) and _selected_notes.size() > 1:
-			dtype = "notes_bulk"
-			_drag_candidate["type"] = "notes_bulk"
-			_drag_candidate["titles"] = _selected_notes.keys()
+		if _selected_notes.has(dragged_t) and (_selected_notes.size() + _selected_folders.size()) > 1:
+			if _selected_folders.is_empty():
+				dtype = "notes_bulk"
+				_drag_candidate["type"] = "notes_bulk"
+				_drag_candidate["titles"] = _selected_notes.keys()
+			else:
+				dtype = "mixed_bulk"
+				_drag_candidate["type"] = "mixed_bulk"
+				_drag_candidate["folders"] = _selected_folders.keys()
+				_drag_candidate["notes"] = _selected_notes.keys()
+				_drag_candidate["note_folder"] = str(_drag_candidate.get("folder", selected_manager_notebook))
+	elif dtype == "folder":
+		var dragged_p := str(_drag_candidate.get("path", ""))
+		if _selected_folders.has(dragged_p) and (_selected_notes.size() + _selected_folders.size()) > 1:
+			dtype = "mixed_bulk"
+			_drag_candidate["type"] = "mixed_bulk"
+			_drag_candidate["folders"] = _selected_folders.keys()
+			_drag_candidate["notes"] = _selected_notes.keys()
+			_drag_candidate["note_folder"] = selected_manager_notebook
 	if _drag_ghost != null:
-		if dtype == "notes_bulk":
+		if dtype == "mixed_bulk":
+			var tot := (_drag_candidate.get("folders", []) as Array).size() + (_drag_candidate.get("notes", []) as Array).size()
+			_drag_ghost_thumb.visible = false
+			_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
+			_drag_ghost_label.text = "Move %d items" % tot
+		elif dtype == "notes_bulk":
 			var thumb_t: Variant = _drag_candidate.get("thumb", null)
 			_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
 			_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
@@ -3389,11 +3951,24 @@ func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
 	if target == root_drop_zone:
 		if dtype == "folder":
 			return str(payload.get("path", "")).contains("/")
+		elif dtype == "mixed_bulk":
+			var ns: Array = payload.get("notes", [])
+			if not ns.is_empty():
+				return false
+			for fp in payload.get("folders", []):
+				if str(fp).contains("/"):
+					return true
 		return false
 	if target is _FolderRow or target is _FolderCard:
 		var dst_path: String = target.folder_path
 		if dtype == "note" or dtype == "notes_bulk":
 			return str(payload.get("folder", "")) != dst_path
+		elif dtype == "mixed_bulk":
+			for fp in payload.get("folders", []):
+				var sp := str(fp)
+				if sp != "" and (sp == dst_path or dst_path.begins_with(sp + "/")):
+					return false
+			return true
 		elif dtype == "folder":
 			var src_p := str(payload.get("path", ""))
 			if src_p == "" or src_p == dst_path or dst_path.begins_with(src_p + "/"):
@@ -3465,11 +4040,16 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 		if get_viewport() != null:
 			get_viewport().set_input_as_handled()
 		var target := _find_browser_drop_target(global_pos, payload)
-		if target == root_drop_zone and dtype == "folder":
-			move_folder(str(payload.get("path", "")), "")
+		if target == root_drop_zone and (dtype == "folder" or dtype == "mixed_bulk"):
+			if dtype == "folder":
+				move_folder(str(payload.get("path", "")), "")
+			else:
+				_move_mixed_selection_to("", payload.get("folders", []), str(payload.get("note_folder", "")), payload.get("notes", []))
 		elif target is _FolderRow or target is _FolderCard:
 			var dst_path: String = target.folder_path
-			if dtype == "notes_bulk":
+			if dtype == "mixed_bulk":
+				_move_mixed_selection_to(dst_path, payload.get("folders", []), str(payload.get("note_folder", "")), payload.get("notes", []))
+			elif dtype == "notes_bulk":
 				move_notes_bulk(str(payload.get("folder", "")), payload.get("titles", []), dst_path)
 			elif dtype == "note":
 				move_note(str(payload.get("folder", "")), str(payload.get("title", "")), dst_path)
@@ -3484,13 +4064,17 @@ func _finish_browser_drag(global_pos: Vector2) -> void:
 			if _multi_select_mode or mod_ctrl or mod_shift:
 				_handle_note_multi_select_click(t, mod_shift)
 				return
-			if not _selected_notes.is_empty():
+			if not _selected_notes.is_empty() or not _selected_folders.is_empty():
 				_clear_multi_selection(true)
 			close_manager(true)
 			mark_note_opened(f, t)
 			note_opened.emit(f, t)
 		elif dtype == "folder":
 			var next_folder := str(payload.get("path", DEFAULT_FOLDER))
+			var mod_ctrl_f := Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)
+			if _multi_select_mode or mod_ctrl_f:
+				_handle_folder_multi_select_click(next_folder)
+				return
 			if next_folder != selected_manager_notebook:
 				_clear_multi_selection(true)
 				_set_selected_folder(next_folder, true)
@@ -3513,6 +4097,20 @@ func _build_context_menus() -> void:
 	note_context_menu.id_pressed.connect(_on_note_context_id)
 	add_child(note_context_menu)
 
+	folder_context_menu = PopupMenu.new()
+	folder_context_menu.add_icon_item(UiIcons.get_icon("folder_open", 16.0), "Open", 0)
+	folder_context_menu.add_icon_item(UiIcons.get_icon("plus", 16.0), "New Subfolder", 1)
+	folder_context_menu.add_icon_item(UiIcons.get_icon("check", 16.0), "Select", 2)
+	folder_context_menu.add_separator()
+	folder_context_menu.add_icon_item(UiIcons.get_icon("pen", 16.0), "Rename", 3)
+	folder_context_menu.add_icon_item(UiIcons.get_icon("copy", 16.0), "Copy", 4)
+	folder_context_menu.add_icon_item(UiIcons.get_icon("drag_duplicate", 16.0), "Duplicate", 5)
+	folder_context_menu.add_icon_item(UiIcons.get_icon("paste", 16.0), "Paste Here", 6)
+	folder_context_menu.add_separator()
+	folder_context_menu.add_icon_item(UiIcons.get_icon("trash", 16.0), "Delete", 7)
+	folder_context_menu.id_pressed.connect(_on_folder_context_id)
+	add_child(folder_context_menu)
+
 	grid_context_menu = PopupMenu.new()
 	grid_context_menu.add_icon_item(UiIcons.get_icon("plus", 16.0), "New Note", 0)
 	grid_context_menu.add_icon_item(UiIcons.get_icon("paste", 16.0), "Paste", 1)
@@ -3528,6 +4126,12 @@ func refresh_context_menu_icons() -> void:
 			var idx := note_context_menu.get_item_index(int(id_k))
 			if idx != -1:
 				note_context_menu.set_item_icon(idx, UiIcons.get_icon(str(note_icons[id_k]), 16.0))
+	if folder_context_menu != null:
+		var folder_icons := {0: "folder_open", 1: "plus", 2: "check", 3: "pen", 4: "copy", 5: "drag_duplicate", 6: "paste", 7: "trash"}
+		for id_k in folder_icons.keys():
+			var idx := folder_context_menu.get_item_index(int(id_k))
+			if idx != -1:
+				folder_context_menu.set_item_icon(idx, UiIcons.get_icon(str(folder_icons[id_k]), 16.0))
 	if grid_context_menu != null:
 		var grid_icons := {0: "plus", 1: "paste", 2: "import_pdf"}
 		for id_k in grid_icons.keys():
@@ -3587,6 +4191,14 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true) -> void:
 		_FolderCard._sb_normal.shadow_size = sh_sz
 		_FolderCard._sb_normal.shadow_offset = sh_off
 		_FolderCard._sb_normal.shadow_color = sh_col
+	if _FolderCard._sb_selected != null:
+		_FolderCard._sb_selected.bg_color = card_active_bg
+		_FolderCard._sb_selected.border_color = accent_col
+		_FolderCard._sb_selected.set_border_width_all(maxi(2, bw))
+		_FolderCard._sb_selected.set_corner_radius_all(rad)
+		_FolderCard._sb_selected.shadow_size = sh_sz
+		_FolderCard._sb_selected.shadow_offset = sh_off
+		_FolderCard._sb_selected.shadow_color = sh_col
 	if _FolderCard._sb_drop != null:
 		_FolderCard._sb_drop.bg_color = card_active_bg
 		_FolderCard._sb_drop.border_color = accent_col
@@ -3620,6 +4232,11 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true) -> void:
 		_FolderRow._sb_selected.border_color = accent_col
 		_FolderRow._sb_selected.set_border_width_all(maxi(2, bw))
 		_FolderRow._sb_selected.set_corner_radius_all(btn_rad)
+	if _FolderRow._sb_multi_selected != null:
+		_FolderRow._sb_multi_selected.bg_color = row_sel
+		_FolderRow._sb_multi_selected.border_color = accent_col
+		_FolderRow._sb_multi_selected.set_border_width_all(maxi(2, bw))
+		_FolderRow._sb_multi_selected.set_corner_radius_all(btn_rad)
 	if _FolderRow._sb_hover != null:
 		_FolderRow._sb_hover.bg_color = row_hover
 		_FolderRow._sb_hover.border_color = accent_col
@@ -3780,10 +4397,71 @@ func _open_note_context_menu(folder: String, title: String, global_pos: Vector2)
 	note_context_menu.popup()
 
 
+func _open_folder_context_menu(folder_path: String, global_pos: Vector2) -> void:
+	var clean := sanitize_folder_path(folder_path)
+	if clean == "" or folder_context_menu == null:
+		return
+	_ctx_target_folder = clean
+	var is_default := (clean == DEFAULT_FOLDER)
+	var sel_idx := folder_context_menu.get_item_index(2)
+	if sel_idx != -1:
+		folder_context_menu.set_item_text(sel_idx, "Deselect" if _selected_folders.has(clean) else "Select")
+	var ren_idx := folder_context_menu.get_item_index(3)
+	if ren_idx != -1:
+		folder_context_menu.set_item_disabled(ren_idx, is_default)
+	var paste_idx := folder_context_menu.get_item_index(6)
+	if paste_idx != -1:
+		folder_context_menu.set_item_disabled(paste_idx, not has_clipboard_items())
+	var del_idx := folder_context_menu.get_item_index(7)
+	if del_idx != -1:
+		folder_context_menu.set_item_disabled(del_idx, is_default)
+	folder_context_menu.position = Vector2i(global_pos)
+	folder_context_menu.reset_size()
+	folder_context_menu.popup()
+
+
+func _on_folder_context_id(id: int) -> void:
+	var fp := _ctx_target_folder
+	if fp == "":
+		return
+	match id:
+		0:
+			_clear_multi_selection(true)
+			_set_selected_folder(fp, true)
+			refresh_dialog(false)
+			if _is_compact_layout and _portrait_folders_open:
+				_portrait_folders_open = false
+				_update_responsive_layout()
+		1:
+			prompt_user("New Subfolder in \"%s\":" % fp, "Subfolder", func(nname: String):
+				create_folder(fp, nname)
+			)
+		2:
+			if not _multi_select_mode:
+				_toggle_multi_select_mode(true)
+			_handle_folder_multi_select_click(fp)
+		3:
+			if fp != DEFAULT_FOLDER:
+				prompt_user("Rename Folder:", fp.get_file(), func(new_name: String):
+					rename_folder(fp, new_name)
+				)
+		4:
+			copy_folder(fp)
+		5:
+			var dup := duplicate_folder(fp)
+			if dup != "":
+				show_status_message("Duplicated folder as \"%s\"" % dup.get_file())
+		6:
+			paste_clipboard(fp)
+		7:
+			if fp != DEFAULT_FOLDER:
+				delete_folder(fp)
+
+
 func _open_grid_context_menu() -> void:
 	var paste_idx := grid_context_menu.get_item_index(1)
 	if paste_idx != -1:
-		grid_context_menu.set_item_disabled(paste_idx, not has_copied_note())
+		grid_context_menu.set_item_disabled(paste_idx, not has_clipboard_items())
 	grid_context_menu.position = Vector2i(get_global_mouse_position())
 	grid_context_menu.reset_size()
 	grid_context_menu.popup()
@@ -3822,9 +4500,10 @@ func _on_grid_context_id(id: int) -> void:
 				ensure_note_created(dst_nb, clean)
 				close_manager(true)
 				new_note_created.emit(dst_nb, clean)
+				local_files_changed.emit()
 			)
 		1:
-			paste_note(selected_manager_notebook)
+			paste_clipboard(selected_manager_notebook)
 		2:
 			_on_import_pdf_as_note_pressed()
 
@@ -3919,14 +4598,43 @@ func _update_grid_columns() -> void:
 
 
 func _sync_paste_button() -> void:
+	var can_paste := has_clipboard_items()
+	if root_drop_zone != null and root_drop_zone.has_method("set_paste_available"):
+		root_drop_zone.set_paste_available(has_copied_folder())
 	if btn_paste_note == null:
 		return
-	var can_paste := has_copied_note()
 	btn_paste_note.disabled = not can_paste
 	if can_paste:
-		btn_paste_note.tooltip_text = "Paste \"%s\" into %s (Ctrl+V)" % [str(_clipboard_note["title"]), selected_manager_notebook]
+		var fc := 0
+		var nc := 0
+		var single_name := ""
+		for item in _clipboard_items:
+			var t := str(item.get("type", ""))
+			if t == "folder":
+				var p := str(item.get("path", ""))
+				if p != "" and DirAccess.dir_exists_absolute(get_folder_dir(p)):
+					fc += 1
+					single_name = p.get_file()
+			elif t == "note":
+				var nf := str(item.get("folder", ""))
+				var nt := str(item.get("title", ""))
+				if nf != "" and nt != "" and FileAccess.file_exists(get_note_path(nf, nt)):
+					nc += 1
+					single_name = nt
+		if fc == 0 and nc == 0 and not _clipboard_note.is_empty():
+			nc = 1
+			single_name = str(_clipboard_note.get("title", ""))
+		if fc + nc == 1:
+			var kind := "folder" if fc == 1 else "note"
+			btn_paste_note.tooltip_text = "Paste %s \"%s\" into %s (Ctrl+V)" % [kind, single_name, selected_manager_notebook]
+		elif fc > 0 and nc > 0:
+			btn_paste_note.tooltip_text = "Paste %d folder(s) & %d note(s) into %s (Ctrl+V)" % [fc, nc, selected_manager_notebook]
+		elif fc > 0:
+			btn_paste_note.tooltip_text = "Paste %d folder(s) into %s (Ctrl+V)" % [fc, selected_manager_notebook]
+		else:
+			btn_paste_note.tooltip_text = "Paste %d note(s) into %s (Ctrl+V)" % [nc, selected_manager_notebook]
 	else:
-		btn_paste_note.tooltip_text = "Copy a note first to paste it"
+		btn_paste_note.tooltip_text = "Copy a note or folder first to paste it"
 
 
 func _build_prompt_popup() -> void:
@@ -4068,6 +4776,16 @@ func _clear_multi_selection(exit_mode: bool = false) -> void:
 			var c = _card_by_title.get(t, null)
 			if is_instance_valid(c):
 				c.set_selected(false)
+	if not _selected_folders.is_empty():
+		var prev_f := _selected_folders.keys()
+		_selected_folders.clear()
+		for fp in prev_f:
+			var fc = _folder_card_by_path.get(fp, null)
+			if is_instance_valid(fc):
+				fc.set_selected(false)
+			var fr = _folder_row_by_path.get(fp, null)
+			if is_instance_valid(fr):
+				fr.set_multi_selected(false)
 	_update_bulk_action_bar()
 
 
@@ -4098,13 +4816,53 @@ func _handle_note_multi_select_click(title: String, shift_range: bool) -> void:
 	_update_bulk_action_bar()
 
 
-func _on_bulk_select_all_pressed() -> void:
-	if _displayed_note_titles.is_empty():
+func _handle_folder_multi_select_click(folder_path: String) -> void:
+	var clean := sanitize_folder_path(folder_path)
+	if clean == "":
 		return
-	var all_selected := (_selected_notes.size() == _displayed_note_titles.size())
-	if all_selected:
+	if _selected_folders.has(clean):
+		_selected_folders.erase(clean)
+		var fc = _folder_card_by_path.get(clean, null)
+		if is_instance_valid(fc):
+			fc.set_selected(false)
+		var fr = _folder_row_by_path.get(clean, null)
+		if is_instance_valid(fr):
+			fr.set_multi_selected(false)
+	else:
+		_selected_folders[clean] = true
+		var fc = _folder_card_by_path.get(clean, null)
+		if is_instance_valid(fc):
+			fc.set_selected(true)
+		var fr = _folder_row_by_path.get(clean, null)
+		if is_instance_valid(fr):
+			fr.set_multi_selected(true)
+	_update_bulk_action_bar()
+
+
+func _on_bulk_select_all_pressed() -> void:
+	if _displayed_note_titles.is_empty() and _displayed_subfolders.is_empty():
+		return
+	var all_notes := true
+	for t in _displayed_note_titles:
+		if not _selected_notes.has(t):
+			all_notes = false
+			break
+	var all_folders := true
+	for fp in _displayed_subfolders:
+		if not _selected_folders.has(fp):
+			all_folders = false
+			break
+	if all_notes and all_folders:
 		_clear_multi_selection(false)
 		return
+	for fp in _displayed_subfolders:
+		_selected_folders[fp] = true
+		var fc = _folder_card_by_path.get(fp, null)
+		if is_instance_valid(fc):
+			fc.set_selected(true)
+		var fr = _folder_row_by_path.get(fp, null)
+		if is_instance_valid(fr):
+			fr.set_multi_selected(true)
 	for t in _displayed_note_titles:
 		_selected_notes[t] = true
 		var c = _card_by_title.get(t, null)
@@ -4116,35 +4874,155 @@ func _on_bulk_select_all_pressed() -> void:
 func _update_bulk_action_bar() -> void:
 	if bulk_action_bar == null:
 		return
-	var cnt := _selected_notes.size()
-	var show_bar := _multi_select_mode or cnt > 0
+	var f_cnt := _selected_folders.size()
+	var n_cnt := _selected_notes.size()
+	var total := f_cnt + n_cnt
+	var show_bar := _multi_select_mode or total > 0
 	bulk_action_bar.visible = show_bar
 	if not show_bar:
 		return
-	lbl_bulk_count.text = ("%d selected" % cnt) if cnt > 0 else "Tap notes to select"
+	if total == 0:
+		lbl_bulk_count.text = "Tap folders or notes to select"
+	elif f_cnt > 0 and n_cnt > 0:
+		lbl_bulk_count.text = "%d folder(s), %d note(s) selected" % [f_cnt, n_cnt]
+	elif f_cnt > 0:
+		lbl_bulk_count.text = "%d folder(s) selected" % f_cnt
+	else:
+		lbl_bulk_count.text = "%d note(s) selected" % n_cnt
+	var deletable_f := 0
+	for fp in _selected_folders.keys():
+		if str(fp) != DEFAULT_FOLDER:
+			deletable_f += 1
 	if btn_bulk_all != null:
-		var all_sel := (not _displayed_note_titles.is_empty() and cnt == _displayed_note_titles.size())
+		var has_items := (not _displayed_note_titles.is_empty() or not _displayed_subfolders.is_empty())
+		var all_sel := has_items
+		for t in _displayed_note_titles:
+			if not _selected_notes.has(t):
+				all_sel = false
+				break
+		if all_sel:
+			for fp in _displayed_subfolders:
+				if not _selected_folders.has(fp):
+					all_sel = false
+					break
 		btn_bulk_all.text = "Clear" if all_sel else "Select All"
+	if btn_bulk_copy != null:
+		btn_bulk_copy.disabled = (total == 0)
+	if btn_bulk_duplicate != null:
+		btn_bulk_duplicate.disabled = (total == 0)
 	if btn_bulk_move != null:
-		btn_bulk_move.disabled = (cnt == 0)
+		btn_bulk_move.disabled = (n_cnt == 0 and deletable_f == 0)
 	if btn_bulk_delete != null:
-		btn_bulk_delete.disabled = (cnt == 0)
+		btn_bulk_delete.disabled = (n_cnt == 0 and deletable_f == 0)
+
+
+func _on_bulk_copy_pressed() -> void:
+	if _selected_folders.is_empty() and _selected_notes.is_empty():
+		return
+	copy_selection(_selected_folders.keys(), selected_manager_notebook, _selected_notes.keys())
+
+
+func _on_bulk_duplicate_pressed() -> void:
+	if _selected_folders.is_empty() and _selected_notes.is_empty():
+		return
+	var dedup_f := _dedupe_nested_folders(_selected_folders.keys())
+	var dup_folders: Array[String] = []
+	for fp in dedup_f:
+		var slash := fp.rfind("/")
+		var parent_p := "" if slash == -1 else fp.substr(0, slash)
+		var res_f := duplicate_folder_to(fp, parent_p, false)
+		if res_f != "":
+			dup_folders.append(res_f)
+	var dup_notes: Array[String] = []
+	for t in _selected_notes.keys():
+		var res_n := duplicate_note_to(selected_manager_notebook, str(t), selected_manager_notebook, false)
+		if res_n != "":
+			dup_notes.append(res_n)
+	if not dup_folders.is_empty() or not dup_notes.is_empty():
+		local_files_changed.emit()
+		_clear_multi_selection(true)
+		refresh_dialog(not dup_folders.is_empty())
+		var parts: Array[String] = []
+		if not dup_folders.is_empty():
+			parts.append("%d folder(s)" % dup_folders.size())
+		if not dup_notes.is_empty():
+			parts.append("%d note(s)" % dup_notes.size())
+		show_status_message("Duplicated %s" % " & ".join(parts))
+
+
+func _move_mixed_selection_to(dst_folder: String, folders: Array, note_folder: String, note_titles: Array) -> void:
+	var dst_clean := "" if dst_folder.strip_edges() == "" else sanitize_folder_path(dst_folder)
+	var moved_notes := 0
+	if dst_clean != "" and note_folder != "" and note_folder != dst_clean and not note_titles.is_empty():
+		moved_notes = move_notes_bulk(note_folder, note_titles, dst_clean).size()
+	var dedup_f := _dedupe_nested_folders(folders)
+	var moved_folders := 0
+	for fp in dedup_f:
+		if fp == DEFAULT_FOLDER:
+			continue
+		if dst_clean == fp or dst_clean.begins_with(fp + "/"):
+			continue
+		var res := move_folder(fp, dst_clean)
+		if res != "":
+			moved_folders += 1
+	_clear_multi_selection(true)
+	refresh_dialog(moved_folders > 0)
+	if moved_folders > 0 or moved_notes > 0:
+		var parts: Array[String] = []
+		if moved_folders > 0:
+			parts.append("%d folder(s)" % moved_folders)
+		if moved_notes > 0:
+			parts.append("%d note(s)" % moved_notes)
+		var target_lbl := "Top Level" if dst_clean == "" else dst_clean.replace("/", " / ")
+		show_status_message("Moved %s to %s" % [" & ".join(parts), target_lbl])
+
+
+func _on_bulk_delete_pressed() -> void:
+	if not _selected_notes.is_empty():
+		delete_notes_bulk(selected_manager_notebook, _selected_notes.keys())
+	var dedup_f := _dedupe_nested_folders(_selected_folders.keys())
+	var deleted_f := 0
+	for fp in dedup_f:
+		if fp == DEFAULT_FOLDER:
+			continue
+		if delete_folder(fp):
+			deleted_f += 1
+	_clear_multi_selection(true)
+	if deleted_f > 0:
+		show_status_message("Moved %d folder(s) to Trash" % deleted_f)
 
 
 func _open_bulk_move_menu() -> void:
-	if bulk_move_menu == null or _selected_notes.is_empty():
+	if bulk_move_menu == null or (_selected_notes.is_empty() and _selected_folders.is_empty()):
 		return
 	bulk_move_menu.clear()
-	var folders := get_all_folders()
+	var sel_folders := _dedupe_nested_folders(_selected_folders.keys())
+	var has_nested_sel := false
+	for sf in sel_folders:
+		if sf != DEFAULT_FOLDER and sf.contains("/"):
+			has_nested_sel = true
+			break
 	var idx := 0
+	if _selected_notes.is_empty() and has_nested_sel:
+		bulk_move_menu.add_item("Top Level", idx)
+		bulk_move_menu.set_item_metadata(bulk_move_menu.get_item_count() - 1, "")
+		idx += 1
+	var folders := get_all_folders()
 	for f in folders:
-		if f == selected_manager_notebook:
+		if sel_folders.is_empty() and f == selected_manager_notebook:
+			continue
+		var blocked := false
+		for sf in sel_folders:
+			if f == sf or f.begins_with(sf + "/"):
+				blocked = true
+				break
+		if blocked:
 			continue
 		bulk_move_menu.add_item(f.replace("/", " / "), idx)
 		bulk_move_menu.set_item_metadata(bulk_move_menu.get_item_count() - 1, f)
 		idx += 1
 	if bulk_move_menu.get_item_count() == 0:
-		bulk_move_menu.add_item("(No other folders)", -1)
+		bulk_move_menu.add_item("(No valid destination)", -1)
 		bulk_move_menu.set_item_disabled(0, true)
 	if btn_bulk_move != null:
 		bulk_move_menu.position = Vector2i(btn_bulk_move.get_screen_position() + Vector2(0, btn_bulk_move.size.y))
@@ -4161,9 +5039,12 @@ func _on_bulk_move_folder_id(id: int) -> void:
 	if item_idx == -1:
 		return
 	var dst_folder := str(bulk_move_menu.get_item_metadata(item_idx))
-	if dst_folder == "" or dst_folder == selected_manager_notebook or _selected_notes.is_empty():
-		return
-	move_notes_bulk(selected_manager_notebook, _selected_notes.keys(), dst_folder)
+	if _selected_folders.is_empty():
+		if dst_folder == "" or dst_folder == selected_manager_notebook or _selected_notes.is_empty():
+			return
+		move_notes_bulk(selected_manager_notebook, _selected_notes.keys(), dst_folder)
+	else:
+		_move_mixed_selection_to(dst_folder, _selected_folders.keys(), selected_manager_notebook, _selected_notes.keys())
 
 
 # ---------------------------------------------------------------- Refresh UI
@@ -4200,6 +5081,7 @@ func _rebuild_folder_tree() -> void:
 	if folder_tree_box == null:
 		return
 	_folder_rows.clear()
+	_folder_row_by_path.clear()
 	for c in folder_tree_box.get_children():
 		folder_tree_box.remove_child(c)
 		c.queue_free()
@@ -4213,6 +5095,7 @@ func _update_folder_tree_selection() -> void:
 	for row in _folder_rows:
 		if is_instance_valid(row):
 			row.set_selected(row.folder_path == selected_manager_notebook)
+			row.set_multi_selected(_selected_folders.has(row.folder_path))
 
 
 func _rebuild_notes_grid() -> void:
@@ -4235,6 +5118,11 @@ func _rebuild_notes_grid() -> void:
 		if _selected_notes.has(t):
 			valid_sel[t] = true
 
+	# Prune only non-existent selected folders so sidebar selections stay intact across grid refreshes
+	for fp in _selected_folders.keys():
+		if not DirAccess.dir_exists_absolute(get_folder_dir(str(fp))):
+			_selected_folders.erase(fp)
+
 	# Fast path: reuse existing _NoteCard children when folder, sort mode, subfolders, and note list are unchanged
 	if (
 		(not notes.is_empty() or not subfolders.is_empty())
@@ -4247,6 +5135,10 @@ func _rebuild_notes_grid() -> void:
 	):
 		lbl_empty_state.visible = false
 		_selected_notes = valid_sel
+		for sf in cur_subs:
+			var fc = _folder_card_by_path.get(sf, null)
+			if is_instance_valid(fc):
+				fc.set_selected(_selected_folders.has(sf))
 		for t in cur_titles:
 			var card: _NoteCard = _card_by_title[t]
 			if is_instance_valid(card):
@@ -4264,6 +5156,8 @@ func _rebuild_notes_grid() -> void:
 	_pending_card_infos.clear()
 	_preview_card_map.clear()
 	_folder_cards.clear()
+	_folder_card_by_path.clear()
+	_displayed_subfolders.clear()
 	_card_by_title.clear()
 	_displayed_note_titles.clear()
 	_rendered_folder = selected_manager_notebook
@@ -4284,9 +5178,12 @@ func _rebuild_notes_grid() -> void:
 	lbl_empty_state.visible = false
 
 	for sf in subfolders:
+		_displayed_subfolders.append(sf)
 		var fc := _FolderCard.new(self, sf)
 		fc.apply_card_width(_current_card_w)
+		fc.set_selected(_selected_folders.has(sf))
 		_folder_cards.append(fc)
+		_folder_card_by_path[sf] = fc
 		notes_grid.add_child(fc)
 
 	for n in notes:
@@ -4315,8 +5212,10 @@ func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
 	var has_children := not children.is_empty()
 	var collapsed := is_folder_collapsed(folder_path)
 	var row := _FolderRow.new(self, folder_path, depth, has_children, collapsed)
+	row.set_multi_selected(_selected_folders.has(folder_path))
 	folder_tree_box.add_child(row)
 	_folder_rows.append(row)
+	_folder_row_by_path[folder_path] = row
 	if has_children and not collapsed:
 		for ch in children:
 			_add_folder_tree_rows(ch, depth + 1)
@@ -4468,6 +5367,7 @@ func _on_pdf_file_selected(path: String) -> void:
 	if is_np:
 		if NPImporter.is_bulk_np(path):
 			pdf_note_imported.emit(selected_manager_notebook, sanitize_name(raw_name), path)
+			local_files_changed.emit()
 			return
 		var peeked := NPImporter.peek_note_title(path)
 		if peeked != "":
@@ -4477,6 +5377,7 @@ func _on_pdf_file_selected(path: String) -> void:
 	ensure_note_created(dst_nb, note_title)
 	close_manager(true)
 	pdf_note_imported.emit(dst_nb, note_title, path)
+	local_files_changed.emit()
 
 
 # ---------------------------------------------------------------- Tree Row, Root Drop Zone & Note Card Inner Classes
@@ -4488,6 +5389,7 @@ class _RootDropZone:
 	static var _sb_hover: StyleBoxFlat
 	var manager: NotesManager
 	var _lbl: Label
+	var _btn_paste_root: Button
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
@@ -4512,15 +5414,34 @@ class _RootDropZone:
 		add_theme_stylebox_override("panel", _sb_normal)
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 5)
-		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(row)
-		row.add_child(UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.65)))
+		var ico := UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.65))
+		ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(ico)
 		_lbl = Label.new()
-		_lbl.text = "Top Level (Drop subfolder here)"
+		_lbl.text = "Top Level (Drop here)"
 		_lbl.modulate = Color(1, 1, 1, 0.65)
 		_lbl.add_theme_font_size_override("font_size", 11)
+		_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_lbl.clip_text = true
+		_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(_lbl)
+
+		_btn_paste_root = Button.new()
+		UiIcons.apply_button_icon(_btn_paste_root, "paste", 12.0, "Paste")
+		_btn_paste_root.focus_mode = Control.FOCUS_NONE
+		_btn_paste_root.tooltip_text = "Paste copied folder at top level"
+		_btn_paste_root.visible = false
+		_btn_paste_root.custom_minimum_size = Vector2(0, 20)
+		_btn_paste_root.pressed.connect(func():
+			manager.paste_clipboard("")
+		)
+		row.add_child(_btn_paste_root)
+
+	func set_paste_available(can_paste: bool) -> void:
+		if _btn_paste_root != null:
+			_btn_paste_root.visible = can_paste
 
 	func set_drop_highlight(active: bool) -> void:
 		add_theme_stylebox_override("panel", _sb_hover if active else _sb_normal)
@@ -4531,11 +5452,14 @@ class _FolderRow:
 	static var _shared_ready := false
 	static var _sb_normal: StyleBoxFlat
 	static var _sb_selected: StyleBoxFlat
+	static var _sb_multi_selected: StyleBoxFlat
 	static var _sb_hover: StyleBoxFlat
 	var manager: NotesManager
 	var folder_path: String
 	var _is_selected: bool = false
+	var _is_multi_selected: bool = false
 	var _folder_icon: TextureRect
+	var _check_badge: Label
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
@@ -4552,6 +5476,11 @@ class _FolderRow:
 		_sb_selected = _sb_normal.duplicate()
 		_sb_selected.bg_color = Color(0.22, 0.29, 0.42, 0.95)
 
+		_sb_multi_selected = _sb_normal.duplicate()
+		_sb_multi_selected.bg_color = Color(0.20, 0.30, 0.44, 0.98)
+		_sb_multi_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
+		_sb_multi_selected.set_border_width_all(2)
+
 		_sb_hover = _sb_normal.duplicate()
 		_sb_hover.bg_color = Color(0.26, 0.42, 0.62, 0.95)
 		_sb_hover.border_color = Color(0.5, 0.78, 1.0, 1.0)
@@ -4564,7 +5493,7 @@ class _FolderRow:
 		size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 		_is_selected = (folder_path == manager.selected_manager_notebook)
-		add_theme_stylebox_override("panel", _sb_selected if _is_selected else _sb_normal)
+		_apply_row_style()
 
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 3)
@@ -4593,6 +5522,13 @@ class _FolderRow:
 			sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			row.add_child(sp)
 
+		_check_badge = Label.new()
+		_check_badge.text = "✓"
+		_check_badge.add_theme_font_size_override("font_size", 12)
+		_check_badge.visible = false
+		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(_check_badge)
+
 		var leaf := folder_path.get_file()
 		_folder_icon = UiIcons.make_icon_rect("folder_open" if _is_selected else "folder", 15.0, Color.WHITE)
 		row.add_child(_folder_icon)
@@ -4604,6 +5540,12 @@ class _FolderRow:
 		lbl.tooltip_text = folder_path
 		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(lbl)
+
+		if manager.sync_badge_enabled and (folder_path == manager.synced_folder_path or (manager.synced_folder_path == "" and depth == 0)):
+			var sync_ico := UiIcons.make_icon_rect("cloud_sync", 13.0, Color(0.55, 0.85, 1.0, 0.9))
+			sync_ico.tooltip_text = "Synced with Nextcloud"
+			sync_ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(sync_ico)
 
 		var b_sub := Button.new()
 		UiIcons.apply_button_icon(b_sub, "plus", 13.0)
@@ -4618,48 +5560,56 @@ class _FolderRow:
 		)
 		row.add_child(b_sub)
 
-		if folder_path != DEFAULT_FOLDER:
-			var b_ren := Button.new()
-			UiIcons.apply_button_icon(b_ren, "pen", 13.0)
-			b_ren.flat = true
-			b_ren.focus_mode = Control.FOCUS_NONE
-			b_ren.custom_minimum_size = Vector2(22, 24)
-			b_ren.tooltip_text = "Rename Folder"
-			b_ren.pressed.connect(func():
-				manager.prompt_user("Rename Folder:", folder_path.get_file(), func(new_name: String):
-					manager.rename_folder(folder_path, new_name)
-				)
-			)
-			row.add_child(b_ren)
+		var b_menu := Button.new()
+		UiIcons.apply_button_icon(b_menu, "more_horizontal", 13.0)
+		b_menu.flat = true
+		b_menu.focus_mode = Control.FOCUS_NONE
+		b_menu.custom_minimum_size = Vector2(24, 24)
+		b_menu.tooltip_text = "Folder actions (Select, Copy, Duplicate, Rename, Delete...)"
+		b_menu.pressed.connect(func():
+			manager._open_folder_context_menu(folder_path, b_menu.get_screen_position() + Vector2(0, b_menu.size.y))
+		)
+		row.add_child(b_menu)
 
-			var b_del := Button.new()
-			UiIcons.apply_button_icon(b_del, "trash", 13.0)
-			b_del.flat = true
-			b_del.focus_mode = Control.FOCUS_NONE
-			b_del.custom_minimum_size = Vector2(24, 24)
-			b_del.tooltip_text = "Delete Folder"
-			b_del.pressed.connect(func():
-				manager.delete_folder(folder_path)
-			)
-			row.add_child(b_del)
+	func _apply_row_style() -> void:
+		if _is_multi_selected:
+			add_theme_stylebox_override("panel", _sb_multi_selected)
+		elif _is_selected:
+			add_theme_stylebox_override("panel", _sb_selected)
+		else:
+			add_theme_stylebox_override("panel", _sb_normal)
 
 	func set_selected(sel: bool) -> void:
 		if _is_selected == sel:
 			return
 		_is_selected = sel
-		add_theme_stylebox_override("panel", _sb_selected if sel else _sb_normal)
+		_apply_row_style()
 		if _folder_icon != null:
 			_folder_icon.texture = UiIcons.get_icon("folder_open" if sel else "folder", 15.0)
 			_folder_icon.modulate = Color.WHITE
 
+	func set_multi_selected(sel: bool) -> void:
+		if _is_multi_selected == sel:
+			return
+		_is_multi_selected = sel
+		if _check_badge != null:
+			_check_badge.visible = sel
+		_apply_row_style()
+
 	func set_drop_highlight(active: bool) -> void:
-		add_theme_stylebox_override("panel", _sb_hover if active else (_sb_selected if _is_selected else _sb_normal))
+		if active:
+			add_theme_stylebox_override("panel", _sb_hover)
+		else:
+			_apply_row_style()
 
 	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		if event is InputEventMouseButton and event.pressed:
 			if event.device == InputEvent.DEVICE_ID_EMULATION:
 				return
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, -1)
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, -1)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				manager._open_folder_context_menu(folder_path, get_global_mouse_position())
 		elif event is InputEventScreenTouch and event.pressed:
 			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, event.index)
 
@@ -4668,8 +5618,10 @@ class _FolderCard:
 	extends PanelContainer
 	static var _shared_ready := false
 	static var _sb_normal: StyleBoxFlat
+	static var _sb_selected: StyleBoxFlat
 	static var _sb_drop: StyleBoxFlat
 	static var _sb_icon_frame: StyleBoxFlat
+	static var _sb_check_badge: StyleBoxFlat
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
@@ -4683,6 +5635,11 @@ class _FolderCard:
 		_sb_normal.set_corner_radius_all(10)
 		_sb_normal.set_content_margin_all(8)
 
+		_sb_selected = _sb_normal.duplicate()
+		_sb_selected.bg_color = Color(0.20, 0.27, 0.38, 0.98)
+		_sb_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
+		_sb_selected.set_border_width_all(2)
+
 		_sb_drop = _sb_normal.duplicate()
 		_sb_drop.bg_color = Color(0.22, 0.29, 0.42, 0.98)
 		_sb_drop.border_color = Color(0.45, 0.72, 1.0, 0.95)
@@ -4692,9 +5649,16 @@ class _FolderCard:
 		_sb_icon_frame.bg_color = Color(0.19, 0.22, 0.28, 0.95)
 		_sb_icon_frame.set_corner_radius_all(6)
 
+		_sb_check_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_check_badge.bg_color = Color(0.22, 0.56, 0.98, 0.95)
+		_sb_check_badge.set_corner_radius_all(10)
+		_sb_check_badge.set_content_margin_all(4)
+
 	var manager: NotesManager
 	var folder_path: String
 	var _icon_frame: PanelContainer
+	var _check_badge: PanelContainer
+	var _is_selected: bool = false
 
 	func _init(p_mgr: NotesManager, p_folder_path: String) -> void:
 		_ensure_shared_styles()
@@ -4704,7 +5668,7 @@ class _FolderCard:
 		custom_minimum_size = Vector2(210, 212)
 		mouse_filter = Control.MOUSE_FILTER_STOP
 		tooltip_text = folder_path.replace("/", " / ")
-		add_theme_stylebox_override("panel", _sb_normal)
+		_apply_card_style()
 
 		var vbox := VBoxContainer.new()
 		vbox.add_theme_constant_override("separation", 6)
@@ -4724,6 +5688,40 @@ class _FolderCard:
 		var f_icon := UiIcons.make_icon_rect("folder", 64.0, Color(0.75, 0.85, 1.0))
 		center.add_child(f_icon)
 
+		var overlay_bar := HBoxContainer.new()
+		overlay_bar.alignment = BoxContainer.ALIGNMENT_END
+		overlay_bar.add_theme_constant_override("separation", 3)
+		overlay_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_icon_frame.add_child(overlay_bar)
+
+		_check_badge = PanelContainer.new()
+		_check_badge.visible = false
+		_check_badge.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_check_badge.add_theme_stylebox_override("panel", _sb_check_badge)
+		var cb_lbl := Label.new()
+		cb_lbl.text = "✓"
+		cb_lbl.add_theme_font_size_override("font_size", 12)
+		cb_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_check_badge.add_child(cb_lbl)
+		overlay_bar.add_child(_check_badge)
+
+		var ov_spacer := Control.new()
+		ov_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		ov_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		overlay_bar.add_child(ov_spacer)
+
+		var b_menu := Button.new()
+		UiIcons.apply_button_icon(b_menu, "more_horizontal", 15.0)
+		b_menu.focus_mode = Control.FOCUS_NONE
+		b_menu.custom_minimum_size = Vector2(26, 26)
+		b_menu.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		b_menu.tooltip_text = "Folder actions (Select, Copy, Duplicate, Rename, Delete...)"
+		b_menu.pressed.connect(func():
+			manager._open_folder_context_menu(folder_path, b_menu.get_screen_position() + Vector2(0, b_menu.size.y))
+		)
+		overlay_bar.add_child(b_menu)
+
 		var lbl_name := Label.new()
 		lbl_name.text = folder_path.get_file()
 		lbl_name.add_theme_font_size_override("font_size", 14)
@@ -4739,6 +5737,17 @@ class _FolderCard:
 		lbl_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		vbox.add_child(lbl_sub)
 
+	func _apply_card_style() -> void:
+		add_theme_stylebox_override("panel", _sb_selected if _is_selected else _sb_normal)
+
+	func set_selected(sel: bool) -> void:
+		if _is_selected == sel:
+			return
+		_is_selected = sel
+		if _check_badge != null:
+			_check_badge.visible = sel
+		_apply_card_style()
+
 	func apply_card_width(card_w: float) -> void:
 		var cw := maxf(120.0, card_w)
 		var fw := maxf(96.0, cw - 20.0)
@@ -4748,13 +5757,16 @@ class _FolderCard:
 			_icon_frame.custom_minimum_size = Vector2(fw, fh)
 
 	func set_drop_highlight(active: bool) -> void:
-		add_theme_stylebox_override("panel", _sb_drop if active else _sb_normal)
+		add_theme_stylebox_override("panel", _sb_drop if active else (_sb_selected if _is_selected else _sb_normal))
 
 	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		if event is InputEventMouseButton and event.pressed:
 			if event.device == InputEvent.DEVICE_ID_EMULATION:
 				return
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, -1)
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, -1)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				manager._open_folder_context_menu(folder_path, get_global_mouse_position())
 		elif event is InputEventScreenTouch and event.pressed:
 			manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, event.index)
 

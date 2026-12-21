@@ -27,6 +27,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var nextEventId: Int = 1
 	private var pdfDocs: [String: CGPDFDocument] = [:]
 	private var activePickTag: String = ""
+	private var syncBgTaskId: UIBackgroundTaskIdentifier = .invalid
 	private var attachedViews = NSHashTable<UIView>.weakObjects()
 	private weak var observedWindow: UIWindow?
 
@@ -333,6 +334,30 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let path = req["path"] as? String ?? ""
 			DispatchQueue.main.async {
 				self.presentShareSheet(path: path)
+			}
+			return ["ok": true]
+		case "begin_bg_task":
+			DispatchQueue.main.async {
+				let app = UIApplication.shared
+				if self.syncBgTaskId != .invalid {
+					app.endBackgroundTask(self.syncBgTaskId)
+					self.syncBgTaskId = .invalid
+				}
+				self.syncBgTaskId = app.beginBackgroundTask(withName: "DrawVecWebDavSync") { [weak self] in
+					guard let self = self else { return }
+					if self.syncBgTaskId != .invalid {
+						app.endBackgroundTask(self.syncBgTaskId)
+						self.syncBgTaskId = .invalid
+					}
+				}
+			}
+			return ["ok": true]
+		case "end_bg_task":
+			DispatchQueue.main.async {
+				if self.syncBgTaskId != .invalid {
+					UIApplication.shared.endBackgroundTask(self.syncBgTaskId)
+					self.syncBgTaskId = .invalid
+				}
 			}
 			return ["ok": true]
 		default:

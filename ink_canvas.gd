@@ -2597,6 +2597,7 @@ func save_notes(async_write: bool = false) -> void:
 		DirAccess.make_dir_recursive_absolute(ncdir)
 	NotesManager.write_note_files_from_snapshot(path, notes_manager.get_note_cache_path(path), fast_snap)
 	notes_manager.mark_preview_stale(current_notebook, current_note)
+	notes_manager.local_files_changed.emit()
 	
 func open_note(nb_name: String, note_title: String) -> void:
 	if current_notebook == nb_name and current_note == note_title:

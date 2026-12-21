@@ -667,6 +667,31 @@ var slider_toolbar_scale: HSlider
 var lbl_toolbar_scale_val: Label
 var _toolbar_scale_dragging := false
 
+# Nextcloud / WebDAV Sync
+var webdav_sync: WebDavSync = null
+var _sync_debounce_timer: Timer = null
+var _sync_periodic_timer: Timer = null
+var _sync_startup_timer: Timer = null
+var _sync_suppress_local_event: bool = false
+var _sync_status_msg: String = "Not configured"
+var chk_sync_enabled: CheckButton
+var edit_sync_url: LineEdit
+var edit_sync_folder: LineEdit
+var opt_sync_local_folder: OptionButton
+var btn_sync_new_folder: Button
+var edit_sync_user: LineEdit
+var edit_sync_password: LineEdit
+var btn_sync_pw_toggle: Button
+var opt_sync_interval: OptionButton
+var btn_sync_test: Button
+var btn_sync_now: Button
+var lbl_sync_status: Label
+var backup_zip_dialog: FileDialog
+var btn_backup_all_settings: Button
+var lbl_backup_status: Label
+const SYNC_INTERVAL_SECS := [0, 60, 120, 300, 900]
+const SYNC_INTERVAL_LABELS := ["Manual Only", "Every 1 min", "Every 2 min", "Every 5 min", "Every 15 min"]
+
 # Export PDF Popup & Dialog
 var export_pdf_popup: PanelContainer
 var export_mode_buttons: Array[Button] = []
@@ -1069,6 +1094,7 @@ func _ready() -> void:
 	_load_workspace()
 	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
 	_apply_toolbar_scale(float(workspace_settings.get("toolbar_scale", 1.0)))
+	_setup_webdav_sync()
 	get_tree().root.files_dropped.connect(_on_workspace_files_dropped)
 
 
@@ -1237,6 +1263,12 @@ func _notification(what: int) -> void:
 		_save_workspace()
 		if notes_manager != null:
 			notes_manager.wait_pending_writes()
+		if (what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT) and webdav_sync != null and webdav_sync.is_enabled():
+			IOSBridge.begin_background_task()
+			webdav_sync.start_sync(false)
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		if webdav_sync != null and webdav_sync.is_enabled() and webdav_sync.get_ms_since_last_sync() >= 15000:
+			webdav_sync.start_sync(false)
 
 
 # ---------------------------------------------------------------- UI Styling Helpers
@@ -1388,6 +1420,9 @@ func _setup_ui() -> void:
 	notes_manager.note_moved.connect(_on_note_moved_in_manager)
 	notes_manager.folder_moved.connect(_on_folder_moved_in_manager)
 	notes_manager.folder_deleted.connect(_on_folder_deleted_in_manager)
+	notes_manager.local_files_changed.connect(_on_local_files_changed_for_sync)
+	notes_manager.sync_requested.connect(func(): _trigger_manual_sync())
+	notes_manager.backup_requested.connect(_start_backup_all_notes)
 	add_child(notes_manager)
 
 	# --- Floating HUD Menus ---
@@ -5064,6 +5099,164 @@ func _setup_settings_popup() -> void:
 	)
 	sec_theme.add_child(chk_theme_decorations)
 
+	# 5a. Cloud Sync & Backup
+	var sec_sync := _make_settings_dropdown(_settings_root_vbox, "Cloud Sync & Backup", false)
+
+	chk_sync_enabled = CheckButton.new()
+	chk_sync_enabled.text = "Enable Auto-Sync"
+	chk_sync_enabled.focus_mode = Control.FOCUS_NONE
+	chk_sync_enabled.toggled.connect(func(_on: bool):
+		if _syncing_toolbar:
+			return
+		_save_sync_config_from_ui()
+	)
+	sec_sync.add_child(chk_sync_enabled)
+
+	var make_sync_field := func(lbl_txt: String, placeholder: String, secret: bool = false) -> Dictionary:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		var l := Label.new()
+		l.text = lbl_txt
+		l.custom_minimum_size = Vector2(96, 0)
+		l.add_theme_font_size_override("font_size", 12)
+		row.add_child(l)
+		var le := LineEdit.new()
+		le.placeholder_text = placeholder
+		le.secret = secret
+		le.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		le.custom_minimum_size = Vector2(180, 0)
+		le.text_changed.connect(func(_t: String):
+			if not _syncing_toolbar:
+				_save_sync_config_from_ui()
+		)
+		row.add_child(le)
+		sec_sync.add_child(row)
+		return {"row": row, "edit": le}
+
+	var f_url: Dictionary = make_sync_field.call("WebDAV URL", "https://cloud.uni.edu/remote.php/dav/files/user/", false)
+	edit_sync_url = f_url["edit"]
+	var f_dir: Dictionary = make_sync_field.call("Remote Folder", "DrawVec", false)
+	edit_sync_folder = f_dir["edit"]
+
+	var sync_lf_row := HBoxContainer.new()
+	sync_lf_row.add_theme_constant_override("separation", 6)
+	var lbl_slf := Label.new()
+	lbl_slf.text = "Sync Notebook"
+	lbl_slf.custom_minimum_size = Vector2(96, 0)
+	lbl_slf.add_theme_font_size_override("font_size", 12)
+	sync_lf_row.add_child(lbl_slf)
+	opt_sync_local_folder = OptionButton.new()
+	opt_sync_local_folder.focus_mode = Control.FOCUS_NONE
+	opt_sync_local_folder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	opt_sync_local_folder.tooltip_text = "Choose one notebook/folder to sync with Nextcloud, or All Notebooks"
+	opt_sync_local_folder.item_selected.connect(func(_idx: int):
+		if not _syncing_toolbar:
+			_save_sync_config_from_ui()
+	)
+	sync_lf_row.add_child(opt_sync_local_folder)
+	btn_sync_new_folder = Button.new()
+	UiIcons.apply_button_icon(btn_sync_new_folder, "plus", 14.0)
+	btn_sync_new_folder.focus_mode = Control.FOCUS_NONE
+	btn_sync_new_folder.custom_minimum_size = Vector2(28, 26)
+	btn_sync_new_folder.tooltip_text = "Create a new notebook/folder to sync"
+	btn_sync_new_folder.pressed.connect(func():
+		if notes_manager == null or webdav_sync == null:
+			return
+		notes_manager.prompt_user("New Notebook / Folder:", "Uni", func(raw_name: String):
+			var created := notes_manager.create_folder("", raw_name)
+			if created.is_empty():
+				return
+			var cur := webdav_sync.get_config()
+			cur["local_folder"] = created
+			webdav_sync.save_config(cur)
+			_refresh_sync_folder_options(created)
+			_update_sync_browser_btn(webdav_sync.is_syncing())
+		)
+	)
+	sync_lf_row.add_child(btn_sync_new_folder)
+	sec_sync.add_child(sync_lf_row)
+
+	var f_user: Dictionary = make_sync_field.call("Username", "username", false)
+	edit_sync_user = f_user["edit"]
+	var f_pw: Dictionary = make_sync_field.call("App Password", "paste app password", true)
+	edit_sync_password = f_pw["edit"]
+	btn_sync_pw_toggle = Button.new()
+	btn_sync_pw_toggle.text = "Show"
+	btn_sync_pw_toggle.focus_mode = Control.FOCUS_NONE
+	btn_sync_pw_toggle.custom_minimum_size = Vector2(48, 0)
+	btn_sync_pw_toggle.pressed.connect(func():
+		edit_sync_password.secret = not edit_sync_password.secret
+		btn_sync_pw_toggle.text = "Show" if edit_sync_password.secret else "Hide"
+	)
+	(f_pw["row"] as HBoxContainer).add_child(btn_sync_pw_toggle)
+
+	var sync_int_row := HBoxContainer.new()
+	sync_int_row.add_theme_constant_override("separation", 6)
+	var lbl_sint := Label.new()
+	lbl_sint.text = "Sync Interval"
+	lbl_sint.custom_minimum_size = Vector2(96, 0)
+	lbl_sint.add_theme_font_size_override("font_size", 12)
+	sync_int_row.add_child(lbl_sint)
+	opt_sync_interval = OptionButton.new()
+	opt_sync_interval.focus_mode = Control.FOCUS_NONE
+	opt_sync_interval.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for si in range(SYNC_INTERVAL_LABELS.size()):
+		opt_sync_interval.add_item(SYNC_INTERVAL_LABELS[si], si)
+	opt_sync_interval.item_selected.connect(func(_idx: int):
+		if not _syncing_toolbar:
+			_save_sync_config_from_ui()
+	)
+	sync_int_row.add_child(opt_sync_interval)
+	sec_sync.add_child(sync_int_row)
+
+	var sync_btn_row := HBoxContainer.new()
+	sync_btn_row.add_theme_constant_override("separation", 6)
+	btn_sync_test = Button.new()
+	btn_sync_test.text = "Test Connection"
+	btn_sync_test.focus_mode = Control.FOCUS_NONE
+	btn_sync_test.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_sync_test.pressed.connect(func():
+		if webdav_sync == null:
+			return
+		_save_sync_config_from_ui()
+		_set_sync_status("Testing connection...", Color(0.75, 0.85, 1.0))
+		btn_sync_test.disabled = true
+		webdav_sync.test_connection_async(webdav_sync.get_config())
+	)
+	sync_btn_row.add_child(btn_sync_test)
+
+	btn_sync_now = Button.new()
+	UiIcons.apply_button_icon(btn_sync_now, "cloud_sync", 16.0, "Sync Now")
+	btn_sync_now.focus_mode = Control.FOCUS_NONE
+	btn_sync_now.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_sync_now.pressed.connect(func(): _trigger_manual_sync())
+	sync_btn_row.add_child(btn_sync_now)
+	sec_sync.add_child(sync_btn_row)
+
+	lbl_sync_status = Label.new()
+	lbl_sync_status.text = _sync_status_msg
+	lbl_sync_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_sync_status.add_theme_font_size_override("font_size", 11)
+	lbl_sync_status.modulate = Color(0.85, 0.88, 0.94, 0.85)
+	sec_sync.add_child(lbl_sync_status)
+
+	sec_sync.add_child(HSeparator.new())
+
+	btn_backup_all_settings = Button.new()
+	UiIcons.apply_button_icon(btn_backup_all_settings, "backup", 16.0, "Backup All Notes (.zip)...")
+	btn_backup_all_settings.focus_mode = Control.FOCUS_NONE
+	btn_backup_all_settings.tooltip_text = "Save all notebooks, notes, and PDFs into a single .zip archive"
+	btn_backup_all_settings.pressed.connect(_start_backup_all_notes)
+	sec_sync.add_child(btn_backup_all_settings)
+
+	lbl_backup_status = Label.new()
+	lbl_backup_status.text = ""
+	lbl_backup_status.visible = false
+	lbl_backup_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl_backup_status.add_theme_font_size_override("font_size", 11)
+	lbl_backup_status.modulate = Color(0.85, 0.88, 0.94, 0.85)
+	sec_sync.add_child(lbl_backup_status)
+
 	# 5b. Performance & Graphics (game-style presets + individual tuning)
 	var sec_perf := _make_settings_dropdown(_settings_root_vbox, "Performance & Graphics", false)
 
@@ -5467,6 +5660,7 @@ func _setup_settings_popup() -> void:
 	# Reorder Settings dropdowns cleanly: Appearance -> Paper -> Drawing -> Eraser -> Touch/Nav -> Toolbar -> PDF -> Performance
 	var desired_order := [
 		"Appearance & Theme",
+		"Cloud Sync (Nextcloud / WebDAV)",
 		"Paper & Grid",
 		"Drawing & Pen",
 		"Eraser & Selection",
@@ -8938,6 +9132,17 @@ func _on_folder_moved_in_manager(old_prefix: String, new_prefix: String) -> void
 			changed = true
 	if changed:
 		_rebuild_tabs_ui()
+	if webdav_sync != null:
+		var cfg := webdav_sync.get_config()
+		var lf := str(cfg.get("local_folder", ""))
+		if lf == old_prefix:
+			cfg["local_folder"] = new_prefix
+			webdav_sync.save_config(cfg)
+		elif not lf.is_empty() and lf.begins_with(old_prefix + "/"):
+			cfg["local_folder"] = new_prefix + lf.substr(old_prefix.length())
+			webdav_sync.save_config(cfg)
+		_refresh_sync_folder_options(str(cfg.get("local_folder", "")))
+		_update_sync_browser_btn(webdav_sync.is_syncing())
 
 
 func _on_folder_deleted_in_manager(folder_prefix: String) -> void:
@@ -8945,6 +9150,9 @@ func _on_folder_deleted_in_manager(folder_prefix: String) -> void:
 		var nb := canvases[i].current_notebook
 		if nb == folder_prefix or nb.begins_with(folder_prefix + "/"):
 			_close_tab(i, false)
+	if webdav_sync != null:
+		_refresh_sync_folder_options()
+		_update_sync_browser_btn(webdav_sync.is_syncing())
 
 
 func _open_insert_image_dialog() -> void:
@@ -9030,6 +9238,272 @@ func _open_insert_file_dialog() -> void:
 
 
 # ---------------------------------------------------------------- Persistence
+
+# ---------------------------------------------------------------- Nextcloud / WebDAV Sync
+
+func _setup_webdav_sync() -> void:
+	if webdav_sync != null:
+		return
+	webdav_sync = WebDavSync.new()
+	if notes_manager != null:
+		webdav_sync.notebooks_root = notes_manager.notebooks_root
+	webdav_sync.sync_started.connect(_on_webdav_sync_started)
+	webdav_sync.sync_progress.connect(_on_webdav_sync_progress)
+	webdav_sync.sync_finished.connect(_on_webdav_sync_finished)
+	webdav_sync.test_connection_finished.connect(_on_webdav_test_finished)
+	add_child(webdav_sync)
+
+	_sync_debounce_timer = Timer.new()
+	_sync_debounce_timer.one_shot = true
+	_sync_debounce_timer.wait_time = 3.0
+	_sync_debounce_timer.timeout.connect(func():
+		if webdav_sync != null and webdav_sync.is_enabled():
+			webdav_sync.start_sync(false)
+	)
+	add_child(_sync_debounce_timer)
+
+	_sync_periodic_timer = Timer.new()
+	_sync_periodic_timer.one_shot = false
+	_sync_periodic_timer.timeout.connect(func():
+		if webdav_sync != null and webdav_sync.is_enabled():
+			webdav_sync.start_sync(false)
+	)
+	add_child(_sync_periodic_timer)
+
+	_sync_startup_timer = Timer.new()
+	_sync_startup_timer.one_shot = true
+	_sync_startup_timer.wait_time = 1.5
+	_sync_startup_timer.timeout.connect(func():
+		if webdav_sync != null and webdav_sync.is_enabled():
+			webdav_sync.start_sync(false)
+	)
+	add_child(_sync_startup_timer)
+
+	_populate_sync_ui_from_config()
+	_update_sync_timers()
+	_update_sync_browser_btn(false)
+	if webdav_sync.is_enabled():
+		_sync_startup_timer.start()
+
+
+func _refresh_sync_folder_options(override_selected: String = "__USE_CFG__") -> void:
+	if opt_sync_local_folder == null or webdav_sync == null:
+		return
+	var target_lf := override_selected if override_selected != "__USE_CFG__" else str(webdav_sync.get_config().get("local_folder", ""))
+	target_lf = WebDavSync.clean_local_folder(target_lf)
+	var prev_syncing := _syncing_toolbar
+	_syncing_toolbar = true
+	opt_sync_local_folder.clear()
+	opt_sync_local_folder.add_item("All Notebooks", 0)
+	opt_sync_local_folder.set_item_metadata(0, "")
+	var sel_idx := 0
+	var folders: Array[String] = notes_manager.get_all_folders() if notes_manager != null else []
+	var found_target := target_lf.is_empty()
+	for i in range(folders.size()):
+		var f := folders[i]
+		var id := i + 1
+		opt_sync_local_folder.add_item(f.replace("/", " / "), id)
+		opt_sync_local_folder.set_item_metadata(opt_sync_local_folder.get_item_count() - 1, f)
+		if f == target_lf:
+			sel_idx = opt_sync_local_folder.get_item_count() - 1
+			found_target = true
+	if not found_target and not target_lf.is_empty():
+		var extra_idx := opt_sync_local_folder.get_item_count()
+		opt_sync_local_folder.add_item(target_lf.replace("/", " / "), extra_idx)
+		opt_sync_local_folder.set_item_metadata(extra_idx, target_lf)
+		sel_idx = extra_idx
+	opt_sync_local_folder.select(sel_idx)
+	_syncing_toolbar = prev_syncing
+
+
+func _populate_sync_ui_from_config() -> void:
+	if webdav_sync == null:
+		return
+	var cfg := webdav_sync.get_config()
+	var prev_syncing := _syncing_toolbar
+	_syncing_toolbar = true
+	if chk_sync_enabled != null:
+		chk_sync_enabled.set_pressed_no_signal(bool(cfg.get("enabled", false)))
+	if edit_sync_url != null:
+		edit_sync_url.text = str(cfg.get("url", ""))
+	if edit_sync_folder != null:
+		edit_sync_folder.text = str(cfg.get("remote_folder", WebDavSync.DEFAULT_REMOTE_FOLDER))
+	if edit_sync_user != null:
+		edit_sync_user.text = str(cfg.get("username", ""))
+	if edit_sync_password != null:
+		edit_sync_password.text = str(cfg.get("password", ""))
+	if opt_sync_interval != null:
+		var iv := int(cfg.get("interval_sec", 120))
+		var pick := 2
+		for i in range(SYNC_INTERVAL_SECS.size()):
+			if SYNC_INTERVAL_SECS[i] == iv:
+				pick = i
+				break
+		opt_sync_interval.select(pick)
+	_syncing_toolbar = prev_syncing
+	_refresh_sync_folder_options(str(cfg.get("local_folder", "")))
+	if webdav_sync.is_configured():
+		var ts := webdav_sync.get_last_sync_ts()
+		if ts > 0.0:
+			var dt := Time.get_datetime_dict_from_unix_time(int(ts))
+			_set_sync_status("Last synced %02d:%02d" % [int(dt["hour"]), int(dt["minute"])], Color(0.60, 0.90, 0.70))
+		else:
+			_set_sync_status("Configured — ready to sync", Color(0.80, 0.88, 0.98))
+	else:
+		_set_sync_status("Enter Nextcloud WebDAV URL, username, and app password.", Color(0.85, 0.88, 0.94, 0.85))
+
+
+func _save_sync_config_from_ui() -> void:
+	if webdav_sync == null:
+		return
+	var iv_idx := opt_sync_interval.selected if opt_sync_interval != null else 2
+	var iv_sec: int = SYNC_INTERVAL_SECS[clampi(iv_idx, 0, SYNC_INTERVAL_SECS.size() - 1)]
+	var cur := webdav_sync.get_config()
+	cur["enabled"] = chk_sync_enabled.button_pressed if chk_sync_enabled != null else false
+	cur["url"] = edit_sync_url.text.strip_edges() if edit_sync_url != null else ""
+	var sel_lf := ""
+	if opt_sync_local_folder != null and opt_sync_local_folder.selected >= 0:
+		var meta_v: Variant = opt_sync_local_folder.get_item_metadata(opt_sync_local_folder.selected)
+		if meta_v != null:
+			sel_lf = str(meta_v)
+	cur["remote_folder"] = edit_sync_folder.text.strip_edges() if edit_sync_folder != null else WebDavSync.DEFAULT_REMOTE_FOLDER
+	cur["local_folder"] = sel_lf
+	cur["username"] = edit_sync_user.text.strip_edges() if edit_sync_user != null else ""
+	cur["password"] = edit_sync_password.text if edit_sync_password != null else ""
+	cur["interval_sec"] = iv_sec
+	webdav_sync.save_config(cur)
+	_update_sync_timers()
+	_update_sync_browser_btn(webdav_sync.is_syncing())
+
+
+func _update_sync_timers() -> void:
+	if webdav_sync == null or _sync_periodic_timer == null:
+		return
+	var cfg := webdav_sync.get_config()
+	var iv := int(cfg.get("interval_sec", 120))
+	if webdav_sync.is_enabled() and iv > 0:
+		_sync_periodic_timer.wait_time = float(iv)
+		if _sync_periodic_timer.is_stopped():
+			_sync_periodic_timer.start()
+	else:
+		_sync_periodic_timer.stop()
+
+
+func _set_sync_status(msg: String, col: Color = Color(0.88, 0.90, 0.95, 0.9)) -> void:
+	_sync_status_msg = msg
+	if lbl_sync_status != null:
+		lbl_sync_status.text = msg
+		lbl_sync_status.modulate = col
+
+
+func _update_sync_browser_btn(syncing: bool) -> void:
+	if notes_manager == null or webdav_sync == null:
+		return
+	var show_btn := webdav_sync.is_configured()
+	var tip := "Sync with Nextcloud / WebDAV"
+	if syncing:
+		tip = "Syncing with Nextcloud..."
+	elif not _sync_status_msg.is_empty():
+		tip = "Sync with Nextcloud (%s)" % _sync_status_msg
+	notes_manager.set_sync_button_state(show_btn, syncing, tip)
+	var cfg := webdav_sync.get_config()
+	notes_manager.set_sync_folder_badge(show_btn, str(cfg.get("local_folder", "")))
+
+
+func _on_local_files_changed_for_sync() -> void:
+	if _sync_suppress_local_event or webdav_sync == null or _sync_debounce_timer == null:
+		return
+	_refresh_sync_folder_options()
+	if not webdav_sync.is_enabled():
+		return
+	_sync_debounce_timer.start(3.0)
+
+
+func _trigger_manual_sync() -> void:
+	if webdav_sync == null:
+		return
+	_save_sync_config_from_ui()
+	if not webdav_sync.is_configured():
+		_set_sync_status("Enter URL, username, and app password first.", Color(0.98, 0.68, 0.55))
+		return
+	for c in canvases:
+		if c != null:
+			c.save_notes(false)
+	webdav_sync.start_sync(true)
+
+
+func _on_webdav_sync_started() -> void:
+	if btn_sync_now != null:
+		btn_sync_now.disabled = true
+	_set_sync_status("Syncing...", Color(0.65, 0.85, 1.0))
+	_update_sync_browser_btn(true)
+
+
+func _on_webdav_sync_progress(msg: String) -> void:
+	_set_sync_status(msg, Color(0.65, 0.85, 1.0))
+	_update_sync_browser_btn(true)
+
+
+func _on_webdav_test_finished(ok: bool, msg: String) -> void:
+	if btn_sync_test != null:
+		btn_sync_test.disabled = false
+	_set_sync_status(msg, Color(0.55, 0.92, 0.68) if ok else Color(1.0, 0.55, 0.55))
+	_update_sync_browser_btn(webdav_sync != null and webdav_sync.is_syncing())
+
+
+func _on_webdav_sync_finished(res: Dictionary) -> void:
+	IOSBridge.end_background_task()
+	if btn_sync_now != null:
+		btn_sync_now.disabled = false
+	var ok := bool(res.get("ok", false))
+	if ok:
+		var up := int(res.get("uploaded", 0))
+		var dl := int(res.get("downloaded", 0))
+		var del_l := int(res.get("deleted_local", 0))
+		var del_r := int(res.get("deleted_remote", 0))
+		var cf := int(res.get("conflicts", 0))
+		var meta_up := bool(res.get("meta_updated", false))
+		var dt := Time.get_datetime_dict_from_unix_time(int(res.get("sync_ts", Time.get_unix_time_from_system())))
+		var hm := "%02d:%02d" % [int(dt["hour"]), int(dt["minute"])]
+		if bool(res.get("skipped_fast", false)) or (up == 0 and dl == 0 and del_l == 0 and del_r == 0 and cf == 0 and not meta_up):
+			_set_sync_status("Up to date (%s)" % hm, Color(0.60, 0.90, 0.70))
+		else:
+			var parts: Array[String] = []
+			if up > 0:
+				parts.append("↑%d" % up)
+			if dl > 0:
+				parts.append("↓%d" % dl)
+			if del_l + del_r > 0:
+				parts.append("-%d" % (del_l + del_r))
+			if cf > 0:
+				parts.append("%d conflict" % cf)
+			if parts.is_empty():
+				parts.append("metadata")
+			_set_sync_status("Synced %s (%s)" % [", ".join(parts), hm], Color(1.0, 0.85, 0.45) if cf > 0 else Color(0.55, 0.92, 0.68))
+
+		if (meta_up or dl > 0 or del_l > 0 or cf > 0) and notes_manager != null:
+			_sync_suppress_local_event = true
+			notes_manager.reload_meta_from_disk()
+			var dl_notes: Array = res.get("downloaded_notes", [])
+			for rel_v in dl_notes:
+				var rel := str(rel_v)
+				var folder := rel.get_base_dir()
+				if folder == ".":
+					folder = ""
+				var title := rel.get_file().trim_suffix(".json")
+				notes_manager.mark_preview_stale(folder, title)
+				for c in canvases:
+					if c != null and c.current_notebook == folder and c.current_note == title:
+						if not c._is_content_dirty() and c.live == null and not c._is_editing_text():
+							c.load_notes()
+							c._refresh()
+			if notes_manager.visible:
+				notes_manager.refresh_dialog(true)
+			_sync_suppress_local_event = false
+	else:
+		_set_sync_status("Sync error: %s" % str(res.get("error", "unknown")), Color(1.0, 0.55, 0.55))
+	_update_sync_browser_btn(false)
+
 
 func _save_workspace() -> void:
 	var tabs_out: Array = []
@@ -9195,3 +9669,86 @@ func _load_workspace() -> void:
 
 	_update_view_mode_layout()
 	call_deferred("_layout_floating_hud")
+
+
+static func _format_bytes(n: int) -> String:
+	if n < 1024:
+		return "%d B" % n
+	if n < 1048576:
+		return "%.1f KB" % (float(n) / 1024.0)
+	if n < 1073741824:
+		return "%.1f MB" % (float(n) / 1048576.0)
+	return "%.2f GB" % (float(n) / 1073741824.0)
+
+
+func _set_backup_status(msg: String, is_error: bool = false) -> void:
+	if lbl_backup_status != null:
+		lbl_backup_status.text = msg
+		lbl_backup_status.modulate = Color(1.0, 0.55, 0.55) if is_error else Color(0.55, 0.92, 0.68)
+		lbl_backup_status.visible = true
+	if notes_manager != null:
+		notes_manager.show_status_message(msg, is_error)
+
+
+func _run_backup_to_path(dest_path: String) -> Dictionary:
+	if notes_manager == null:
+		return {"ok": false, "error": "Notes manager unavailable"}
+	var res := notes_manager.backup_all_notes_to_zip(dest_path)
+	if bool(res.get("ok", false)):
+		var fcnt := int(res.get("files", 0))
+		var bsz := int(res.get("bytes", 0))
+		var fname := dest_path.get_file()
+		if fname == "":
+			fname = "backup.zip"
+		_set_backup_status("Backup saved: %s (%d files, %s)" % [fname, fcnt, _format_bytes(bsz)], false)
+	else:
+		_set_backup_status("Backup failed: %s" % str(res.get("error", "Unknown error")), true)
+	return res
+
+
+func _start_backup_all_notes() -> void:
+	if notes_manager == null:
+		return
+	for c in canvases:
+		if c != null:
+			c.save_notes(false)
+	var dt := Time.get_datetime_dict_from_system()
+	var default_name := "DrawVec_Backup_%04d-%02d-%02d_%02d%02d.zip" % [
+		int(dt["year"]), int(dt["month"]), int(dt["day"]), int(dt["hour"]), int(dt["minute"])
+	]
+	if OS.get_name() == "iOS":
+		var bdir := OS.get_user_data_dir().path_join("Backups")
+		if not DirAccess.dir_exists_absolute(bdir):
+			DirAccess.make_dir_recursive_absolute(bdir)
+		var out_path := bdir.path_join(default_name)
+		var res := _run_backup_to_path(out_path)
+		if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
+			if IOSBridge.is_available():
+				IOSBridge.share_file(out_path)
+		return
+	if OS.get_name() == "Web":
+		var tmp_path := "user://_backup_web_tmp.zip"
+		var res := notes_manager.backup_all_notes_to_zip(tmp_path)
+		if bool(res.get("ok", false)) and FileAccess.file_exists(tmp_path):
+			var zbytes := FileAccess.get_file_as_bytes(tmp_path)
+			DirAccess.remove_absolute(tmp_path)
+			JavaScriptBridge.download_buffer(zbytes, default_name, "application/zip")
+			_set_backup_status("Backup downloaded: %s (%d files, %s)" % [default_name, int(res.get("files", 0)), _format_bytes(zbytes.size())], false)
+		else:
+			_set_backup_status("Backup failed: %s" % str(res.get("error", "Unknown error")), true)
+		return
+	if backup_zip_dialog == null:
+		backup_zip_dialog = FileDialog.new()
+		backup_zip_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		backup_zip_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		backup_zip_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
+		backup_zip_dialog.filters = PackedStringArray(["*.zip ; ZIP Archive"])
+		backup_zip_dialog.file_selected.connect(func(path: String):
+			var target_path := path
+			if not path.begins_with("content://") and not path.to_lower().ends_with(".zip"):
+				target_path = path + ".zip"
+			_run_backup_to_path(target_path)
+		)
+		add_child(backup_zip_dialog)
+	backup_zip_dialog.current_file = default_name
+	backup_zip_dialog.popup_file_dialog()

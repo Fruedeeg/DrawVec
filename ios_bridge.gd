@@ -340,3 +340,15 @@ static func _rpc_call(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
 		return {}
 	var parsed: Variant = JSON.parse_string(txt)
 	return parsed if parsed is Dictionary else {}
+
+
+static func begin_background_task() -> void:
+	if not is_available():
+		return
+	_rpc_call({"cmd": "begin_bg_task"}, 500)
+
+
+static func end_background_task() -> void:
+	if not is_available():
+		return
+	_rpc_call({"cmd": "end_bg_task"}, 500)
