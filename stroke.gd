@@ -395,9 +395,44 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 			var v0 := shape_control_points[0]
 			var v1 := shape_control_points[1]
 			var v2 := shape_control_points[2]
-			points = PackedVector2Array([v0, v1, v2, v0])
-			widths = PackedFloat32Array([w, w, w, w])
 			shape_center = (v0 + v1 + v2) / 3.0
+			var l01 := v0.distance_to(v1)
+			var l12 := v1.distance_to(v2)
+			var l20 := v2.distance_to(v0)
+			var perim := l01 + l12 + l20
+			var area2 := absf((v1 - v0).cross(v2 - v0))
+			var cr := 0.0
+			if shape_corner_radius > 0.25 and l01 > 0.5 and l12 > 0.5 and l20 > 0.5 and area2 > 1.0:
+				var inradius := area2 / perim
+				cr = minf(maxf(0.0, shape_corner_radius), inradius * 0.96)
+			if cr > 0.25:
+				const ARC_STEPS := 7
+				var verts := [v0, v1, v2]
+				var pts_out := PackedVector2Array()
+				for i in range(3):
+					var prev_v: Vector2 = verts[(i + 2) % 3]
+					var cur_v: Vector2 = verts[i]
+					var next_v: Vector2 = verts[(i + 1) % 3]
+					var u1 := (prev_v - cur_v).normalized()
+					var u2 := (next_v - cur_v).normalized()
+					var half_a := acos(clampf(u1.dot(u2), -0.9999, 0.9999)) * 0.5
+					var t_dist := cr / maxf(0.001, tan(half_a))
+					var p_in := cur_v + u1 * t_dist
+					var p_out := cur_v + u2 * t_dist
+					var bis := (u1 + u2).normalized()
+					var arc_c := cur_v + bis * (cr / maxf(0.001, sin(half_a)))
+					var a_in := (p_in - arc_c).angle()
+					var da := wrapf((p_out - arc_c).angle() - a_in, -PI, PI)
+					for k in range(ARC_STEPS + 1):
+						var a := a_in + da * (float(k) / float(ARC_STEPS))
+						pts_out.append(arc_c + Vector2(cos(a), sin(a)) * cr)
+				pts_out.append(pts_out[0])
+				points = pts_out
+				widths.resize(points.size())
+				widths.fill(w)
+			else:
+				points = PackedVector2Array([v0, v1, v2, v0])
+				widths = PackedFloat32Array([w, w, w, w])
 	elif shape_type == "curve":
 		if shape_control_points.size() >= 3:
 			points = sample_curve_control_points(shape_control_points)
@@ -413,6 +448,21 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 		_recalculate_bounds()
 		_stale = true
 		_reset_incremental_bake()
+
+
+func get_max_corner_radius() -> float:
+	if shape_type == "rect":
+		return maxf(1.0, minf(shape_half_size.x, shape_half_size.y))
+	elif shape_type == "triangle" and shape_control_points.size() >= 3:
+		var v0 := shape_control_points[0]
+		var v1 := shape_control_points[1]
+		var v2 := shape_control_points[2]
+		var perim := v0.distance_to(v1) + v1.distance_to(v2) + v2.distance_to(v0)
+		var area2 := absf((v1 - v0).cross(v2 - v0))
+		if perim > 0.5 and area2 > 1.0:
+			return maxf(1.0, (area2 / perim) * 0.96)
+		return 1.0
+	return 0.0
 
 
 func _reset_incremental_bake() -> void:

@@ -503,6 +503,9 @@ var popup_arrow_box: VBoxContainer
 var slider_popup_arrow_head_size: HSlider
 var lbl_popup_arrow_head_size_val: Label
 var popup_arrow_style_buttons: Array[Button] = []
+var popup_shape_corner_row: HBoxContainer
+var slider_popup_shape_corner: HSlider
+var lbl_popup_shape_corner_val: Label
 var popup_shape_slots_row: HBoxContainer
 var btn_shape_slot_add: Button
 var btn_shape_slot_rem: Button
@@ -588,6 +591,8 @@ var slider_hull_opacity: HSlider
 var lbl_hull_opacity_val: Label
 var slider_set_rect_hl_radius: HSlider
 var lbl_set_rect_hl_radius_val: Label
+var slider_set_shape_corner: HSlider
+var lbl_set_shape_corner_val: Label
 
 # Eraser & Selection controls
 var btn_set_eraser_partial: Button
@@ -708,6 +713,7 @@ var btn_text: Button
 var btn_eraser: Button
 var btn_lasso_eraser: Button
 var btn_select: Button
+var btn_screenshot: Button
 var btn_highlighter: Button
 var btn_hull_highlighter: Button
 
@@ -756,6 +762,7 @@ func _get_default_settings() -> Dictionary:
 		"hull_highlighter_rect_mode": false,
 		"hull_highlighter_radius": 8.0,
 		"rect_highlight_corner_radius": 0.0,
+		"shape_corner_radius": 0.0,
 		"pen_fill_enabled": false,
 		"shape_fill_enabled": false,
 		"fill_opacity": 0.35,
@@ -2191,6 +2198,13 @@ func _setup_floating_toolbox() -> void:
 	btn_select.tooltip_text = "Selection (S) — Click again for options"
 	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, true))
 
+	btn_screenshot = Button.new()
+	UiIcons.apply_button_icon(btn_screenshot, "screenshot", 20.0)
+	btn_screenshot.custom_minimum_size = Vector2(36, 36)
+	btn_screenshot.focus_mode = Control.FOCUS_NONE
+	btn_screenshot.tooltip_text = "Quick Screenshot (K) — Drag a region to capture and insert as an image"
+	btn_screenshot.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.SCREENSHOT, btn_screenshot, false))
+
 	btn_eraser = Button.new()
 	UiIcons.apply_button_icon(btn_eraser, "eraser", 20.0)
 	btn_eraser.custom_minimum_size = Vector2(36, 36)
@@ -2305,7 +2319,7 @@ func _is_toolbox_single_line() -> bool:
 		return true
 	var vert := (_toolbox_dock_edge == "left" or _toolbox_dock_edge == "right")
 	var extra_shape := maxi(0, _get_shape_slot_modes().size() - 1)
-	var n_items := 11 + extra_shape + color_buttons.size() + size_preset_buttons.size()
+	var n_items := 12 + extra_shape + color_buttons.size() + size_preset_buttons.size()
 	var s_tb := _get_effective_toolbar_scale()
 	if vert:
 		var top_pad := _get_single_tab_dock_top() if _is_single_tab_hidden() else (8.0 if _top_menus_docked else 56.0)
@@ -2347,7 +2361,7 @@ func _rebuild_toolbox_layout() -> void:
 	var persistent: Array[Control] = [
 		btn_drag_grip, btn_flip_toolbox,
 		btn_pen, btn_dashed, btn_text,
-		btn_highlighter, btn_hull_highlighter, btn_select, btn_eraser, btn_lasso_eraser,
+		btn_highlighter, btn_hull_highlighter, btn_select, btn_screenshot, btn_eraser, btn_lasso_eraser,
 		btn_insert_plus, btn_add_color
 	]
 	for sb_slot in shape_slot_buttons:
@@ -2382,7 +2396,7 @@ func _rebuild_toolbox_layout() -> void:
 	toolbox_vertical = vert
 
 	var primary_tools: Array[Button] = [btn_pen, btn_highlighter, btn_hull_highlighter, btn_eraser, btn_lasso_eraser]
-	var secondary_tools: Array[Button] = [btn_select, btn_text, btn_dashed]
+	var secondary_tools: Array[Button] = [btn_select, btn_screenshot, btn_text, btn_dashed]
 	for sb_slot in shape_slot_buttons:
 		secondary_tools.append(sb_slot)
 
@@ -3203,7 +3217,7 @@ func _setup_tool_popup() -> void:
 	slider_popup_rect_hl_radius = HSlider.new()
 	slider_popup_rect_hl_radius.focus_mode = Control.FOCUS_NONE
 	slider_popup_rect_hl_radius.min_value = 0.0
-	slider_popup_rect_hl_radius.max_value = 48.0
+	slider_popup_rect_hl_radius.max_value = 200.0
 	slider_popup_rect_hl_radius.step = 1.0
 	slider_popup_rect_hl_radius.value = 0.0
 	slider_popup_rect_hl_radius.custom_minimum_size = Vector2(150, 0)
@@ -3440,7 +3454,9 @@ func _setup_tool_popup() -> void:
 			lbl_popup_title.text = "%s Settings" % str(SHAPE_MODE_NAMES[mode_k])
 			if popup_arrow_box != null:
 				popup_arrow_box.visible = (mode_k == "arrow")
-				tool_popup.reset_size()
+			if popup_shape_corner_row != null:
+				popup_shape_corner_row.visible = (mode_k == "rect" or mode_k == "triangle")
+			tool_popup.reset_size()
 			_sync_toolbar()
 		)
 		popup_shape_row.add_child(sb)
@@ -3509,6 +3525,42 @@ func _setup_tool_popup() -> void:
 		)
 		ahst_row.add_child(ab)
 		popup_arrow_style_buttons.append(ab)
+
+	# Shape corner radius row (visible for Rectangle & Triangle)
+	popup_shape_corner_row = HBoxContainer.new()
+	popup_shape_corner_row.add_theme_constant_override("separation", 8)
+	popup_shape_corner_row.visible = false
+	pv.add_child(popup_shape_corner_row)
+
+	var lbl_scr := Label.new()
+	lbl_scr.text = "Corners"
+	lbl_scr.custom_minimum_size = Vector2(56, 0)
+	popup_shape_corner_row.add_child(lbl_scr)
+
+	slider_popup_shape_corner = HSlider.new()
+	slider_popup_shape_corner.focus_mode = Control.FOCUS_NONE
+	slider_popup_shape_corner.min_value = 0.0
+	slider_popup_shape_corner.max_value = 200.0
+	slider_popup_shape_corner.step = 1.0
+	slider_popup_shape_corner.value = 0.0
+	slider_popup_shape_corner.custom_minimum_size = Vector2(150, 0)
+	slider_popup_shape_corner.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider_popup_shape_corner.value_changed.connect(func(v: float):
+		if _syncing_toolbar:
+			return
+		workspace_settings["shape_corner_radius"] = v
+		_apply_global_setting("shape_corner_radius", v)
+		lbl_popup_shape_corner_val.text = "%d" % roundi(v)
+		_sync_toolbar()
+	)
+	popup_shape_corner_row.add_child(UiIcons.make_slider_step_button(slider_popup_shape_corner, -1.0))
+	popup_shape_corner_row.add_child(slider_popup_shape_corner)
+	popup_shape_corner_row.add_child(UiIcons.make_slider_step_button(slider_popup_shape_corner, 1.0))
+
+	lbl_popup_shape_corner_val = Label.new()
+	lbl_popup_shape_corner_val.text = "0"
+	lbl_popup_shape_corner_val.custom_minimum_size = Vector2(38, 0)
+	popup_shape_corner_row.add_child(lbl_popup_shape_corner_val)
 
 	# Toolbar shape slot count (+/- for adding/removing shape buttons on toolbar, min 1)
 	popup_shape_slots_row = HBoxContainer.new()
@@ -4416,7 +4468,7 @@ func _setup_settings_popup() -> void:
 	slider_hull_opacity = r_hullop["slider"]
 	lbl_hull_opacity_val = r_hullop["val"]
 
-	var r_rcr := _add_labeled_slider(sec_draw, "Rect HL Corners", 0.0, 48.0, 1.0, 0.0, func(v: float):
+	var r_rcr := _add_labeled_slider(sec_draw, "Rect HL Corners", 0.0, 200.0, 1.0, 0.0, func(v: float):
 		workspace_settings["rect_highlight_corner_radius"] = v
 		_apply_global_setting("rect_highlight_corner_radius", v)
 		lbl_set_rect_hl_radius_val.text = "%d" % roundi(v)
@@ -4424,6 +4476,15 @@ func _setup_settings_popup() -> void:
 	)
 	slider_set_rect_hl_radius = r_rcr["slider"]
 	lbl_set_rect_hl_radius_val = r_rcr["val"]
+
+	var r_scr := _add_labeled_slider(sec_draw, "Shape Corners", 0.0, 200.0, 1.0, 0.0, func(v: float):
+		workspace_settings["shape_corner_radius"] = v
+		_apply_global_setting("shape_corner_radius", v)
+		lbl_set_shape_corner_val.text = "%d" % roundi(v)
+		_sync_toolbar()
+	)
+	slider_set_shape_corner = r_scr["slider"]
+	lbl_set_shape_corner_val = r_scr["val"]
 
 	# 3. Eraser & Selection
 	var sec_eraser := _make_settings_dropdown(_settings_root_vbox, "Eraser & Selection", false)
@@ -5264,6 +5325,7 @@ func _apply_global_setting(key: String, val) -> void:
 			"hull_highlighter_rect_mode": c.hull_highlighter_rect_mode = bool(val)
 			"hull_highlighter_radius": c.hull_highlighter_radius = float(val)
 			"rect_highlight_corner_radius": c.rect_highlight_corner_radius = float(val)
+			"shape_corner_radius": c.shape_corner_radius = float(val)
 			"pen_fill_enabled": c.pen_fill_enabled = bool(val)
 			"shape_fill_enabled": c.shape_fill_enabled = bool(val)
 			"fill_opacity": c.fill_opacity = float(val)
@@ -5339,6 +5401,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.hull_highlighter_rect_mode = bool(s.get("hull_highlighter_rect_mode", false))
 	c.hull_highlighter_radius = float(s.get("hull_highlighter_radius", 8.0))
 	c.rect_highlight_corner_radius = float(s.get("rect_highlight_corner_radius", 0.0))
+	c.shape_corner_radius = float(s.get("shape_corner_radius", 0.0))
 	c.pen_fill_enabled = bool(s.get("pen_fill_enabled", false))
 	c.shape_fill_enabled = bool(s.get("shape_fill_enabled", false))
 	c.fill_opacity = float(s.get("fill_opacity", 0.35))
@@ -6069,6 +6132,7 @@ func _apply_toolbar_sizing() -> void:
 		[btn_highlighter, "highlighter"],
 		[btn_eraser, "eraser"],
 		[btn_lasso_eraser, "lasso_eraser"],
+		[btn_screenshot, "screenshot"],
 		[btn_insert_plus, "plus"],
 	]
 	for pair in tool_icon_map:
@@ -6929,6 +6993,7 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 	popup_fill_box.visible = false
 	popup_pen_box.visible = false
 	popup_arrow_box.visible = false
+	popup_shape_corner_row.visible = false
 	popup_shape_slots_row.visible = false
 
 	match tool_type:
@@ -6955,6 +7020,7 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			popup_select_box.visible = false
 			popup_shape_row.visible = true
 			popup_arrow_box.visible = (c.line_shape_mode == "arrow")
+			popup_shape_corner_row.visible = (c.line_shape_mode == "rect" or c.line_shape_mode == "triangle")
 			popup_shape_slots_row.visible = true
 			popup_fill_box.visible = true
 			chk_popup_fill.text = "Fill Shape"
@@ -7055,6 +7121,7 @@ func _toggle_preset_popup(idx: int, anchor_btn: Button) -> void:
 	popup_select_box.visible = false
 	popup_shape_row.visible = false
 	popup_arrow_box.visible = false
+	popup_shape_corner_row.visible = false
 	popup_shape_slots_row.visible = false
 	popup_hull_mode_row.visible = false
 	popup_rect_hl_radius_row.visible = false
@@ -7237,7 +7304,7 @@ func _sync_toolbar() -> void:
 		return
 	if active_c.current_tool != _last_tracked_tool:
 		_prev_tool = _last_tracked_tool
-		if _last_tracked_tool != InkCanvas.Tool.ERASER and _last_tracked_tool != InkCanvas.Tool.LASSO_ERASER:
+		if _last_tracked_tool != InkCanvas.Tool.ERASER and _last_tracked_tool != InkCanvas.Tool.LASSO_ERASER and _last_tracked_tool != InkCanvas.Tool.SCREENSHOT:
 			_prev_non_eraser_tool = _last_tracked_tool
 		_last_tracked_tool = active_c.current_tool
 	_syncing_toolbar = true
@@ -7338,6 +7405,12 @@ func _sync_toolbar() -> void:
 	if slider_popup_rect_hl_radius != null:
 		slider_popup_rect_hl_radius.set_value_no_signal(active_c.rect_highlight_corner_radius)
 		lbl_popup_rect_hl_radius_val.text = "%d" % roundi(active_c.rect_highlight_corner_radius)
+	if slider_set_shape_corner != null:
+		slider_set_shape_corner.set_value_no_signal(active_c.shape_corner_radius)
+		lbl_set_shape_corner_val.text = "%d" % roundi(active_c.shape_corner_radius)
+	if slider_popup_shape_corner != null:
+		slider_popup_shape_corner.set_value_no_signal(active_c.shape_corner_radius)
+		lbl_popup_shape_corner_val.text = "%d" % roundi(active_c.shape_corner_radius)
 
 	if btn_set_eraser_partial != null:
 		btn_set_eraser_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.eraser_partial else Color(1, 1, 1, 0.65)
@@ -7618,6 +7691,8 @@ func _sync_toolbar() -> void:
 	btn_lasso_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_ERASER else Color(1, 1, 1, 0.7)
 	UiIcons.apply_button_icon(btn_select, "select_square" if active_c.selection_rect_mode else "lasso", tool_icon_px)
 	btn_select.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_SELECT else Color(1, 1, 1, 0.7)
+	if btn_screenshot != null:
+		btn_screenshot.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.SCREENSHOT else Color(1, 1, 1, 0.7)
 	btn_highlighter.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.HIGHLIGHTER else Color(1, 1, 1, 0.7)
 	UiIcons.apply_button_icon(btn_hull_highlighter, "shape_rect" if active_c.hull_highlighter_rect_mode else "lasso_highlighter", tool_icon_px)
 	btn_hull_highlighter.tooltip_text = ("Rectangle Highlight (G) — Drag filled highlight; click again for mode & opacity" if active_c.hull_highlighter_rect_mode else "Selection Highlighter (G) — Click again for mode, size & opacity")

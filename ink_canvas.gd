@@ -1,7 +1,7 @@
 class_name InkCanvas
 extends Control
 
-enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER, LASSO_SELECT }
+enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER, LASSO_SELECT, SCREENSHOT }
 
 enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
@@ -72,7 +72,8 @@ var ink_layer: Node2D
 @export var selection_rect_mode := false
 @export var hull_highlighter_rect_mode := false
 @export_range(0.0, 50.0) var hull_highlighter_radius := 8.0
-@export_range(0.0, 48.0) var rect_highlight_corner_radius := 0.0
+@export_range(0.0, 200.0) var rect_highlight_corner_radius := 0.0
+@export_range(0.0, 200.0) var shape_corner_radius := 0.0
 @export var pen_fill_enabled := false
 @export var shape_fill_enabled := false
 @export_range(0.05, 1.0) var fill_opacity := 0.35
@@ -378,6 +379,14 @@ var lbl_selection_arrow_size: Label
 var selection_arrow_style_row: HBoxContainer
 var selection_arrow_style_buttons: Array[Button] = []
 var _last_arrow_undo_msec := -10000
+var selection_corner_radius_row: HBoxContainer
+var selection_corner_radius_slider: HSlider
+var lbl_selection_corner_radius: Label
+var _last_corner_radius_undo_msec := -10000
+var screenshot_drag_active := false
+var screenshot_start_screen := Vector2.ZERO
+var screenshot_cur_screen := Vector2.ZERO
+var _screenshot_capturing := false
 const ARROW_STYLE_ORDER := [3, 2, 0, 1]
 const ARROW_STYLE_ICONS := {
 	3: "arrow_head_filled",
@@ -984,6 +993,54 @@ func _select_at_click(wp: Vector2) -> void:
 
 	_last_select_text_tap_item = null
 	_clear_selection()
+
+
+func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
+	var re_mask := _reattach_detached_selected_strokes()
+	if re_mask != 0:
+		_refresh_erase_mask(re_mask)
+	var touch_hit_r := 12.0 / zoom
+
+	# 1. Shape border or filled/hull shape interior (topmost first)
+	for i in range(draw_order.size() - 1, -1, -1):
+		var item = draw_order[i]
+		if item is Stroke and item.shape_type != "":
+			var hit_border: bool = item.hit_select_click(wp, touch_hit_r)
+			var hit_filled: bool = (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
+			if hit_border or hit_filled:
+				_last_select_text_tap_item = null
+				selected_strokes = [item]
+				selected_images.clear()
+				selected_texts.clear()
+				_recalculate_selection_bounds()
+				return true
+
+	# 2. Unlocked non-PDF images (topmost first)
+	if not images_locked:
+		for i in range(draw_order.size() - 1, -1, -1):
+			var item = draw_order[i]
+			if item is NoteImage and not item.is_pdf_document_page() and item.has_point(wp):
+				_last_select_text_tap_item = null
+				selected_strokes.clear()
+				selected_images = [item]
+				selected_texts.clear()
+				_recalculate_selection_bounds()
+				return true
+
+	# 3. Hollow shape interior (topmost first)
+	for i in range(draw_order.size() - 1, -1, -1):
+		var item = draw_order[i]
+		if item is Stroke and item.shape_type != "" and _is_point_on_editable_shape(item, wp):
+			_last_select_text_tap_item = null
+			selected_strokes = [item]
+			selected_images.clear()
+			selected_texts.clear()
+			_recalculate_selection_bounds()
+			return true
+
+	_last_select_text_tap_item = null
+	_clear_selection()
+	return false
 
 static func _dispose_ref_arrays_async(old_strokes: Array[Stroke], old_order: Array, old_undo: Array, old_redo: Array, extra_refs: Array = []) -> void:
 	if old_strokes.size() >= 1024:
@@ -2328,6 +2385,7 @@ func _cancel_live_drawing() -> void:
 	live = null
 	line_active = false
 	text_drag_active = false
+	screenshot_drag_active = false
 	if live_erasing:
 		_end_erase()
 	lasso_active = false
@@ -3073,7 +3131,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			else:
 				# Simultaneous finger held while stylus draws/edits a shape acts as Shift/Snap modifier.
 				if e.pressed and not e.is_canceled():
-					if line_active or _shape_snapped or selection_drag_mode == 4:
+					if line_active or _shape_snapped or selection_drag_mode == 3 or selection_drag_mode == 4:
 						_snap_modifier_touches[e.index] = true
 						_reapply_active_shape_snap()
 				else:
@@ -3132,7 +3190,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		_finger_gesture_lock = false
 		return
 
-	if finger_draw_mode:
+	if finger_draw_mode or current_tool == Tool.SCREENSHOT or screenshot_drag_active:
 		_handle_finger_draw_touch(e)
 		return
 
@@ -3235,7 +3293,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				_touch_hold_timer.start(touch_hold_menu_delay)
 
 		elif active_touches.size() >= 2:
-			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 4):
+			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 3 or selection_drag_mode == 4):
 				active_touches.erase(e.index)
 				touch_last_seen.erase(e.index)
 				_snap_modifier_touches[e.index] = true
@@ -3406,7 +3464,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		active_touches.erase(idx)
 		touch_last_seen.erase(idx)
 
-	if finger_draw_mode:
+	if finger_draw_mode or current_tool == Tool.SCREENSHOT or screenshot_drag_active:
 		_handle_finger_draw_drag(e)
 		return
 
@@ -3496,6 +3554,9 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			elif current_tool == Tool.TEXT:
 				_begin_text_drag(e.position)
 				overlay.queue_redraw()
+			elif current_tool == Tool.SCREENSHOT:
+				_begin_screenshot_drag(e.position)
+				overlay.queue_redraw()
 			elif current_tool == Tool.LASSO_SELECT:
 				_handle_lasso_select_press(e.position)
 				if selection_drag_mode == 0 and _touch_hold_timer != null:
@@ -3519,7 +3580,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				_refresh_live_stroke()
 
 		elif active_touches.size() >= 2:
-			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 4):
+			if _finger_drawing and not _finger_gesture_lock and e.index != _finger_draw_touch_idx and (line_active or _shape_snapped or selection_drag_mode == 3 or selection_drag_mode == 4):
 				active_touches.erase(e.index)
 				touch_last_seen.erase(e.index)
 				_snap_modifier_touches[e.index] = true
@@ -3610,6 +3671,8 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		elif text_drag_active:
 			text_drag_cur_world = to_world(e.position)
 			overlay.queue_redraw()
+		elif screenshot_drag_active:
+			_update_screenshot_drag(e.position)
 		elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 			_handle_lasso_select_motion(e.position)
 		elif lasso_active:
@@ -3678,6 +3741,9 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	elif current_tool == Tool.TEXT:
 		_begin_text_drag(screen_p)
 		overlay.queue_redraw()
+	elif current_tool == Tool.SCREENSHOT:
+		_begin_screenshot_drag(screen_p)
+		overlay.queue_redraw()
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_press(screen_p)
 		overlay.queue_redraw()
@@ -3710,6 +3776,8 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vect
 	elif text_drag_active:
 		text_drag_cur_world = to_world(screen_p)
 		overlay.queue_redraw()
+	elif screenshot_drag_active:
+		_update_screenshot_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 		_handle_lasso_select_motion(screen_p)
 	elif lasso_active:
@@ -3742,6 +3810,8 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 	elif text_drag_active:
 		_end_text_drag(screen_p)
 		_refresh()
+	elif screenshot_drag_active:
+		_end_screenshot_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_release(screen_p)
 	elif current_tool == Tool.LASSO_ERASER and lasso_active:
@@ -3787,6 +3857,8 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 	elif text_drag_active:
 		_end_text_drag(screen_p)
 		_refresh()
+	elif screenshot_drag_active:
+		_end_screenshot_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_release(screen_p)
 	elif current_tool == Tool.LASSO_ERASER and lasso_active:
@@ -3925,6 +3997,8 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 
 	if current_tool == Tool.LASSO_SELECT:
 		_select_at_click(to_world(screen_p))
+	elif current_tool != Tool.SCREENSHOT:
+		_select_shape_or_image_at_tap(to_world(screen_p))
 	_refresh()
 
 
@@ -3953,6 +4027,10 @@ func _on_button(e: InputEventMouseButton) -> void:
 					return
 				elif current_tool == Tool.TEXT:
 					_begin_text_drag(e.position)
+				elif current_tool == Tool.SCREENSHOT:
+					_begin_screenshot_drag(e.position)
+					overlay.queue_redraw()
+					return
 				elif current_tool == Tool.LASSO_SELECT:
 					if e.double_click:
 						var hit_txt := _find_text_at(to_world(e.position))
@@ -3986,6 +4064,9 @@ func _on_button(e: InputEventMouseButton) -> void:
 					return
 				elif text_drag_active:
 					_end_text_drag(e.position)
+				elif screenshot_drag_active:
+					_end_screenshot_drag(e.position)
+					return
 				elif current_tool == Tool.LASSO_SELECT:
 					_handle_lasso_select_release(e.position)
 					return
@@ -4089,6 +4170,9 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 	elif current_tool == Tool.TEXT:
 		_hover_select_cursor = ""
 		mouse_default_cursor_shape = Control.CURSOR_IBEAM
+	elif current_tool == Tool.SCREENSHOT:
+		_hover_select_cursor = ""
+		mouse_default_cursor_shape = Control.CURSOR_CROSS
 	else:
 		_hover_select_cursor = ""
 		mouse_default_cursor_shape = Control.CURSOR_ARROW
@@ -4104,6 +4188,8 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 	elif text_drag_active:
 		text_drag_cur_world = to_world(e.position)
 		overlay.queue_redraw()
+	elif screenshot_drag_active:
+		_update_screenshot_drag(e.position)
 	elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 		_handle_lasso_select_motion(e.position)
 	elif lasso_active:
@@ -4134,7 +4220,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if k.keycode == KEY_SPACE:
 		space_down = k.pressed
 		return
-	if k.keycode == KEY_SHIFT and (line_active or _shape_snapped or selection_drag_mode == 4):
+	if k.keycode == KEY_SHIFT and (line_active or _shape_snapped or selection_drag_mode == 3 or selection_drag_mode == 4):
 		_reapply_active_shape_snap()
 		return
 	if not k.pressed:
@@ -4223,6 +4309,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_set_tool(Tool.LINE)
 		KEY_T:
 			_set_tool(Tool.TEXT)
+		KEY_K:
+			_set_tool(Tool.SCREENSHOT)
+		KEY_ESCAPE:
+			if screenshot_drag_active:
+				_cancel_live_drawing()
+				overlay.queue_redraw()
 		KEY_E:
 			if current_tool == Tool.ERASER:
 				_set_tool(Tool.PEN)
@@ -4273,6 +4365,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- Strokes
 
 func _begin_stroke(screen_p: Vector2) -> void:
+	if _has_selection():
+		_clear_selection()
 	live = Stroke.new()
 	live.is_highlighter = (current_tool == Tool.HIGHLIGHTER)
 	live.is_dashed = line_dashed
@@ -4500,6 +4594,149 @@ func _apply_snapped_shape_points(origin_w: Vector2, rel_pts: PackedVector2Array,
 	live._dirty = true
 
 
+func _try_detect_arrow_oriented(pts: PackedVector2Array, avg_w: float) -> Dictionary:
+	var n := pts.size()
+	if n < 5:
+		return {}
+	var p0 := pts[0]
+	var dists := PackedFloat32Array()
+	dists.resize(n)
+	var global_max_d := 0.0
+	var global_max_i := 0
+	for i in range(n):
+		var d_i := p0.distance_to(pts[i])
+		dists[i] = d_i
+		if d_i > global_max_d:
+			global_max_d = d_i
+			global_max_i = i
+	if global_max_d < maxf(22.0 / zoom, avg_w * 2.5):
+		return {}
+
+	var drop_thresh := maxf(4.5 / zoom, global_max_d * 0.055)
+	var tip_idx := -1
+	for i in range(2, n - 2):
+		if dists[i] >= global_max_d * 0.82:
+			var has_drop := false
+			for j in range(i + 1, n):
+				if dists[j] <= dists[i] - drop_thresh:
+					has_drop = true
+					break
+			if has_drop:
+				tip_idx = i
+				break
+	if tip_idx == -1 and global_max_i >= 2 and global_max_i <= n - 3:
+		tip_idx = global_max_i
+	if tip_idx < 2 or tip_idx > n - 3:
+		return {}
+
+	var rough_len := dists[tip_idx]
+	if rough_len < maxf(22.0 / zoom, avg_w * 2.5):
+		return {}
+	# Reject closed shapes (circle, rect, triangle)
+	if p0.distance_to(pts[n - 1]) < rough_len * 0.25:
+		return {}
+
+	var rough_dir := (pts[tip_idx] - p0) / rough_len
+	var rough_perp := Vector2(-rough_dir.y, rough_dir.x)
+	var head_start_idx := tip_idx
+	for i in range(1, tip_idx + 1):
+		var rel := pts[i] - p0
+		var along := rel.dot(rough_dir)
+		var side := rel.dot(rough_perp)
+		if along > rough_len * 0.45 and absf(side) > maxf(5.0 / zoom, rough_len * 0.08):
+			head_start_idx = i
+			break
+
+	# Refine tip over the head region near the shaft axis
+	var best_tip := pts[tip_idx]
+	var best_tip_along := rough_len
+	var axis_tol := maxf(6.0 / zoom, rough_len * 0.08)
+	for i in range(head_start_idx, n):
+		var rel := pts[i] - p0
+		var along := rel.dot(rough_dir)
+		var side := rel.dot(rough_perp)
+		if absf(side) <= axis_tol and along > best_tip_along:
+			best_tip_along = along
+			best_tip = pts[i]
+
+	var shaft_len := p0.distance_to(best_tip)
+	if shaft_len < maxf(22.0 / zoom, avg_w * 2.5):
+		return {}
+	if p0.distance_to(pts[n - 1]) < shaft_len * 0.25:
+		return {}
+
+	var dir_a := (best_tip - p0) / shaft_len
+	var perp_a := Vector2(-dir_a.y, dir_a.x)
+
+	# Forgiving shaft straightness allowing pre-tip veer
+	var shaft_end_idx := head_start_idx
+	if shaft_end_idx >= 2:
+		var shaft_path_len := 0.0
+		var shaft_max_dev := 0.0
+		for i in range(1, shaft_end_idx + 1):
+			shaft_path_len += pts[i - 1].distance_to(pts[i])
+			var cp := Geometry2D.get_closest_point_to_segment(pts[i], p0, best_tip)
+			shaft_max_dev = maxf(shaft_max_dev, cp.distance_to(pts[i]))
+		if shaft_max_dev > maxf(shaft_len * 0.18, 16.0 / zoom):
+			return {}
+		if shaft_path_len > shaft_len * 1.48:
+			return {}
+		if (pts[shaft_end_idx] - p0).dot(dir_a) < shaft_len * 0.72:
+			return {}
+
+	# Head geometry over head_start_idx .. n - 1
+	var head_path_len := 0.0
+	var head_max_dist := 0.0
+	var min_along := 0.0
+	var max_along := 0.0
+	var min_side := 0.0
+	var max_side := 0.0
+	for i in range(head_start_idx, n):
+		if i > head_start_idx:
+			head_path_len += pts[i - 1].distance_to(pts[i])
+		var rel := pts[i] - best_tip
+		head_max_dist = maxf(head_max_dist, rel.length())
+		var along := rel.dot(dir_a)
+		var side := rel.dot(perp_a)
+		min_along = minf(min_along, along)
+		max_along = maxf(max_along, along)
+		min_side = minf(min_side, side)
+		max_side = maxf(max_side, side)
+
+	var min_wing := maxf(3.0 / zoom, shaft_len * 0.04)
+	var min_back := maxf(4.5 / zoom, shaft_len * 0.055)
+	if head_max_dist > maxf(shaft_len * 0.78, 36.0 / zoom):
+		return {}
+	if min_along < -shaft_len * 0.78 or min_along > -min_back:
+		return {}
+	if max_along > maxf(14.0 / zoom, shaft_len * 0.25):
+		return {}
+	if head_path_len < maxf(10.0 / zoom, shaft_len * 0.10) or head_path_len > shaft_len * 2.4:
+		return {}
+	if max_side < min_wing or min_side > -min_wing:
+		return {}
+	var big_w := maxf(max_side, -min_side)
+	var small_w := minf(max_side, -min_side)
+	if big_w > maxf(shaft_len * 0.65, 32.0 / zoom):
+		return {}
+	if small_w < big_w * 0.18:
+		return {}
+
+	return {"tail": p0, "tip": best_tip}
+
+
+func _detect_hand_drawn_arrow(raw_pts: PackedVector2Array, avg_w: float) -> Dictionary:
+	var fwd := _try_detect_arrow_oriented(raw_pts, avg_w)
+	if not fwd.is_empty():
+		return fwd
+	var rev_pts := PackedVector2Array()
+	rev_pts.resize(raw_pts.size())
+	var last_i := raw_pts.size() - 1
+	for i in range(raw_pts.size()):
+		rev_pts[i] = raw_pts[last_i - i]
+	return _try_detect_arrow_oriented(rev_pts, avg_w)
+
+
 func _recognize_and_snap_shape() -> void:
 	var raw_pts := PackedVector2Array()
 	for p in live.points:
@@ -4540,7 +4777,37 @@ func _recognize_and_snap_shape() -> void:
 	if diag < 12.0 / zoom:
 		return
 
-	# 1. Straight line test
+	# 1. Hand-drawn Arrow test (run before Straight Line test; supports multiple drawing styles & reversed order)
+	var arrow_det := _detect_hand_drawn_arrow(raw_pts, avg_w)
+	if not arrow_det.is_empty():
+		var tail_pt: Vector2 = arrow_det["tail"]
+		var tip_pt: Vector2 = arrow_det["tip"]
+		var d_a := tip_pt - tail_pt
+		var shaft_len := d_a.length()
+		var ang_a := d_a.angle()
+		var snapped_card_a := snappedf(ang_a, PI * 0.5)
+		if shaft_len * zoom >= 24.0 and absf(wrapf(ang_a - snapped_card_a, -PI, PI)) <= deg_to_rad(1.8):
+			tip_pt = tail_pt + Vector2.from_angle(snapped_card_a) * shaft_len
+		_shape_snapped = true
+		_shape_kind = "arrow"
+		_shape_origin = tail_pt
+		_shape_width = avg_w
+		_shape_ref_vec = tip_pt - tail_pt
+		live.is_dashed = line_dashed
+		live.dash_scale = dash_length_scale
+		live.gap_scale = dash_gap_scale
+		live.shape_type = "arrow"
+		live.arrow_head_scale = arrow_head_scale
+		live.arrow_head_style = arrow_head_style
+		live.shape_control_points = PackedVector2Array([tail_pt, tip_pt])
+		live.shape_half_size = Vector2.ZERO
+		live.clear_preview()
+		live.rebuild_shape_geometry(avg_w, false)
+		live._dirty = true
+		_refresh()
+		return
+
+	# 1b. Straight line test
 	var p0 := raw_pts[0]
 	var p1 := raw_pts[raw_pts.size() - 1]
 	var chord := p0.distance_to(p1)
@@ -4571,74 +4838,6 @@ func _recognize_and_snap_shape() -> void:
 		_apply_snapped_shape_points(p0, _shape_base_pts, avg_w)
 		_refresh()
 		return
-
-	# 1b. Hand-drawn Arrow test (straight shaft p0 -> tip, followed by localized barbed V-head at tip)
-	var arrow_tip_idx := -1
-	var arrow_max_d := 0.0
-	var raw_n := raw_pts.size()
-	for i in range(1, raw_n):
-		var d_i := p0.distance_to(raw_pts[i])
-		if d_i > arrow_max_d:
-			arrow_max_d = d_i
-			arrow_tip_idx = i
-	if arrow_tip_idx >= 2 and arrow_tip_idx <= raw_n - 3 and arrow_max_d >= maxf(24.0 / zoom, avg_w * 3.0):
-		var tip_pt := raw_pts[arrow_tip_idx]
-		var shaft_len := arrow_max_d
-		var shaft_path_len := 0.0
-		var shaft_max_dev := 0.0
-		for i in range(1, arrow_tip_idx + 1):
-			shaft_path_len += raw_pts[i - 1].distance_to(raw_pts[i])
-			var cp := Geometry2D.get_closest_point_to_segment(raw_pts[i], p0, tip_pt)
-			shaft_max_dev = maxf(shaft_max_dev, cp.distance_to(raw_pts[i]))
-		if shaft_len >= shaft_path_len * 0.78 and shaft_max_dev <= maxf(shaft_len * 0.14, 12.0 / zoom):
-			var head_path_len := 0.0
-			var head_max_dist := 0.0
-			var dir_a := (tip_pt - p0) / shaft_len
-			var perp_a := Vector2(-dir_a.y, dir_a.x)
-			var min_along := 0.0
-			var max_along := 0.0
-			var min_side := 0.0
-			var max_side := 0.0
-			for i in range(arrow_tip_idx + 1, raw_n):
-				head_path_len += raw_pts[i - 1].distance_to(raw_pts[i])
-				var rel := raw_pts[i] - tip_pt
-				head_max_dist = maxf(head_max_dist, rel.length())
-				var along := rel.dot(dir_a)
-				var side := rel.dot(perp_a)
-				min_along = minf(min_along, along)
-				max_along = maxf(max_along, along)
-				min_side = minf(min_side, side)
-				max_side = maxf(max_side, side)
-			var min_wing := maxf(4.0 / zoom, shaft_len * 0.05)
-			var min_back := maxf(6.0 / zoom, shaft_len * 0.07)
-			if head_max_dist <= shaft_len * 0.58 \
-					and head_path_len >= shaft_len * 0.14 and head_path_len <= shaft_len * 1.65 \
-					and min_along <= -min_back and max_along <= maxf(8.0 / zoom, shaft_len * 0.14) \
-					and max_side >= min_wing and min_side <= -min_wing \
-					and maxf(max_side, -min_side) <= shaft_len * 0.50:
-				var d_a := tip_pt - p0
-				var ang_a := d_a.angle()
-				var snapped_card_a := snappedf(ang_a, PI * 0.5)
-				if shaft_len * zoom >= 24.0 and absf(wrapf(ang_a - snapped_card_a, -PI, PI)) <= deg_to_rad(1.8):
-					tip_pt = p0 + Vector2.from_angle(snapped_card_a) * shaft_len
-				_shape_snapped = true
-				_shape_kind = "arrow"
-				_shape_origin = p0
-				_shape_width = avg_w
-				_shape_ref_vec = tip_pt - p0
-				live.is_dashed = line_dashed
-				live.dash_scale = dash_length_scale
-				live.gap_scale = dash_gap_scale
-				live.shape_type = "arrow"
-				live.arrow_head_scale = arrow_head_scale
-				live.arrow_head_style = arrow_head_style
-				live.shape_control_points = PackedVector2Array([p0, tip_pt])
-				live.shape_half_size = Vector2.ZERO
-				live.clear_preview()
-				live.rebuild_shape_geometry(avg_w, false)
-				live._dirty = true
-				_refresh()
-				return
 
 	# 2. Closed shape test (Circle/Ellipse vs Square/Rectangle vs Triangle)
 	var close_gap := p0.distance_to(p1)
@@ -5199,7 +5398,11 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 		if ref_len > 1.0 and cur_len > 1.0:
 			var scale_ratio := clampf(cur_len / ref_len, 0.1, 10.0)
 			var rot_diff := _shape_ref_vec.angle_to(cur_vec)
-			live.shape_rotation = wrapf(_shape_init_rot + rot_diff, -PI, PI)
+			var target_rot := wrapf(_shape_init_rot + rot_diff, -PI, PI)
+			if _is_shape_snap_active():
+				target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+				rot_diff = wrapf(target_rot - _shape_init_rot, -PI, PI)
+			live.shape_rotation = target_rot
 			if _shape_kind == "triangle" or _shape_kind == "curve":
 				var next_cps := PackedVector2Array()
 				next_cps.resize(_shape_init_cps.size())
@@ -5215,11 +5418,9 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 				live._dirty = true
 			else:
 				live.shape_half_size = _shape_init_half_size * scale_ratio
-				var transformed := PackedVector2Array()
-				transformed.resize(_shape_base_pts.size())
-				for i in range(_shape_base_pts.size()):
-					transformed[i] = _shape_base_pts[i].rotated(rot_diff) * scale_ratio
-				_apply_snapped_shape_points(_shape_origin, transformed, _shape_width)
+				live.clear_preview()
+				live.rebuild_shape_geometry(_shape_width, false)
+				live._dirty = true
 
 
 # ---------------------------------------------------------------- Line Tool
@@ -5235,7 +5436,7 @@ func _reapply_active_shape_snap() -> void:
 	elif _shape_snapped:
 		_update_snapped_shape(cursor_pos)
 		_refresh()
-	elif selection_drag_mode == 4:
+	elif selection_drag_mode == 3 or selection_drag_mode == 4:
 		_handle_lasso_select_motion(cursor_pos)
 
 
@@ -5307,6 +5508,8 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 
 
 func _begin_line(screen_p: Vector2) -> void:
+	if _has_selection():
+		_clear_selection()
 	line_active = true
 	line_start = to_world(screen_p)
 	line_end = line_start
@@ -5329,6 +5532,7 @@ func _begin_line(screen_p: Vector2) -> void:
 		live.fill_alpha = fill_opacity if (shape_fill_enabled and line_shape_mode != "line") else 0.0
 		live.arrow_head_scale = arrow_head_scale
 		live.arrow_head_style = arrow_head_style
+		live.shape_corner_radius = shape_corner_radius if (line_shape_mode == "rect" or line_shape_mode == "triangle") else 0.0
 		live.color = _safe_color(color_index)
 		_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
 
@@ -6456,9 +6660,10 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			if selection_drag_handle == 8:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
+				var target_rot := wrapf(rot + diff, -PI, PI)
 				if snap_on:
-					diff = snappedf(diff, deg_to_rad(15.0))
-				sh.shape_rotation = wrapf(rot + diff, -PI, PI)
+					target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+				sh.shape_rotation = target_rot
 			else:
 				var lp := (wp - c0).rotated(-rot)
 				var min_x := -hs0.x
@@ -6530,9 +6735,10 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			if selection_drag_handle == 5:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
+				var target_rot := wrapf(rot + diff, -PI, PI)
 				if snap_on:
-					diff = snappedf(diff, deg_to_rad(15.0))
-				sh.shape_rotation = wrapf(rot + diff, -PI, PI)
+					target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+				sh.shape_rotation = target_rot
 			elif selection_drag_handle == 4:
 				var r0_dist := maxf(4.0, selection_drag_start.distance_to(c0))
 				var ratio := maxf(0.1, wp.distance_to(c0) / r0_dist)
@@ -6655,8 +6861,13 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		var cur_vec := wp - pivot
 		if cur_vec.length_squared() > 0.001:
 			var angle_diff := cur_vec.angle() - selection_initial_angle
-			if Input.is_key_pressed(KEY_SHIFT):
-				angle_diff = snappedf(angle_diff, deg_to_rad(15.0))
+			if _is_shape_snap_active():
+				if selected_strokes.size() == 1 and selected_images.is_empty() and selected_texts.is_empty() and (selected_strokes[0].shape_type == "rect" or selected_strokes[0].shape_type == "circle"):
+					var sh_r := selected_strokes[0]
+					var snapped_abs := snappedf(wrapf(sh_r.shape_rotation + angle_diff, -PI, PI), deg_to_rad(15.0))
+					angle_diff = wrapf(snapped_abs - sh_r.shape_rotation, -PI, PI)
+				else:
+					angle_diff = snappedf(angle_diff, deg_to_rad(15.0))
 
 			selection_rot_pivot = pivot
 			selection_rot_angle = angle_diff
@@ -7934,6 +8145,70 @@ func _change_selected_fill_opacity(new_op: float) -> void:
 	_last_fill_op_undo_msec = now
 	redo_stack.clear()
 	_refresh_selection_edit()
+
+
+func _has_corner_radius_shapes_selected() -> bool:
+	for s in selected_strokes:
+		if s.shape_type == "rect" or s.shape_type == "triangle":
+			return true
+	return false
+
+
+func _get_selected_corner_radius() -> float:
+	for s in selected_strokes:
+		if s.shape_type == "rect" or s.shape_type == "triangle":
+			return s.shape_corner_radius
+	return shape_corner_radius
+
+
+func _get_selected_max_corner_radius() -> float:
+	var max_r := 0.0
+	for s in selected_strokes:
+		if s.shape_type == "rect" or s.shape_type == "triangle":
+			max_r = maxf(max_r, s.get_max_corner_radius())
+	if max_r <= 0.0:
+		return 48.0
+	return clampf(ceilf(max_r), 12.0, 2000.0)
+
+
+func _change_selected_corner_radius(new_r: float) -> void:
+	var targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if s.shape_type == "rect" or s.shape_type == "triangle":
+			targets.append(s)
+	if targets.is_empty():
+		return
+	_detach_selected_strokes_for_edit()
+	var max_cr := maxf(48.0, _get_selected_max_corner_radius())
+	var clamped := clampf(new_r, 0.0, max_cr)
+	var now := Time.get_ticks_msec()
+	var coalesce: bool = (
+		not undo_stack.is_empty()
+		and undo_stack[-1]["type"] == "corner_radius_change"
+		and undo_stack[-1]["strokes"] == targets
+		and now - _last_corner_radius_undo_msec < 600
+	)
+	var old_radii: Array = []
+	if not coalesce:
+		for s in targets:
+			old_radii.append({"stroke": s, "radius": s.shape_corner_radius})
+	for s in targets:
+		s.shape_corner_radius = clamped
+		s.rebuild_shape_geometry(-1.0, false)
+	if coalesce:
+		undo_stack[-1]["new_radius"] = clamped
+		mark_content_dirty()
+	else:
+		undo_stack.append({
+			"type": "corner_radius_change",
+			"strokes": targets.duplicate(),
+			"old_radii": old_radii,
+			"new_radius": clamped
+		})
+	_last_corner_radius_undo_msec = now
+	redo_stack.clear()
+	_recalculate_selection_bounds()
+	_refresh_selection_edit()
 	
 func _clone_image(img: NoteImage) -> NoteImage:
 	var cloned := NoteImage.new()
@@ -8853,8 +9128,10 @@ func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: boo
 	return _get_note_assets_rel_dir() + "/" + fname
 
 
-func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, seq_idx: int = 0) -> NoteImage:
+func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, seq_idx: int = 0, world_size: Vector2 = Vector2.ZERO) -> NoteImage:
 	var item := NoteImage.create_from_image(img, world_pos, 400.0 / zoom)
+	if world_size.x > 0.0 and world_size.y > 0.0:
+		item.rect = Rect2(world_pos - world_size * 0.5, world_size)
 	item.rel_path = _save_or_copy_image_asset(img, source_path, was_resized, seq_idx)
 	images.append(item)
 
@@ -9324,24 +9601,191 @@ func import_pdf_pages(pages: Array[Image]) -> void:
 	_invalidate_render_batches()
 	_refresh()
 	
-func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false) -> void:
+func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, world_size: Vector2 = Vector2.ZERO, force_select: bool = false) -> void:
 	var prep_resized := was_resized
 	if not was_resized and img != null and not img.is_empty():
 		prep_resized = _resize_and_mipmap_image(img)
-	var item := _create_note_image_item(img, world_pos, source_path, prep_resized, 0)
+	var item := _create_note_image_item(img, world_pos, source_path, prep_resized, 0, world_size)
 
-	if auto_select_inserted:
+	if auto_select_inserted or force_select:
 		selected_strokes.clear()
 		selected_texts.clear()
 		selected_images = [item]
 		current_tool = Tool.LASSO_SELECT
 		_recalculate_selection_bounds()
+		tool_changed.emit()
 	else:
 		_clear_selection()
 	undo_stack.append({"type": "add_image", "image": item})
 	redo_stack.clear()
 	_invalidate_render_batches()
 	_refresh()
+
+
+func _begin_screenshot_drag(screen_p: Vector2) -> void:
+	var clamped := screen_p.clamp(Vector2.ZERO, size)
+	screenshot_drag_active = true
+	screenshot_start_screen = clamped
+	screenshot_cur_screen = clamped
+
+
+func _update_screenshot_drag(screen_p: Vector2) -> void:
+	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, size)
+	overlay.queue_redraw()
+
+
+func _end_screenshot_drag(screen_p: Vector2) -> void:
+	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, size)
+	screenshot_drag_active = false
+	overlay.queue_redraw()
+	var sel_pos := screenshot_start_screen.min(screenshot_cur_screen).floor().clamp(Vector2.ZERO, size)
+	var sel_end := screenshot_start_screen.max(screenshot_cur_screen).ceil().clamp(Vector2.ZERO, size)
+	var sel_r := Rect2(sel_pos, sel_end - sel_pos)
+	if sel_r.size.x < 8.0 or sel_r.size.y < 8.0 or _screenshot_capturing:
+		return
+	_capture_and_insert_screenshot(sel_r)
+
+
+func _build_light_mode_hl_material() -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = _shared_km_shader
+	mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
+	if hl_composite != null and hl_composite.material is ShaderMaterial:
+		var src_mat := hl_composite.material as ShaderMaterial
+		var cnt := int(src_mat.get_shader_parameter("active_count"))
+		mat.set_shader_parameter("active_count", cnt)
+		for i in range(mini(8, cnt)):
+			mat.set_shader_parameter("mask_%d" % i, src_mat.get_shader_parameter("mask_%d" % i))
+			mat.set_shader_parameter("col_%d" % i, src_mat.get_shader_parameter("col_%d" % i))
+	return mat
+
+
+func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect: Rect2) -> void:
+	_ensure_render_batches()
+	var ro := _render_origin()
+	var base_off := -ro * zoom - sel_origin
+	node.draw_set_transform(base_off, 0.0, Vector2(zoom, zoom))
+	for s: Stroke in _bg_hl_strokes:
+		if world_rect.intersects(s.bounds):
+			s.ensure_mesh()
+			if s.has_geometry():
+				node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.opacity))
+	for img: NoteImage in _ordered_images:
+		if not img.is_pdf_document_page():
+			continue
+		if world_rect.intersects(img.get_bounds()) and img.texture != null:
+			if is_zero_approx(img.rotation):
+				node.draw_texture_rect(img.texture, img.rect, false)
+			else:
+				node.draw_set_transform((img.rect.get_center() - ro) * zoom - sel_origin, img.rotation, Vector2(zoom, zoom))
+				node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				node.draw_set_transform(base_off, 0.0, Vector2(zoom, zoom))
+	for img: NoteImage in _ordered_images:
+		if img.is_pdf_document_page():
+			continue
+		if world_rect.intersects(img.get_bounds()) and img.texture != null:
+			if is_zero_approx(img.rotation):
+				node.draw_texture_rect(img.texture, img.rect, false)
+			else:
+				node.draw_set_transform((img.rect.get_center() - ro) * zoom - sel_origin, img.rotation, Vector2(zoom, zoom))
+				node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				node.draw_set_transform(base_off, 0.0, Vector2(zoom, zoom))
+
+
+func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
+	if viewport == null or size.x <= 1.0 or size.y <= 1.0:
+		return
+	_screenshot_capturing = true
+	var sx := float(viewport.size.x) / maxf(1.0, size.x)
+	var sy := float(viewport.size.y) / maxf(1.0, size.y)
+	var raw_w := maxf(2.0, sel_r.size.x * sx)
+	var raw_h := maxf(2.0, sel_r.size.y * sy)
+	var max_side := maxf(raw_w, raw_h)
+	var k := (2048.0 / max_side) if max_side > 2048.0 else 1.0
+	var out_w := maxi(2, roundi(raw_w * k))
+	var out_h := maxi(2, roundi(raw_h * k))
+	var world_rect := Rect2(to_world(sel_r.position), sel_r.size / zoom)
+
+	var cap_vp := SubViewport.new()
+	cap_vp.size = Vector2i(out_w, out_h)
+	cap_vp.size_2d_override = Vector2i(maxi(1, roundi(sel_r.size.x)), maxi(1, roundi(sel_r.size.y)))
+	cap_vp.size_2d_override_stretch = true
+	cap_vp.transparent_bg = false
+	cap_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+	if dark_mode:
+		var cap_grid_mat := ShaderMaterial.new()
+		cap_grid_mat.shader = _shared_grid_shader
+		cap_grid_mat.set_shader_parameter("paper_col", paper_color)
+		cap_grid_mat.set_shader_parameter("grid_col", grid_color)
+		cap_grid_mat.set_shader_parameter("grid_type_u", int(grid_type))
+		cap_grid_mat.set_shader_parameter("step_world", maxf(4.0, grid_spacing))
+		cap_grid_mat.set_shader_parameter("line_scale", grid_line_scale)
+		cap_grid_mat.set_shader_parameter("view_origin", _render_origin())
+		cap_grid_mat.set_shader_parameter("view_zoom", zoom)
+		cap_grid_mat.set_shader_parameter("view_size", size.max(Vector2.ONE))
+		var cap_grid := ColorRect.new()
+		cap_grid.color = Color.WHITE
+		cap_grid.material = cap_grid_mat
+		cap_grid.position = -sel_r.position
+		cap_grid.size = size
+		cap_vp.add_child(cap_grid)
+
+		var cap_base_node := Node2D.new()
+		cap_base_node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		cap_base_node.draw.connect(func(): _draw_light_mode_capture_base(cap_base_node, sel_r.position, world_rect))
+		cap_vp.add_child(cap_base_node)
+		cap_base_node.queue_redraw()
+	else:
+		var cap_base := TextureRect.new()
+		cap_base.texture = viewport.get_texture()
+		cap_base.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		cap_base.stretch_mode = TextureRect.STRETCH_SCALE
+		cap_base.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		cap_base.position = -sel_r.position
+		cap_base.size = size
+		cap_vp.add_child(cap_base)
+
+	if hl_composite != null and hl_composite.visible:
+		var cap_hl := ColorRect.new()
+		cap_hl.color = Color.WHITE
+		cap_hl.material = _build_light_mode_hl_material() if dark_mode else hl_composite.material
+		cap_hl.position = -sel_r.position
+		cap_hl.size = size
+		cap_vp.add_child(cap_hl)
+
+	if ink_shown != null and ink_viewport != null:
+		var cap_ink := TextureRect.new()
+		cap_ink.texture = ink_viewport.get_texture()
+		cap_ink.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		cap_ink.stretch_mode = TextureRect.STRETCH_SCALE
+		cap_ink.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		cap_ink.material = _ink_light_mat
+		cap_ink.position = -sel_r.position
+		cap_ink.size = size
+		cap_vp.add_child(cap_ink)
+
+	add_child(cap_vp)
+	if DisplayServer.get_name() == "headless":
+		await get_tree().process_frame
+	else:
+		await RenderingServer.frame_post_draw
+	var img: Image = null
+	if is_inside_tree() and is_instance_valid(cap_vp):
+		var tex := cap_vp.get_texture()
+		if tex != null:
+			var raw_img := tex.get_image()
+			if raw_img != null and not raw_img.is_empty():
+				img = raw_img.duplicate()
+		cap_vp.queue_free()
+	if (img == null or img.is_empty()) and DisplayServer.get_name() == "headless":
+		img = Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
+		img.fill(paper_color)
+	_screenshot_capturing = false
+	if img == null or img.is_empty() or not is_inside_tree():
+		return
+	var offset := Vector2(14.0, 14.0) / zoom
+	_add_image(img, world_rect.get_center() + offset, "", false, world_rect.size, true)
 
 
 func arrange_selected_images_in_grid() -> void:
@@ -9790,6 +10234,16 @@ func undo() -> void:
 				s.fill_alpha = float(item["fill_alpha"])
 				s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
+		"corner_radius_change":
+			for item in a["old_radii"]:
+				var s: Stroke = item["stroke"]
+				s.shape_corner_radius = float(item["radius"])
+				s.rebuild_shape_geometry(-1.0, false)
+				if s.is_highlighter:
+					need_full_rebuild = true
+				else:
+					mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["old_rect"]
@@ -10014,6 +10468,17 @@ func redo() -> void:
 				s.fill_alpha = float(a["new_fill_alpha"])
 				s._stale = true
 				mask |= _mark_stroke_chunk_dirty(s)
+		"corner_radius_change":
+			var new_r: float = float(a["new_radius"])
+			for item in a["old_radii"]:
+				var s: Stroke = item["stroke"]
+				s.shape_corner_radius = new_r
+				s.rebuild_shape_geometry(-1.0, false)
+				if s.is_highlighter:
+					need_full_rebuild = true
+				else:
+					mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["new_rect"]
@@ -10704,6 +11169,38 @@ func _draw_overlay() -> void:
 			overlay.draw_rect(drag_r, Color(0.2, 0.5, 0.95, 0.08), true)
 			overlay.draw_rect(drag_r, Color(0.2, 0.5, 0.95, 0.85), false, 1.5)
 
+	if screenshot_drag_active:
+		var sel_r := Rect2(screenshot_start_screen.min(screenshot_cur_screen), (screenshot_cur_screen - screenshot_start_screen).abs()).intersection(Rect2(Vector2.ZERO, size))
+		var dim_col := Color(0.0, 0.0, 0.0, 0.28)
+		if sel_r.position.y > 0.0:
+			overlay.draw_rect(Rect2(0.0, 0.0, size.x, sel_r.position.y), dim_col, true)
+		if sel_r.end.y < size.y:
+			overlay.draw_rect(Rect2(0.0, sel_r.end.y, size.x, size.y - sel_r.end.y), dim_col, true)
+		if sel_r.position.x > 0.0 and sel_r.size.y > 0.0:
+			overlay.draw_rect(Rect2(0.0, sel_r.position.y, sel_r.position.x, sel_r.size.y), dim_col, true)
+		if sel_r.end.x < size.x and sel_r.size.y > 0.0:
+			overlay.draw_rect(Rect2(sel_r.end.x, sel_r.position.y, size.x - sel_r.end.x, sel_r.size.y), dim_col, true)
+		if sel_r.size.x > 1.0 and sel_r.size.y > 1.0:
+			overlay.draw_rect(sel_r, Color(0.2, 0.55, 1.0, 0.95), false, 2.0)
+			overlay.draw_rect(sel_r.grow(-1.5), Color(1.0, 1.0, 1.0, 0.9), false, 1.0)
+			var bl := minf(12.0, minf(sel_r.size.x, sel_r.size.y) * 0.35)
+			var bc := Color(1.0, 1.0, 1.0, 0.98)
+			overlay.draw_line(sel_r.position, sel_r.position + Vector2(bl, 0), bc, 2.5)
+			overlay.draw_line(sel_r.position, sel_r.position + Vector2(0, bl), bc, 2.5)
+			overlay.draw_line(Vector2(sel_r.end.x, sel_r.position.y), Vector2(sel_r.end.x - bl, sel_r.position.y), bc, 2.5)
+			overlay.draw_line(Vector2(sel_r.end.x, sel_r.position.y), Vector2(sel_r.end.x, sel_r.position.y + bl), bc, 2.5)
+			overlay.draw_line(Vector2(sel_r.position.x, sel_r.end.y), Vector2(sel_r.position.x + bl, sel_r.end.y), bc, 2.5)
+			overlay.draw_line(Vector2(sel_r.position.x, sel_r.end.y), Vector2(sel_r.position.x, sel_r.end.y - bl), bc, 2.5)
+			overlay.draw_line(sel_r.end, sel_r.end + Vector2(-bl, 0), bc, 2.5)
+			overlay.draw_line(sel_r.end, sel_r.end + Vector2(0, -bl), bc, 2.5)
+			var f_dim := ThemeDB.fallback_font
+			if f_dim != null and sel_r.size.x >= 8.0 and sel_r.size.y >= 8.0:
+				var d_txt := "%d × %d" % [roundi(sel_r.size.x), roundi(sel_r.size.y)]
+				var tsz := f_dim.get_string_size(d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+				var lp := Vector2(clampf(sel_r.end.x - tsz.x - 10.0, 6.0, maxf(6.0, size.x - tsz.x - 14.0)), clampf(sel_r.end.y + 18.0, 18.0, maxf(18.0, size.y - 8.0)))
+				overlay.draw_rect(Rect2(lp.x - 4.0, lp.y - 12.0, tsz.x + 8.0, 16.0), Color(0.08, 0.10, 0.14, 0.82), true)
+				overlay.draw_string(f_dim, lp, d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.95))
+
 	if lasso_active and (lasso_dragged or current_tool == Tool.LASSO_ERASER or current_tool == Tool.HULL_HIGHLIGHTER) and lasso_points.size() > 1:
 		var col: Color
 		if current_tool == Tool.LASSO_ERASER:
@@ -10752,6 +11249,12 @@ func _draw_overlay() -> void:
 					overlay.draw_arc(handles[i], 3.5, 0.0, TAU, 16, blue, 1.5, true)
 				overlay.draw_circle(handles[8], 4.0, blue)
 				overlay.draw_circle(handles[8], 2.0, Color.WHITE)
+				if ((selection_drag_mode == 4 and selection_drag_handle == 8) or selection_drag_mode == 3) and _is_shape_snap_active():
+					var f := ThemeDB.fallback_font
+					if f != null:
+						var cur_rot := wrapf(sh.shape_rotation + (selection_rot_angle if selection_drag_mode == 3 else 0.0), -PI, PI)
+						var deg := roundi(rad_to_deg(cur_rot))
+						overlay.draw_string(f, handles[8] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.15, 0.35, 0.75, 0.95))
 			elif sh.shape_type == "circle" and handles.size() >= 6:
 				var ell_scr := PackedVector2Array()
 				var segs := 48
@@ -10860,6 +11363,13 @@ func _draw_overlay() -> void:
 		elif current_tool == Tool.HULL_HIGHLIGHTER:
 			var hc := _safe_color(highlighter_color_index)
 			overlay.draw_circle(cursor_pos, 3.0, Color(hc.r, hc.g, hc.b, 0.85))
+		elif current_tool == Tool.SCREENSHOT:
+			var arm := 9.0
+			var sc := Color(1.0, 1.0, 1.0, 0.85) if dark_mode else Color(0.10, 0.12, 0.16, 0.85)
+			overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(-3.0, 0), sc, 1.5, true)
+			overlay.draw_line(cursor_pos + Vector2(3.0, 0), cursor_pos + Vector2(arm, 0), sc, 1.5, true)
+			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, -3.0), sc, 1.5, true)
+			overlay.draw_line(cursor_pos + Vector2(0, 3.0), cursor_pos + Vector2(0, arm), sc, 1.5, true)
 		elif current_tool == Tool.LASSO_SELECT:
 			if _hover_select_cursor == "move" or selection_drag_mode == 1:
 				var arm := 6.5
@@ -11033,7 +11543,8 @@ func _update_selection_menu() -> void:
 		if btn_sel_lock_img != null:
 			btn_sel_lock_img.visible = (non_pdf_count > 0)
 			if btn_sel_lock_img.visible:
-				UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 16.0, "Unlock Images" if images_locked else "Lock Images")
+				UiIcons.apply_button_icon(btn_sel_lock_img, "unlock" if images_locked else "lock", 18.0)
+				btn_sel_lock_img.tooltip_text = "Unlock Images (currently locked)" if images_locked else "Lock Images (only selectable when alone)"
 		if btn_sel_arrange_grid != null:
 			btn_sel_arrange_grid.visible = (selected_images.size() >= 2 and non_pdf_count > 0)
 	elif btn_sel_arrange_grid != null:
@@ -11091,6 +11602,16 @@ func _update_selection_menu() -> void:
 			lbl_selection_arrow_size.text = "%.1fx" % ah_sc
 		for i in range(selection_arrow_style_buttons.size()):
 			selection_arrow_style_buttons[i].modulate = Color(1.35, 1.35, 1.35) if ah_st == ARROW_STYLE_ORDER[i] else Color(1, 1, 1, 0.65)
+	var has_cr := _has_corner_radius_shapes_selected()
+	if has_cr:
+		var cr_val := _get_selected_corner_radius()
+		var max_cr := _get_selected_max_corner_radius()
+		var disp_cr := minf(cr_val, max_cr)
+		if selection_corner_radius_slider != null:
+			selection_corner_radius_slider.max_value = max_cr
+			selection_corner_radius_slider.set_value_no_signal(disp_cr)
+		if lbl_selection_corner_radius != null:
+			lbl_selection_corner_radius.text = "%d" % roundi(disp_cr)
 	_syncing_sel_sliders = false
 
 	if selection_size_row != null:
@@ -11103,6 +11624,8 @@ func _update_selection_menu() -> void:
 		selection_arrow_size_row.visible = has_arrow
 	if selection_arrow_style_row != null:
 		selection_arrow_style_row.visible = has_arrow
+	if selection_corner_radius_row != null:
+		selection_corner_radius_row.visible = has_cr
 	if top_size_row != null:
 		top_size_row.visible = show_size_top
 	if top_opacity_row != null:
@@ -11534,6 +12057,45 @@ func _setup_gui() -> void:
 		)
 		selection_arrow_style_row.add_child(ab)
 		selection_arrow_style_buttons.append(ab)
+
+	# Corner radius slider row (visible when Rectangle, Triangle, or Highlight Rectangle is selected)
+	selection_corner_radius_row = HBoxContainer.new()
+	selection_corner_radius_row.add_theme_constant_override("separation", 6)
+	selection_corner_radius_row.visible = false
+	m_vbox.add_child(selection_corner_radius_row)
+
+	var l_scr := Label.new()
+	l_scr.text = "Corners"
+	l_scr.custom_minimum_size = Vector2(48, 0)
+	selection_corner_radius_row.add_child(l_scr)
+
+	selection_corner_radius_slider = HSlider.new()
+	selection_corner_radius_slider.focus_mode = Control.FOCUS_NONE
+	selection_corner_radius_slider.min_value = 0.0
+	selection_corner_radius_slider.max_value = 48.0
+	selection_corner_radius_slider.step = 1.0
+	selection_corner_radius_slider.value = 0.0
+	selection_corner_radius_slider.custom_minimum_size = Vector2(96, 0)
+	selection_corner_radius_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	selection_corner_radius_slider.drag_started.connect(func(): _sel_slider_dragging = true)
+	selection_corner_radius_slider.drag_ended.connect(func(_vc: bool):
+		_sel_slider_dragging = false
+		_update_selection_menu()
+	)
+	selection_corner_radius_slider.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		lbl_selection_corner_radius.text = "%d" % roundi(v)
+		_change_selected_corner_radius(v)
+	)
+	selection_corner_radius_row.add_child(UiIcons.make_slider_step_button(selection_corner_radius_slider, -1.0))
+	selection_corner_radius_row.add_child(selection_corner_radius_slider)
+	selection_corner_radius_row.add_child(UiIcons.make_slider_step_button(selection_corner_radius_slider, 1.0))
+
+	lbl_selection_corner_radius = Label.new()
+	lbl_selection_corner_radius.text = "0"
+	lbl_selection_corner_radius.custom_minimum_size = Vector2(36, 0)
+	selection_corner_radius_row.add_child(lbl_selection_corner_radius)
 	
 	#m_hbox.add_theme_constant_override("separation", 6)
 	#selection_menu.add_child(m_hbox)
@@ -11627,9 +12189,10 @@ func _setup_gui() -> void:
 	m_hbox.add_child(btn_sel_lock_pdf)
 
 	btn_sel_lock_img = Button.new()
-	UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 16.0, "Lock Images")
+	btn_sel_lock_img.custom_minimum_size = Vector2(32, 30)
+	UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 18.0)
 	btn_sel_lock_img.focus_mode = Control.FOCUS_NONE
-	btn_sel_lock_img.tooltip_text = "Lock images in this note (only selectable when alone in selection)"
+	btn_sel_lock_img.tooltip_text = "Lock Images (only selectable when alone)"
 	btn_sel_lock_img.visible = false
 	btn_sel_lock_img.pressed.connect(func(): set_images_locked(not images_locked))
 	m_hbox.add_child(btn_sel_lock_img)

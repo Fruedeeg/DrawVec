@@ -4365,9 +4365,9 @@ static func _query_android_content_display_name(uri_str: String) -> String:
 	var uri = uri_cls.parse(uri_str)
 	if uri == null:
 		return ""
-	var cursor = resolver.query(uri, PackedStringArray(["_display_name"]), null, null, null)
+	var cursor = resolver.query(uri, PackedStringArray(["_display_name"]), null, null, null, null)
 	if cursor == null:
-		cursor = resolver.query(uri, null, null, null, null)
+		cursor = resolver.query(uri, null, null, null, null, null)
 	if cursor == null:
 		return ""
 	var disp := ""
