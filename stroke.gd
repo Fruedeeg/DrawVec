@@ -1433,6 +1433,135 @@ func erase_circle(center: Vector2, radius: float) -> Dictionary:
 	return {"changed": true, "pieces": piece_list}
 
 
+## Splits or clips this stroke against an arbitrary polygon, returning {"changed": bool, "pieces": Array[Stroke]}.
+func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
+	var pn := poly.size()
+	if pn < 3 or points.is_empty():
+		return {"changed": false, "pieces": [self]}
+	var pb := poly_bounds
+	if pb.size == Vector2.ZERO:
+		var mn := poly[0]
+		var mx := poly[0]
+		for p in poly:
+			mn = mn.min(p)
+			mx = mx.max(p)
+		pb = Rect2(mn, mx - mn)
+	if not bounds.intersects(pb):
+		return {"changed": false, "pieces": [self]}
+
+	if is_hull:
+		if points.size() < 3:
+			return {"changed": false, "pieces": [self]}
+		var overlaps := touches_polygon(poly, pb) or Geometry2D.is_point_in_polygon(poly[0], points)
+		if not overlaps:
+			return {"changed": false, "pieces": [self]}
+		var orig_cw := Geometry2D.is_polygon_clockwise(points)
+		var clipped := Geometry2D.clip_polygons(points, poly)
+		var out_pieces: Array[Stroke] = []
+		for cpoly in clipped:
+			if cpoly.size() >= 3 and Geometry2D.is_polygon_clockwise(cpoly) == orig_cw:
+				var ws := PackedFloat32Array()
+				ws.resize(cpoly.size())
+				ws.fill(1.0)
+				out_pieces.append(_make_piece(cpoly, ws, true))
+		return {"changed": true, "pieces": out_pieces}
+
+	if points.size() == 1:
+		if Geometry2D.is_point_in_polygon(points[0], poly):
+			return {"changed": true, "pieces": []}
+		return {"changed": false, "pieces": [self]}
+
+	var qmin_x := PackedFloat32Array()
+	var qmax_x := PackedFloat32Array()
+	var qmin_y := PackedFloat32Array()
+	var qmax_y := PackedFloat32Array()
+	qmin_x.resize(pn)
+	qmax_x.resize(pn)
+	qmin_y.resize(pn)
+	qmax_y.resize(pn)
+	for j in range(pn):
+		var q1 := poly[j]
+		var q2 := poly[(j + 1) % pn]
+		qmin_x[j] = minf(q1.x, q2.x)
+		qmax_x[j] = maxf(q1.x, q2.x)
+		qmin_y[j] = minf(q1.y, q2.y)
+		qmax_y[j] = maxf(q1.y, q2.y)
+
+	var pb_min_x := pb.position.x
+	var pb_min_y := pb.position.y
+	var pb_max_x := pb.end.x
+	var pb_max_y := pb.end.y
+
+	var changed := false
+	var piece_list: Array[Stroke] = []
+	var cur_pts := PackedVector2Array()
+	var cur_ws := PackedFloat32Array()
+	var seg_count := points.size() - 1
+
+	for i in range(seg_count):
+		var A := points[i]
+		var B := points[i + 1]
+		var wA := widths[i]
+		var wB := widths[i + 1]
+		var smin_x := minf(A.x, B.x)
+		var smax_x := maxf(A.x, B.x)
+		var smin_y := minf(A.y, B.y)
+		var smax_y := maxf(A.y, B.y)
+		if smax_x < pb_min_x or smin_x > pb_max_x or smax_y < pb_min_y or smin_y > pb_max_y:
+			if cur_pts.is_empty():
+				cur_pts.append(A)
+				cur_ws.append(wA)
+			cur_pts.append(B)
+			cur_ws.append(wB)
+			continue
+
+		var ab := B - A
+		var ab_len_sq := ab.length_squared()
+		var raw_ts: Array[float] = [0.0, 1.0]
+		if ab_len_sq > 1e-9:
+			for j in range(pn):
+				if smax_x < qmin_x[j] or smin_x > qmax_x[j] or smax_y < qmin_y[j] or smin_y > qmax_y[j]:
+					continue
+				var Q1 := poly[j]
+				var Q2 := poly[(j + 1) % pn]
+				var hit: Variant = Geometry2D.segment_intersects_segment(A, B, Q1, Q2)
+				if hit != null:
+					var hp: Vector2 = hit
+					var t := clampf((hp - A).dot(ab) / ab_len_sq, 0.0, 1.0)
+					if t > 1e-4 and t < 1.0 - 1e-4:
+						raw_ts.append(t)
+		raw_ts.sort()
+		var ts: Array[float] = [raw_ts[0]]
+		for k in range(1, raw_ts.size()):
+			if raw_ts[k] - ts[ts.size() - 1] > 1e-4:
+				ts.append(raw_ts[k])
+
+		for k in range(ts.size() - 1):
+			var ta := ts[k]
+			var tb := ts[k + 1]
+			var mid := A.lerp(B, 0.5 * (ta + tb))
+			if Geometry2D.is_point_in_polygon(mid, poly):
+				changed = true
+				if cur_pts.size() >= 2:
+					piece_list.append(_make_piece(cur_pts, cur_ws, false))
+				cur_pts = PackedVector2Array()
+				cur_ws = PackedFloat32Array()
+			else:
+				var pa := A.lerp(B, ta)
+				var pb_pt := A.lerp(B, tb)
+				if cur_pts.is_empty() or cur_pts[cur_pts.size() - 1].distance_squared_to(pa) > 1e-6:
+					cur_pts.append(pa)
+					cur_ws.append(lerpf(wA, wB, ta))
+				cur_pts.append(pb_pt)
+				cur_ws.append(lerpf(wA, wB, tb))
+
+	if not changed:
+		return {"changed": false, "pieces": [self]}
+	if cur_pts.size() >= 2:
+		piece_list.append(_make_piece(cur_pts, cur_ws, false))
+	return {"changed": true, "pieces": piece_list}
+
+
 # ---------------------------------------------------------------- Serialization
 func to_dict() -> Dictionary:
 	var n := points.size()

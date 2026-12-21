@@ -1,7 +1,7 @@
 class_name InkCanvas
 extends Control
 
-enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER, LASSO_SELECT, SCREENSHOT }
+enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER, LASSO_SELECT, SCREENSHOT, VERTICAL_SPACE }
 
 enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
@@ -79,6 +79,8 @@ var ink_layer: Node2D
 @export_range(0.05, 1.0) var fill_opacity := 0.35
 @export var eraser_radius_px := 14.0
 @export var eraser_partial := true
+@export var lasso_eraser_partial := false
+@export var lasso_eraser_rect_mode := false
 @export var eraser_affects_highlighters := true
 @export var pen_inverted_uses_whole_stroke := true
 @export var auto_select_inserted := true
@@ -302,6 +304,10 @@ var selection_scale_pivot := Vector2.ZERO
 var selection_scale_factor := Vector2.ONE
 var selection_rot_pivot := Vector2.ZERO
 var selection_rot_angle := 0.0
+
+var vspace_active := false
+var vspace_start_y := 0.0
+var vspace_cur_y := 0.0
 
 # Touch & Palm Rejection
 var active_touches: Dictionary = {}
@@ -2386,6 +2392,7 @@ func _cancel_live_drawing() -> void:
 	line_active = false
 	text_drag_active = false
 	screenshot_drag_active = false
+	_cancel_vspace_drag()
 	if live_erasing:
 		_end_erase()
 	lasso_active = false
@@ -3557,6 +3564,8 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			elif current_tool == Tool.SCREENSHOT:
 				_begin_screenshot_drag(e.position)
 				overlay.queue_redraw()
+			elif current_tool == Tool.VERTICAL_SPACE:
+				_begin_vspace_drag(e.position)
 			elif current_tool == Tool.LASSO_SELECT:
 				_handle_lasso_select_press(e.position)
 				if selection_drag_mode == 0 and _touch_hold_timer != null:
@@ -3673,6 +3682,8 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 			overlay.queue_redraw()
 		elif screenshot_drag_active:
 			_update_screenshot_drag(e.position)
+		elif vspace_active:
+			_update_vspace_drag(e.position)
 		elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 			_handle_lasso_select_motion(e.position)
 		elif lasso_active:
@@ -3744,6 +3755,8 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	elif current_tool == Tool.SCREENSHOT:
 		_begin_screenshot_drag(screen_p)
 		overlay.queue_redraw()
+	elif current_tool == Tool.VERTICAL_SPACE:
+		_begin_vspace_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_press(screen_p)
 		overlay.queue_redraw()
@@ -3778,6 +3791,8 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vect
 		overlay.queue_redraw()
 	elif screenshot_drag_active:
 		_update_screenshot_drag(screen_p)
+	elif vspace_active:
+		_update_vspace_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 		_handle_lasso_select_motion(screen_p)
 	elif lasso_active:
@@ -3812,6 +3827,8 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 		_refresh()
 	elif screenshot_drag_active:
 		_end_screenshot_drag(screen_p)
+	elif vspace_active:
+		_end_vspace_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_release(screen_p)
 	elif current_tool == Tool.LASSO_ERASER and lasso_active:
@@ -3859,6 +3876,8 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 		_refresh()
 	elif screenshot_drag_active:
 		_end_screenshot_drag(screen_p)
+	elif vspace_active:
+		_end_vspace_drag(screen_p)
 	elif current_tool == Tool.LASSO_SELECT:
 		_handle_lasso_select_release(screen_p)
 	elif current_tool == Tool.LASSO_ERASER and lasso_active:
@@ -3997,7 +4016,7 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 
 	if current_tool == Tool.LASSO_SELECT:
 		_select_at_click(to_world(screen_p))
-	elif current_tool != Tool.SCREENSHOT:
+	elif current_tool != Tool.SCREENSHOT and current_tool != Tool.VERTICAL_SPACE:
 		_select_shape_or_image_at_tap(to_world(screen_p))
 	_refresh()
 
@@ -4030,6 +4049,9 @@ func _on_button(e: InputEventMouseButton) -> void:
 				elif current_tool == Tool.SCREENSHOT:
 					_begin_screenshot_drag(e.position)
 					overlay.queue_redraw()
+					return
+				elif current_tool == Tool.VERTICAL_SPACE:
+					_begin_vspace_drag(e.position)
 					return
 				elif current_tool == Tool.LASSO_SELECT:
 					if e.double_click:
@@ -4066,6 +4088,9 @@ func _on_button(e: InputEventMouseButton) -> void:
 					_end_text_drag(e.position)
 				elif screenshot_drag_active:
 					_end_screenshot_drag(e.position)
+					return
+				elif vspace_active:
+					_end_vspace_drag(e.position)
 					return
 				elif current_tool == Tool.LASSO_SELECT:
 					_handle_lasso_select_release(e.position)
@@ -4173,6 +4198,9 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 	elif current_tool == Tool.SCREENSHOT:
 		_hover_select_cursor = ""
 		mouse_default_cursor_shape = Control.CURSOR_CROSS
+	elif current_tool == Tool.VERTICAL_SPACE:
+		_hover_select_cursor = ""
+		mouse_default_cursor_shape = Control.CURSOR_VSIZE
 	else:
 		_hover_select_cursor = ""
 		mouse_default_cursor_shape = Control.CURSOR_ARROW
@@ -4190,6 +4218,8 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 		overlay.queue_redraw()
 	elif screenshot_drag_active:
 		_update_screenshot_drag(e.position)
+	elif vspace_active:
+		_update_vspace_drag(e.position)
 	elif current_tool == Tool.LASSO_SELECT and selection_drag_mode != 0:
 		_handle_lasso_select_motion(e.position)
 	elif lasso_active:
@@ -4240,6 +4270,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		if text_drag_active:
 			text_drag_active = false
 			_refresh()
+			get_viewport().set_input_as_handled()
+			return
+		if vspace_active:
+			_cancel_vspace_drag()
+			get_viewport().set_input_as_handled()
+			return
+		if screenshot_drag_active:
+			_cancel_live_drawing()
+			overlay.queue_redraw()
 			get_viewport().set_input_as_handled()
 			return
 
@@ -4311,6 +4350,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_set_tool(Tool.TEXT)
 		KEY_K:
 			_set_tool(Tool.SCREENSHOT)
+		KEY_V:
+			_set_tool(Tool.VERTICAL_SPACE)
 		KEY_ESCAPE:
 			if screenshot_drag_active:
 				_cancel_live_drawing()
@@ -6082,7 +6123,7 @@ func _begin_lasso(screen_p: Vector2) -> void:
 	_lasso_grid.clear()
 	_lasso_pending_erase_mask = 0
 	_lasso_erase_flush_pending = false
-	if current_tool == Tool.LASSO_ERASER:
+	if current_tool == Tool.LASSO_ERASER and not lasso_eraser_partial and not lasso_eraser_rect_mode:
 		lasso_dragged = true
 		if not _detached_selected_strokes.is_empty():
 			var rm := _reattach_detached_selected_strokes()
@@ -6093,13 +6134,15 @@ func _begin_lasso(screen_p: Vector2) -> void:
 		var m := _lasso_erase_live_segment(wp, wp)
 		if m != 0:
 			_schedule_lasso_erase_refresh(m)
+	elif current_tool == Tool.LASSO_ERASER:
+		lasso_dragged = true
 
 
 func _update_lasso_point(screen_p: Vector2) -> void:
 	if not lasso_dragged and screen_p.distance_to(lasso_press_screen_pos) > CLICK_DRAG_THRESHOLD:
 		lasso_dragged = true
 	var wp := to_world(screen_p)
-	if current_tool == Tool.LASSO_SELECT and selection_rect_mode:
+	if (current_tool == Tool.LASSO_SELECT and selection_rect_mode) or (current_tool == Tool.LASSO_ERASER and lasso_eraser_rect_mode):
 		lasso_points = [lasso_press_world_pos, wp]
 		overlay.queue_redraw()
 		return
@@ -6107,7 +6150,7 @@ func _update_lasso_point(screen_p: Vector2) -> void:
 		var has_prev := not lasso_points.is_empty()
 		var prev_wp := lasso_points[lasso_points.size() - 1] if has_prev else wp
 		lasso_points.append(wp)
-		if current_tool == Tool.LASSO_ERASER and has_prev:
+		if current_tool == Tool.LASSO_ERASER and has_prev and not lasso_eraser_partial and not lasso_eraser_rect_mode:
 			var m := _lasso_erase_live_segment(prev_wp, wp)
 			_schedule_lasso_erase_refresh(m)
 		else:
@@ -6140,6 +6183,8 @@ func _lasso_erase_live_segment(a: Vector2, b: Vector2) -> int:
 				visited[obj] = true
 				if obj is Stroke:
 					var s: Stroke = obj
+					if s.is_highlighter and not eraser_affects_highlighters:
+						continue
 					if s.hits_segment(a, b, r, sweep_rect):
 						_lasso_erased_set[s] = true
 						_lasso_erased_strokes.append(s)
@@ -6214,27 +6259,126 @@ func _finish_lasso_erase() -> void:
 	_lasso_pending_erase_mask = 0
 	_lasso_erase_flush_pending = false
 
-	var extra_strokes: Array[Stroke] = []
-	var extra_images: Array[NoteImage] = []
-	var extra_texts: Array[NoteText] = []
-
-	if lasso_points.size() >= 3:
-		var test_poly := _simplify_lasso_polygon(lasso_points, 2.5 / zoom)
+	var test_poly := PackedVector2Array()
+	var lasso_bounds := Rect2()
+	if lasso_eraser_rect_mode:
+		if lasso_points.size() >= 2:
+			var r_min := lasso_points[0].min(lasso_points[lasso_points.size() - 1])
+			var r_max := lasso_points[0].max(lasso_points[lasso_points.size() - 1])
+			var r := Rect2(r_min, r_max - r_min)
+			if r.size.x >= 1.0 or r.size.y >= 1.0:
+				lasso_bounds = r
+				test_poly = PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)])
+	elif lasso_points.size() >= 3:
+		test_poly = _simplify_lasso_polygon(lasso_points, 2.5 / zoom)
 		var l_min := test_poly[0]
 		var l_max := test_poly[0]
 		for p in test_poly:
 			l_min = l_min.min(p)
 			l_max = l_max.max(p)
-		var lasso_bounds := Rect2(l_min, l_max - l_min)
+		lasso_bounds = Rect2(l_min, l_max - l_min)
 
+	if lasso_eraser_partial:
+		if test_poly.size() >= 3:
+			if not _detached_selected_strokes.is_empty():
+				_reattach_detached_selected_strokes()
+			var old_strokes := strokes.duplicate()
+			var old_order := draw_order.duplicate()
+			var old_images := images.duplicate()
+			var old_texts := texts.duplicate()
+			var modified := false
+
+			var si := strokes.size() - 1
+			while si >= 0:
+				var s := strokes[si]
+				if s.is_highlighter and not eraser_affects_highlighters:
+					si -= 1
+					continue
+				if not s.bounds.intersects(lasso_bounds):
+					si -= 1
+					continue
+				var res := s.erase_polygon(test_poly, lasso_bounds)
+				if bool(res["changed"]):
+					modified = true
+					var pieces: Array = res["pieces"]
+					strokes.remove_at(si)
+					var ord_idx := draw_order.find(s)
+					if ord_idx != -1:
+						draw_order.remove_at(ord_idx)
+					for p_idx in range(pieces.size()):
+						var piece: Stroke = pieces[p_idx]
+						strokes.insert(si + p_idx, piece)
+						if ord_idx != -1:
+							draw_order.insert(ord_idx + p_idx, piece)
+						else:
+							draw_order.append(piece)
+				si -= 1
+
+			var ii := images.size() - 1
+			while ii >= 0:
+				var img := images[ii]
+				if not img.is_pdf_document_page() and img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
+					modified = true
+					images.remove_at(ii)
+					draw_order.erase(img)
+					_ordered_images.erase(img)
+				ii -= 1
+
+			var ti := texts.size() - 1
+			while ti >= 0:
+				var txt := texts[ti]
+				var tb := txt.get_bounds()
+				if tb.intersects(lasso_bounds) \
+						and Geometry2D.is_point_in_polygon(tb.position, test_poly) \
+						and Geometry2D.is_point_in_polygon(Vector2(tb.end.x, tb.position.y), test_poly) \
+						and Geometry2D.is_point_in_polygon(tb.end, test_poly) \
+						and Geometry2D.is_point_in_polygon(Vector2(tb.position.x, tb.end.y), test_poly):
+					modified = true
+					texts.remove_at(ti)
+					draw_order.erase(txt)
+				ti -= 1
+
+			if modified:
+				undo_stack.append({
+					"type": "partial_erase",
+					"old_strokes": old_strokes,
+					"old_order": old_order,
+					"new_strokes": strokes.duplicate(),
+					"new_order": draw_order.duplicate(),
+					"old_images": old_images,
+					"new_images": images.duplicate(),
+					"old_texts": old_texts,
+					"new_texts": texts.duplicate()
+				})
+				redo_stack.clear()
+				_invalidate_render_batches()
+				mark_content_dirty()
+
+		lasso_points.clear()
+		_lasso_grid.clear()
+		_lasso_erased_set.clear()
+		_lasso_erased_strokes.clear()
+		_lasso_erased_texts.clear()
+		_refresh()
+		return
+
+	var extra_strokes: Array[Stroke] = []
+	var extra_images: Array[NoteImage] = []
+	var extra_texts: Array[NoteText] = []
+
+	if test_poly.size() >= 3:
 		for s in strokes:
 			if _lasso_erased_set.has(s):
+				continue
+			if s.is_highlighter and not eraser_affects_highlighters:
 				continue
 			if s.bounds.intersects(lasso_bounds) and s.touches_polygon(test_poly, lasso_bounds):
 				extra_strokes.append(s)
 				mask |= _remove_stroke_from_batches(s)
 
 		for img in images:
+			if img.is_pdf_document_page():
+				continue
 			if img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
 				extra_images.append(img)
 				_ordered_images.erase(img)
@@ -9622,6 +9766,93 @@ func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_re
 	_refresh()
 
 
+func _begin_vspace_drag(screen_p: Vector2) -> void:
+	_clear_selection()
+	vspace_active = true
+	vspace_start_y = to_world(screen_p).y
+	vspace_cur_y = vspace_start_y
+	selected_strokes.clear()
+	selected_images.clear()
+	selected_texts.clear()
+	for s in strokes:
+		if s.bounds.position.y >= vspace_start_y:
+			selected_strokes.append(s)
+	for txt in texts:
+		if txt.get_bounds().position.y >= vspace_start_y:
+			selected_texts.append(txt)
+	for img in images:
+		if not img.is_pdf_document_page() and img.get_bounds().position.y >= vspace_start_y:
+			selected_images.append(img)
+	_update_selection_maps()
+	if not selected_strokes.is_empty():
+		_detach_selected_strokes_for_edit()
+	selection_drag_mode = 1
+	selection_move_offset = Vector2.ZERO
+	selection_transform = Transform2D.IDENTITY
+	_update_selection_menu()
+	overlay.queue_redraw()
+
+
+func _update_vspace_drag(screen_p: Vector2) -> void:
+	if not vspace_active:
+		return
+	vspace_cur_y = to_world(screen_p).y
+	var dy := vspace_cur_y - vspace_start_y
+	selection_move_offset = Vector2(0.0, dy)
+	selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
+	_refresh_selection_edit()
+	overlay.queue_redraw()
+
+
+func _end_vspace_drag(screen_p: Vector2) -> void:
+	if not vspace_active:
+		return
+	vspace_cur_y = to_world(screen_p).y
+	var dy := vspace_cur_y - vspace_start_y
+	var v_strokes := selected_strokes.duplicate()
+	var v_images := selected_images.duplicate()
+	var v_texts := selected_texts.duplicate()
+	var moved := absf(dy) >= 1.0 and (not v_strokes.is_empty() or not v_images.is_empty() or not v_texts.is_empty())
+	if moved:
+		var delta := Vector2(0.0, dy)
+		for s: Stroke in v_strokes:
+			s.translate(delta)
+		for img: NoteImage in v_images:
+			img.translate(delta)
+		for txt: NoteText in v_texts:
+			txt.translate(delta)
+		undo_stack.append({
+			"type": "vertical_space",
+			"delta": delta,
+			"strokes": v_strokes,
+			"images": v_images,
+			"texts": v_texts
+		})
+		redo_stack.clear()
+		mark_content_dirty()
+	_reattach_detached_selected_strokes()
+	vspace_active = false
+	selection_drag_mode = 0
+	selection_transform = Transform2D.IDENTITY
+	selection_move_offset = Vector2.ZERO
+	_clear_selection()
+	if moved:
+		_invalidate_render_batches()
+	_refresh()
+
+
+func _cancel_vspace_drag() -> void:
+	if not vspace_active:
+		return
+	_reattach_detached_selected_strokes()
+	vspace_active = false
+	selection_drag_mode = 0
+	selection_transform = Transform2D.IDENTITY
+	selection_move_offset = Vector2.ZERO
+	_clear_selection()
+	_refresh()
+
+
 func _begin_screenshot_drag(screen_p: Vector2) -> void:
 	var clamped := screen_p.clamp(Vector2.ZERO, size)
 	screenshot_drag_active = true
@@ -10031,7 +10262,7 @@ func _filter_remove_set(rm_set: Dictionary, do_strokes: bool, do_images: bool, d
 func undo() -> void:
 	if _is_editing_text():
 		_commit_text_edit()
-	if live != null or live_erasing or undo_stack.is_empty():
+	if live != null or live_erasing or vspace_active or undo_stack.is_empty():
 		return
 	var a: Dictionary = undo_stack.pop_back()
 	var mask := 0
@@ -10078,6 +10309,10 @@ func undo() -> void:
 		"partial_erase":
 			strokes.assign(a["old_strokes"])
 			draw_order = (a["old_order"] as Array).duplicate()
+			if a.has("old_images"):
+				images.assign(a["old_images"])
+			if a.has("old_texts"):
+				texts.assign(a["old_texts"])
 			_clear_selection()
 			need_full_rebuild = true
 		"lasso_erase":
@@ -10253,6 +10488,16 @@ func undo() -> void:
 				item["text"].translate(-item["delta"])
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
+		"vertical_space":
+			var v_delta: Vector2 = a["delta"]
+			for s: Stroke in a["strokes"]:
+				s.translate(-v_delta)
+			for img: NoteImage in a["images"]:
+				img.translate(-v_delta)
+			for txt: NoteText in a["texts"]:
+				txt.translate(-v_delta)
+			_clear_selection()
+			need_full_rebuild = true
 
 	redo_stack.append(a)
 	mark_content_dirty()
@@ -10268,7 +10513,7 @@ func undo() -> void:
 func redo() -> void:
 	if _is_editing_text():
 		_commit_text_edit()
-	if live != null or live_erasing or redo_stack.is_empty():
+	if live != null or live_erasing or vspace_active or redo_stack.is_empty():
 		return
 	var a: Dictionary = redo_stack.pop_back()
 	var mask := 0
@@ -10315,6 +10560,10 @@ func redo() -> void:
 		"partial_erase":
 			strokes.assign(a["new_strokes"])
 			draw_order = (a["new_order"] as Array).duplicate()
+			if a.has("new_images"):
+				images.assign(a["new_images"])
+			if a.has("new_texts"):
+				texts.assign(a["new_texts"])
 			_clear_selection()
 			need_full_rebuild = true
 		"lasso_erase":
@@ -10487,6 +10736,16 @@ func redo() -> void:
 			for item in a["texts"]:
 				item["text"].translate(item["delta"])
 			_recalculate_selection_bounds()
+			need_full_rebuild = true
+		"vertical_space":
+			var v_delta: Vector2 = a["delta"]
+			for s: Stroke in a["strokes"]:
+				s.translate(v_delta)
+			for img: NoteImage in a["images"]:
+				img.translate(v_delta)
+			for txt: NoteText in a["texts"]:
+				txt.translate(v_delta)
+			_clear_selection()
 			need_full_rebuild = true
 
 	undo_stack.append(a)
@@ -11210,18 +11469,40 @@ func _draw_overlay() -> void:
 			col = Color(hc.r, hc.g, hc.b, 0.85)
 		else:
 			col = Color(0.2, 0.5, 0.95, 0.8)
-		if current_tool == Tool.LASSO_SELECT and selection_rect_mode:
+		if (current_tool == Tool.LASSO_SELECT and selection_rect_mode) or (current_tool == Tool.LASSO_ERASER and lasso_eraser_rect_mode):
 			var s0 := to_screen(lasso_points[0])
 			var s1 := to_screen(lasso_points[lasso_points.size() - 1])
 			var sel_r := Rect2(s0.min(s1), (s1 - s0).abs())
-			overlay.draw_rect(sel_r, Color(0.2, 0.5, 0.95, 0.08), true)
+			var fill_c := Color(0.9, 0.25, 0.25, 0.08) if current_tool == Tool.LASSO_ERASER else Color(0.2, 0.5, 0.95, 0.08)
+			overlay.draw_rect(sel_r, fill_c, true)
 			overlay.draw_rect(sel_r, col, false, 2.0)
 		else:
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
 			overlay.draw_polyline(lasso_points, col, 2.0 / zoom, true)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	if _has_selection():
+	if vspace_active:
+		var y0_s := to_screen(Vector2(0.0, vspace_start_y)).y
+		var y1_s := to_screen(Vector2(0.0, vspace_cur_y)).y
+		var dy_w := vspace_cur_y - vspace_start_y
+		var top_y := minf(y0_s, y1_s)
+		var band_h := absf(y1_s - y0_s)
+		var band_col := Color(0.20, 0.52, 0.95, 0.14) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.14)
+		var line_col := Color(0.20, 0.52, 0.95, 0.85) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.85)
+		if band_h > 0.5:
+			overlay.draw_rect(Rect2(0.0, top_y, size.x, band_h), band_col, true)
+		overlay.draw_line(Vector2(0.0, y0_s), Vector2(size.x, y0_s), Color(line_col.r, line_col.g, line_col.b, 0.45), 1.5, true)
+		overlay.draw_line(Vector2(0.0, y1_s), Vector2(size.x, y1_s), line_col, 2.0, true)
+		var f_vs := ThemeDB.fallback_font
+		if f_vs != null:
+			var v_txt := ("%+d px" % roundi(dy_w)) if dy_w >= 0.0 else ("%d px" % roundi(dy_w))
+			var tsz := f_vs.get_string_size(v_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
+			var bx := clampf(cursor_pos.x + 14.0, 8.0, maxf(8.0, size.x - tsz.x - 16.0))
+			var by := clampf(y1_s - 8.0, 18.0, maxf(18.0, size.y - 8.0))
+			overlay.draw_rect(Rect2(bx - 5.0, by - 12.0, tsz.x + 10.0, 17.0), Color(0.08, 0.10, 0.14, 0.85), true)
+			overlay.draw_string(f_vs, Vector2(bx, by), v_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.95))
+
+	if _has_selection() and not vspace_active:
 		var sh := _get_selected_editable_shape()
 		if sh != null and not drag_duplicate_active:
 			var blue := Color(0.2, 0.5, 0.95, 0.9)
@@ -11370,6 +11651,19 @@ func _draw_overlay() -> void:
 			overlay.draw_line(cursor_pos + Vector2(3.0, 0), cursor_pos + Vector2(arm, 0), sc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, -3.0), sc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(0, 3.0), cursor_pos + Vector2(0, arm), sc, 1.5, true)
+		elif current_tool == Tool.VERTICAL_SPACE:
+			if not vspace_active:
+				var gc := Color(0.20, 0.52, 0.95, 0.45)
+				var dash_x := 0.0
+				while dash_x < size.x:
+					overlay.draw_line(Vector2(dash_x, cursor_pos.y), Vector2(minf(size.x, dash_x + 8.0), cursor_pos.y), gc, 1.2, true)
+					dash_x += 14.0
+				var ac := Color(0.20, 0.52, 0.95, 0.92)
+				overlay.draw_line(cursor_pos + Vector2(0, -10.0), cursor_pos + Vector2(0, 10.0), ac, 1.6, true)
+				overlay.draw_line(cursor_pos + Vector2(-3.5, -6.5), cursor_pos + Vector2(0, -10.0), ac, 1.6, true)
+				overlay.draw_line(cursor_pos + Vector2(3.5, -6.5), cursor_pos + Vector2(0, -10.0), ac, 1.6, true)
+				overlay.draw_line(cursor_pos + Vector2(-3.5, 6.5), cursor_pos + Vector2(0, 10.0), ac, 1.6, true)
+				overlay.draw_line(cursor_pos + Vector2(3.5, 6.5), cursor_pos + Vector2(0, 10.0), ac, 1.6, true)
 		elif current_tool == Tool.LASSO_SELECT:
 			if _hover_select_cursor == "move" or selection_drag_mode == 1:
 				var arm := 6.5
@@ -11506,7 +11800,7 @@ func _update_selection_menu() -> void:
 		return
 
 	var has_selection := _has_selection()
-	if not has_selection or selection_drag_mode != 0 or lasso_active or drag_duplicate_active or _is_editing_text():
+	if not has_selection or selection_drag_mode != 0 or lasso_active or drag_duplicate_active or vspace_active or _is_editing_text():
 		selection_menu.visible = false
 		if selection_top_bar != null:
 			selection_top_bar.visible = false

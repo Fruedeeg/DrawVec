@@ -467,11 +467,20 @@ var btn_eraser_partial: Button
 var btn_eraser_whole: Button
 var chk_popup_eraser_hl: CheckButton
 var popup_select_box: VBoxContainer
+var btn_sel_mode_lasso: Button
+var btn_sel_mode_rect: Button
+var btn_sel_mode_vspace: Button
 var chk_popup_select_strokes: CheckButton
 var chk_popup_select_hl: CheckButton
 var chk_popup_select_img: CheckButton
 var chk_popup_select_pdf: CheckButton
-var chk_popup_select_rect: CheckButton
+var btn_sel_sep_rect: Button
+var btn_sel_sep_vspace: Button
+var popup_lasso_eraser_box: VBoxContainer
+var btn_le_partial: Button
+var btn_le_whole: Button
+var btn_le_lasso: Button
+var btn_le_rect: Button
 var popup_hull_mode_row: HBoxContainer
 var btn_hull_mode_lasso: Button
 var btn_hull_mode_rect: Button
@@ -597,6 +606,9 @@ var lbl_set_shape_corner_val: Label
 # Eraser & Selection controls
 var btn_set_eraser_partial: Button
 var btn_set_eraser_whole: Button
+var btn_set_le_partial: Button
+var btn_set_le_whole: Button
+var chk_set_le_rect: CheckButton
 var slider_set_eraser_size: HSlider
 var lbl_set_eraser_size_val: Label
 var chk_eraser_hl: CheckButton
@@ -713,6 +725,9 @@ var btn_text: Button
 var btn_eraser: Button
 var btn_lasso_eraser: Button
 var btn_select: Button
+var btn_rect_select: Button
+var btn_vspace: Button
+var _select_main_submode: String = "lasso"
 var btn_screenshot: Button
 var btn_highlighter: Button
 var btn_hull_highlighter: Button
@@ -770,6 +785,8 @@ func _get_default_settings() -> Dictionary:
 		"arrow_head_style": 0,
 		"shape_slot_modes": ["line"],
 		"eraser_partial": true,
+		"lasso_eraser_partial": false,
+		"lasso_eraser_rect_mode": false,
 		"eraser_radius_px": 14.0,
 		"eraser_affects_highlighters": true,
 		"select_strokes": true,
@@ -777,6 +794,8 @@ func _get_default_settings() -> Dictionary:
 		"select_images": true,
 		"select_pdfs": true,
 		"selection_rect_mode": false,
+		"separate_rect_select_btn": false,
+		"separate_vspace_btn": false,
 		"pen_inverted_uses_whole_stroke": true,
 		"auto_select_inserted": true,
 		"selection_fill_enabled": false,
@@ -2196,7 +2215,21 @@ func _setup_floating_toolbox() -> void:
 	btn_select.custom_minimum_size = Vector2(36, 36)
 	btn_select.focus_mode = Control.FOCUS_NONE
 	btn_select.tooltip_text = "Selection (S) — Click again for options"
-	btn_select.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_SELECT, btn_select, true))
+	btn_select.pressed.connect(_on_select_main_pressed)
+
+	btn_rect_select = Button.new()
+	UiIcons.apply_button_icon(btn_rect_select, "select_square", 20.0)
+	btn_rect_select.custom_minimum_size = Vector2(36, 36)
+	btn_rect_select.focus_mode = Control.FOCUS_NONE
+	btn_rect_select.tooltip_text = "Rectangle Selection — Click again for options"
+	btn_rect_select.pressed.connect(_on_rect_select_pressed)
+
+	btn_vspace = Button.new()
+	UiIcons.apply_button_icon(btn_vspace, "vertical_space", 20.0)
+	btn_vspace.custom_minimum_size = Vector2(36, 36)
+	btn_vspace.focus_mode = Control.FOCUS_NONE
+	btn_vspace.tooltip_text = "Insert Vertical Space (V) — Drag up/down to shift content below"
+	btn_vspace.pressed.connect(_on_vspace_pressed)
 
 	btn_screenshot = Button.new()
 	UiIcons.apply_button_icon(btn_screenshot, "screenshot", 20.0)
@@ -2216,8 +2249,8 @@ func _setup_floating_toolbox() -> void:
 	UiIcons.apply_button_icon(btn_lasso_eraser, "lasso_eraser", 20.0)
 	btn_lasso_eraser.custom_minimum_size = Vector2(36, 36)
 	btn_lasso_eraser.focus_mode = Control.FOCUS_NONE
-	btn_lasso_eraser.tooltip_text = "Lasso Eraser (F)"
-	btn_lasso_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_ERASER, btn_lasso_eraser, false))
+	btn_lasso_eraser.tooltip_text = "Selection Eraser (F) — Click again for options"
+	btn_lasso_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_ERASER, btn_lasso_eraser, true))
 
 	btn_insert_plus = Button.new()
 	UiIcons.apply_button_icon(btn_insert_plus, "plus", 20.0)
@@ -2319,7 +2352,8 @@ func _is_toolbox_single_line() -> bool:
 		return true
 	var vert := (_toolbox_dock_edge == "left" or _toolbox_dock_edge == "right")
 	var extra_shape := maxi(0, _get_shape_slot_modes().size() - 1)
-	var n_items := 12 + extra_shape + color_buttons.size() + size_preset_buttons.size()
+	var extra_sel := (1 if bool(workspace_settings.get("separate_rect_select_btn", false)) else 0) + (1 if bool(workspace_settings.get("separate_vspace_btn", false)) else 0)
+	var n_items := 12 + extra_shape + extra_sel + color_buttons.size() + size_preset_buttons.size()
 	var s_tb := _get_effective_toolbar_scale()
 	if vert:
 		var top_pad := _get_single_tab_dock_top() if _is_single_tab_hidden() else (8.0 if _top_menus_docked else 56.0)
@@ -2361,7 +2395,7 @@ func _rebuild_toolbox_layout() -> void:
 	var persistent: Array[Control] = [
 		btn_drag_grip, btn_flip_toolbox,
 		btn_pen, btn_dashed, btn_text,
-		btn_highlighter, btn_hull_highlighter, btn_select, btn_screenshot, btn_eraser, btn_lasso_eraser,
+		btn_highlighter, btn_hull_highlighter, btn_select, btn_rect_select, btn_vspace, btn_screenshot, btn_eraser, btn_lasso_eraser,
 		btn_insert_plus, btn_add_color
 	]
 	for sb_slot in shape_slot_buttons:
@@ -2396,7 +2430,12 @@ func _rebuild_toolbox_layout() -> void:
 	toolbox_vertical = vert
 
 	var primary_tools: Array[Button] = [btn_pen, btn_highlighter, btn_hull_highlighter, btn_eraser, btn_lasso_eraser]
-	var secondary_tools: Array[Button] = [btn_select, btn_screenshot, btn_text, btn_dashed]
+	var secondary_tools: Array[Button] = [btn_select]
+	if bool(workspace_settings.get("separate_rect_select_btn", false)) and btn_rect_select != null:
+		secondary_tools.append(btn_rect_select)
+	if bool(workspace_settings.get("separate_vspace_btn", false)) and btn_vspace != null:
+		secondary_tools.append(btn_vspace)
+	secondary_tools.append_array([btn_screenshot, btn_text, btn_dashed])
 	for sb_slot in shape_slot_buttons:
 		secondary_tools.append(sb_slot)
 
@@ -3140,14 +3179,102 @@ func _setup_tool_popup() -> void:
 	)
 	pv.add_child(chk_popup_eraser_hl)
 
+	popup_lasso_eraser_box = VBoxContainer.new()
+	popup_lasso_eraser_box.add_theme_constant_override("separation", 6)
+	popup_lasso_eraser_box.visible = false
+	pv.add_child(popup_lasso_eraser_box)
+
+	var le_mode_row := HBoxContainer.new()
+	le_mode_row.add_theme_constant_override("separation", 6)
+	popup_lasso_eraser_box.add_child(le_mode_row)
+	var lbl_lem := Label.new()
+	lbl_lem.text = "Mode"
+	lbl_lem.custom_minimum_size = Vector2(56, 0)
+	le_mode_row.add_child(lbl_lem)
+	btn_le_partial = Button.new()
+	btn_le_partial.text = "Partial"
+	btn_le_partial.focus_mode = Control.FOCUS_NONE
+	btn_le_partial.pressed.connect(func():
+		workspace_settings["lasso_eraser_partial"] = true
+		_apply_global_setting("lasso_eraser_partial", true)
+		_sync_toolbar()
+	)
+	le_mode_row.add_child(btn_le_partial)
+	btn_le_whole = Button.new()
+	btn_le_whole.text = "Stroke"
+	btn_le_whole.focus_mode = Control.FOCUS_NONE
+	btn_le_whole.pressed.connect(func():
+		workspace_settings["lasso_eraser_partial"] = false
+		_apply_global_setting("lasso_eraser_partial", false)
+		_sync_toolbar()
+	)
+	le_mode_row.add_child(btn_le_whole)
+
+	var le_shape_row := HBoxContainer.new()
+	le_shape_row.add_theme_constant_override("separation", 6)
+	popup_lasso_eraser_box.add_child(le_shape_row)
+	var lbl_les := Label.new()
+	lbl_les.text = "Shape"
+	lbl_les.custom_minimum_size = Vector2(56, 0)
+	le_shape_row.add_child(lbl_les)
+	btn_le_lasso = Button.new()
+	UiIcons.apply_button_icon(btn_le_lasso, "lasso_eraser", 18.0)
+	btn_le_lasso.custom_minimum_size = Vector2(36, 30)
+	btn_le_lasso.tooltip_text = "Lasso Eraser"
+	btn_le_lasso.focus_mode = Control.FOCUS_NONE
+	btn_le_lasso.pressed.connect(func():
+		workspace_settings["lasso_eraser_rect_mode"] = false
+		_apply_global_setting("lasso_eraser_rect_mode", false)
+		_sync_toolbar()
+	)
+	le_shape_row.add_child(btn_le_lasso)
+	btn_le_rect = Button.new()
+	UiIcons.apply_button_icon(btn_le_rect, "rect_eraser", 18.0)
+	btn_le_rect.custom_minimum_size = Vector2(36, 30)
+	btn_le_rect.tooltip_text = "Rectangular Selection Eraser"
+	btn_le_rect.focus_mode = Control.FOCUS_NONE
+	btn_le_rect.pressed.connect(func():
+		workspace_settings["lasso_eraser_rect_mode"] = true
+		_apply_global_setting("lasso_eraser_rect_mode", true)
+		_sync_toolbar()
+	)
+	le_shape_row.add_child(btn_le_rect)
+
 	popup_select_box = VBoxContainer.new()
-	popup_select_box.add_theme_constant_override("separation", 4)
+	popup_select_box.add_theme_constant_override("separation", 5)
 	popup_select_box.visible = false
 	pv.add_child(popup_select_box)
 
-	var make_sel_chk := func(label_txt: String, setting_key: String, def_on: bool) -> CheckButton:
+	var sel_mode_row := HBoxContainer.new()
+	sel_mode_row.add_theme_constant_override("separation", 6)
+	popup_select_box.add_child(sel_mode_row)
+	btn_sel_mode_lasso = Button.new()
+	UiIcons.apply_button_icon(btn_sel_mode_lasso, "lasso", 18.0)
+	btn_sel_mode_lasso.custom_minimum_size = Vector2(36, 30)
+	btn_sel_mode_lasso.tooltip_text = "Lasso Selection"
+	btn_sel_mode_lasso.focus_mode = Control.FOCUS_NONE
+	btn_sel_mode_lasso.pressed.connect(func(): _select_subtool("lasso"))
+	sel_mode_row.add_child(btn_sel_mode_lasso)
+
+	btn_sel_mode_rect = Button.new()
+	UiIcons.apply_button_icon(btn_sel_mode_rect, "select_square", 18.0)
+	btn_sel_mode_rect.custom_minimum_size = Vector2(36, 30)
+	btn_sel_mode_rect.tooltip_text = "Rectangle Selection"
+	btn_sel_mode_rect.focus_mode = Control.FOCUS_NONE
+	btn_sel_mode_rect.pressed.connect(func(): _select_subtool("rect"))
+	sel_mode_row.add_child(btn_sel_mode_rect)
+
+	btn_sel_mode_vspace = Button.new()
+	UiIcons.apply_button_icon(btn_sel_mode_vspace, "vertical_space", 18.0)
+	btn_sel_mode_vspace.custom_minimum_size = Vector2(36, 30)
+	btn_sel_mode_vspace.tooltip_text = "Insert Vertical Space (V)"
+	btn_sel_mode_vspace.focus_mode = Control.FOCUS_NONE
+	btn_sel_mode_vspace.pressed.connect(func(): _select_subtool("vspace"))
+	sel_mode_row.add_child(btn_sel_mode_vspace)
+
+	var make_sel_chk := func(icon_name: String, label_txt: String, setting_key: String, def_on: bool) -> CheckButton:
 		var chk := CheckButton.new()
-		chk.text = label_txt
+		UiIcons.apply_button_icon(chk, icon_name, 16.0, label_txt)
 		chk.button_pressed = bool(workspace_settings.get(setting_key, def_on))
 		chk.focus_mode = Control.FOCUS_NONE
 		chk.toggled.connect(func(on: bool):
@@ -3160,11 +3287,34 @@ func _setup_tool_popup() -> void:
 		popup_select_box.add_child(chk)
 		return chk
 
-	chk_popup_select_strokes = make_sel_chk.call("Select Strokes", "select_strokes", true)
-	chk_popup_select_hl = make_sel_chk.call("Select Highlights", "select_highlights", true)
-	chk_popup_select_img = make_sel_chk.call("Select Images", "select_images", true)
-	chk_popup_select_pdf = make_sel_chk.call("Select PDFs", "select_pdfs", true)
-	chk_popup_select_rect = make_sel_chk.call("Square Selection", "selection_rect_mode", false)
+	chk_popup_select_strokes = make_sel_chk.call("pen", "Strokes", "select_strokes", true)
+	chk_popup_select_hl = make_sel_chk.call("highlighter", "Highlights", "select_highlights", true)
+	chk_popup_select_img = make_sel_chk.call("image", "Images", "select_images", true)
+	chk_popup_select_pdf = make_sel_chk.call("file_text", "PDFs", "select_pdfs", true)
+
+	var sel_tb_row := HBoxContainer.new()
+	sel_tb_row.add_theme_constant_override("separation", 6)
+	popup_select_box.add_child(sel_tb_row)
+	var lbl_sel_tb := Label.new()
+	lbl_sel_tb.text = "Toolbar"
+	lbl_sel_tb.custom_minimum_size = Vector2(56, 0)
+	sel_tb_row.add_child(lbl_sel_tb)
+
+	btn_sel_sep_rect = Button.new()
+	UiIcons.apply_button_icon(btn_sel_sep_rect, "select_square", 15.0, "+")
+	btn_sel_sep_rect.custom_minimum_size = Vector2(44, 26)
+	btn_sel_sep_rect.focus_mode = Control.FOCUS_NONE
+	btn_sel_sep_rect.tooltip_text = "Show Rectangle Selection as a separate toolbar button"
+	btn_sel_sep_rect.pressed.connect(func(): _toggle_separate_selection_tool("rect"))
+	sel_tb_row.add_child(btn_sel_sep_rect)
+
+	btn_sel_sep_vspace = Button.new()
+	UiIcons.apply_button_icon(btn_sel_sep_vspace, "vertical_space", 15.0, "+")
+	btn_sel_sep_vspace.custom_minimum_size = Vector2(44, 26)
+	btn_sel_sep_vspace.focus_mode = Control.FOCUS_NONE
+	btn_sel_sep_vspace.tooltip_text = "Show Vertical Space as a separate toolbar button"
+	btn_sel_sep_vspace.pressed.connect(func(): _toggle_separate_selection_tool("vspace"))
+	sel_tb_row.add_child(btn_sel_sep_vspace)
 
 	# Selection Highlight mode row (Lasso vs Rectangle)
 	popup_hull_mode_row = HBoxContainer.new()
@@ -4517,6 +4667,46 @@ func _setup_settings_popup() -> void:
 	)
 	em_row.add_child(btn_set_eraser_whole)
 
+	var lem_row := HBoxContainer.new()
+	lem_row.add_theme_constant_override("separation", 6)
+	sec_eraser.add_child(lem_row)
+	var lbl_lem2 := Label.new()
+	lbl_lem2.text = "Sel. Eraser"
+	lbl_lem2.custom_minimum_size = Vector2(96, 0)
+	lem_row.add_child(lbl_lem2)
+	btn_set_le_partial = Button.new()
+	btn_set_le_partial.text = "Partial"
+	btn_set_le_partial.focus_mode = Control.FOCUS_NONE
+	btn_set_le_partial.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_set_le_partial.pressed.connect(func():
+		workspace_settings["lasso_eraser_partial"] = true
+		_apply_global_setting("lasso_eraser_partial", true)
+		_sync_toolbar()
+	)
+	lem_row.add_child(btn_set_le_partial)
+	btn_set_le_whole = Button.new()
+	btn_set_le_whole.text = "Stroke"
+	btn_set_le_whole.focus_mode = Control.FOCUS_NONE
+	btn_set_le_whole.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_set_le_whole.pressed.connect(func():
+		workspace_settings["lasso_eraser_partial"] = false
+		_apply_global_setting("lasso_eraser_partial", false)
+		_sync_toolbar()
+	)
+	lem_row.add_child(btn_set_le_whole)
+
+	chk_set_le_rect = CheckButton.new()
+	chk_set_le_rect.text = "Rectangular Selection Eraser"
+	chk_set_le_rect.focus_mode = Control.FOCUS_NONE
+	chk_set_le_rect.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["lasso_eraser_rect_mode"] = on
+		_apply_global_setting("lasso_eraser_rect_mode", on)
+		_sync_toolbar()
+	)
+	sec_eraser.add_child(chk_set_le_rect)
+
 	var r_esz := _add_labeled_slider(sec_eraser, "Eraser Size", 4.0, 60.0, 1.0, 14.0, func(v: float):
 		workspace_settings["eraser_radius_px"] = v
 		_apply_global_setting("eraser_radius_px", v)
@@ -5332,6 +5522,8 @@ func _apply_global_setting(key: String, val) -> void:
 			"arrow_head_scale": c.arrow_head_scale = float(val)
 			"arrow_head_style": c.arrow_head_style = int(val)
 			"eraser_partial": c.eraser_partial = bool(val)
+			"lasso_eraser_partial": c.lasso_eraser_partial = bool(val)
+			"lasso_eraser_rect_mode": c.lasso_eraser_rect_mode = bool(val)
 			"eraser_radius_px": c.eraser_radius_px = float(val)
 			"eraser_affects_highlighters": c.eraser_affects_highlighters = bool(val)
 			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
@@ -5408,6 +5600,8 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.arrow_head_scale = float(s.get("arrow_head_scale", 1.0))
 	c.arrow_head_style = int(s.get("arrow_head_style", 0))
 	c.eraser_partial = bool(s.get("eraser_partial", true))
+	c.lasso_eraser_partial = bool(s.get("lasso_eraser_partial", false))
+	c.lasso_eraser_rect_mode = bool(s.get("lasso_eraser_rect_mode", false))
 	c.eraser_radius_px = float(s.get("eraser_radius_px", 14.0))
 	c.eraser_affects_highlighters = bool(s.get("eraser_affects_highlighters", true))
 	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
@@ -6131,8 +6325,9 @@ func _apply_toolbar_sizing() -> void:
 		[btn_text, "text"],
 		[btn_highlighter, "highlighter"],
 		[btn_eraser, "eraser"],
-		[btn_lasso_eraser, "lasso_eraser"],
 		[btn_screenshot, "screenshot"],
+		[btn_rect_select, "select_square"],
+		[btn_vspace, "vertical_space"],
 		[btn_insert_plus, "plus"],
 	]
 	for pair in tool_icon_map:
@@ -6142,6 +6337,8 @@ func _apply_toolbar_sizing() -> void:
 			UiIcons.apply_button_icon(tb, str(pair[1]), tool_icon_px)
 	if btn_select != null:
 		btn_select.custom_minimum_size = tool_btn_sz
+	if btn_lasso_eraser != null:
+		btn_lasso_eraser.custom_minimum_size = tool_btn_sz
 	if btn_hull_highlighter != null:
 		btn_hull_highlighter.custom_minimum_size = tool_btn_sz
 	for sb_slot in shape_slot_buttons:
@@ -6919,6 +7116,93 @@ func _on_tool_button_pressed(tool_type: InkCanvas.Tool, anchor_btn: Button, has_
 		c._set_tool(tool_type)
 
 
+func _on_select_main_pressed() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var sep_rect := bool(workspace_settings.get("separate_rect_select_btn", false))
+	var sep_vs := bool(workspace_settings.get("separate_vspace_btn", false))
+	var active_is_main := false
+	if _select_main_submode == "vspace" and not sep_vs:
+		active_is_main = (c.current_tool == InkCanvas.Tool.VERTICAL_SPACE)
+	elif _select_main_submode == "rect" and not sep_rect:
+		active_is_main = (c.current_tool == InkCanvas.Tool.LASSO_SELECT and c.selection_rect_mode)
+	else:
+		active_is_main = (c.current_tool == InkCanvas.Tool.LASSO_SELECT and (not c.selection_rect_mode or sep_rect))
+	if active_is_main:
+		_toggle_tool_popup(InkCanvas.Tool.LASSO_SELECT, btn_select)
+	else:
+		_hide_all_popups()
+		if _select_main_submode == "vspace" and not sep_vs:
+			c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
+		elif _select_main_submode == "rect" and not sep_rect:
+			workspace_settings["selection_rect_mode"] = true
+			_apply_global_setting("selection_rect_mode", true)
+			c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+		else:
+			if sep_rect:
+				workspace_settings["selection_rect_mode"] = false
+				_apply_global_setting("selection_rect_mode", false)
+			c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+		_sync_toolbar()
+
+
+func _on_rect_select_pressed() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if c.current_tool == InkCanvas.Tool.LASSO_SELECT and c.selection_rect_mode:
+		_toggle_tool_popup(InkCanvas.Tool.LASSO_SELECT, btn_rect_select)
+	else:
+		_hide_all_popups()
+		workspace_settings["selection_rect_mode"] = true
+		_apply_global_setting("selection_rect_mode", true)
+		c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+		_sync_toolbar()
+
+
+func _on_vspace_pressed() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	_hide_all_popups()
+	c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
+	_sync_toolbar()
+
+
+func _select_subtool(mode: String) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if mode == "vspace":
+		if not bool(workspace_settings.get("separate_vspace_btn", false)):
+			_select_main_submode = "vspace"
+		c._set_tool(InkCanvas.Tool.VERTICAL_SPACE)
+	elif mode == "rect":
+		if not bool(workspace_settings.get("separate_rect_select_btn", false)):
+			_select_main_submode = "rect"
+		workspace_settings["selection_rect_mode"] = true
+		_apply_global_setting("selection_rect_mode", true)
+		c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+	else:
+		_select_main_submode = "lasso"
+		workspace_settings["selection_rect_mode"] = false
+		_apply_global_setting("selection_rect_mode", false)
+		c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+	_sync_toolbar()
+
+
+func _toggle_separate_selection_tool(which: String) -> void:
+	var key := "separate_rect_select_btn" if which == "rect" else "separate_vspace_btn"
+	var next_on := not bool(workspace_settings.get(key, false))
+	workspace_settings[key] = next_on
+	if next_on and _select_main_submode == which:
+		_select_main_submode = "lasso"
+	_rebuild_toolbox_layout()
+	_sync_toolbar()
+	_save_workspace()
+
+
 func _get_shape_slot_modes() -> Array:
 	var raw: Variant = workspace_settings.get("shape_slot_modes", ["line"])
 	var out: Array = []
@@ -6995,6 +7279,8 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 	popup_arrow_box.visible = false
 	popup_shape_corner_row.visible = false
 	popup_shape_slots_row.visible = false
+	if popup_lasso_eraser_box != null:
+		popup_lasso_eraser_box.visible = false
 
 	match tool_type:
 		InkCanvas.Tool.PEN:
@@ -7063,6 +7349,17 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 			chk_popup_eraser_hl.visible = true
 			popup_select_box.visible = false
 			popup_shape_row.visible = false
+		InkCanvas.Tool.LASSO_ERASER:
+			lbl_popup_title.text = "Selection Eraser"
+			popup_size_row.visible = false
+			popup_smooth_row.visible = false
+			popup_opacity_row.visible = false
+			popup_eraser_mode_row.visible = false
+			if popup_lasso_eraser_box != null:
+				popup_lasso_eraser_box.visible = true
+			chk_popup_eraser_hl.visible = true
+			popup_select_box.visible = false
+			popup_shape_row.visible = false
 		InkCanvas.Tool.LASSO_SELECT:
 			lbl_popup_title.text = "Selection Settings"
 			popup_size_row.visible = false
@@ -7117,6 +7414,8 @@ func _toggle_preset_popup(idx: int, anchor_btn: Button) -> void:
 	popup_smooth_row.visible = false
 	popup_opacity_row.visible = false
 	popup_eraser_mode_row.visible = false
+	if popup_lasso_eraser_box != null:
+		popup_lasso_eraser_box.visible = false
 	chk_popup_eraser_hl.visible = false
 	popup_select_box.visible = false
 	popup_shape_row.visible = false
@@ -7304,7 +7603,7 @@ func _sync_toolbar() -> void:
 		return
 	if active_c.current_tool != _last_tracked_tool:
 		_prev_tool = _last_tracked_tool
-		if _last_tracked_tool != InkCanvas.Tool.ERASER and _last_tracked_tool != InkCanvas.Tool.LASSO_ERASER and _last_tracked_tool != InkCanvas.Tool.SCREENSHOT:
+		if _last_tracked_tool != InkCanvas.Tool.ERASER and _last_tracked_tool != InkCanvas.Tool.LASSO_ERASER and _last_tracked_tool != InkCanvas.Tool.SCREENSHOT and _last_tracked_tool != InkCanvas.Tool.VERTICAL_SPACE:
 			_prev_non_eraser_tool = _last_tracked_tool
 		_last_tracked_tool = active_c.current_tool
 	_syncing_toolbar = true
@@ -7415,6 +7714,17 @@ func _sync_toolbar() -> void:
 	if btn_set_eraser_partial != null:
 		btn_set_eraser_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.eraser_partial else Color(1, 1, 1, 0.65)
 		btn_set_eraser_whole.modulate = Color(1.35, 1.35, 1.35) if not active_c.eraser_partial else Color(1, 1, 1, 0.65)
+	if btn_le_partial != null and btn_le_whole != null:
+		btn_le_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.lasso_eraser_partial else Color(1, 1, 1, 0.65)
+		btn_le_whole.modulate = Color(1.35, 1.35, 1.35) if not active_c.lasso_eraser_partial else Color(1, 1, 1, 0.65)
+	if btn_le_lasso != null and btn_le_rect != null:
+		btn_le_lasso.modulate = Color(1.35, 1.35, 1.35) if not active_c.lasso_eraser_rect_mode else Color(1, 1, 1, 0.65)
+		btn_le_rect.modulate = Color(1.35, 1.35, 1.35) if active_c.lasso_eraser_rect_mode else Color(1, 1, 1, 0.65)
+	if btn_set_le_partial != null and btn_set_le_whole != null:
+		btn_set_le_partial.modulate = Color(1.35, 1.35, 1.35) if active_c.lasso_eraser_partial else Color(1, 1, 1, 0.65)
+		btn_set_le_whole.modulate = Color(1.35, 1.35, 1.35) if not active_c.lasso_eraser_partial else Color(1, 1, 1, 0.65)
+	if chk_set_le_rect != null:
+		chk_set_le_rect.set_pressed_no_signal(active_c.lasso_eraser_rect_mode)
 	if slider_set_eraser_size != null:
 		slider_set_eraser_size.set_value_no_signal(active_c.eraser_radius_px)
 		lbl_set_eraser_size_val.text = "%d" % roundi(active_c.eraser_radius_px)
@@ -7430,8 +7740,21 @@ func _sync_toolbar() -> void:
 		chk_popup_select_img.set_pressed_no_signal(active_c.select_images)
 	if chk_popup_select_pdf != null:
 		chk_popup_select_pdf.set_pressed_no_signal(active_c.select_pdfs)
-	if chk_popup_select_rect != null:
-		chk_popup_select_rect.set_pressed_no_signal(active_c.selection_rect_mode)
+	if btn_sel_mode_lasso != null and btn_sel_mode_rect != null and btn_sel_mode_vspace != null:
+		var is_vs := (active_c.current_tool == InkCanvas.Tool.VERTICAL_SPACE)
+		var is_rect := (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode)
+		var is_lasso := (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and not active_c.selection_rect_mode)
+		btn_sel_mode_lasso.modulate = Color(1.35, 1.35, 1.35) if is_lasso else Color(1, 1, 1, 0.65)
+		btn_sel_mode_rect.modulate = Color(1.35, 1.35, 1.35) if is_rect else Color(1, 1, 1, 0.65)
+		btn_sel_mode_vspace.modulate = Color(1.35, 1.35, 1.35) if is_vs else Color(1, 1, 1, 0.65)
+	if btn_sel_sep_rect != null:
+		var sep_r := bool(workspace_settings.get("separate_rect_select_btn", false))
+		btn_sel_sep_rect.text = "−" if sep_r else "+"
+		btn_sel_sep_rect.modulate = Color(1.35, 1.35, 1.35) if sep_r else Color(1, 1, 1, 0.72)
+	if btn_sel_sep_vspace != null:
+		var sep_v := bool(workspace_settings.get("separate_vspace_btn", false))
+		btn_sel_sep_vspace.text = "−" if sep_v else "+"
+		btn_sel_sep_vspace.modulate = Color(1.35, 1.35, 1.35) if sep_v else Color(1, 1, 1, 0.72)
 	if btn_hull_mode_lasso != null and btn_hull_mode_rect != null:
 		btn_hull_mode_lasso.modulate = Color(1.35, 1.35, 1.35) if not active_c.hull_highlighter_rect_mode else Color(1, 1, 1, 0.65)
 		btn_hull_mode_rect.modulate = Color(1.35, 1.35, 1.35) if active_c.hull_highlighter_rect_mode else Color(1, 1, 1, 0.65)
@@ -7688,9 +8011,29 @@ func _sync_toolbar() -> void:
 		shape_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if active_c.line_shape_mode == SHAPE_MODE_ORDER[i] else Color(1, 1, 1, 0.65)
 	btn_text.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.TEXT else Color(1, 1, 1, 0.7)
 	btn_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.ERASER else Color(1, 1, 1, 0.7)
+	UiIcons.apply_button_icon(btn_lasso_eraser, "rect_eraser" if active_c.lasso_eraser_rect_mode else "lasso_eraser", tool_icon_px)
 	btn_lasso_eraser.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_ERASER else Color(1, 1, 1, 0.7)
-	UiIcons.apply_button_icon(btn_select, "select_square" if active_c.selection_rect_mode else "lasso", tool_icon_px)
-	btn_select.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.LASSO_SELECT else Color(1, 1, 1, 0.7)
+	var sep_rect_tb := bool(workspace_settings.get("separate_rect_select_btn", false))
+	var sep_vs_tb := bool(workspace_settings.get("separate_vspace_btn", false))
+	var main_sel_icon := "lasso"
+	var main_sel_active := false
+	if _select_main_submode == "vspace" and not sep_vs_tb:
+		main_sel_icon = "vertical_space"
+		main_sel_active = (active_c.current_tool == InkCanvas.Tool.VERTICAL_SPACE)
+	elif _select_main_submode == "rect" and not sep_rect_tb:
+		main_sel_icon = "select_square"
+		main_sel_active = (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode)
+	else:
+		main_sel_icon = "lasso"
+		main_sel_active = (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and (not active_c.selection_rect_mode or not sep_rect_tb))
+		if active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode and not sep_rect_tb:
+			main_sel_icon = "select_square"
+	UiIcons.apply_button_icon(btn_select, main_sel_icon, tool_icon_px)
+	btn_select.modulate = Color(1.3, 1.3, 1.3) if main_sel_active else Color(1, 1, 1, 0.7)
+	if btn_rect_select != null:
+		btn_rect_select.modulate = Color(1.3, 1.3, 1.3) if (active_c.current_tool == InkCanvas.Tool.LASSO_SELECT and active_c.selection_rect_mode) else Color(1, 1, 1, 0.7)
+	if btn_vspace != null:
+		btn_vspace.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.VERTICAL_SPACE else Color(1, 1, 1, 0.7)
 	if btn_screenshot != null:
 		btn_screenshot.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.SCREENSHOT else Color(1, 1, 1, 0.7)
 	btn_highlighter.modulate = Color(1.3, 1.3, 1.3) if active_c.current_tool == InkCanvas.Tool.HIGHLIGHTER else Color(1, 1, 1, 0.7)
