@@ -52,6 +52,8 @@ var edit_pdf_page: LineEdit
 var lbl_pdf_page_total: Label
 var _pdf_total_pages: int = 1
 var btn_pdf_outline: Button
+var btn_add_sel_to_outline: Button
+var _outline_thumb_tex_cache: Dictionary = {}
 var _top_right_sep: VSeparator
 var pdf_outline_popup: PanelContainer
 var _pdf_outline_scroll: ScrollContainer
@@ -1528,7 +1530,10 @@ func _update_safe_area_top_padding() -> void:
 	if not is_equal_approx(_tab_panel_style.content_margin_bottom, pad_bot):
 		_tab_panel_style.content_margin_bottom = pad_bot
 	if tab_panel != null:
-		tab_panel.reset_size()
+		tab_panel.update_minimum_size()
+		var tp_par := tab_panel.get_parent()
+		if tp_par is Container:
+			(tp_par as Container).queue_sort()
 	call_deferred("_layout_floating_hud")
 
 
@@ -2150,6 +2155,15 @@ func _setup_top_right_menu() -> void:
 	btn_pdf_outline.pressed.connect(_toggle_pdf_outline_popup)
 	h.add_child(btn_pdf_outline)
 
+	btn_add_sel_to_outline = Button.new()
+	UiIcons.apply_button_icon(btn_add_sel_to_outline, "plus", 16.0)
+	btn_add_sel_to_outline.custom_minimum_size = Vector2(28, 30)
+	btn_add_sel_to_outline.focus_mode = Control.FOCUS_NONE
+	btn_add_sel_to_outline.tooltip_text = "Add selection to Outline"
+	btn_add_sel_to_outline.visible = false
+	btn_add_sel_to_outline.pressed.connect(_on_add_selection_to_outline_pressed)
+	h.add_child(btn_add_sel_to_outline)
+
 	_top_right_sep = VSeparator.new()
 	_top_right_sep.visible = false
 	h.add_child(_top_right_sep)
@@ -2592,11 +2606,50 @@ func _on_add_custom_outline_pressed() -> void:
 	if c == null:
 		return
 	var title := _custom_outline_title_edit.text.strip_edges() if _custom_outline_title_edit != null else ""
-	c.add_custom_outline_entry(title, 0)
+	if title.is_empty() and c.has_outline_addable_selection():
+		c.add_selection_to_custom_outline(0)
+	else:
+		c.add_custom_outline_entry(title, 0)
 	if _custom_outline_title_edit != null:
 		_custom_outline_title_edit.text = ""
 	_outline_active_tab = "custom"
 	_populate_pdf_outline_for_canvas(c)
+
+
+func _on_add_selection_to_outline_pressed() -> void:
+	var c := get_active_canvas()
+	if c == null or not c.has_outline_addable_selection():
+		return
+	var added_idx := c.add_selection_to_custom_outline(0)
+	if added_idx < 0:
+		return
+	_outline_active_tab = "custom"
+	if pdf_outline_popup != null and pdf_outline_popup.visible:
+		_populate_pdf_outline_for_canvas(c)
+	if btn_pdf_outline != null:
+		btn_pdf_outline.modulate = Color(1.35, 1.35, 1.35, 1.0)
+		get_tree().create_timer(0.28).timeout.connect(func():
+			if is_instance_valid(btn_pdf_outline):
+				btn_pdf_outline.modulate = Color(1.0, 1.0, 1.0, 1.0)
+		)
+
+
+func _get_outline_thumb_texture(b64: String) -> ImageTexture:
+	if b64.is_empty():
+		return null
+	if _outline_thumb_tex_cache.has(b64):
+		return _outline_thumb_tex_cache[b64]
+	var raw := Marshalls.base64_to_raw(b64)
+	if raw.is_empty():
+		return null
+	var img := Image.new()
+	if img.load_png_from_buffer(raw) != OK or img.is_empty():
+		return null
+	var tex := ImageTexture.create_from_image(img)
+	if _outline_thumb_tex_cache.size() > 128:
+		_outline_thumb_tex_cache.clear()
+	_outline_thumb_tex_cache[b64] = tex
+	return tex
 
 
 func _sync_pdf_nav_ui() -> void:
@@ -2606,6 +2659,8 @@ func _sync_pdf_nav_ui() -> void:
 	if c == null:
 		pdf_page_box.visible = false
 		btn_pdf_outline.visible = false
+		if btn_add_sel_to_outline != null:
+			btn_add_sel_to_outline.visible = false
 		if _top_right_sep != null:
 			_top_right_sep.visible = false
 		return
@@ -2614,9 +2669,20 @@ func _sync_pdf_nav_ui() -> void:
 	var cur: int = int(st.get("current", 0))
 	var has_pdf := cnt > 0
 	var has_outline := true
-	var vis_changed := (pdf_page_box.visible != has_pdf) or (btn_pdf_outline.visible != has_outline)
+	var can_add_sel := c.has_outline_addable_selection()
+	var vis_changed := (pdf_page_box.visible != has_pdf) or (btn_pdf_outline.visible != has_outline) or (btn_add_sel_to_outline != null and btn_add_sel_to_outline.visible != can_add_sel)
 	pdf_page_box.visible = has_pdf
 	btn_pdf_outline.visible = has_outline
+	if btn_add_sel_to_outline != null:
+		btn_add_sel_to_outline.visible = can_add_sel
+		if can_add_sel:
+			var sk := c.get_outline_selection_kind()
+			if sk == "text":
+				btn_add_sel_to_outline.tooltip_text = "Add selected text to Outline"
+			elif sk == "handwriting":
+				btn_add_sel_to_outline.tooltip_text = "Add handwritten title to Outline"
+			else:
+				btn_add_sel_to_outline.tooltip_text = "Add selection to Outline"
 	if _top_right_sep != null:
 		_top_right_sep.visible = (has_pdf or has_outline)
 	if has_pdf:
@@ -2633,6 +2699,8 @@ func _sync_pdf_nav_ui() -> void:
 		if _pdf_outline_owner_canvas != c:
 			_populate_pdf_outline_for_canvas(c)
 	if pdf_outline_popup != null and pdf_outline_popup.visible:
+		if _outline_showing_custom and _pdf_outline_owner_canvas == c and _pdf_outline_rows.size() != c.get_custom_outline().size():
+			_populate_pdf_outline_for_canvas(c)
 		_update_pdf_outline_current()
 	if vis_changed and top_right_menu != null:
 		top_right_menu.reset_size()
@@ -2742,17 +2810,35 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 					re.call_deferred("grab_focus")
 					re.call_deferred("select_all")
 				else:
+					var thumb_b64 := str(it.get("thumb_b64", ""))
+					var thumb_tex: ImageTexture = _get_outline_thumb_texture(thumb_b64) if not thumb_b64.is_empty() else null
 					title_btn = Button.new()
 					title_btn.flat = true
 					title_btn.focus_mode = Control.FOCUS_NONE
 					title_btn.mouse_filter = Control.MOUSE_FILTER_PASS
 					title_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-					title_btn.custom_minimum_size = Vector2(0, ol_row_h)
+					title_btn.custom_minimum_size = Vector2(0, maxf(ol_row_h, 28.0) if thumb_tex != null else ol_row_h)
 					title_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
 					title_btn.clip_text = true
 					title_btn.add_theme_font_size_override("font_size", ol_fs)
-					title_btn.text = title
-					title_btn.tooltip_text = title + " (double-click to rename)"
+					if thumb_tex != null:
+						title_btn.text = ""
+						title_btn.tooltip_text = title + " (handwritten — double-click to rename)"
+						var tr := TextureRect.new()
+						tr.texture = thumb_tex
+						tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+						tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+						tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT
+						tr.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+						tr.offset_left = 4.0
+						tr.offset_right = -4.0
+						tr.offset_top = 2.0
+						tr.offset_bottom = -2.0
+						tr.modulate = pal.get("text", Color.WHITE)
+						title_btn.add_child(tr)
+					else:
+						title_btn.text = title
+						title_btn.tooltip_text = title + " (double-click to rename)"
 					title_btn.gui_input.connect(func(ev: InputEvent):
 						if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed and ev.double_click:
 							_custom_outline_renaming_idx = row_idx
@@ -4481,7 +4567,7 @@ func _update_top_menus_docking() -> void:
 	if tab_panel == null or tab_bar_row == null or tab_center_box == null or canvas_area == null or top_left_menu == null or top_right_menu == null:
 		return
 	var single_tab := _is_single_tab_hidden()
-	var bar_w := tab_panel.size.x - 16.0
+	var bar_w := (tab_panel.size.x if tab_panel.size.x > 120.0 else size.x) - 16.0
 	if bar_w <= 1.0:
 		bar_w = canvas_area.size.x - 16.0
 	if bar_w <= 1.0:
@@ -9305,7 +9391,10 @@ func _setup_tabbar_settings_popup() -> void:
 		_rebuild_tabs_ui()
 		_update_top_menus_docking()
 		if tab_panel != null:
-			tab_panel.reset_size()
+			tab_panel.update_minimum_size()
+			var tp_par := tab_panel.get_parent()
+			if tp_par is Container:
+				(tp_par as Container).queue_sort()
 		call_deferred("_layout_floating_hud")
 	)
 	v.add_child(chk_tab_compact)
@@ -11363,6 +11452,7 @@ func _rebuild_tabs_ui() -> void:
 		[btn_redo, "redo"],
 		[btn_finger_draw, "finger_draw"],
 		[btn_pdf_outline, "outline"],
+		[btn_add_sel_to_outline, "plus"],
 		[btn_settings, "more_vertical"],
 	]:
 		var tb_top: Button = pair[0]

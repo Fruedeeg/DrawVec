@@ -38,6 +38,7 @@ var saved_pen_preset_size: float = -1.0
 var custom_outline: Array[Dictionary] = []
 var _custom_outline_ver: int = 0
 var _last_reported_custom_outline_idx: int = -1
+var _last_reported_outline_sel: bool = false
 
 @export var text_size := 20.0:
 	set(v):
@@ -308,6 +309,7 @@ var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_arrange_grid: Button
+var btn_sel_add_outline: Button
 const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
 var _last_select_text_tap_item: NoteText = null
@@ -2799,13 +2801,17 @@ func get_custom_outline() -> Array[Dictionary]:
 func _serialize_custom_outline() -> Array:
 	var out: Array = []
 	for it in custom_outline:
-		out.append({
+		var d := {
 			"title": str(it.get("title", "")),
 			"cx": float(it.get("cx", 0.0)),
 			"cy": float(it.get("cy", 0.0)),
 			"top_y": float(it.get("top_y", 0.0)),
 			"depth": clampi(int(it.get("depth", 0)), 0, 4)
-		})
+		}
+		var tb := str(it.get("thumb_b64", ""))
+		if not tb.is_empty():
+			d["thumb_b64"] = tb
+		out.append(d)
 	return out
 
 
@@ -2820,15 +2826,200 @@ func _load_custom_outline(raw: Variant) -> void:
 			continue
 		var it: Dictionary = it_var
 		var title := str(it.get("title", "")).strip_edges()
-		if title.is_empty():
+		var tb := str(it.get("thumb_b64", ""))
+		if title.is_empty() and tb.is_empty():
 			continue
-		custom_outline.append({
-			"title": title,
+		var entry := {
+			"title": title if not title.is_empty() else "Note",
 			"cx": float(it.get("cx", 0.0)),
 			"cy": float(it.get("cy", 0.0)),
 			"top_y": float(it.get("top_y", it.get("cy", 0.0))),
 			"depth": clampi(int(it.get("depth", 0)), 0, 4)
-		})
+		}
+		if not tb.is_empty():
+			entry["thumb_b64"] = tb
+		custom_outline.append(entry)
+
+
+func has_outline_addable_selection() -> bool:
+	if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
+		return true
+	return _has_selection()
+
+
+func get_outline_selection_kind() -> String:
+	if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
+		return "text"
+	if not selected_texts.is_empty() and selected_strokes.is_empty():
+		return "text"
+	if not selected_strokes.is_empty():
+		return "handwriting"
+	if not selected_images.is_empty():
+		return "image"
+	return ""
+
+
+func _notify_outline_selection_if_changed() -> void:
+	var cur := has_outline_addable_selection()
+	if cur != _last_reported_outline_sel:
+		_last_reported_outline_sel = cur
+		pdf_view_changed.emit()
+
+
+func _render_strokes_outline_thumb_b64(src_strokes: Array[Stroke]) -> String:
+	if src_strokes.is_empty():
+		return ""
+	var use_strokes: Array[Stroke] = []
+	for s in src_strokes:
+		if not s.is_highlighter and not s.points.is_empty():
+			use_strokes.append(s)
+	if use_strokes.is_empty():
+		for s in src_strokes:
+			if not s.points.is_empty():
+				use_strokes.append(s)
+	if use_strokes.is_empty():
+		return ""
+	var has_b := false
+	var wb := Rect2()
+	for s in use_strokes:
+		var sb := s.bounds
+		if sb.size == Vector2.ZERO and not s.points.is_empty():
+			sb = Rect2(s.points[0], Vector2(1.0, 1.0))
+			for pt in s.points:
+				sb = sb.expand(pt)
+		if not has_b:
+			wb = sb
+			has_b = true
+		else:
+			wb = wb.merge(sb)
+	if not has_b or wb.size.x < 0.01 and wb.size.y < 0.01:
+		return ""
+	var pad := 4.0
+	var target_h := 44.0
+	var max_w := 340.0
+	var inner_h := target_h - pad * 2.0
+	var src_w := maxf(4.0, wb.size.x)
+	var src_h := maxf(4.0, wb.size.y)
+	var scale := inner_h / src_h
+	var draw_w := src_w * scale
+	if draw_w > max_w - pad * 2.0:
+		scale = (max_w - pad * 2.0) / src_w
+		draw_w = src_w * scale
+	var draw_h := src_h * scale
+	var img_w := clampi(int(ceilf(draw_w + pad * 2.0)), 28, int(max_w))
+	var img_h := int(target_h)
+	var off_x := pad
+	var off_y := (float(img_h) - draw_h) * 0.5
+	var img := Image.create(img_w, img_h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for s in use_strokes:
+		var pts := s.points
+		var ws := s.widths
+		var n := pts.size()
+		if n == 0:
+			continue
+		var def_w := 2.2
+		if n == 1:
+			var p := Vector2((pts[0].x - wb.position.x) * scale + off_x, (pts[0].y - wb.position.y) * scale + off_y)
+			var r := clampf((ws[0] if ws.size() > 0 else def_w) * scale * 0.5, 1.0, 4.0)
+			_raster_thumb_capsule(img, img_w, img_h, p, p, r)
+			continue
+		for k in range(n - 1):
+			var p0 := Vector2((pts[k].x - wb.position.x) * scale + off_x, (pts[k].y - wb.position.y) * scale + off_y)
+			var p1 := Vector2((pts[k + 1].x - wb.position.x) * scale + off_x, (pts[k + 1].y - wb.position.y) * scale + off_y)
+			var w0 := ws[k] if k < ws.size() else def_w
+			var w1 := ws[k + 1] if (k + 1) < ws.size() else w0
+			var r := clampf((w0 + w1) * 0.25 * scale, 1.0, 4.0)
+			_raster_thumb_capsule(img, img_w, img_h, p0, p1, r)
+	var png := img.save_png_to_buffer()
+	if png.is_empty():
+		return ""
+	return Marshalls.raw_to_base64(png)
+
+
+func _raster_thumb_capsule(img: Image, w: int, h: int, a: Vector2, b: Vector2, radius: float) -> void:
+	var pad_r := radius + 1.2
+	var x0 := clampi(int(floorf(minf(a.x, b.x) - pad_r)), 0, w - 1)
+	var x1 := clampi(int(ceilf(maxf(a.x, b.x) + pad_r)), 0, w - 1)
+	var y0 := clampi(int(floorf(minf(a.y, b.y) - pad_r)), 0, h - 1)
+	var y1 := clampi(int(ceilf(maxf(a.y, b.y) + pad_r)), 0, h - 1)
+	var ab := b - a
+	var ab_len2 := ab.length_squared()
+	for py in range(y0, y1 + 1):
+		var cy := float(py) + 0.5
+		for px in range(x0, x1 + 1):
+			var cx := float(px) + 0.5
+			var dist: float
+			if ab_len2 <= 0.0001:
+				dist = Vector2(cx - a.x, cy - a.y).length()
+			else:
+				var t := clampf(((cx - a.x) * ab.x + (cy - a.y) * ab.y) / ab_len2, 0.0, 1.0)
+				var qx := a.x + ab.x * t
+				var qy := a.y + ab.y * t
+				dist = Vector2(cx - qx, cy - qy).length()
+			var cov := clampf(radius + 0.65 - dist, 0.0, 1.0)
+			if cov > 0.001:
+				var prev := img.get_pixel(px, py)
+				if cov > prev.a:
+					img.set_pixel(px, py, Color(1.0, 1.0, 1.0, cov))
+
+
+func add_selection_to_custom_outline(depth: int = 0) -> int:
+	if not has_outline_addable_selection():
+		return -1
+	var title := ""
+	var thumb_b64 := ""
+	var target_rect := Rect2()
+	if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
+		var r := text_editor.get_selection_range()
+		var sub := editing_text.text.substr(r.x, maxi(0, r.y - r.x)).strip_edges().replace("\r", " ").replace("\n", " ")
+		if sub.length() > 80:
+			sub = sub.substr(0, 77) + "..."
+		title = sub if not sub.is_empty() else ("Section %d" % (custom_outline.size() + 1))
+		target_rect = editing_text.get_bounds()
+	elif not selected_texts.is_empty() and selected_strokes.is_empty():
+		var raw_t := selected_texts[0].text.strip_edges()
+		var first_ln := raw_t.split("\n")[0].strip_edges() if not raw_t.is_empty() else ""
+		if first_ln.length() > 80:
+			first_ln = first_ln.substr(0, 77) + "..."
+		title = first_ln if not first_ln.is_empty() else ("Section %d" % (custom_outline.size() + 1))
+		target_rect = selection_rect if selection_rect.size != Vector2.ZERO else selected_texts[0].get_bounds()
+	elif not selected_strokes.is_empty():
+		thumb_b64 = _render_strokes_outline_thumb_b64(selected_strokes)
+		if not selected_texts.is_empty():
+			var raw_t := selected_texts[0].text.strip_edges()
+			var first_ln := raw_t.split("\n")[0].strip_edges() if not raw_t.is_empty() else ""
+			if first_ln.length() > 80:
+				first_ln = first_ln.substr(0, 77) + "..."
+			title = first_ln
+		if title.is_empty():
+			title = "Note %d" % (custom_outline.size() + 1)
+		target_rect = selection_rect
+	elif not selected_images.is_empty():
+		title = "Image %d" % (custom_outline.size() + 1)
+		target_rect = selection_rect if selection_rect.size != Vector2.ZERO else selected_images[0].get_bounds()
+	var z := maxf(0.05, zoom)
+	var vw := size.x if size.x > 1.0 else 1280.0
+	var vh := size.y if size.y > 1.0 else 800.0
+	var cx := target_rect.get_center().x if target_rect.size != Vector2.ZERO else (origin.x + (vw * 0.5) / z)
+	var cy := target_rect.get_center().y if target_rect.size != Vector2.ZERO else (origin.y + (vh * 0.5) / z)
+	var top_y := target_rect.position.y if target_rect.size != Vector2.ZERO else (origin.y + 16.0 / z)
+	var entry := {
+		"title": title,
+		"cx": cx,
+		"cy": cy,
+		"top_y": top_y,
+		"depth": clampi(depth, 0, 4)
+	}
+	if not thumb_b64.is_empty():
+		entry["thumb_b64"] = thumb_b64
+	var ins_idx := custom_outline.size()
+	custom_outline.append(entry)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+	return ins_idx
 
 
 func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = -1) -> int:
@@ -2875,6 +3066,7 @@ func rename_custom_outline_entry(idx: int, new_title: String) -> void:
 	if clean.is_empty():
 		return
 	custom_outline[idx]["title"] = clean
+	custom_outline[idx].erase("thumb_b64")
 	_custom_outline_ver += 1
 	mark_content_dirty()
 	pdf_view_changed.emit()
@@ -13465,6 +13657,7 @@ func _set_tool(t: Tool) -> void:
 
 
 func _update_text_format_menu() -> void:
+	_notify_outline_selection_if_changed()
 	if text_format_menu == null:
 		return
 	if not _is_editing_text():
@@ -13543,6 +13736,7 @@ func _on_selection_opacity_slider_changed(v: float) -> void:
 
 
 func _update_selection_menu() -> void:
+	_notify_outline_selection_if_changed()
 	if selection_menu == null:
 		return
 
@@ -14372,6 +14566,16 @@ func _setup_gui() -> void:
 	btn_sel_arrange_grid.visible = false
 	btn_sel_arrange_grid.pressed.connect(arrange_selected_images_in_grid)
 	m_hbox.add_child(btn_sel_arrange_grid)
+
+	btn_sel_add_outline = Button.new()
+	btn_sel_add_outline.custom_minimum_size = Vector2(32, 30)
+	UiIcons.apply_button_icon(btn_sel_add_outline, "outline", 18.0)
+	btn_sel_add_outline.focus_mode = Control.FOCUS_NONE
+	btn_sel_add_outline.tooltip_text = "Add Selection to Outline"
+	btn_sel_add_outline.pressed.connect(func():
+		add_selection_to_custom_outline(0)
+	)
+	m_hbox.add_child(btn_sel_add_outline)
 
 	# Inline WYSIWYG rich text editor for Text Tool
 	text_editor = RichNoteTextEditor.new()
