@@ -21,6 +21,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var started = false
 	private var rpcSocket: Int32 = -1
 	private var rpcPort: UInt16 = 0
+	private var tcpServerAlive = false
 	private var udpSocket: Int32 = -1
 	private var udpPort: UInt16 = 0
 	private var pendingEvents: [[String: Any]] = []
@@ -91,6 +92,30 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			name: UIScene.didActivateNotification,
 			object: nil
 		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppWillEnterForeground),
+			name: UIApplication.willEnterForegroundNotification,
+			object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppWillEnterForeground),
+			name: UIScene.willEnterForegroundNotification,
+			object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppWillResignActive),
+			name: UIApplication.willResignActiveNotification,
+			object: nil
+		)
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onAppWillResignActive),
+			name: UIApplication.didEnterBackgroundNotification,
+			object: nil
+		)
 
 		DispatchQueue.main.async {
 			self.swizzleStatusBarIfNeeded(for: nil)
@@ -98,8 +123,75 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 	}
 
+	@objc private func onAppWillResignActive() {
+		pushEvent([
+			"event": "pencil_state",
+			"active": false,
+			"phase": "cancelled",
+			"pressure": Float(0.0),
+			"nx": Float(0.0),
+			"ny": Float(0.0)
+		], queueFallback: false)
+	}
+
+	@objc private func onAppWillEnterForeground() {
+		DispatchQueue.global(qos: .userInitiated).async {
+			self.ensureSocketsAlive()
+		}
+		DispatchQueue.main.async {
+			self.attachToMainWindowIfNeeded()
+		}
+	}
+
 	@objc private func onAppDidBecomeActive() {
+		DispatchQueue.global(qos: .userInitiated).async {
+			self.ensureSocketsAlive()
+		}
 		attachToMainWindowIfNeeded()
+	}
+
+	private func isSocketValid(_ fd: Int32) -> Bool {
+		if fd < 0 {
+			return false
+		}
+		if fcntl(fd, F_GETFD) == -1 {
+			return false
+		}
+		var errVal: Int32 = 0
+		var errLen = socklen_t(MemoryLayout<Int32>.size)
+		if getsockopt(fd, SOL_SOCKET, SO_ERROR, &errVal, &errLen) != 0 {
+			return false
+		}
+		return errVal == 0
+	}
+
+	private func ensureSocketsAlive() {
+		lock.lock()
+		let needUDP = (udpSocket < 0 || fcntl(udpSocket, F_GETFD) == -1)
+		let oldUDP = needUDP ? udpSocket : -1
+		if needUDP {
+			udpSocket = -1
+		}
+		let needTCP = (!tcpServerAlive || !isSocketValid(rpcSocket))
+		let oldTCP = needTCP ? rpcSocket : -1
+		if needTCP {
+			rpcSocket = -1
+			tcpServerAlive = false
+		}
+		lock.unlock()
+
+		if oldUDP >= 0 {
+			Darwin.close(oldUDP)
+		}
+		if needUDP {
+			startUDPClientSocket()
+		}
+		if oldTCP >= 0 {
+			Darwin.close(oldTCP)
+		}
+		if needTCP {
+			startTCPServer()
+		}
 	}
 
 	private func scheduleAttachRetry(attempts: Int) {
@@ -188,6 +280,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		lock.lock()
 		rpcSocket = fd
 		rpcPort = port
+		tcpServerAlive = true
 		lock.unlock()
 
 		let portURL = bridgeDir().appendingPathComponent("rpc_port.txt")
@@ -208,8 +301,25 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				}
 			}
 			if clientFD < 0 {
-				if errno == EINTR {
+				if errno == EINTR || errno == EAGAIN || errno == ECONNABORTED {
 					continue
+				}
+				lock.lock()
+				if rpcSocket == serverFD {
+					Darwin.close(rpcSocket)
+					rpcSocket = -1
+					tcpServerAlive = false
+				}
+				lock.unlock()
+				DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+					DispatchQueue.main.async {
+						let isBg = (UIApplication.shared.applicationState == .background)
+						if !isBg {
+							DispatchQueue.global(qos: .userInitiated).async {
+								self.ensureSocketsAlive()
+							}
+						}
+					}
 				}
 				break
 			}
@@ -389,7 +499,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 	}
 
-	private func sendUDP(_ payload: [String: Any]) {
+	private func sendUDP(_ payload: [String: Any], allowRetry: Bool = true) {
 		lock.lock()
 		let fd = udpSocket
 		let port = udpPort
@@ -403,13 +513,28 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		dest.sin_family = sa_family_t(AF_INET)
 		dest.sin_port = port.bigEndian
 		dest.sin_addr = in_addr(s_addr: UInt32(0x7F000001).bigEndian)
+		var sentBytes: Int = -1
+		var sendErr: Int32 = 0
 		data.withUnsafeBytes { rawBuf in
 			guard let base = rawBuf.baseAddress else { return }
-			_ = withUnsafePointer(to: &dest) {
+			sentBytes = withUnsafePointer(to: &dest) {
 				$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
 					Darwin.sendto(fd, base, data.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
 				}
 			}
+			if sentBytes < 0 {
+				sendErr = errno
+			}
+		}
+		if allowRetry && sentBytes < 0 && (sendErr == EBADF || sendErr == ENOTCONN || sendErr == EPIPE || sendErr == ENETDOWN) {
+			lock.lock()
+			if udpSocket == fd {
+				Darwin.close(udpSocket)
+				udpSocket = -1
+			}
+			lock.unlock()
+			startUDPClientSocket()
+			sendUDP(payload, allowRetry: false)
 		}
 	}
 

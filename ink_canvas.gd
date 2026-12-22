@@ -26,6 +26,7 @@ var ink_layer: Node2D
 @export var paper_color := Color(0.98, 0.97, 0.94)
 @export var dark_mode: bool = false
 @export var dark_mode_invert_images: bool = false
+@export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
 @export var brush_size := 2.5:
 	set(v):
 		if is_equal_approx(brush_size, v):
@@ -33,6 +34,10 @@ var ink_layer: Node2D
 		brush_size = v
 		if is_node_ready() and not selected_strokes.is_empty():
 			_change_selected_strokes_size(v)
+var saved_pen_preset_size: float = -1.0
+var custom_outline: Array[Dictionary] = []
+var _custom_outline_ver: int = 0
+var _last_reported_custom_outline_idx: int = -1
 
 @export var text_size := 20.0:
 	set(v):
@@ -62,6 +67,16 @@ var ink_layer: Node2D
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
 @export_enum("Low:0", "Medium:1", "High:2") var pdf_quality: int = 2
 @export var fast_nav_low_res := false
+@export_range(0.5, 1.5, 0.05) var pdf_scale_mult: float = 1.0
+@export_range(2.0, 16.0, 0.5) var pdf_max_zoom_scale: float = 12.0
+@export var pdf_max_tex_side: int = 4096
+@export var pdf_deep_tiles_enabled: bool = true
+@export_range(0, 4) var pdf_preload_pages: int = 2
+@export_range(64, 512, 32) var pdf_cache_mb: int = 192
+@export_range(1, 4) var pdf_worker_threads: int = 3
+@export_range(60, 350, 10) var pdf_zoom_debounce_ms: int = 120
+@export var raw_stylus_input: bool = true
+@export var unload_inactive_tab_pdfs: bool = true
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
 @export var selection_fill_enabled := false
@@ -85,7 +100,12 @@ var ink_layer: Node2D
 @export var pen_inverted_uses_whole_stroke := true
 @export var auto_select_inserted := true
 @export var touch_multitap_undo_redo := true
-@export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve"
+@export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords"
+@export var coord_axes_mode: int = 0
+@export var coord_arrows: int = 1
+@export var coord_ticks: bool = true
+@export var coord_grid: bool = false
+@export_range(8.0, 200.0) var coord_tick_step: float = 32.0
 @export_range(0.35, 3.0) var arrow_head_scale := 1.0
 @export var arrow_head_style := 0
 @export var line_dashed := false
@@ -119,6 +139,7 @@ var ink_layer: Node2D
 @export var selection_size_slider_mode: int = SliderPlacement.BOTH
 @export var selection_opacity_slider_mode: int = SliderPlacement.BOTH
 @export var rotate_zone_px: float = 28.0
+@export var min_selection_box_px: float = 60.0
 var selection_top_bar_y: float = 14.0
 @export_range(0.05, 1.0) var highlighter_opacity := 0.48
 @export_range(0.05, 1.0) var hull_highlighter_opacity := 0.48
@@ -210,10 +231,28 @@ var _pdf_queue: Array[NoteImage] = []
 var _pdf_timer: Timer
 var _pdf_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
 var _pdf_inflight: Dictionary = {}
+var _pdf_tile_queue: Array[NoteImage] = []
+var _pdf_tile_inflight: Dictionary = {}
 var _pdf_task_ids: Array[int] = []
 var _last_pdf_update_msec := -10000
 var _last_pdf_view_center := Vector2.ZERO
 const MAX_PDF_WORKERS := 4
+var _raw_input_active := false
+var _background_throttled := false
+var _cached_pdf_pages: Array[NoteImage] = []
+var _cached_non_pdf_images: Array[NoteImage] = []
+var _pdf_pages_y_sorted := false
+var _pdf_max_page_h := 0.0
+var _cached_draw_order_size := -1
+var _cached_images_size := -1
+var _cached_note_is_tall := false
+var _note_tall_dirty := true
+var _last_pdf_stats_origin := Vector2(INF, INF)
+var _last_pdf_stats_zoom := -1.0
+var _last_pdf_stats_size := Vector2.ZERO
+var _last_pdf_stats_img_count := -1
+var _ink_vp_was_empty := false
+var _bg_hl_had_content := false
 
 var _img_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
 var _img_load_queue: Array[Dictionary] = []
@@ -285,11 +324,14 @@ var selected_texts: Array[NoteText] = []
 var selected_strokes_map: Dictionary = {}
 var selected_images_map: Dictionary = {}
 var selected_texts_map: Dictionary = {}
+const MIN_SELECTION_BOX_SCREEN_PX := 60.0
 var selection_rect := Rect2()
 var selection_drag_mode := 0
 var selection_drag_handle := -1
 var selection_drag_start := Vector2.ZERO
 var selection_initial_rect := Rect2()
+var selection_initial_box_world := Rect2()
+var selection_live_box_world := Rect2()
 var selection_initial_angle := 0.0
 var selection_move_offset := Vector2.ZERO
 var selection_orig_strokes_data: Array = []
@@ -304,6 +346,19 @@ var selection_scale_pivot := Vector2.ZERO
 var selection_scale_factor := Vector2.ONE
 var selection_rot_pivot := Vector2.ZERO
 var selection_rot_angle := 0.0
+
+var _sel_live_base_node: Node2D
+var _sel_live_node: Node2D
+var _sel_live_bg_node: Node2D
+var _sel_live_pdf_node: Node2D
+var _sel_live_img_node: Node2D
+var _sel_live_ink_node: Node2D
+var _sel_live_top_hl_node: Node2D
+var _sel_live_hl_pools: Dictionary = {"bg": [], "top": []}
+var _sel_live_hl_slots: Array[int] = []
+var _sel_live_active := false
+var _sel_live_ro := Vector2.ZERO
+var _sel_live_zoom := 1.0
 
 var vspace_active := false
 var vspace_start_y := 0.0
@@ -372,6 +427,8 @@ var cursor_inside := false
 var hl_composite: ColorRect
 var _hl_mat: ShaderMaterial
 var _hl_pool: Array[Dictionary] = []  # pooled {vp, layer, strokes} (max 8)
+var _live_hl_slot: int = -1
+var _live_hl_ref: Stroke = null
 var selection_opacity_row: HBoxContainer
 var selection_opacity_slider: HSlider
 var lbl_selection_opacity: Label
@@ -389,6 +446,16 @@ var selection_corner_radius_row: HBoxContainer
 var selection_corner_radius_slider: HSlider
 var lbl_selection_corner_radius: Label
 var _last_corner_radius_undo_msec := -10000
+var selection_coords_box: VBoxContainer
+var selection_coord_mode_buttons: Array[Button] = []
+var selection_coord_arrow_buttons: Array[Button] = []
+var chk_sel_coord_ticks: CheckButton
+var chk_sel_coord_grid: CheckButton
+var slider_sel_coord_step: HSlider
+var lbl_sel_coord_step: Label
+var _last_coords_undo_msec := -10000
+const COORD_MODE_ICONS := ["coord_cross", "coord_quad1", "coord_right", "coord_3d"]
+const COORD_MODE_TOOLTIPS := ["4-Quadrant Cross Axes", "1st-Quadrant L Axes", "Right-Half (⊢) Axes", "3D XYZ Axes"]
 var screenshot_drag_active := false
 var screenshot_start_screen := Vector2.ZERO
 var screenshot_cur_screen := Vector2.ZERO
@@ -432,10 +499,12 @@ var grid_rect: ColorRect
 var _grid_mat: ShaderMaterial
 var bg_hl_layer: Node2D
 var pdf_layer: Node2D
+var _pdf_light_mat: ShaderMaterial
 var _pdf_dark_mat: ShaderMaterial
+var _dark_adapt_mat: ShaderMaterial
 var layer: Node2D
 var shown: TextureRect
-var _ink_light_mat: CanvasItemMaterial
+var _ink_light_mat: ShaderMaterial
 var _ink_dark_mat: ShaderMaterial
 var _hl_dark_mat: ShaderMaterial
 var overlay: Node2D
@@ -490,9 +559,12 @@ var is_active_canvas: bool = true
 
 
 static var _shared_grid_shader: Shader = null
+static var _shared_pdf_light_shader: Shader = null
 static var _shared_pdf_dark_shader: Shader = null
+static var _shared_dark_adapt_shader: Shader = null
 static var _shared_km_shader: Shader = null
 static var _shared_km_dark_shader: Shader = null
+static var _shared_ink_light_shader: Shader = null
 static var _shared_ink_dark_shader: Shader = null
 static var _shared_mixbox_lut: Texture2D = null
 
@@ -501,7 +573,7 @@ func _ready() -> void:
 	
 	_pdf_timer = Timer.new()
 	_pdf_timer.one_shot = true
-	_pdf_timer.wait_time = 0.06
+	_pdf_timer.wait_time = 0.12
 	_pdf_timer.timeout.connect(_update_pdf_pages)
 	add_child(_pdf_timer)
 
@@ -525,7 +597,7 @@ func _ready() -> void:
 
 	clip_contents = true
 	
-	Input.use_accumulated_input = false
+	Input.use_accumulated_input = true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
@@ -534,7 +606,7 @@ func _ready() -> void:
 	viewport.transparent_bg = false
 	viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	viewport.size_2d_override_stretch = true
-	viewport.msaa_2d = msaa_level as Viewport.MSAA
+	viewport.msaa_2d = Viewport.MSAA_DISABLED
 	add_child(viewport)
 
 	if _shared_grid_shader == null:
@@ -622,22 +694,123 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 		h = (rgb.r - rgb.g) / d + 4.0;
 	}
 	h /= 6.0;
-	float lift = d * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
+	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
 	l_dark = min(0.94, l_dark + lift);
 	return _hsl_to_rgb_c(h, d, l_dark);
 }
 """
 
+	const DARK_ADAPT_PDF_GLSL := """
+vec3 _dark_adapt_pdf_rgb(vec3 rgb, float gamma_exp) {
+	float cmax = max(rgb.r, max(rgb.g, rgb.b));
+	float cmin = min(rgb.r, min(rgb.g, rgb.b));
+	float d = cmax - cmin;
+	float l = 0.5 * (cmax + cmin);
+	float l_inv = pow(clamp(1.0 - l, 0.0, 1.0), gamma_exp);
+	float l_dark = mix(0.085, 0.945, l_inv);
+	if (d <= 0.0001) {
+		return vec3(l_dark);
+	}
+	float h = 0.0;
+	if (cmax == rgb.r) {
+		h = (rgb.g - rgb.b) / d + (rgb.g < rgb.b ? 6.0 : 0.0);
+	} else if (cmax == rgb.g) {
+		h = (rgb.b - rgb.r) / d + 2.0;
+	} else {
+		h = (rgb.r - rgb.g) / d + 4.0;
+	}
+	h /= 6.0;
+	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
+	l_dark = min(0.945, l_dark + lift);
+	return _hsl_to_rgb_c(h, d, l_dark);
+}
+"""
+
+	const PDF_CRISP_SAMPLE_GLSL := """
+	vec2 _pdf_tex_sz = vec2(textureSize(TEXTURE, 0));
+	vec2 _pdf_dx = dFdx(UV);
+	vec2 _pdf_dy = dFdy(UV);
+	float _pdf_footprint = max(length(_pdf_dx * _pdf_tex_sz), length(_pdf_dy * _pdf_tex_sz));
+	vec4 _pdf_sample;
+	if (_pdf_footprint <= 1.18) {
+		_pdf_sample = textureLod(TEXTURE, UV, 0.0);
+	} else if (_pdf_footprint <= 2.2) {
+		float _pdf_spread = clamp((_pdf_footprint - 1.0) / _pdf_footprint, 0.0, 0.5) * 0.5;
+		vec2 _pdf_ox = _pdf_dx * _pdf_spread;
+		vec2 _pdf_oy = _pdf_dy * _pdf_spread;
+		_pdf_sample = 0.25 * (
+			textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
+		);
+	} else {
+		float _pdf_t = clamp((_pdf_footprint - 2.2) / 0.8, 0.0, 1.0);
+		vec2 _pdf_ox = _pdf_dx * 0.25;
+		vec2 _pdf_oy = _pdf_dy * 0.25;
+		vec4 _pdf_ss = 0.25 * (
+			textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
+			textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
+		);
+		_pdf_sample = mix(_pdf_ss, texture(TEXTURE, UV), _pdf_t);
+	}
+"""
+
+	if _shared_pdf_light_shader == null:
+		_shared_pdf_light_shader = Shader.new()
+		_shared_pdf_light_shader.code = "shader_type canvas_item;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + "\tCOLOR = _pdf_sample * _v_mod;\n}\n"
+	_pdf_light_mat = ShaderMaterial.new()
+	_pdf_light_mat.shader = _shared_pdf_light_shader
+
 	if _shared_pdf_dark_shader == null:
 		_shared_pdf_dark_shader = Shader.new()
-		_shared_pdf_dark_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
-void fragment() {
-	vec4 tex = texture(TEXTURE, UV) * COLOR;
-	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
+		_shared_pdf_dark_shader.code = "shader_type canvas_item;\nuniform float dark_pdf_contrast = 1.55;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\n" + DARK_ADAPT_GLSL + DARK_ADAPT_PDF_GLSL + "\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + """
+	vec4 tex = _pdf_sample * _v_mod;
+	vec2 _px = vec2(1.0 / max(_pdf_tex_sz.x, 1.0), 0.0);
+	vec3 _lc = textureLod(TEXTURE, UV - _px, 0.0).rgb * _v_mod.rgb;
+	vec3 _rc = textureLod(TEXTURE, UV + _px, 0.0).rgb * _v_mod.rgb;
+	vec3 _cc = tex.rgb;
+	float _lum_c = dot(_cc, vec3(0.299, 0.587, 0.114));
+	float _lum_l = dot(_lc, vec3(0.299, 0.587, 0.114));
+	float _lum_r = dot(_rc, vec3(0.299, 0.587, 0.114));
+	float _rb_c = _cc.r - _cc.b;
+	float _rb_l = _lc.r - _lc.b;
+	float _rb_r = _rc.r - _rc.b;
+	float _mono_ok = (((_cc.r + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.b) || (_cc.b + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.r)) ? 1.0 : 0.0);
+	float _grad = _lum_l - _lum_r;
+	float _sgn = (_rb_c >= 0.0) ? 1.0 : -1.0;
+	float _same_sign = (_grad * _rb_c > 0.0) ? 1.0 : 0.0;
+	float _nb_same_chroma = max(_rb_l * _sgn, _rb_r * _sgn);
+	float _edge_str = smoothstep(0.05, 0.18, abs(_grad));
+	float _nb_neutral = 1.0 - smoothstep(0.08, 0.22, _nb_same_chroma);
+	float _c_chroma = max(_cc.r, max(_cc.g, _cc.b)) - min(_cc.r, min(_cc.g, _cc.b));
+	float _already_gray = 1.0 - smoothstep(0.06, 0.20, _c_chroma);
+	vec3 _avg3 = (_lc + _cc + _rc) * (1.0 / 3.0);
+	float _avg_chroma = max(_avg3.r, max(_avg3.g, _avg3.b)) - min(_avg3.r, min(_avg3.g, _avg3.b));
+	float _local_gray = 1.0 - smoothstep(0.06, 0.15, _avg_chroma);
+	float _is_lcd_fringe = clamp(max(_already_gray, _local_gray) + _mono_ok * _same_sign * _edge_str * _nb_neutral, 0.0, 1.0);
+	float _inv_l = pow(clamp(1.0 - _lum_c, 0.0, 1.0), dark_pdf_contrast);
+	vec3 _gray_dark = vec3(mix(0.085, 0.945, _inv_l));
+	vec3 _col_dark = _dark_adapt_pdf_rgb(_cc, mix(1.0, dark_pdf_contrast, 0.55));
+	COLOR = vec4(mix(_col_dark, _gray_dark, _is_lcd_fringe), tex.a);
 }
 """
 	_pdf_dark_mat = ShaderMaterial.new()
 	_pdf_dark_mat.shader = _shared_pdf_dark_shader
+	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
+
+	if _shared_dark_adapt_shader == null:
+		_shared_dark_adapt_shader = Shader.new()
+		_shared_dark_adapt_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
+void fragment() {
+	vec4 tex = COLOR;
+	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
+}
+"""
+	_dark_adapt_mat = ShaderMaterial.new()
+	_dark_adapt_mat.shader = _shared_dark_adapt_shader
 
 	bg_hl_layer = Node2D.new()
 	bg_hl_layer.draw.connect(_draw_bg_highlights)
@@ -664,6 +837,23 @@ void fragment() {
 	shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(shown)
+
+	_sel_live_base_node = Node2D.new()
+	_sel_live_base_node.visible = false
+	add_child(_sel_live_base_node)
+
+	_sel_live_bg_node = Node2D.new()
+	_sel_live_base_node.add_child(_sel_live_bg_node)
+
+	_sel_live_pdf_node = Node2D.new()
+	_sel_live_pdf_node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_sel_live_pdf_node.draw.connect(_draw_sel_live_pdf)
+	_sel_live_base_node.add_child(_sel_live_pdf_node)
+
+	_sel_live_img_node = Node2D.new()
+	_sel_live_img_node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_sel_live_img_node.draw.connect(_draw_sel_live_img)
+	_sel_live_base_node.add_child(_sel_live_img_node)
 
 	# --- Highlighter SubViewport (transparent background, full-opacity strokes) ---
 	# --- Kubelka-Munk Spectral Pigment Mixing Highlighter Composite ---
@@ -827,13 +1017,29 @@ void fragment() {
 	ink_shown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	ink_shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_ink_light_mat = CanvasItemMaterial.new()
-	_ink_light_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_PREMULT_ALPHA
+	const SS_RESOLVE_BODY_GLSL := """
+	vec4 _ss_sample;
+	if (ss_factor <= 2.05) {
+		_ss_sample = texture(TEXTURE, UV);
+	} else {
+		float _ss_off = (ss_factor >= 3.5) ? 1.0 : ((ss_factor - 1.0) * 0.333333);
+		vec2 _ss_o = TEXTURE_PIXEL_SIZE * _ss_off;
+		_ss_sample = 0.25 * (
+			texture(TEXTURE, UV + vec2(-_ss_o.x, -_ss_o.y)) +
+			texture(TEXTURE, UV + vec2( _ss_o.x, -_ss_o.y)) +
+			texture(TEXTURE, UV + vec2(-_ss_o.x,  _ss_o.y)) +
+			texture(TEXTURE, UV + vec2( _ss_o.x,  _ss_o.y))
+		);
+	}
+"""
+	if _shared_ink_light_shader == null:
+		_shared_ink_light_shader = Shader.new()
+		_shared_ink_light_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + "\tCOLOR = _ss_sample;\n}\n"
+	_ink_light_mat = ShaderMaterial.new()
+	_ink_light_mat.shader = _shared_ink_light_shader
 	if _shared_ink_dark_shader == null:
 		_shared_ink_dark_shader = Shader.new()
-		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + DARK_ADAPT_GLSL + """
-void fragment() {
-	vec4 tex = texture(TEXTURE, UV);
+		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\n" + DARK_ADAPT_GLSL + "\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + """	vec4 tex = _ss_sample;
 	if (tex.a <= 0.0005) {
 		COLOR = vec4(0.0);
 	} else {
@@ -847,6 +1053,18 @@ void fragment() {
 	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
+
+	_sel_live_node = Node2D.new()
+	_sel_live_node.visible = false
+	add_child(_sel_live_node)
+
+	_sel_live_ink_node = Node2D.new()
+	_sel_live_ink_node.draw.connect(_draw_sel_live_ink)
+	_sel_live_node.add_child(_sel_live_ink_node)
+
+	_sel_live_top_hl_node = Node2D.new()
+	_sel_live_node.add_child(_sel_live_top_hl_node)
+
 	_apply_dark_mode_materials()
 	
 	overlay = Node2D.new()
@@ -868,7 +1086,7 @@ void fragment() {
 	resized.connect(_on_canvas_resized)
 	_commit_viewport_resize()
 	if get_viewport() != null:
-		get_viewport().msaa_2d = msaa_level as Viewport.MSAA
+		get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 	if not _skip_ready_load:
 		load_notes()
 	
@@ -1012,7 +1230,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 		var item = draw_order[i]
 		if item is Stroke and item.shape_type != "":
 			var hit_border: bool = item.hit_select_click(wp, touch_hit_r)
-			var hit_filled: bool = (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
+			var hit_filled: bool = item.shape_type != "coords" and (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
 			if hit_border or hit_filled:
 				_last_select_text_tap_item = null
 				selected_strokes = [item]
@@ -1084,6 +1302,7 @@ static func wait_all_detached_tasks() -> void:
 
 
 func _detach_and_dispose_heavy_arrays() -> void:
+	_end_selection_live_proxy()
 	selected_strokes.clear()
 	selected_images.clear()
 	selected_texts.clear()
@@ -1138,14 +1357,23 @@ func _exit_tree() -> void:
 	if notes_manager == null or not notes_manager.is_inside_tree():
 		wait_all_detached_tasks()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_set_raw_input_active(false)
 
-func _get_physical_canvas_size(logical_s: Vector2i) -> Vector2i:
+
+func _set_raw_input_active(active: bool) -> void:
+	var want_raw := active and raw_stylus_input
+	if _raw_input_active == want_raw:
+		return
+	_raw_input_active = want_raw
+	Input.use_accumulated_input = not want_raw
+
+func _get_physical_canvas_size(logical_s: Vector2) -> Vector2i:
 	var win := get_window()
 	var win_scale := win.content_scale_factor if win != null else 1.0
 	var eff_scale := win_scale * clampf(canvas_render_scale, 0.5, 1.0)
 	return Vector2i(
-		maxi(1, roundi(float(logical_s.x) * eff_scale)),
-		maxi(1, roundi(float(logical_s.y) * eff_scale))
+		maxi(1, roundi(logical_s.x * eff_scale)),
+		maxi(1, roundi(logical_s.y * eff_scale))
 	)
 
 
@@ -1219,7 +1447,7 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 			n.size = extent
 		if viewport != null:
 			var s := Vector2i(maxi(1, roundi(extent.x)), maxi(1, roundi(extent.y)))
-			var phys := _get_physical_canvas_size(s)
+			var phys := _get_physical_canvas_size(extent.max(Vector2.ONE))
 			var vp_sz := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
 			viewport.size = vp_sz
 			viewport.size_2d_override = s
@@ -1230,6 +1458,10 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 				var vp: SubViewport = entry["vp"]
 				vp.size = vp_sz
 				vp.size_2d_override = s
+			if _ink_light_mat != null:
+				_ink_light_mat.set_shader_parameter("ss_factor", 1.0)
+			if _ink_dark_mat != null:
+				_ink_dark_mat.set_shader_parameter("ss_factor", 1.0)
 			_refresh()
 	else:
 		if _live_resize_anchor_right:
@@ -1249,17 +1481,25 @@ func _commit_viewport_resize() -> void:
 	if viewport == null:
 		return
 	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
-	var phys := _get_physical_canvas_size(s)
-	var target_vp := Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
-	if viewport.size != target_vp:
-		viewport.size = target_vp
+	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var target_base_vp := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
+	var target_ink_vp := Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
+	if viewport.size != target_base_vp:
+		viewport.size = target_base_vp
 	if viewport.size_2d_override != s:
 		viewport.size_2d_override = s
 	if ink_viewport != null:
-		if ink_viewport.size != target_vp:
-			ink_viewport.size = target_vp
+		if ink_viewport.size != target_ink_vp:
+			ink_viewport.size = target_ink_vp
+			_ink_vp_was_empty = false
 		if ink_viewport.size_2d_override != s:
 			ink_viewport.size_2d_override = s
+			_ink_vp_was_empty = false
+	var actual_ss := float(target_ink_vp.x) / maxf(1.0, float(phys.x))
+	if _ink_light_mat != null:
+		_ink_light_mat.set_shader_parameter("ss_factor", actual_ss)
+	if _ink_dark_mat != null:
+		_ink_dark_mat.set_shader_parameter("ss_factor", actual_ss)
 	var hl_scale := mini(2, supersample)
 	var target_hl := Vector2i(mini(8192, phys.x * hl_scale), mini(8192, phys.y * hl_scale))
 	for entry in _hl_pool:
@@ -1338,14 +1578,225 @@ func _display_color(col: Color) -> Color:
 
 func _apply_dark_mode_materials() -> void:
 	if pdf_layer != null:
-		pdf_layer.material = _pdf_dark_mat if dark_mode else null
+		pdf_layer.material = _pdf_dark_mat if dark_mode else _pdf_light_mat
 	if layer != null:
-		layer.material = _pdf_dark_mat if (dark_mode and dark_mode_invert_images) else null
+		layer.material = _dark_adapt_mat if (dark_mode and dark_mode_invert_images) else null
 	if ink_shown != null:
 		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
 	if text_editor != null:
 		text_editor.dark_mode = dark_mode
 		text_editor.queue_redraw()
+	_sync_sel_live_materials()
+
+
+func _sync_sel_live_materials() -> void:
+	if _sel_live_pdf_node != null:
+		_sel_live_pdf_node.material = _pdf_dark_mat if dark_mode else _pdf_light_mat
+	if _sel_live_ink_node != null:
+		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else null
+	if _sel_live_img_node != null:
+		_sel_live_img_node.material = _dark_adapt_mat if (dark_mode and dark_mode_invert_images) else null
+	if _sel_live_bg_node != null:
+		_sel_live_bg_node.material = null
+	if _sel_live_top_hl_node != null:
+		_sel_live_top_hl_node.material = null
+	if _sel_live_active:
+		_rebuild_sel_live_hl_groups()
+		if not _sel_live_hl_slots.is_empty():
+			_refresh_highlighters()
+
+
+func _ensure_sel_live_hl_group(kind: String, slot: int) -> Dictionary:
+	var pool: Array = _sel_live_hl_pools[kind]
+	while pool.size() <= slot:
+		var idx := pool.size()
+		var grp := CanvasGroup.new()
+		grp.visible = false
+		var lyr := Node2D.new()
+		lyr.draw.connect(func(): _draw_sel_live_hl_group_entry(kind, idx))
+		grp.add_child(lyr)
+		if kind == "bg":
+			_sel_live_bg_node.add_child(grp)
+		else:
+			_sel_live_top_hl_node.add_child(grp)
+		pool.append({
+			"group": grp,
+			"layer": lyr,
+			"strokes": [],
+			"color": Color.WHITE,
+			"opacity": 0.48,
+			"active": false,
+			"kind": kind
+		})
+	return pool[slot]
+
+
+func _clear_sel_live_hl_groups() -> void:
+	for kind in ["bg", "top"]:
+		var pool: Array = _sel_live_hl_pools[kind]
+		for entry_var in pool:
+			var entry: Dictionary = entry_var
+			entry["active"] = false
+			(entry["strokes"] as Array).clear()
+			var grp: CanvasGroup = entry["group"]
+			if grp != null:
+				grp.visible = false
+			var lyr: Node2D = entry["layer"]
+			if lyr != null:
+				lyr.queue_redraw()
+
+
+func _rebuild_sel_live_hl_groups() -> void:
+	_clear_sel_live_hl_groups()
+	if not _sel_live_active:
+		return
+	var buckets: Dictionary = {"bg": {}, "top": {}}
+	for s: Stroke in selected_strokes:
+		if not s.is_highlighter or s.hl_layer == 0:
+			continue
+		var kind := "bg" if s.hl_layer < 0 else "top"
+		var key := "%s_%.3f" % [s.color.to_html(false), s.opacity]
+		var kmap: Dictionary = buckets[kind]
+		if not kmap.has(key):
+			kmap[key] = {"color": s.color, "opacity": s.opacity, "strokes": []}
+		(kmap[key]["strokes"] as Array).append(s)
+	for kind in ["bg", "top"]:
+		var kmap: Dictionary = buckets[kind]
+		var slot := 0
+		for key in kmap:
+			var b: Dictionary = kmap[key]
+			var entry := _ensure_sel_live_hl_group(kind, slot)
+			var op := float(b["opacity"])
+			entry["strokes"] = b["strokes"]
+			entry["color"] = b["color"]
+			entry["opacity"] = op
+			entry["active"] = true
+			var grp: CanvasGroup = entry["group"]
+			grp.material = null
+			grp.self_modulate = Color(1.0, 1.0, 1.0, op)
+			grp.visible = true
+			(entry["layer"] as Node2D).queue_redraw()
+			slot += 1
+
+
+func _compute_sel_live_screen_xform() -> Transform2D:
+	var ro_cur := _render_origin()
+	var w_cur := Transform2D(Vector2(zoom, 0.0), Vector2(0.0, zoom), -ro_cur * zoom)
+	var inv_z := 1.0 / maxf(0.0001, _sel_live_zoom)
+	var w_cap_inv := Transform2D(Vector2(inv_z, 0.0), Vector2(0.0, inv_z), _sel_live_ro)
+	return w_cur * selection_transform * w_cap_inv
+
+
+func _queue_sel_live_redraw() -> void:
+	if _sel_live_pdf_node != null:
+		_sel_live_pdf_node.queue_redraw()
+	if _sel_live_img_node != null:
+		_sel_live_img_node.queue_redraw()
+	if _sel_live_ink_node != null:
+		_sel_live_ink_node.queue_redraw()
+	for kind in ["bg", "top"]:
+		var pool: Array = _sel_live_hl_pools[kind]
+		for entry_var in pool:
+			var entry: Dictionary = entry_var
+			if bool(entry.get("active", false)):
+				var lyr: Node2D = entry["layer"]
+				if lyr != null:
+					lyr.queue_redraw()
+	for slot in _sel_live_hl_slots:
+		if slot >= 0 and slot < _hl_pool.size():
+			var entry: Dictionary = _hl_pool[slot]
+			var slyr: Node2D = entry.get("sel_layer", null)
+			if slyr != null:
+				slyr.transform = Transform2D.IDENTITY
+				slyr.queue_redraw()
+			var vp: SubViewport = entry.get("vp", null)
+			if vp != null:
+				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func _update_sel_live_transform() -> void:
+	if _sel_live_node == null or not _sel_live_active:
+		return
+	var screen_xform := _compute_sel_live_screen_xform()
+	if _sel_live_base_node != null:
+		_sel_live_base_node.transform = screen_xform
+	_sel_live_node.transform = screen_xform
+	for slot in _sel_live_hl_slots:
+		if slot >= 0 and slot < _hl_pool.size():
+			var entry: Dictionary = _hl_pool[slot]
+			var slyr: Node2D = entry.get("sel_layer", null)
+			if slyr != null:
+				slyr.transform = screen_xform
+			var vp: SubViewport = entry.get("vp", null)
+			if vp != null:
+				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func _refresh_static_selection_layers() -> void:
+	if viewport == null:
+		return
+	var need_base := not selected_images.is_empty()
+	var need_ink := not selected_texts.is_empty()
+	var need_hl := false
+	for s in selected_strokes:
+		if s.is_highlighter:
+			if s.hl_layer < 0:
+				need_base = true
+			elif s.hl_layer > 0:
+				need_ink = true
+			else:
+				need_hl = true
+		else:
+			need_ink = true
+	if need_base:
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_queue_base_layers_redraw()
+	if need_hl:
+		_refresh_highlighters()
+	if need_ink and ink_viewport != null:
+		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		ink_layer.queue_redraw()
+
+
+func _begin_selection_live_proxy() -> void:
+	if _sel_live_node == null or not _has_selection():
+		return
+	_detach_selected_strokes_for_edit()
+	_sel_live_active = true
+	_sel_live_ro = _render_origin()
+	_sel_live_zoom = zoom
+	_sync_sel_live_materials()
+	if _sel_live_base_node != null:
+		_sel_live_base_node.visible = true
+	_sel_live_node.visible = true
+	_rebuild_sel_live_hl_groups()
+	_queue_sel_live_redraw()
+	_update_sel_live_transform()
+	_refresh_static_selection_layers()
+
+
+func _end_selection_live_proxy() -> void:
+	if not _sel_live_active:
+		return
+	_sel_live_active = false
+	_clear_sel_live_hl_groups()
+	for slot in _sel_live_hl_slots:
+		if slot >= 0 and slot < _hl_pool.size():
+			var entry: Dictionary = _hl_pool[slot]
+			entry["sel_strokes"] = []
+			entry["has_sel"] = false
+			var slyr: Node2D = entry.get("sel_layer", null)
+			if slyr != null:
+				slyr.transform = Transform2D.IDENTITY
+				slyr.queue_redraw()
+	_sel_live_hl_slots.clear()
+	if _sel_live_base_node != null:
+		_sel_live_base_node.visible = false
+		_sel_live_base_node.transform = Transform2D.IDENTITY
+	if _sel_live_node != null:
+		_sel_live_node.visible = false
+		_sel_live_node.transform = Transform2D.IDENTITY
+		_queue_sel_live_redraw()
 
 
 func set_dark_mode(enabled: bool) -> void:
@@ -1364,9 +1815,19 @@ func set_dark_mode_invert_images(enabled: bool) -> void:
 	_refresh()
 
 
+func set_dark_pdf_contrast(val: float) -> void:
+	dark_pdf_contrast = clampf(val, 1.0, 2.2)
+	if _pdf_dark_mat != null:
+		_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
+	if dark_mode:
+		_refresh()
+
+
 func _queue_base_layers_redraw() -> void:
 	if bg_hl_layer != null:
-		bg_hl_layer.queue_redraw()
+		if not _bg_hl_strokes.is_empty() or _bg_hl_had_content or _batches_dirty:
+			bg_hl_layer.queue_redraw()
+			_bg_hl_had_content = not _bg_hl_strokes.is_empty()
 	if pdf_layer != null:
 		pdf_layer.queue_redraw()
 	if layer != null:
@@ -1398,6 +1859,35 @@ func _update_grid_shader() -> void:
 
 func _invalidate_render_batches() -> void:
 	_batches_dirty = true
+	_note_tall_dirty = true
+	_ink_vp_was_empty = false
+
+
+func _has_visible_ink(view: Rect2) -> bool:
+	if live != null and not live.is_highlighter:
+		return true
+	if strokes.is_empty() and texts.is_empty():
+		return false
+	_ensure_render_batches()
+	if not _erase_dynamic_ink.is_empty() or not _detached_selected_ink.is_empty():
+		return true
+	for entry in _ink_batches:
+		var kind: String = entry["kind"]
+		if kind == "mesh":
+			if (entry["mesh"] != null or bool(entry.get("dirty", false))) and view.intersects(entry["bounds"] as Rect2):
+				return true
+		elif kind == "dynamic_stroke":
+			var s: Stroke = entry["stroke"]
+			if view.intersects(s.bounds):
+				return true
+		else:
+			var txt: NoteText = entry["text"]
+			if view.intersects(txt.get_bounds()):
+				return true
+	for s: Stroke in _top_hl_strokes:
+		if view.intersects(s.bounds):
+			return true
+	return false
 
 
 func _refresh() -> void:
@@ -1408,8 +1898,11 @@ func _refresh() -> void:
 	_queue_base_layers_redraw()
 	_refresh_highlighters()
 	if ink_viewport != null:
-		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		ink_layer.queue_redraw()
+		var ink_empty := not _has_visible_ink(_visible_world_rect())
+		if not ink_empty or not _ink_vp_was_empty:
+			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			ink_layer.queue_redraw()
+			_ink_vp_was_empty = ink_empty
 	overlay.queue_redraw()
 	if _is_editing_text():
 		_sync_text_editor_layout()
@@ -1437,8 +1930,11 @@ func _flush_navigation_refresh() -> void:
 	if _batches_dirty or not _mid_hl_strokes.is_empty() or (hl_composite != null and hl_composite.visible):
 		_refresh_highlighters()
 	if ink_viewport != null:
-		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		ink_layer.queue_redraw()
+		var ink_empty := not _has_visible_ink(_visible_world_rect())
+		if not ink_empty or not _ink_vp_was_empty:
+			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			ink_layer.queue_redraw()
+			_ink_vp_was_empty = ink_empty
 	overlay.queue_redraw()
 	if _is_editing_text():
 		_sync_text_editor_layout()
@@ -1454,7 +1950,17 @@ func _refresh_live_stroke() -> void:
 	if viewport == null:
 		return
 	if live != null and live.is_highlighter:
-		_refresh_highlighters()
+		if _live_hl_ref == live and _live_hl_slot >= 0 and _live_hl_slot < _hl_pool.size() and hl_composite != null and hl_composite.visible and not _batches_dirty:
+			var entry: Dictionary = _hl_pool[_live_hl_slot]
+			var vp: SubViewport = entry.get("vp", null)
+			var lyr: Node2D = entry.get("layer", null)
+			if vp != null and lyr != null:
+				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+				lyr.queue_redraw()
+			else:
+				_refresh_highlighters()
+		else:
+			_refresh_highlighters()
 	overlay.queue_redraw()
 
 
@@ -1648,27 +2154,23 @@ func _reattach_detached_selected_strokes() -> int:
 func _refresh_selection_edit() -> void:
 	if viewport == null:
 		return
-	var need_base := not selected_images.is_empty()
-	var need_ink := not selected_texts.is_empty()
-	var need_hl := false
-	for s in selected_strokes:
-		if s.is_highlighter:
-			if s.hl_layer < 0:
-				need_base = true
-			elif s.hl_layer > 0:
-				need_ink = true
-			else:
-				need_hl = true
+	if (selection_drag_mode != 0 or drag_duplicate_active or vspace_active) and _has_selection() and _sel_live_node != null:
+		if not _sel_live_active:
+			_begin_selection_live_proxy()
+		elif selection_drag_mode == 4 or _text_live_reflow_active:
+			_sel_live_ro = _render_origin()
+			_sel_live_zoom = zoom
+			if _sel_live_base_node != null:
+				_sel_live_base_node.transform = Transform2D.IDENTITY
+			_sel_live_node.transform = Transform2D.IDENTITY
+			_queue_sel_live_redraw()
 		else:
-			need_ink = true
-	if need_base:
-		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_queue_base_layers_redraw()
-	if need_hl:
-		_refresh_highlighters()
-	if need_ink and ink_viewport != null:
-		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		ink_layer.queue_redraw()
+			_update_sel_live_transform()
+		overlay.queue_redraw()
+		return
+	if _sel_live_active:
+		_end_selection_live_proxy()
+	_refresh_static_selection_layers()
 	overlay.queue_redraw()
 
 
@@ -1712,6 +2214,8 @@ func _cancel_async_asset_tasks(wait_all: bool = false) -> void:
 	p_mtx.unlock()
 	_pdf_queue.clear()
 	_pdf_inflight.clear()
+	_pdf_tile_queue.clear()
+	_pdf_tile_inflight.clear()
 
 	var i_mtx: Mutex = _img_state["mutex"]
 	i_mtx.lock()
@@ -1760,90 +2264,360 @@ func _reap_async_asset_tasks() -> void:
 	_detached_tids_mutex.unlock()
 
 
-func _wanted_pdf_scale(item: NoteImage) -> float:
+func _exact_pdf_scale(item: NoteImage) -> float:
 	var win := get_window()
 	var content_sc := win.content_scale_factor if win != null else 1.0
-	var quality_mult := 1.25 if pdf_quality >= 2 else (1.0 if pdf_quality == 1 else 0.85)
-	var px_per_world := quality_mult * zoom * content_sc
-	var needed_px := item.rect.size.x * px_per_world
-	var scale := needed_px / maxf(1.0, item.pdf_base_size.x)
-	if scale <= PDFImporter.THUMB_SCALE:
+	var render_sc := clampf(canvas_render_scale, 0.5, 1.0)
+	var q_mult := clampf(pdf_scale_mult, 0.5, 1.5)
+	var phys_w := item.rect.size.x * zoom * content_sc * render_sc * q_mult
+	return minf(phys_w / maxf(1.0, item.pdf_base_size.x), clampf(pdf_max_zoom_scale, 2.0, 16.0))
+
+
+func _wanted_pdf_scale(item: NoteImage) -> float:
+	var exact := _exact_pdf_scale(item)
+	if exact <= PDFImporter.THUMB_SCALE:
 		if item.pdf_thumb != null:
 			return 0.0
 		return PDFImporter.THUMB_SCALE
-	# Quantize up cleanly so small zoom changes don't re-render
-	var steps := [0.75, 1.0, 1.5, 2.0, 3.0, 4.0] if pdf_quality >= 2 else ([0.75, 1.0, 1.5, 2.0] if pdf_quality == 1 else [0.75, 1.0, 1.5])
-	var q: float = steps[-1]
-	for s in steps:
-		if s >= scale:
-			q = s
-			break
-	# Cap texture size (VRAM and GPU limits)
-	var max_side := PDFImporter.MAX_TEX_SIDE if pdf_quality >= 2 else (2048 if pdf_quality == 1 else 1536)
-	var max_scale := float(max_side) / maxf(item.pdf_base_size.x, item.pdf_base_size.y)
-	return minf(q, max_scale)
+	var max_side := clampi(pdf_max_tex_side, 1024, PDFImporter.get_max_tex_side())
+	var max_scale := float(max_side) / maxf(1.0, maxf(item.pdf_base_size.x, item.pdf_base_size.y))
+	return minf(exact, max_scale)
+
+
+func _pdf_scale_needs_update(item: NoteImage, want: float) -> bool:
+	if want <= 0.0:
+		return item.pdf_tex_scale > 0.0
+	if item.pdf_tex_scale <= 0.0:
+		return true
+	return absf(item.pdf_tex_scale - want) > maxf(0.005, want * 0.005)
+
+
+func _wanted_pdf_tile(item: NoteImage, view: Rect2) -> Dictionary:
+	if not pdf_deep_tiles_enabled or not PDFImporter.can_render_region():
+		return {}
+	if not item.is_pdf_page or not is_zero_approx(item.rotation):
+		return {}
+	if item.pdf_base_size == Vector2.ZERO or item.pdf_global_path.is_empty():
+		return {}
+	if item.rect.size.x <= 1.0 or item.rect.size.y <= 1.0:
+		return {}
+	if not item.rect.intersects(view):
+		return {}
+	var exact := _exact_pdf_scale(item)
+	var whole_want := _wanted_pdf_scale(item)
+	if exact <= whole_want * 1.06:
+		return {}
+	var inter := item.rect.intersection(view)
+	if inter.size.x <= 0.5 or inter.size.y <= 0.5:
+		return {}
+	var vis_uv := Rect2(
+		(inter.position.x - item.rect.position.x) / item.rect.size.x,
+		(inter.position.y - item.rect.position.y) / item.rect.size.y,
+		inter.size.x / item.rect.size.x,
+		inter.size.y / item.rect.size.y
+	).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
+	if vis_uv.size.x <= 0.0001 or vis_uv.size.y <= 0.0001:
+		return {}
+	var max_tile_px := 2560.0 if pdf_quality >= 2 else 1920.0
+	var full_w := item.pdf_base_size.x * exact
+	var full_h := item.pdf_base_size.y * exact
+	var vis_px_w := vis_uv.size.x * full_w
+	var vis_px_h := vis_uv.size.y * full_h
+	var tile_scale := exact
+	var max_vis_px := maxf(vis_px_w, vis_px_h)
+	if max_vis_px > max_tile_px:
+		tile_scale = exact * (max_tile_px / max_vis_px)
+		full_w = item.pdf_base_size.x * tile_scale
+		full_h = item.pdf_base_size.y * tile_scale
+		vis_px_w = vis_uv.size.x * full_w
+		vis_px_h = vis_uv.size.y * full_h
+	var pad_x_px := minf(vis_px_w * 0.25, maxf(0.0, (max_tile_px - vis_px_w) * 0.5))
+	var pad_y_px := minf(vis_px_h * 0.25, maxf(0.0, (max_tile_px - vis_px_h) * 0.5))
+	var pad_u := pad_x_px / maxf(1.0, full_w)
+	var pad_v := pad_y_px / maxf(1.0, full_h)
+	var req_uv := Rect2(
+		vis_uv.position.x - pad_u,
+		vis_uv.position.y - pad_v,
+		vis_uv.size.x + pad_u * 2.0,
+		vis_uv.size.y + pad_v * 2.0
+	).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
+	return {"scale": tile_scale, "vis_uv": vis_uv, "req_uv": req_uv}
+
+
+func _pdf_tile_needs_update(item: NoteImage, req: Dictionary) -> bool:
+	if req.is_empty():
+		return false
+	if item.pdf_tile_tex == null:
+		return true
+	var sc := float(req["scale"])
+	if absf(item.pdf_tile_scale - sc) > maxf(0.02, sc * 0.02):
+		return true
+	var vis_uv: Rect2 = req["vis_uv"]
+	var eps := 0.002
+	var expanded := item.pdf_tile_uv_rect.grow(eps)
+	return not expanded.encloses(vis_uv)
+
+
+func _update_pdf_mem_bytes(item: NoteImage) -> void:
+	var b := 0
+	if item.pdf_tex_scale > 0.0 and item.texture != null:
+		b += item.texture.get_width() * item.texture.get_height() * 4
+	if item.pdf_tile_tex != null:
+		b += item.pdf_tile_tex.get_width() * item.pdf_tile_tex.get_height() * 4
+	item.pdf_mem_bytes = b
+
+
+func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
+	var evicted := false
+	var total_bytes := 0
+	var offscreen_hires: Array[NoteImage] = []
+	var src: Array = _cached_pdf_pages if not _cached_pdf_pages.is_empty() else images
+	for img_var in src:
+		var item: NoteImage = img_var
+		if not item.is_pdf_page:
+			continue
+		if item.pdf_tex_scale <= 0.0 and item.pdf_tile_tex == null:
+			continue
+		if not item.rect.intersects(keep_rect):
+			if item.pdf_tex_scale > 0.0:
+				item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
+				item.pdf_tex_scale = 0.0
+			item.clear_pdf_tile()
+			item.pdf_mem_bytes = 0
+			evicted = true
+			continue
+		if item.pdf_mem_bytes <= 0:
+			_update_pdf_mem_bytes(item)
+		total_bytes += item.pdf_mem_bytes
+		if not item.rect.intersects(view):
+			offscreen_hires.append(item)
+	var budget_bytes := clampi(pdf_cache_mb, 64, 512) * 1024 * 1024
+	if total_bytes > budget_bytes and not offscreen_hires.is_empty():
+		offscreen_hires.sort_custom(func(a: NoteImage, b: NoteImage) -> bool:
+			return a.pdf_last_used_msec < b.pdf_last_used_msec
+		)
+		for item in offscreen_hires:
+			if total_bytes <= budget_bytes:
+				break
+			total_bytes -= item.pdf_mem_bytes
+			if item.pdf_tex_scale > 0.0:
+				item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
+				item.pdf_tex_scale = 0.0
+			item.clear_pdf_tile()
+			item.pdf_mem_bytes = 0
+			evicted = true
+	return evicted
+
+
+func unload_hires_pdf_textures() -> void:
+	_cancel_async_asset_tasks(false)
+	for item in images:
+		if not item.is_pdf_page:
+			continue
+		if item.pdf_tex_scale > 0.0:
+			item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
+			item.pdf_tex_scale = 0.0
+		item.clear_pdf_tile()
+		item.pdf_mem_bytes = 0
+	if viewport != null:
+		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_queue_base_layers_redraw()
+
+
+func set_background_throttled(on: bool) -> void:
+	if _background_throttled == on:
+		return
+	_background_throttled = on
+	if on:
+		if _pdf_timer != null:
+			_pdf_timer.stop()
+		_pdf_queue.clear()
+		_pdf_tile_queue.clear()
+		_update_process_state()
+	elif visible and is_inside_tree() and not images.is_empty():
+		_update_pdf_pages()
+
+
+func cancel_all_active_inputs() -> void:
+	if _stylus_touch_idx != -1:
+		force_end_stuck_stylus()
+	if _finger_drawing:
+		if live != null or line_active or lasso_active or text_drag_active or screenshot_drag_active or vspace_active or live_erasing:
+			_finish_finger_draw_at(cursor_pos)
+		else:
+			_finger_drawing = false
+			_finger_draw_touch_idx = -1
+	_cancel_live_drawing()
+	_cancel_touch_hold()
+	active_touches.clear()
+	touch_last_seen.clear()
+	_touch_gesture_start_pos.clear()
+	_touch_gesture_max_fingers = 0
+	_touch_gesture_moved = false
+	_snap_modifier_touches.clear()
+	_ignored_edge_touches.clear()
+	single_touch_dragging = false
+	touch_drag_selection = false
+	touch_drag_handle = -1
+	_finger_drawing = false
+	_finger_erase_pending = false
+	_finger_gesture_lock = false
+	panning = false
+	_stop_pan_inertia(true)
+	_set_raw_input_active(false)
+
+
+func recover_pdf_rendering_after_resume() -> void:
+	if not is_inside_tree() or images.is_empty():
+		return
+	var p_mtx: Mutex = _pdf_state["mutex"]
+	p_mtx.lock()
+	_pdf_state["gen"] = int(_pdf_state["gen"]) + 1
+	(_pdf_state["results"] as Array).clear()
+	p_mtx.unlock()
+	_pdf_inflight.clear()
+	_pdf_tile_inflight.clear()
+	_pdf_queue.clear()
+	_pdf_tile_queue.clear()
+	var ph_tex := NoteImage.get_pdf_placeholder_texture()
+	for img: NoteImage in images:
+		if img.is_pdf_page and (img.texture == null or img.texture == ph_tex):
+			img.pdf_tex_scale = 0.0
+	if visible and not _background_throttled:
+		_update_pdf_pages()
+		var t := get_tree()
+		if t != null:
+			var timer := t.create_timer(0.45)
+			timer.timeout.connect(func():
+				if is_instance_valid(self) and is_inside_tree() and visible and not _background_throttled and not images.is_empty():
+					_update_pdf_pages()
+			)
+
+
+func _find_pdf_page_range(y_min: float, y_max: float) -> Vector2i:
+	var n := _cached_pdf_pages.size()
+	if n == 0:
+		return Vector2i(0, 0)
+	if not _pdf_pages_y_sorted:
+		return Vector2i(0, n)
+	var l := 0
+	var r := n
+	var min_pos_y := y_min - _pdf_max_page_h
+	while l < r:
+		var m := (l + r) >> 1
+		if _cached_pdf_pages[m].rect.position.y < min_pos_y:
+			l = m + 1
+		else:
+			r = m
+	var lo := l
+	l = lo
+	r = n
+	while l < r:
+		var m := (l + r) >> 1
+		if _cached_pdf_pages[m].rect.position.y <= y_max:
+			l = m + 1
+		else:
+			r = m
+	return Vector2i(lo, l)
 
 
 func _update_pdf_pages() -> void:
-	_last_pdf_update_msec = Time.get_ticks_msec()
+	if not visible or _background_throttled:
+		_pdf_queue.clear()
+		_pdf_tile_queue.clear()
+		_update_process_state()
+		return
+	if _pdf_timer != null:
+		_pdf_timer.wait_time = float(clampi(pdf_zoom_debounce_ms, 60, 350)) / 1000.0
+	var now_ms := Time.get_ticks_msec()
+	_last_pdf_update_msec = now_ms
+	_ensure_render_batches()
 	var view := _visible_world_rect()
 	var c := view.get_center()
 	var scroll_delta := c - _last_pdf_view_center
 	_last_pdf_view_center = c
-	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
+	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (now_ms - _last_nav_msec < maxi(80, clampi(pdf_zoom_debounce_ms, 60, 350) - 20))
+	var preload_n := clampi(pdf_preload_pages, 0, 4)
 	var lookahead := Vector2.ZERO
-	if not (fast_nav_low_res and is_navigating):
+	if preload_n > 0 and not (fast_nav_low_res and is_navigating):
 		if _pan_inertia_active and _pan_vel_px.length_squared() > 100.0:
 			lookahead = (_pan_vel_px / maxf(0.05, zoom)) * 0.35
 		elif scroll_delta.length_squared() > 16.0:
 			lookahead = scroll_delta * 2.5
-		var max_la := maxf(view.size.x, view.size.y) * (1.5 if pdf_quality >= 2 else (0.9 if pdf_quality == 1 else 0.5))
+		var max_la := maxf(view.size.x, view.size.y) * (0.45 * float(preload_n))
 		if lookahead.length() > max_la:
 			lookahead = lookahead.normalized() * max_la
-	var margin_mult := 0.65 if pdf_quality >= 2 else (0.40 if pdf_quality == 1 else 0.25)
-	var margin_cap := 2400.0 if pdf_quality >= 2 else (1400.0 if pdf_quality == 1 else 900.0)
-	var margin := minf(maxf(view.size.x, view.size.y) * margin_mult, margin_cap)
+	var margin := 0.0 if preload_n == 0 else minf(maxf(view.size.x, view.size.y) * (0.35 * float(preload_n)), 900.0 * float(preload_n))
 	var near := view.grow(margin)
 	if lookahead != Vector2.ZERO:
 		near = near.merge(Rect2(view.position + lookahead, view.size).grow(margin * 0.5))
-	var keep_mult := 1.25 if pdf_quality >= 2 else (0.85 if pdf_quality == 1 else 0.55)
+	var keep_mult := maxf(0.85, 0.55 + 0.45 * float(preload_n))
 	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * keep_mult)
 	_pdf_queue.clear()
+	_pdf_tile_queue.clear()
 	var vis_thumb_q: Array[NoteImage] = []
 	var near_thumb_q: Array[NoteImage] = []
 	var vis_hires_q: Array[NoteImage] = []
 	var near_hires_q: Array[NoteImage] = []
+	var vis_tile_q: Array[NoteImage] = []
 	var warm_q: Array[NoteImage] = []
 	var fell_back := false
-	for item in images:
+	var use_indexed := _pdf_pages_y_sorted and not _cached_pdf_pages.is_empty()
+	var scan_list: Array[NoteImage] = []
+	if use_indexed:
+		var rng := _find_pdf_page_range(near.position.y, near.end.y)
+		for idx in range(rng.x, rng.y):
+			scan_list.append(_cached_pdf_pages[idx])
+		if preload_n > 0:
+			var w_lo := maxi(0, rng.x - preload_n * 2)
+			var w_hi := mini(_cached_pdf_pages.size(), rng.y + preload_n * 3)
+			for idx in range(w_lo, w_hi):
+				var witem: NoteImage = _cached_pdf_pages[idx]
+				if witem.is_pdf_page and witem.pdf_thumb == null and not witem.rect.intersects(near):
+					warm_q.append(witem)
+	else:
+		for img_var in _cached_pdf_pages:
+			scan_list.append(img_var)
+	for item in scan_list:
 		if not item.is_pdf_page or item.pdf_base_size == Vector2.ZERO:
 			continue
 		if item.rect.intersects(near):
 			var on_screen := item.rect.intersects(view)
+			if on_screen:
+				item.pdf_last_used_msec = now_ms
 			var want := _wanted_pdf_scale(item)
 			if want <= 0.0:
 				if item.pdf_tex_scale > 0.0:
 					item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
 					item.pdf_tex_scale = 0.0
+					item.pdf_mem_bytes = 0
+					fell_back = true
+				if item.pdf_tile_tex != null:
+					item.clear_pdf_tile()
 					fell_back = true
 			elif item.pdf_thumb == null:
 				if on_screen:
 					vis_thumb_q.append(item)
 				else:
 					near_thumb_q.append(item)
-			elif not is_equal_approx(item.pdf_tex_scale, want):
+			elif _pdf_scale_needs_update(item, want):
 				if on_screen:
 					vis_hires_q.append(item)
 				else:
 					near_hires_q.append(item)
-		else:
-			if item.pdf_tex_scale > 0.0 and not item.rect.intersects(keep_rect):
-				# Far off-screen: free the big texture, fall back to the thumbnail
-				item.texture = item.pdf_thumb if item.pdf_thumb != null else NoteImage.get_pdf_placeholder_texture()
-				item.pdf_tex_scale = 0.0
-				fell_back = true
-			if item.pdf_thumb == null:
-				warm_q.append(item)
+			var tile_req := _wanted_pdf_tile(item, view) if on_screen else {}
+			if tile_req.is_empty():
+				if item.pdf_tile_tex != null:
+					item.clear_pdf_tile()
+					_update_pdf_mem_bytes(item)
+					if on_screen:
+						fell_back = true
+			elif _pdf_tile_needs_update(item, tile_req):
+				vis_tile_q.append(item)
+		elif preload_n > 0 and item.pdf_thumb == null:
+			warm_q.append(item)
+	if _evict_pdf_cache_if_needed(view, keep_rect):
+		fell_back = true
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_queue_base_layers_redraw()
@@ -1861,12 +2635,15 @@ func _update_pdf_pages() -> void:
 	if not (fast_nav_low_res and is_navigating):
 		_pdf_queue.append_array(near_thumb_q)
 		_pdf_queue.append_array(vis_hires_q)
-		if pdf_quality >= 1:
+		_pdf_tile_queue.append_array(vis_tile_q)
+		if preload_n > 0:
 			_pdf_queue.append_array(near_hires_q)
-		var max_warm := 24 if pdf_quality >= 2 else (12 if pdf_quality == 1 else 4)
-		var warm_cap := mini(max_warm, warm_q.size())
-		for wi in range(warm_cap):
-			_pdf_queue.append(warm_q[wi])
+			var max_warm := preload_n * 6
+			var warm_cap := mini(max_warm, warm_q.size())
+			for wi in range(warm_cap):
+				_pdf_queue.append(warm_q[wi])
+	if is_navigating and _pdf_timer != null:
+		_pdf_timer.start()
 	_update_process_state()
 
 
@@ -1881,6 +2658,7 @@ func _update_process_state() -> void:
 	i_mtx.unlock()
 	set_process(
 		(not _pdf_queue.is_empty())
+		or (not _pdf_tile_queue.is_empty())
 		or pdf_busy
 		or (not _img_load_queue.is_empty())
 		or img_busy
@@ -1896,6 +2674,9 @@ func _reset_pan_samples() -> void:
 
 
 func _is_note_taller_than_wide() -> bool:
+	if not _note_tall_dirty:
+		return _cached_note_is_tall
+	_note_tall_dirty = false
 	var has_b := false
 	var b := Rect2()
 	for img in images:
@@ -1910,9 +2691,8 @@ func _is_note_taller_than_wide() -> bool:
 		var tb := txt.get_bounds()
 		b = tb if not has_b else b.merge(tb)
 		has_b = true
-	if not has_b:
-		return false
-	return b.size.y > b.size.x * 1.05
+	_cached_note_is_tall = has_b and (b.size.y > b.size.x * 1.05)
+	return _cached_note_is_tall
 
 
 func _filter_pan_delta(delta_screen: Vector2) -> Vector2:
@@ -1935,21 +2715,31 @@ func _filter_pan_delta(delta_screen: Vector2) -> Vector2:
 
 
 func get_pdf_page_stats() -> Dictionary:
-	var pdfs: Array[NoteImage] = []
-	for img in images:
-		if img.is_pdf_document_page():
-			pdfs.append(img)
+	_ensure_render_batches()
+	var pdfs := _cached_pdf_pages
 	if pdfs.is_empty():
 		return {"count": 0, "current": 0, "pdf_path": ""}
 	var view_center := origin + (size * 0.5) / maxf(0.01, zoom)
 	var best_img: NoteImage = pdfs[0]
 	var best_dist := INF
-	for p in pdfs:
-		var c := p.rect.get_center()
-		var d := absf(c.y - view_center.y) + absf(c.x - view_center.x) * 0.35
-		if d < best_dist:
-			best_dist = d
-			best_img = p
+	if _pdf_pages_y_sorted:
+		var rng := _find_pdf_page_range(view_center.y, view_center.y)
+		var lo := maxi(0, rng.x - 4)
+		var hi := mini(pdfs.size(), rng.y + 4)
+		for i in range(lo, hi):
+			var p: NoteImage = pdfs[i]
+			var c := p.rect.get_center()
+			var d := absf(c.y - view_center.y) + absf(c.x - view_center.x) * 0.35
+			if d < best_dist:
+				best_dist = d
+				best_img = p
+	else:
+		for p: NoteImage in pdfs:
+			var c := p.rect.get_center()
+			var d := absf(c.y - view_center.y) + absf(c.x - view_center.x) * 0.35
+			if d < best_dist:
+				best_dist = d
+				best_img = p
 	var gp := ""
 	if best_img.pdf_global_path != "":
 		gp = ProjectSettings.globalize_path(best_img.pdf_global_path)
@@ -1994,10 +2784,181 @@ func _check_emit_pdf_view_changed() -> void:
 	var st := get_pdf_page_stats()
 	var cnt: int = int(st["count"])
 	var cur: int = int(st["current"])
-	if cnt != _last_reported_pdf_count or cur != _last_reported_pdf_page:
+	var co_idx := get_active_custom_outline_index() if not custom_outline.is_empty() else -1
+	if cnt != _last_reported_pdf_count or cur != _last_reported_pdf_page or co_idx != _last_reported_custom_outline_idx:
 		_last_reported_pdf_count = cnt
 		_last_reported_pdf_page = cur
+		_last_reported_custom_outline_idx = co_idx
 		pdf_view_changed.emit()
+
+
+func get_custom_outline() -> Array[Dictionary]:
+	return custom_outline
+
+
+func _serialize_custom_outline() -> Array:
+	var out: Array = []
+	for it in custom_outline:
+		out.append({
+			"title": str(it.get("title", "")),
+			"cx": float(it.get("cx", 0.0)),
+			"cy": float(it.get("cy", 0.0)),
+			"top_y": float(it.get("top_y", 0.0)),
+			"depth": clampi(int(it.get("depth", 0)), 0, 4)
+		})
+	return out
+
+
+func _load_custom_outline(raw: Variant) -> void:
+	custom_outline.clear()
+	_custom_outline_ver = 0
+	_last_reported_custom_outline_idx = -1
+	if typeof(raw) != TYPE_ARRAY:
+		return
+	for it_var in (raw as Array):
+		if typeof(it_var) != TYPE_DICTIONARY:
+			continue
+		var it: Dictionary = it_var
+		var title := str(it.get("title", "")).strip_edges()
+		if title.is_empty():
+			continue
+		custom_outline.append({
+			"title": title,
+			"cx": float(it.get("cx", 0.0)),
+			"cy": float(it.get("cy", 0.0)),
+			"top_y": float(it.get("top_y", it.get("cy", 0.0))),
+			"depth": clampi(int(it.get("depth", 0)), 0, 4)
+		})
+
+
+func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = -1) -> int:
+	var clean := title.strip_edges()
+	if clean.is_empty():
+		clean = "Section %d" % (custom_outline.size() + 1)
+	var z := maxf(0.05, zoom)
+	var vw := size.x if size.x > 1.0 else 1280.0
+	var vh := size.y if size.y > 1.0 else 800.0
+	var entry := {
+		"title": clean,
+		"cx": origin.x + (vw * 0.5) / z,
+		"cy": origin.y + (vh * 0.5) / z,
+		"top_y": origin.y + 16.0 / z,
+		"depth": clampi(depth, 0, 4)
+	}
+	var ins_idx := custom_outline.size()
+	if at_idx >= 0 and at_idx < custom_outline.size():
+		custom_outline.insert(at_idx, entry)
+		ins_idx = at_idx
+	else:
+		custom_outline.append(entry)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+	return ins_idx
+
+
+func remove_custom_outline_entry(idx: int) -> void:
+	if idx < 0 or idx >= custom_outline.size():
+		return
+	custom_outline.remove_at(idx)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+
+
+func rename_custom_outline_entry(idx: int, new_title: String) -> void:
+	if idx < 0 or idx >= custom_outline.size():
+		return
+	var clean := new_title.strip_edges()
+	if clean.is_empty():
+		return
+	custom_outline[idx]["title"] = clean
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	pdf_view_changed.emit()
+
+
+func move_custom_outline_entry(idx: int, delta: int) -> int:
+	if idx < 0 or idx >= custom_outline.size() or delta == 0:
+		return idx
+	var dst := clampi(idx + delta, 0, custom_outline.size() - 1)
+	if dst == idx:
+		return idx
+	var item: Dictionary = custom_outline[idx]
+	custom_outline.remove_at(idx)
+	custom_outline.insert(dst, item)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+	return dst
+
+
+func indent_custom_outline_entry(idx: int, delta: int) -> void:
+	if idx < 0 or idx >= custom_outline.size() or delta == 0:
+		return
+	var cur_d := int(custom_outline[idx].get("depth", 0))
+	var next_d := clampi(cur_d + delta, 0, 4)
+	if next_d == cur_d:
+		return
+	custom_outline[idx]["depth"] = next_d
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	pdf_view_changed.emit()
+
+
+func update_custom_outline_entry_pos(idx: int) -> void:
+	if idx < 0 or idx >= custom_outline.size():
+		return
+	var z := maxf(0.05, zoom)
+	var vw := size.x if size.x > 1.0 else 1280.0
+	var vh := size.y if size.y > 1.0 else 800.0
+	custom_outline[idx]["cx"] = origin.x + (vw * 0.5) / z
+	custom_outline[idx]["cy"] = origin.y + (vh * 0.5) / z
+	custom_outline[idx]["top_y"] = origin.y + 16.0 / z
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+
+
+func jump_to_custom_outline_entry(idx: int) -> bool:
+	if idx < 0 or idx >= custom_outline.size():
+		return false
+	var it: Dictionary = custom_outline[idx]
+	_stop_pan_inertia(true)
+	var z := maxf(0.05, zoom)
+	var vw := size.x if size.x > 1.0 else 1280.0
+	origin = Vector2(float(it.get("cx", 0.0)) - (vw * 0.5) / z, float(it.get("top_y", it.get("cy", 0.0))) - 16.0 / z)
+	_refresh()
+	_last_reported_custom_outline_idx = idx
+	pdf_view_changed.emit()
+	return true
+
+
+func get_active_custom_outline_index() -> int:
+	if custom_outline.is_empty():
+		return -1
+	var z := maxf(0.05, zoom)
+	var vh := size.y if size.y > 1.0 else 800.0
+	var ref_y := origin.y + (vh * 0.30) / z
+	var tol := 40.0 / z
+	var best_above := -1
+	var best_above_y := -INF
+	var best_near := 0
+	var best_near_dist := INF
+	for i in range(custom_outline.size()):
+		var ty := float(custom_outline[i].get("top_y", custom_outline[i].get("cy", 0.0)))
+		var d := absf(ty - ref_y)
+		if d < best_near_dist:
+			best_near_dist = d
+			best_near = i
+		if ty <= ref_y + tol and ty >= best_above_y:
+			best_above_y = ty
+			best_above = i
+	return best_above if best_above != -1 else best_near
 
 
 func _record_pan_sample(origin_delta_screen_px: Vector2) -> void:
@@ -2067,14 +3028,30 @@ func _process(delta: float) -> void:
 	_reap_async_asset_tasks()
 	var uploaded_any := false
 
-	# 1. Drain completed PDF renders (up to 6 per frame)
+	# 1. Drain completed PDF renders (up to 4 thumbs OR at most 1 hi-res page/tile per frame)
 	var pdf_done: Array[Dictionary] = []
 	var p_mtx: Mutex = _pdf_state["mutex"]
 	p_mtx.lock()
 	var p_res_arr: Array = _pdf_state["results"]
-	var take_pdf := mini(6, p_res_arr.size())
-	for _i in range(take_pdf):
-		pdf_done.append(p_res_arr.pop_front())
+	var took_hires := false
+	var took_thumbs := 0
+	var ri := 0
+	while ri < p_res_arr.size():
+		var cand_res: Dictionary = p_res_arr[ri]
+		var is_thumb_cand: bool = (str(cand_res.get("kind", "page")) == "page") and (float(cand_res.get("scale", 0.0)) <= PDFImporter.THUMB_SCALE + 0.02)
+		if is_thumb_cand:
+			if took_thumbs < 4:
+				pdf_done.append(cand_res)
+				p_res_arr.remove_at(ri)
+				took_thumbs += 1
+				continue
+		else:
+			if not took_hires:
+				pdf_done.append(cand_res)
+				p_res_arr.remove_at(ri)
+				took_hires = true
+				continue
+		ri += 1
 	var cur_pdf_gen := int(_pdf_state["gen"])
 	var active_pdf_w := int(_pdf_state["active"])
 	p_mtx.unlock()
@@ -2082,8 +3059,31 @@ func _process(delta: float) -> void:
 	var view := _visible_world_rect()
 	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
 
+	var now_upload_ms := Time.get_ticks_msec()
 	for res in pdf_done:
 		var item: NoteImage = res["item"]
+		var res_kind := str(res.get("kind", "page"))
+		if res_kind == "tile":
+			_pdf_tile_inflight.erase(item)
+			if int(res["gen"]) != cur_pdf_gen or not images.has(item):
+				continue
+			var cur_req := _wanted_pdf_tile(item, view)
+			if cur_req.is_empty():
+				item.clear_pdf_tile()
+				_update_pdf_mem_bytes(item)
+				uploaded_any = true
+				continue
+			var tile_img = res.get("img", null)
+			if tile_img is Image and not (tile_img as Image).is_empty():
+				item.pdf_tile_tex = ImageTexture.create_from_image(tile_img as Image)
+				item.pdf_tile_uv_rect = res["uv_rect"]
+				item.pdf_tile_scale = float(res["scale"])
+				item.pdf_last_used_msec = now_upload_ms
+				_update_pdf_mem_bytes(item)
+				uploaded_any = true
+			if _pdf_tile_needs_update(item, cur_req) and not _pdf_tile_queue.has(item):
+				_pdf_tile_queue.append(item)
+			continue
 		_pdf_inflight.erase(item)
 		if int(res["gen"]) != cur_pdf_gen or not images.has(item):
 			continue
@@ -2095,14 +3095,21 @@ func _process(delta: float) -> void:
 			if not is_thumb_res or item.pdf_tex_scale <= 0.0 or item.texture == null or item.texture == NoteImage.get_pdf_placeholder_texture():
 				item.texture = tex
 				item.pdf_tex_scale = 0.0 if is_thumb_res else rscale
+				item.pdf_last_used_msec = now_upload_ms
+				_update_pdf_mem_bytes(item)
 			var thumb_img = res.get("thumb_img", null)
 			if item.pdf_thumb == null:
 				if is_thumb_res:
 					item.pdf_thumb = tex
 				elif thumb_img is Image and not (thumb_img as Image).is_empty():
 					item.pdf_thumb = ImageTexture.create_from_image(thumb_img as Image)
-			if is_thumb_res and view.intersects(item.rect) and _wanted_pdf_scale(item) > PDFImporter.THUMB_SCALE + 0.02 and not _pdf_queue.has(item):
-				_pdf_queue.append(item)
+			if view.intersects(item.rect):
+				var cur_want := _wanted_pdf_scale(item)
+				if cur_want > PDFImporter.THUMB_SCALE + 0.02 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
+					_pdf_queue.append(item)
+				var cur_treq := _wanted_pdf_tile(item, view)
+				if not cur_treq.is_empty() and _pdf_tile_needs_update(item, cur_treq) and not _pdf_tile_queue.has(item):
+					_pdf_tile_queue.append(item)
 			uploaded_any = true
 
 	# 2. Drain completed deferred non-PDF images (up to 3 per frame)
@@ -2130,12 +3137,16 @@ func _process(delta: float) -> void:
 				item.texture = NoteImage.get_pdf_placeholder_texture()
 			push_warning("Image asset failed to load (kept in note to prevent data loss): %s" % item.rel_path)
 
-	if uploaded_any and viewport != null:
-		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_queue_base_layers_redraw()
+	if uploaded_any:
+		var ev_preload_n := clampi(pdf_preload_pages, 0, 4)
+		var ev_keep := view.grow(maxf(view.size.x, view.size.y) * maxf(0.85, 0.55 + 0.45 * float(ev_preload_n)))
+		_evict_pdf_cache_if_needed(view, ev_keep)
+		if viewport != null:
+			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_queue_base_layers_redraw()
 
 	# 3. Dispatch new PDF render tasks to WorkerThreadPool
-	var max_pdf_w := MAX_PDF_WORKERS if pdf_quality >= 2 else (2 if pdf_quality == 1 else 1)
+	var max_pdf_w := 1 if _background_throttled else clampi(pdf_worker_threads, 1, MAX_PDF_WORKERS)
 	var deferred_hires: Array[NoteImage] = []
 	while active_pdf_w < max_pdf_w and not _pdf_queue.is_empty():
 		var cand: NoteImage = _pdf_queue.pop_front()
@@ -2185,11 +3196,12 @@ func _process(delta: float) -> void:
 							if not out_thumb.has_mipmaps():
 								out_thumb.generate_mipmaps()
 				if out_img != null and not out_img.is_empty():
-					if not out_img.is_compressed() and not out_img.has_mipmaps():
+					if want < 3.0 and not out_img.is_compressed() and not out_img.has_mipmaps():
 						out_img.generate_mipmaps()
 			pmtx.lock()
 			if g_id == int(pst["gen"]):
 				(pst["results"] as Array).append({
+					"kind": "page",
 					"item": cand,
 					"img": out_img,
 					"thumb_img": out_thumb,
@@ -2202,6 +3214,49 @@ func _process(delta: float) -> void:
 		_pdf_task_ids.append(ptid)
 	if not deferred_hires.is_empty():
 		_pdf_queue.append_array(deferred_hires)
+
+	# 3b. Dispatch visible deep-zoom PDF tile renders when idle
+	while not is_navigating and active_pdf_w < max_pdf_w and not _pdf_tile_queue.is_empty():
+		var tcand: NoteImage = _pdf_tile_queue.pop_front()
+		if not images.has(tcand) or _pdf_tile_inflight.has(tcand):
+			continue
+		var treq := _wanted_pdf_tile(tcand, view)
+		if treq.is_empty() or not _pdf_tile_needs_update(tcand, treq):
+			continue
+		var t_scale := float(treq["scale"])
+		var t_uv: Rect2 = treq["req_uv"]
+		var t_gp := tcand.pdf_global_path
+		var t_page_i := tcand.pdf_page_index
+		var t_base_sz := tcand.pdf_base_size
+		_pdf_tile_inflight[tcand] = t_scale
+		p_mtx.lock()
+		_pdf_state["active"] = int(_pdf_state["active"]) + 1
+		active_pdf_w = int(_pdf_state["active"])
+		var tg_id := int(_pdf_state["gen"])
+		p_mtx.unlock()
+		var tpst := _pdf_state
+		var ttid := WorkerThreadPool.add_task(func():
+			var pmtx: Mutex = tpst["mutex"]
+			var tile_res: Dictionary = {}
+			pmtx.lock()
+			var live_gen := int(tpst["gen"])
+			pmtx.unlock()
+			if tg_id == live_gen:
+				tile_res = PDFImporter.render_page_region(t_gp, t_page_i, t_scale, t_base_sz, t_uv)
+			pmtx.lock()
+			if tg_id == int(tpst["gen"]):
+				(tpst["results"] as Array).append({
+					"kind": "tile",
+					"item": tcand,
+					"img": tile_res.get("img", null),
+					"uv_rect": tile_res.get("uv_rect", Rect2()),
+					"scale": float(tile_res.get("scale", t_scale)),
+					"gen": tg_id
+				})
+			tpst["active"] = maxi(0, int(tpst["active"]) - 1)
+			pmtx.unlock()
+		)
+		_pdf_task_ids.append(ttid)
 
 	# 4. Dispatch deferred off-screen image loads (prioritize newly visible ones)
 	while active_img_w < MAX_IMG_WORKERS and not _img_load_queue.is_empty():
@@ -2393,6 +3448,8 @@ func _cancel_live_drawing() -> void:
 	text_drag_active = false
 	screenshot_drag_active = false
 	_cancel_vspace_drag()
+	if selection_drag_mode == 0 and not drag_duplicate_active and not vspace_active:
+		_end_selection_live_proxy()
 	if live_erasing:
 		_end_erase()
 	lasso_active = false
@@ -2404,6 +3461,7 @@ func _cancel_live_drawing() -> void:
 	_finger_drawing = false
 	_finger_draw_touch_idx = -1
 	_finger_erase_pending = false
+	_set_raw_input_active(false)
 
 
 func _cancel_touch_hold() -> void:
@@ -2425,10 +3483,12 @@ func _on_touch_hold_timeout() -> void:
 	if selection_drag_mode != 0:
 		selection_drag_mode = 0
 		selection_drag_handle = -1
+		selection_live_box_world = Rect2()
 		selection_transform = Transform2D.IDENTITY
 		selection_orig_strokes_data.clear()
 		selection_orig_images_data.clear()
 		selection_orig_texts_data.clear()
+		_end_selection_live_proxy()
 	touch_drag_selection = false
 	touch_drag_handle = -1
 
@@ -2448,9 +3508,16 @@ func _clear_canvas_for_new_note() -> void:
 	_detach_and_dispose_heavy_arrays()
 	images.clear()
 	texts.clear()
+	custom_outline.clear()
+	_custom_outline_ver = 0
+	_last_reported_custom_outline_idx = -1
 	_note_initialized = true
 	pdf_locked = false
 	images_locked = false
+	saved_pen_preset_size = -1.0
+	custom_outline.clear()
+	_custom_outline_ver = 0
+	_last_reported_custom_outline_idx = -1
 	origin = Vector2.ZERO
 	zoom = 1.0
 	_content_dirty = true
@@ -2485,7 +3552,10 @@ func _capture_state_sig() -> Dictionary:
 		"pdp": pdf_dual_page,
 		"pca": pdf_cover_alone,
 		"plk": pdf_locked,
-		"ilk": images_locked
+		"ilk": images_locked,
+		"pps": saved_pen_preset_size,
+		"co_v": _custom_outline_ver,
+		"co_n": custom_outline.size()
 	}
 
 
@@ -2538,7 +3608,9 @@ func _build_fast_snapshot() -> Dictionary:
 		"pdf_dual_page": pdf_dual_page,
 		"pdf_cover_alone": pdf_cover_alone,
 		"pdf_locked": pdf_locked,
-		"images_locked": images_locked
+		"images_locked": images_locked,
+		"pen_preset_size": saved_pen_preset_size,
+		"custom_outline": _serialize_custom_outline()
 	}
 
 
@@ -2656,6 +3728,9 @@ func load_notes() -> void:
 	_detach_and_dispose_heavy_arrays()
 	images.clear()
 	texts.clear()
+	custom_outline.clear()
+	_custom_outline_ver = 0
+	_last_reported_custom_outline_idx = -1
 	_note_initialized = true
 
 	var base_dir := _get_note_base_dir()
@@ -2674,6 +3749,8 @@ func load_notes() -> void:
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		images_locked = bool(cached_snap.get("images_locked", false))
+		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
+		_load_custom_outline(cached_snap.get("custom_outline", []))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
 
@@ -2725,6 +3802,15 @@ func load_notes() -> void:
 						s.arrow_head_scale = clampf(float(ex.get("ahs", 1.0)), 0.35, 3.5)
 						s.arrow_head_style = clampi(int(ex.get("ahy", 0)), 0, 3)
 						s.shape_control_points = ex.get("scp", PackedVector2Array())
+						if s.shape_type == "coords":
+							s.coord_axes_mode = clampi(int(ex.get("cam", 0)), 0, 3)
+							s.coord_arrows = clampi(int(ex.get("car", 1)), 0, 2)
+							s.coord_ticks = bool(ex.get("ctk", true))
+							s.coord_grid = bool(ex.get("cgr", false))
+							s.coord_tick_step = clampf(float(ex.get("cts", 32.0)), 8.0, 200.0)
+							var cof_ex: Variant = ex.get("cof", Vector2.ZERO)
+							if cof_ex is Vector2:
+								s.coord_origin_frac = cof_ex
 				s._stale = true
 				decoded_strokes[si] = s
 		if n_st >= 1024:
@@ -2779,6 +3865,8 @@ func load_notes() -> void:
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		images_locked = bool(cached_snap.get("images_locked", false))
+		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
+		_load_custom_outline(cached_snap.get("custom_outline", []))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
 
@@ -2817,6 +3905,8 @@ func load_notes() -> void:
 		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(parsed.get("pdf_locked", false))
 		images_locked = bool(parsed.get("images_locked", false))
+		saved_pen_preset_size = float(parsed.get("pen_preset_size", -1.0))
+		_load_custom_outline(parsed.get("custom_outline", []))
 
 		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
 			var v: Dictionary = parsed["view"]
@@ -3132,7 +4222,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		else:
 			var stale_stylus := false
 			if e.pressed and not e.is_canceled() and IOSBridge.is_available():
-				if IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size) or (not IOSBridge.pencil_active and IOSBridge.pencil_last_msec > 0 and Time.get_ticks_msec() - IOSBridge.pencil_last_msec > 120):
+				var ios_age := (Time.get_ticks_msec() - IOSBridge.pencil_last_msec) if IOSBridge.pencil_last_msec > 0 else 999999
+				if IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size) or (not IOSBridge.pencil_active and ios_age > 120 and ios_age < 2000):
 					stale_stylus = true
 			if stale_stylus:
 				force_end_stuck_stylus()
@@ -3247,6 +4338,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						_cache_selection_original_data()
 						_handle_curve_insert_handle_press(sh, sh_idx)
 						touch_drag_handle = selection_drag_handle
+						_update_selection_menu()
 					elif _is_point_on_editable_shape(sh, wp):
 						touch_drag_selection = true
 						selection_drag_mode = 1
@@ -3254,6 +4346,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						selection_initial_rect = selection_rect
 						selection_move_offset = Vector2.ZERO
 						_cache_selection_original_data()
+						_update_selection_menu()
 					elif _is_in_selection_rotate_zone(e.position):
 						touch_drag_handle = -2
 						selection_drag_mode = 3
@@ -3263,6 +4356,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						selection_rot_pivot = sh.shape_center
 						selection_initial_angle = (wp - selection_rot_pivot).angle()
 						_cache_selection_original_data()
+						_update_selection_menu()
 				else:
 					var handle_idx := _hit_selection_handle(e.position)
 					if handle_idx != -1:
@@ -3279,14 +4373,18 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 							selection_drag_handle = handle_idx
 							selection_drag_start = wp
 							selection_initial_rect = selection_rect
+							selection_initial_box_world = _get_selection_box_world_rect()
+							selection_live_box_world = selection_initial_box_world
 						_cache_selection_original_data()
-					elif selection_rect.has_point(wp):
+						_update_selection_menu()
+					elif _get_selection_screen_rect().has_point(e.position):
 						touch_drag_selection = true
 						selection_drag_mode = 1
 						selection_drag_start = wp
 						selection_initial_rect = selection_rect
 						selection_move_offset = Vector2.ZERO
 						_cache_selection_original_data()
+						_update_selection_menu()
 					elif _is_in_selection_rotate_zone(e.position):
 						touch_drag_handle = -2
 						selection_drag_mode = 3
@@ -3296,6 +4394,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						selection_rot_pivot = selection_rect.get_center()
 						selection_initial_angle = (wp - selection_rot_pivot).angle()
 						_cache_selection_original_data()
+						_update_selection_menu()
 
 			if not touch_drag_selection and touch_drag_handle == -1 and _touch_hold_timer != null:
 				_touch_hold_timer.start(touch_hold_menu_delay)
@@ -3312,6 +4411,16 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			touch_drag_selection = false
 			touch_drag_handle = -1
 			_text_live_reflow_active = false
+			if selection_drag_mode != 0:
+				selection_drag_mode = 0
+				selection_drag_handle = -1
+				selection_live_box_world = Rect2()
+				selection_transform = Transform2D.IDENTITY
+				selection_orig_strokes_data.clear()
+				selection_orig_images_data.clear()
+				selection_orig_texts_data.clear()
+				_end_selection_live_proxy()
+				_refresh()
 			var keys = active_touches.keys()
 			var p1: Vector2 = active_touches[keys[0]]
 			var p2: Vector2 = active_touches[keys[1]]
@@ -3351,14 +4460,17 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 			selection_drag_mode = 0
 			selection_drag_handle = -1
+			selection_live_box_world = Rect2()
 			touch_drag_selection = false
 			touch_drag_handle = -1
 			_text_live_reflow_active = false
 			selection_orig_strokes_data.clear()
 			selection_orig_images_data.clear()
 			selection_orig_texts_data.clear()
+			_end_selection_live_proxy()
 			if tap_edit_txt != null and _register_or_trigger_text_double_tap(tap_edit_txt, e.position):
 				return
+			_update_selection_menu()
 			_refresh()
 			return
 
@@ -3411,7 +4523,9 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 
 	if _stylus_touch_idx != -1:
 		if e.index == _stylus_touch_idx:
-			if IOSBridge.is_available() and not IOSBridge.pencil_active and IOSBridge.pencil_last_msec > 0 and (Time.get_ticks_msec() - IOSBridge.pencil_last_msec > 120):
+			var drag_has_native_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (OS.get_name() != "Android" and _is_pen_pressure(e.pressure))
+			var ios_pencil_age := (Time.get_ticks_msec() - IOSBridge.pencil_last_msec) if IOSBridge.pencil_last_msec > 0 else 999999
+			if IOSBridge.is_available() and not drag_has_native_stylus and not IOSBridge.pencil_active and ios_pencil_age > 120 and ios_pencil_age < 2000:
 				force_end_stuck_stylus()
 			else:
 				last_pen_time_msec = Time.get_ticks_msec()
@@ -3434,6 +4548,9 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if active_touches.size() <= 1:
 			origin = _stylus_pre_pan_origin
 		var start_p: Vector2 = _touch_gesture_start_pos.get(e.index, e.position)
+		_touch_gesture_start_pos.clear()
+		_touch_gesture_max_fingers = 0
+		_touch_gesture_moved = false
 		_cancel_touch_hold()
 		active_touches.clear()
 		touch_last_seen.clear()
@@ -3482,7 +4599,6 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 
 	if active_touches.size() == 1:
 		single_touch_dragging = true
-		_cancel_live_drawing()
 
 		if touch_drag_selection and selection_drag_mode == 1:
 			_detach_selected_strokes_for_edit()
@@ -3494,6 +4610,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		elif touch_drag_handle != -1:
 			_handle_lasso_select_motion(e.position)
 		else:
+			_cancel_live_drawing()
 			var pd := _filter_pan_delta(e.relative)
 			origin -= pd / zoom
 			if _touch_gesture_max_fingers <= 1:
@@ -3605,10 +4722,12 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			if selection_drag_mode != 0:
 				selection_drag_mode = 0
 				selection_drag_handle = -1
+				selection_live_box_world = Rect2()
 				selection_transform = Transform2D.IDENTITY
 				selection_orig_strokes_data.clear()
 				selection_orig_images_data.clear()
 				selection_orig_texts_data.clear()
+				_end_selection_live_proxy()
 			var keys = active_touches.keys()
 			var p1: Vector2 = active_touches[keys[0]]
 			var p2: Vector2 = active_touches[keys[1]]
@@ -4150,13 +5269,14 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 	cursor_inside = true
 	cursor_pos = e.position
 	pen_inverted = e.pen_inverted
+	var prev_hover_cursor := _hover_select_cursor
 
 	if current_tool == Tool.LASSO_SELECT and selection_drag_mode == 0:
 		var sh := _get_selected_editable_shape()
 		if sh != null:
 			var sh_idx := _hit_shape_handle(sh, e.position)
 			if sh_idx != -1:
-				if (sh.shape_type == "rect" and sh_idx == 8) or (sh.shape_type == "circle" and sh_idx == 5):
+				if ((sh.shape_type == "rect" or sh.shape_type == "coords") and sh_idx == 8) or (sh.shape_type == "circle" and sh_idx == 5):
 					_hover_select_cursor = "rotate"
 					mouse_default_cursor_shape = Control.CURSOR_CROSS
 				else:
@@ -4184,7 +5304,7 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 						1, 3: mouse_default_cursor_shape = Control.CURSOR_BDIAGSIZE
 						4, 6: mouse_default_cursor_shape = Control.CURSOR_VSIZE
 						5, 7: mouse_default_cursor_shape = Control.CURSOR_HSIZE
-			elif _has_selection() and selection_rect.has_point(to_world(e.position)):
+			elif _has_selection() and _get_selection_screen_rect().has_point(e.position):
 				_hover_select_cursor = "move"
 				mouse_default_cursor_shape = Control.CURSOR_MOVE
 			elif _is_in_selection_rotate_zone(e.position):
@@ -4235,7 +5355,9 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 		if live != null:
 			_refresh_live_stroke()
 	else:
-		overlay.queue_redraw()
+		var need_cursor_redraw := show_pen_tip or _hover_select_cursor != "" or _hover_select_cursor != prev_hover_cursor or (_stylus_touch_idx != -1)
+		if need_cursor_redraw:
+			overlay.queue_redraw()
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	# Only the focused, active canvas receives keyboard shortcuts
@@ -4407,6 +5529,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- Strokes
 
 func _begin_stroke(screen_p: Vector2) -> void:
+	_set_raw_input_active(true)
 	if _has_selection():
 		_clear_selection()
 	live = Stroke.new()
@@ -4513,6 +5636,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 
 
 func _end_stroke(screen_p: Vector2) -> int:
+	_set_raw_input_active(false)
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
 	if not pen_stroke:
@@ -5538,6 +6662,24 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 	elif mode == "arrow":
 		target.shape_control_points = PackedVector2Array([p0, p1])
 		target.rebuild_shape_geometry(w, false)
+	elif mode == "coords":
+		var span := p1 - p0
+		if snap_on:
+			var side := maxf(absf(span.x), absf(span.y))
+			span = Vector2((1.0 if span.x >= 0.0 else -1.0) * side, (1.0 if span.y >= 0.0 else -1.0) * side)
+		var end_pt := p0 + span
+		var mn := p0.min(end_pt)
+		var mx := p0.max(end_pt)
+		target.shape_center = (mn + mx) * 0.5
+		target.shape_half_size = (mx - mn) * 0.5
+		target.shape_rotation = 0.0
+		target.coord_axes_mode = clampi(coord_axes_mode, 0, 3)
+		target.coord_arrows = clampi(coord_arrows, 0, 2)
+		target.coord_ticks = coord_ticks
+		target.coord_grid = coord_grid
+		target.coord_tick_step = clampf(coord_tick_step, 8.0, 200.0)
+		target.coord_origin_frac = Stroke.default_coord_origin_frac(target.coord_axes_mode)
+		target.rebuild_shape_geometry(w, false)
 	else:
 		target.points = PackedVector2Array([p0, p1])
 		target.widths = PackedFloat32Array([w, w])
@@ -5571,7 +6713,7 @@ func _begin_line(screen_p: Vector2) -> void:
 		live.is_dashed = line_dashed
 		live.dash_scale = dash_length_scale
 		live.gap_scale = dash_gap_scale
-		live.fill_alpha = fill_opacity if (shape_fill_enabled and line_shape_mode != "line") else 0.0
+		live.fill_alpha = 0.22 if (line_shape_mode == "coords" and coord_grid) else (fill_opacity if (shape_fill_enabled and line_shape_mode != "line" and line_shape_mode != "coords") else 0.0)
 		live.arrow_head_scale = arrow_head_scale
 		live.arrow_head_style = arrow_head_style
 		live.shape_corner_radius = shape_corner_radius if (line_shape_mode == "rect" or line_shape_mode == "triangle") else 0.0
@@ -5842,6 +6984,7 @@ func _should_partial_erase() -> bool:
 
 
 func _begin_erase(screen_p: Vector2) -> int:
+	_set_raw_input_active(true)
 	live_erasing = true
 	erase_items = []
 	last_erase_world = to_world(screen_p)
@@ -5936,6 +7079,7 @@ func _erase_at(world_p: Vector2) -> int:
 
 
 func _end_erase() -> void:
+	_set_raw_input_active(false)
 	live_erasing = false
 	if not _erase_dynamic_strokes.is_empty():
 		_erase_dynamic_strokes.clear()
@@ -6112,6 +7256,7 @@ func _commit_lasso_erased_to_undo(extra_strokes: Array[Stroke] = [], extra_image
 
 
 func _begin_lasso(screen_p: Vector2) -> void:
+	_set_raw_input_active(true)
 	lasso_active = true
 	var wp := to_world(screen_p)
 	lasso_points = [wp]
@@ -6255,6 +7400,7 @@ func _simplify_lasso_polygon(pts: PackedVector2Array, eps: float) -> PackedVecto
 
 
 func _finish_lasso_erase() -> void:
+	_set_raw_input_active(false)
 	lasso_active = false
 	var mask := _lasso_pending_erase_mask
 	_lasso_pending_erase_mask = 0
@@ -6426,7 +7572,8 @@ func _cache_selection_original_data() -> void:
 			"shape_center": s.shape_center,
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
-			"shape_control_points": s.shape_control_points.duplicate()
+			"shape_control_points": s.shape_control_points.duplicate(),
+			"coord_origin_frac": s.coord_origin_frac
 		})
 	selection_orig_images_data.clear()
 	for img in selected_images:
@@ -6484,7 +7631,7 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		var ap1 := s.shape_control_points[1] if s.shape_control_points.size() >= 2 else s.points[1]
 		handles.append(to_screen(xform * ap0))
 		handles.append(to_screen(xform * ap1))
-	elif s.shape_type == "rect":
+	elif s.shape_type == "rect" or s.shape_type == "coords":
 		var c := s.shape_center
 		var hw := s.shape_half_size.x
 		var hh := s.shape_half_size.y
@@ -6505,6 +7652,8 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		if arm_dir.length_squared() < 0.001:
 			arm_dir = Vector2.from_angle(rot)
 		handles.append(right_scr + arm_dir * 25.0)
+		if s.shape_type == "coords" and s.coord_axes_mode != 3:
+			handles.append(to_screen(xform * s.get_coord_origin_world()))
 	elif s.shape_type == "circle":
 		var c := s.shape_center
 		var rx := s.shape_half_size.x
@@ -6565,7 +7714,7 @@ func _hit_shape_handle(s: Stroke, screen_p: Vector2) -> int:
 
 func _is_point_on_editable_shape(s: Stroke, wp: Vector2) -> bool:
 	var pad := 10.0 / zoom
-	if s.shape_type == "line" or s.shape_type == "arrow":
+	if s.shape_type == "line" or s.shape_type == "arrow" or s.shape_type == "coords":
 		return s.hit_select_click(wp, pad)
 	elif s.shape_type == "rect":
 		var lp := (wp - s.shape_center).rotated(-s.shape_rotation)
@@ -6595,7 +7744,7 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 	if sh != null:
 		if _hit_shape_handle(sh, screen_p) != -1 or _is_point_on_editable_shape(sh, wp):
 			return false
-		if sh.shape_type == "rect":
+		if sh.shape_type == "rect" or sh.shape_type == "coords":
 			var lp := (wp - sh.shape_center).rotated(-sh.shape_rotation)
 			var dx := maxf(0.0, absf(lp.x) - sh.shape_half_size.x)
 			var dy := maxf(0.0, absf(lp.y) - sh.shape_half_size.y)
@@ -6614,9 +7763,9 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 			return sh.hit_select_click(wp, (10.0 + zone) / zoom)
 		return false
 
-	if _hit_selection_handle(screen_p) != -1 or selection_rect.has_point(wp):
+	var sr := _get_selection_screen_rect()
+	if _hit_selection_handle(screen_p) != -1 or sr.has_point(screen_p):
 		return false
-	var sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
 	var dx := maxf(sr.position.x - screen_p.x, maxf(0.0, screen_p.x - (sr.position.x + sr.size.x)))
 	var dy := maxf(sr.position.y - screen_p.y, maxf(0.0, screen_p.y - (sr.position.y + sr.size.y)))
 	var dist_px := Vector2(dx, dy).length()
@@ -6733,11 +7882,13 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 					selection_drag_handle = handle_idx
 					selection_drag_start = wp
 					selection_initial_rect = selection_rect
+					selection_initial_box_world = _get_selection_box_world_rect()
+					selection_live_box_world = selection_initial_box_world
 					_cache_selection_original_data()
 				_update_selection_menu()
 				return
 
-			if selection_rect.has_point(wp):
+			if _get_selection_screen_rect().has_point(screen_p):
 				selection_drag_mode = 1
 				selection_drag_start = wp
 				selection_initial_rect = selection_rect
@@ -6759,6 +7910,7 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 				return
 
 	_clear_selection()
+	_set_raw_input_active(true)
 	lasso_active = true
 	lasso_points = [wp]
 	lasso_press_screen_pos = screen_p
@@ -6797,12 +7949,35 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
 				sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
 			sh.rebuild_shape_geometry(-1.0, false)
-		elif sh.shape_type == "rect":
+		elif sh.shape_type == "rect" or sh.shape_type == "coords":
 			var c0: Vector2 = orig["shape_center"]
 			var hs0: Vector2 = orig["shape_half_size"]
 			var rot: float = float(orig["shape_rotation"])
 			var snap_on := _is_shape_snap_active()
-			if selection_drag_handle == 8:
+			if sh.shape_type == "coords" and selection_drag_handle == 9:
+				var lp := (wp - c0).rotated(-rot)
+				var hw := maxf(8.0, hs0.x)
+				var hh := maxf(8.0, hs0.y)
+				if snap_on:
+					var stp := maxf(8.0, sh.coord_tick_step)
+					lp.x = snappedf(lp.x, stp)
+					lp.y = snappedf(lp.y, stp)
+				else:
+					var tol := 8.0 / maxf(0.1, zoom)
+					if absf(lp.x) <= tol:
+						lp.x = 0.0
+					elif absf(lp.x + hw) <= tol:
+						lp.x = -hw
+					elif absf(lp.x - hw) <= tol:
+						lp.x = hw
+					if absf(lp.y) <= tol:
+						lp.y = 0.0
+					elif absf(lp.y + hh) <= tol:
+						lp.y = -hh
+					elif absf(lp.y - hh) <= tol:
+						lp.y = hh
+				sh.coord_origin_frac = Vector2(clampf(lp.x / hw, -1.0, 1.0), clampf(lp.y / hh, -1.0, 1.0))
+			elif selection_drag_handle == 8:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
 				var target_rot := wrapf(rot + diff, -PI, PI)
@@ -6935,27 +8110,29 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 
 	elif selection_drag_mode == 2:
 		var r0 := selection_initial_rect
+		var b0 := selection_initial_box_world if (selection_initial_box_world.size.x > 0.0 and selection_initial_box_world.size.y > 0.0) else r0
 		if _is_only_texts_selected() and selected_texts.size() == 1 and selection_drag_handle in [4, 5, 6, 7] and not selection_orig_texts_data.is_empty():
 			var txt: NoteText = selected_texts[0]
 			if is_zero_approx(txt.rotation):
 				var orig_pos: Vector2 = selection_orig_texts_data[0]["position"]
 				if selection_drag_handle == 5 or selection_drag_handle == 7:
-					var new_w := maxf(24.0, (wp.x - r0.position.x) if selection_drag_handle == 5 else (r0.position.x + r0.size.x - wp.x))
+					var new_w := maxf(24.0, (r0.size.x + (wp.x - (b0.position.x + b0.size.x))) if selection_drag_handle == 5 else (r0.size.x + (b0.position.x - wp.x)))
 					txt.max_width = new_w
 					txt.recalculate_size()
 					txt.position = Vector2(r0.position.x, orig_pos.y) if selection_drag_handle == 5 else Vector2(r0.position.x + r0.size.x - txt.size.x, orig_pos.y)
 				else:
-					var target_h := maxf(txt.font_size, (r0.position.y + r0.size.y - wp.y) if selection_drag_handle == 4 else (wp.y - r0.position.y))
+					var target_h := maxf(txt.font_size, (r0.size.y + (b0.position.y - wp.y)) if selection_drag_handle == 4 else (r0.size.y + (wp.y - (b0.position.y + b0.size.y))))
 					txt.reflow_to_height(target_h)
 					txt.position = Vector2(orig_pos.x, orig_pos.y) if selection_drag_handle == 6 else Vector2(orig_pos.x, r0.position.y + r0.size.y - txt.size.y)
 				_text_live_reflow_active = true
+				selection_live_box_world = Rect2()
 				selection_transform = Transform2D.IDENTITY
 				selection_rect = txt.get_bounds()
 				_refresh_selection_edit()
 				return
 
-		var w0 := maxf(1.0, r0.size.x)
-		var h0 := maxf(1.0, r0.size.y)
+		var w0 := maxf(1.0, b0.size.x)
+		var h0 := maxf(1.0, b0.size.y)
 		var pivot := Vector2.ZERO
 		var scale_factor := Vector2.ONE
 
@@ -6963,34 +8140,34 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			var h0_pos := Vector2.ZERO
 			match selection_drag_handle:
 				0:
-					h0_pos = r0.position
-					pivot = r0.position + r0.size
+					h0_pos = b0.position
+					pivot = b0.position + b0.size
 				1:
-					h0_pos = Vector2(r0.position.x + r0.size.x, r0.position.y)
-					pivot = Vector2(r0.position.x, r0.position.y + r0.size.y)
+					h0_pos = Vector2(b0.position.x + b0.size.x, b0.position.y)
+					pivot = Vector2(b0.position.x, b0.position.y + b0.size.y)
 				2:
-					h0_pos = r0.position + r0.size
-					pivot = r0.position
+					h0_pos = b0.position + b0.size
+					pivot = b0.position
 				3:
-					h0_pos = Vector2(r0.position.x, r0.position.y + r0.size.y)
-					pivot = Vector2(r0.position.x + r0.size.x, r0.position.y)
+					h0_pos = Vector2(b0.position.x, b0.position.y + b0.size.y)
+					pivot = Vector2(b0.position.x + b0.size.x, b0.position.y)
 
 			var v0 := h0_pos - pivot
 			var v := wp - pivot
 			var uniform_scale: float = maxf(0.05, v.dot(v0) / maxf(0.0001, v0.dot(v0)))
 			scale_factor = Vector2(uniform_scale, uniform_scale)
 		elif selection_drag_handle == 4:
-			pivot = Vector2(r0.position.x, r0.position.y + r0.size.y)
-			scale_factor = Vector2(1.0, maxf(0.05, (r0.position.y + r0.size.y - wp.y) / h0))
+			pivot = Vector2(b0.position.x, b0.position.y + b0.size.y)
+			scale_factor = Vector2(1.0, maxf(0.05, (b0.position.y + b0.size.y - wp.y) / h0))
 		elif selection_drag_handle == 5:
-			pivot = r0.position
-			scale_factor = Vector2(maxf(0.05, (wp.x - r0.position.x) / w0), 1.0)
+			pivot = b0.position
+			scale_factor = Vector2(maxf(0.05, (wp.x - b0.position.x) / w0), 1.0)
 		elif selection_drag_handle == 6:
-			pivot = r0.position
-			scale_factor = Vector2(1.0, maxf(0.05, (wp.y - r0.position.y) / h0))
+			pivot = b0.position
+			scale_factor = Vector2(1.0, maxf(0.05, (wp.y - b0.position.y) / h0))
 		elif selection_drag_handle == 7:
-			pivot = Vector2(r0.position.x + r0.size.x, r0.position.y)
-			scale_factor = Vector2(maxf(0.05, (r0.position.x + r0.size.x - wp.x) / w0), 1.0)
+			pivot = Vector2(b0.position.x + b0.size.x, b0.position.y)
+			scale_factor = Vector2(maxf(0.05, (b0.position.x + b0.size.x - wp.x) / w0), 1.0)
 
 		selection_scale_pivot = pivot
 		selection_scale_factor = scale_factor
@@ -6999,6 +8176,9 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		var p_min := pivot + (r0.position - pivot) * scale_factor
 		var p_max := pivot + (r0.position + r0.size - pivot) * scale_factor
 		selection_rect = Rect2(p_min.min(p_max), (p_max - p_min).abs())
+		var b_min := pivot + (b0.position - pivot) * scale_factor
+		var b_max := pivot + (b0.position + b0.size - pivot) * scale_factor
+		selection_live_box_world = Rect2(b_min.min(b_max), (b_max - b_min).abs())
 		_refresh_selection_edit()
 
 	elif selection_drag_mode == 3:
@@ -7057,6 +8237,7 @@ func _commit_selection_transform() -> void:
 	selection_move_offset = Vector2.ZERO
 	selection_scale_factor = Vector2.ONE
 	selection_rot_angle = 0.0
+	selection_live_box_world = Rect2()
 	_recalculate_selection_bounds()
 	
 func rotate_selection_90(clockwise: bool = true) -> void:
@@ -7095,7 +8276,8 @@ func _record_transform_undo() -> void:
 			"shape_center": s.shape_center,
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
-			"shape_control_points": s.shape_control_points.duplicate()
+			"shape_control_points": s.shape_control_points.duplicate(),
+			"coord_origin_frac": s.coord_origin_frac
 		})
 	var cur_images_data: Array = []
 	for img in selected_images:
@@ -7135,6 +8317,7 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 			selection_orig_strokes_data.clear()
 			selection_orig_images_data.clear()
 			selection_orig_texts_data.clear()
+			_end_selection_live_proxy()
 			_select_at_click(to_world(screen_p))
 			overlay.queue_redraw()
 			return
@@ -7155,9 +8338,11 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 
 		selection_drag_mode = 0
 		selection_drag_handle = -1
+		selection_live_box_world = Rect2()
 		selection_orig_strokes_data.clear()
 		selection_orig_images_data.clear()
 		selection_orig_texts_data.clear()
+		_end_selection_live_proxy()
 		if tap_edit_txt != null and _register_or_trigger_text_double_tap(tap_edit_txt, screen_p):
 			return
 		_update_selection_menu()
@@ -7167,6 +8352,7 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	if not lasso_active:
 		return
 	lasso_active = false
+	_set_raw_input_active(false)
 
 	# 1. Stationary click
 	if not lasso_dragged or screen_p.distance_to(lasso_press_screen_pos) <= CLICK_DRAG_THRESHOLD:
@@ -7287,6 +8473,7 @@ func _is_selection_only_inside_image(img: NoteImage, poly: PackedVector2Array) -
 	return true
 	
 func _finish_hull_highlight() -> void:
+	_set_raw_input_active(false)
 	lasso_active = false
 	if lasso_points.size() < 3:
 		lasso_points.clear()
@@ -7408,8 +8595,29 @@ func _image_interacts_with_lasso(img: NoteImage, poly: PackedVector2Array, poly_
 	return img.is_touched_by_polygon(poly)
 
 
+func _get_selection_screen_rect() -> Rect2:
+	if selection_drag_mode == 2 and not _text_live_reflow_active and selection_live_box_world.size.x > 0.0 and selection_live_box_world.size.y > 0.0:
+		return Rect2(to_screen(selection_live_box_world.position), selection_live_box_world.size * zoom)
+	var sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+	var min_px := maxf(0.0, min_selection_box_px)
+	if sr.size.x < min_px:
+		var cx := sr.position.x + sr.size.x * 0.5
+		sr.position.x = cx - min_px * 0.5
+		sr.size.x = min_px
+	if sr.size.y < min_px:
+		var cy := sr.position.y + sr.size.y * 0.5
+		sr.position.y = cy - min_px * 0.5
+		sr.size.y = min_px
+	return sr
+
+
+func _get_selection_box_world_rect() -> Rect2:
+	var sr := _get_selection_screen_rect()
+	return Rect2(to_world(sr.position), sr.size / zoom)
+
+
 func _get_selection_handles_screen() -> Array[Vector2]:
-	var r := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+	var r := _get_selection_screen_rect()
 	var tl := r.position
 	var tr := Vector2(r.position.x + r.size.x, r.position.y)
 	var br := r.position + r.size
@@ -7425,12 +8633,26 @@ func _get_selection_handles_screen() -> Array[Vector2]:
 
 
 func _hit_selection_handle(screen_p: Vector2) -> int:
+	var r := _get_selection_screen_rect()
+	var raw_sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+	var base_r := minf(12.0, maxf(6.0, minf(r.size.x, r.size.y) * 0.22))
+	var pad_x := raw_sr.size.x + 1.0 < r.size.x
+	var pad_y := raw_sr.size.y + 1.0 < r.size.y
+	var gap_x := maxf(0.0, (r.size.x - raw_sr.size.x) * 0.5)
+	var gap_y := maxf(0.0, (r.size.y - raw_sr.size.y) * 0.5)
 	var handles = _get_selection_handles_screen()
 	var best_idx := -1
-	var best_dist := 14.0
+	var best_dist := INF
 	for i in range(handles.size()):
+		var max_r := 12.0 if i == 8 else base_r
+		if i in [4, 6] and pad_y:
+			max_r = minf(max_r, maxf(6.0, gap_y - 1.5))
+		elif i in [5, 7] and pad_x:
+			max_r = minf(max_r, maxf(6.0, gap_x - 1.5))
+		elif i in [0, 1, 2, 3] and (pad_x or pad_y):
+			max_r = minf(max_r, maxf(6.0, Vector2(gap_x if pad_x else 0.0, gap_y if pad_y else 0.0).length() - 1.5))
 		var d := screen_p.distance_to(handles[i])
-		if d <= best_dist:
+		if d <= max_r and d < best_dist:
 			best_dist = d
 			best_idx = i
 	return best_idx
@@ -7479,8 +8701,10 @@ func _recalculate_selection_bounds() -> void:
 
 
 func _clear_selection() -> void:
+	_end_selection_live_proxy()
 	_hide_touch_context_menu()
 	_text_live_reflow_active = false
+	selection_live_box_world = Rect2()
 	var re_mask := _reattach_detached_selected_strokes()
 	selected_strokes.clear()
 	selected_images.clear()
@@ -7760,7 +8984,7 @@ func _change_selected_strokes_size(new_size: float) -> void:
 			for i in range(s.widths.size()):
 				s.widths[i] = clamped_size
 
-		if s.shape_type == "arrow":
+		if s.shape_type == "arrow" or s.shape_type == "coords":
 			s.rebuild_shape_geometry(-1.0, false)
 		else:
 			s._recalculate_bounds()
@@ -7900,6 +9124,7 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	selection_orig_strokes_data.clear()
 	selection_orig_images_data.clear()
 	selection_orig_texts_data.clear()
+	_end_selection_live_proxy()
 	_clear_selection()
 	_refresh_selection_edit()
 	if viewport != null:
@@ -8063,6 +9288,7 @@ func _finish_drag_duplicate() -> void:
 	selection_orig_images_data.clear()
 	selection_orig_texts_data.clear()
 
+	_end_selection_live_proxy()
 	_update_selection_menu()
 	_refresh_selection_edit()
 
@@ -8092,6 +9318,12 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.arrow_head_scale = s.arrow_head_scale
 	cloned.arrow_head_style = s.arrow_head_style
 	cloned.shape_control_points = s.shape_control_points.duplicate()
+	cloned.coord_axes_mode = s.coord_axes_mode
+	cloned.coord_arrows = s.coord_arrows
+	cloned.coord_ticks = s.coord_ticks
+	cloned.coord_grid = s.coord_grid
+	cloned.coord_tick_step = s.coord_tick_step
+	cloned.coord_origin_frac = s.coord_origin_frac
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
 	cloned.finalize()
@@ -8240,9 +9472,92 @@ func _change_selected_arrows_head(new_scale: float, new_style: int) -> void:
 	_refresh_selection_edit()
 
 
+func _has_coords_selected() -> bool:
+	for s in selected_strokes:
+		if s.shape_type == "coords":
+			return true
+	return false
+
+
+func _get_selected_coords() -> Stroke:
+	for s in selected_strokes:
+		if s.shape_type == "coords":
+			return s
+	return null
+
+
+func _change_selected_coords(patch: Dictionary) -> void:
+	var targets: Array[Stroke] = []
+	for s in selected_strokes:
+		if s.shape_type == "coords":
+			targets.append(s)
+	if targets.is_empty():
+		return
+	_detach_selected_strokes_for_edit()
+	var now := Time.get_ticks_msec()
+	var coalesce: bool = (
+		patch.size() == 1
+		and patch.has("tick_step")
+		and not undo_stack.is_empty()
+		and undo_stack[-1]["type"] == "coords_change"
+		and undo_stack[-1]["strokes"] == targets
+		and now - _last_coords_undo_msec < 600
+	)
+	var old_states: Array = []
+	if not coalesce:
+		for s in targets:
+			old_states.append({
+				"stroke": s,
+				"axes_mode": s.coord_axes_mode,
+				"arrows": s.coord_arrows,
+				"ticks": s.coord_ticks,
+				"grid": s.coord_grid,
+				"tick_step": s.coord_tick_step,
+				"origin_frac": s.coord_origin_frac
+			})
+	var new_states: Array = []
+	for s in targets:
+		if patch.has("axes_mode"):
+			var nm := clampi(int(patch["axes_mode"]), 0, 3)
+			s.coord_axes_mode = nm
+			s.coord_origin_frac = Stroke.default_coord_origin_frac(nm)
+		if patch.has("arrows"):
+			s.coord_arrows = clampi(int(patch["arrows"]), 0, 2)
+		if patch.has("ticks"):
+			s.coord_ticks = bool(patch["ticks"])
+		if patch.has("grid"):
+			s.coord_grid = bool(patch["grid"])
+		if patch.has("tick_step"):
+			s.coord_tick_step = clampf(float(patch["tick_step"]), 8.0, 200.0)
+		s.rebuild_shape_geometry(-1.0, false)
+		new_states.append({
+			"stroke": s,
+			"axes_mode": s.coord_axes_mode,
+			"arrows": s.coord_arrows,
+			"ticks": s.coord_ticks,
+			"grid": s.coord_grid,
+			"tick_step": s.coord_tick_step,
+			"origin_frac": s.coord_origin_frac
+		})
+	if coalesce:
+		undo_stack[-1]["new_states"] = new_states
+		mark_content_dirty()
+	else:
+		undo_stack.append({
+			"type": "coords_change",
+			"strokes": targets.duplicate(),
+			"old_states": old_states,
+			"new_states": new_states
+		})
+	_last_coords_undo_msec = now
+	redo_stack.clear()
+	_recalculate_selection_bounds()
+	_refresh_selection_edit()
+
+
 func _has_filled_strokes_selected() -> bool:
 	for s in selected_strokes:
-		if not s.is_highlighter and not s.is_hull and s.fill_alpha > 0.001 and s.shape_type != "line":
+		if not s.is_highlighter and not s.is_hull and s.fill_alpha > 0.001 and s.shape_type != "line" and s.shape_type != "coords":
 			return true
 	return false
 
@@ -8648,6 +9963,8 @@ func set_canvas_render_scale(sc: float) -> void:
 	canvas_render_scale = cl
 	if viewport != null:
 		_update_viewport_size()
+	if not images.is_empty():
+		_update_pdf_pages()
 
 
 func set_pdf_quality(level: int) -> void:
@@ -8663,24 +9980,170 @@ func set_fast_nav_low_res(on: bool) -> void:
 	fast_nav_low_res = on
 
 
+func set_pdf_scale_mult(v: float) -> void:
+	var cl := clampf(v, 0.5, 1.5)
+	if is_equal_approx(pdf_scale_mult, cl):
+		return
+	pdf_scale_mult = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_max_zoom_scale(v: float) -> void:
+	var cl := clampf(v, 2.0, 16.0)
+	if is_equal_approx(pdf_max_zoom_scale, cl):
+		return
+	pdf_max_zoom_scale = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_max_tex_side(side: int) -> void:
+	var cl := clampi(side, 1024, PDFImporter.get_max_tex_side())
+	if pdf_max_tex_side == cl:
+		return
+	pdf_max_tex_side = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_deep_tiles_enabled(on: bool) -> void:
+	if pdf_deep_tiles_enabled == on:
+		return
+	pdf_deep_tiles_enabled = on
+	if not on:
+		for item in images:
+			if item.pdf_tile_tex != null:
+				item.clear_pdf_tile()
+				_update_pdf_mem_bytes(item)
+		if viewport != null:
+			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_queue_base_layers_redraw()
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_preload_pages(n: int) -> void:
+	var cl := clampi(n, 0, 4)
+	if pdf_preload_pages == cl:
+		return
+	pdf_preload_pages = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_cache_mb(mb: int) -> void:
+	var cl := clampi(mb, 64, 512)
+	if pdf_cache_mb == cl:
+		return
+	pdf_cache_mb = cl
+	if not images.is_empty():
+		_update_pdf_pages()
+
+
+func set_pdf_worker_threads(n: int) -> void:
+	pdf_worker_threads = clampi(n, 1, MAX_PDF_WORKERS)
+
+
+func set_pdf_zoom_debounce_ms(ms: int) -> void:
+	var cl := clampi(ms, 60, 350)
+	pdf_zoom_debounce_ms = cl
+	if _pdf_timer != null:
+		_pdf_timer.wait_time = float(cl) / 1000.0
+
+
+func set_raw_stylus_input(on: bool) -> void:
+	raw_stylus_input = on
+	if not on:
+		_set_raw_input_active(false)
+
+
+func set_unload_inactive_tab_pdfs(on: bool) -> void:
+	unload_inactive_tab_pdfs = on
+
+
+func apply_pdf_perf_settings(s: Dictionary) -> void:
+	var need_pdf := false
+	var sm := clampf(float(s.get("pdf_scale_mult", pdf_scale_mult)), 0.5, 1.5)
+	if not is_equal_approx(pdf_scale_mult, sm):
+		pdf_scale_mult = sm
+		need_pdf = true
+	var mz := clampf(float(s.get("pdf_max_zoom_scale", pdf_max_zoom_scale)), 2.0, 16.0)
+	if not is_equal_approx(pdf_max_zoom_scale, mz):
+		pdf_max_zoom_scale = mz
+		need_pdf = true
+	var mts := clampi(int(s.get("pdf_max_tex_side", pdf_max_tex_side)), 1024, PDFImporter.get_max_tex_side())
+	if pdf_max_tex_side != mts:
+		pdf_max_tex_side = mts
+		need_pdf = true
+	var dt := bool(s.get("pdf_deep_tiles_enabled", pdf_deep_tiles_enabled))
+	if pdf_deep_tiles_enabled != dt:
+		pdf_deep_tiles_enabled = dt
+		need_pdf = true
+	var pp := clampi(int(s.get("pdf_preload_pages", pdf_preload_pages)), 0, 4)
+	if pdf_preload_pages != pp:
+		pdf_preload_pages = pp
+		need_pdf = true
+	var cm := clampi(int(s.get("pdf_cache_mb", pdf_cache_mb)), 64, 512)
+	if pdf_cache_mb != cm:
+		pdf_cache_mb = cm
+		need_pdf = true
+	pdf_worker_threads = clampi(int(s.get("pdf_worker_threads", pdf_worker_threads)), 1, MAX_PDF_WORKERS)
+	set_pdf_zoom_debounce_ms(int(s.get("pdf_zoom_debounce_ms", pdf_zoom_debounce_ms)))
+	set_raw_stylus_input(bool(s.get("raw_stylus_input", raw_stylus_input)))
+	unload_inactive_tab_pdfs = bool(s.get("unload_inactive_tab_pdfs", unload_inactive_tab_pdfs))
+	if need_pdf and visible and not images.is_empty():
+		_update_pdf_pages()
+	elif need_pdf:
+		_pending_perf_pdf_update = true
+
+
+func get_perf_status_summary() -> String:
+	var pdf_cnt := 0
+	var hires_cnt := 0
+	var tile_cnt := 0
+	var total_bytes := 0
+	for item in images:
+		if not item.is_pdf_page:
+			continue
+		pdf_cnt += 1
+		if item.pdf_tex_scale > 0.0:
+			hires_cnt += 1
+		if item.pdf_tile_tex != null:
+			tile_cnt += 1
+		total_bytes += item.pdf_mem_bytes
+	if pdf_cnt == 0:
+		return "Strokes: %d | Texts: %d" % [strokes.size(), texts.size()]
+	var mb := float(total_bytes) / (1024.0 * 1024.0)
+	return "PDF: %d/%d hi-res, %d tile(s), %.1f/%d MB" % [hires_cnt, pdf_cnt, tile_cnt, mb, pdf_cache_mb]
+
+
 var _pending_perf_viewport_resize := false
 var _pending_perf_refresh := false
 var _pending_perf_pdf_update := false
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_VISIBILITY_CHANGED and visible and is_inside_tree():
-		if _pending_perf_viewport_resize:
-			_pending_perf_viewport_resize = false
-			_pending_perf_refresh = false
-			_commit_viewport_resize()
-		elif _pending_perf_refresh:
-			_pending_perf_refresh = false
-			_refresh()
-		if _pending_perf_pdf_update:
-			_pending_perf_pdf_update = false
-			if not images.is_empty():
-				_update_pdf_pages()
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		if not visible:
+			_set_raw_input_active(false)
+			if _pdf_timer != null:
+				_pdf_timer.stop()
+			if unload_inactive_tab_pdfs and not images.is_empty():
+				unload_hires_pdf_textures()
+			return
+		if is_inside_tree():
+			if _pending_perf_viewport_resize:
+				_pending_perf_viewport_resize = false
+				_pending_perf_refresh = false
+				_commit_viewport_resize()
+			elif _pending_perf_refresh:
+				_pending_perf_refresh = false
+				_refresh()
+			if _pending_perf_pdf_update or (unload_inactive_tab_pdfs and not images.is_empty()):
+				_pending_perf_pdf_update = false
+				if not images.is_empty():
+					_update_pdf_pages()
 
 
 func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, fast_nav: bool, inertia: bool, rebuild_strokes: bool) -> void:
@@ -8691,6 +10154,7 @@ func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, 
 	if not is_equal_approx(canvas_render_scale, cl_rs):
 		canvas_render_scale = cl_rs
 		need_vp = true
+		need_pdf = not images.is_empty()
 	var cl_ss := clampi(ss, 1, 4)
 	if supersample != cl_ss:
 		supersample = cl_ss
@@ -8700,14 +10164,14 @@ func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, 
 		msaa_level = cl_ms
 		var msaa_enum := cl_ms as Viewport.MSAA
 		if viewport != null:
-			viewport.msaa_2d = msaa_enum
+			viewport.msaa_2d = Viewport.MSAA_DISABLED
 		if ink_viewport != null:
 			ink_viewport.msaa_2d = msaa_enum
 		for entry in _hl_pool:
 			var vp: SubViewport = entry["vp"]
 			vp.msaa_2d = msaa_enum
 		if visible and get_viewport() != null:
-			get_viewport().msaa_2d = msaa_enum
+			get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 		need_ref = true
 	var cl_pq := clampi(pdf_q, 0, 2)
 	if pdf_quality != cl_pq:
@@ -8797,14 +10261,14 @@ func set_msaa_level(level: int) -> void:
 	msaa_level = cl
 	var msaa_enum := cl as Viewport.MSAA
 	if viewport != null:
-		viewport.msaa_2d = msaa_enum
+		viewport.msaa_2d = Viewport.MSAA_DISABLED
 	if ink_viewport != null:
 		ink_viewport.msaa_2d = msaa_enum
 	for entry in _hl_pool:
 		var vp: SubViewport = entry["vp"]
 		vp.msaa_2d = msaa_enum
 	if get_viewport() != null:
-		get_viewport().msaa_2d = msaa_enum
+		get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 	_refresh()
 
 
@@ -9836,6 +11300,7 @@ func _end_vspace_drag(screen_p: Vector2) -> void:
 	selection_drag_mode = 0
 	selection_transform = Transform2D.IDENTITY
 	selection_move_offset = Vector2.ZERO
+	_end_selection_live_proxy()
 	_clear_selection()
 	if moved:
 		_invalidate_render_batches()
@@ -9850,6 +11315,7 @@ func _cancel_vspace_drag() -> void:
 	selection_drag_mode = 0
 	selection_transform = Transform2D.IDENTITY
 	selection_move_offset = Vector2.ZERO
+	_end_selection_live_proxy()
 	_clear_selection()
 	_refresh()
 
@@ -10352,6 +11818,8 @@ func undo() -> void:
 					s.shape_rotation = item["shape_rotation"]
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
+					if item.has("coord_origin_frac"):
+						s.coord_origin_frac = item["coord_origin_frac"]
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["old_images"]
@@ -10429,7 +11897,7 @@ func undo() -> void:
 			for item in a["old_widths"]:
 				var s: Stroke = item["stroke"]
 				s.widths = item["widths"].duplicate()
-				if s.shape_type == "arrow":
+				if s.shape_type == "arrow" or s.shape_type == "coords":
 					s.rebuild_shape_geometry(-1.0, false)
 				else:
 					s._recalculate_bounds()
@@ -10479,6 +11947,18 @@ func undo() -> void:
 					need_full_rebuild = true
 				else:
 					mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
+		"coords_change":
+			for item in a["old_states"]:
+				var s: Stroke = item["stroke"]
+				s.coord_axes_mode = int(item["axes_mode"])
+				s.coord_arrows = int(item["arrows"])
+				s.coord_ticks = bool(item["ticks"])
+				s.coord_grid = bool(item["grid"])
+				s.coord_tick_step = float(item["tick_step"])
+				s.coord_origin_frac = item["origin_frac"]
+				s.rebuild_shape_geometry(-1.0, false)
+				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
 		"pdf_layout":
 			for item in a["images"]:
@@ -10600,6 +12080,8 @@ func redo() -> void:
 					s.shape_rotation = item["shape_rotation"]
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
+					if item.has("coord_origin_frac"):
+						s.coord_origin_frac = item["coord_origin_frac"]
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["new_images"]
@@ -10680,7 +12162,7 @@ func redo() -> void:
 			for item in a["new_widths"]:
 				var s: Stroke = item["stroke"]
 				s.widths = item["widths"].duplicate()
-				if s.shape_type == "arrow":
+				if s.shape_type == "arrow" or s.shape_type == "coords":
 					s.rebuild_shape_geometry(-1.0, false)
 				else:
 					s._recalculate_bounds()
@@ -10728,6 +12210,18 @@ func redo() -> void:
 					need_full_rebuild = true
 				else:
 					mask |= _mark_stroke_chunk_dirty(s)
+			_recalculate_selection_bounds()
+		"coords_change":
+			for item in a["new_states"]:
+				var s: Stroke = item["stroke"]
+				s.coord_axes_mode = int(item["axes_mode"])
+				s.coord_arrows = int(item["arrows"])
+				s.coord_ticks = bool(item["ticks"])
+				s.coord_grid = bool(item["grid"])
+				s.coord_tick_step = float(item["tick_step"])
+				s.coord_origin_frac = item["origin_frac"]
+				s.rebuild_shape_geometry(-1.0, false)
+				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
 		"pdf_layout":
 			for item in a["images"]:
@@ -10903,9 +12397,11 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 
 
 func _ensure_render_batches() -> void:
-	if not _batches_dirty:
+	if not _batches_dirty and _cached_draw_order_size == draw_order.size() and _cached_images_size == images.size():
 		return
 	_batches_dirty = false
+	_cached_draw_order_size = draw_order.size()
+	_cached_images_size = images.size()
 	_batch_build_count += 1
 	_detached_selected_strokes.clear()
 	_detached_selected_ink.clear()
@@ -10919,10 +12415,16 @@ func _ensure_render_batches() -> void:
 	_mid_hl_strokes.clear()
 	_top_hl_strokes.clear()
 	_ordered_images.clear()
+	_cached_pdf_pages.clear()
+	_cached_non_pdf_images.clear()
+	_pdf_pages_y_sorted = true
+	_pdf_max_page_h = 0.0
 	_hl_color_batches.clear()
 
 	var ink_run: Array = []
 	var hl_buckets: Dictionary = {}
+	var prev_pdf_y := -INF
+	var max_pdf_h := 0.0
 
 	for item in draw_order:
 		if not _lasso_erased_set.is_empty() and _lasso_erased_set.has(item):
@@ -10949,6 +12451,17 @@ func _ensure_render_batches() -> void:
 			_ink_batches.append({"kind": "text", "text": item})
 		elif item is NoteImage:
 			_ordered_images.append(item)
+			if item.is_pdf_document_page():
+				if not is_zero_approx(item.rotation) or item.rect.position.y < prev_pdf_y:
+					_pdf_pages_y_sorted = false
+				prev_pdf_y = item.rect.position.y
+				if item.rect.size.y > max_pdf_h:
+					max_pdf_h = item.rect.size.y
+				_cached_pdf_pages.append(item)
+			else:
+				_cached_non_pdf_images.append(item)
+
+	_pdf_max_page_h = max_pdf_h
 
 	if not ink_run.is_empty():
 		_append_merged_stroke_chunks(ink_run, _ink_batches, false)
@@ -10974,6 +12487,8 @@ func _draw_bg_highlights() -> void:
 	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	for s: Stroke in _bg_hl_strokes:
+		if _sel_live_active and selected_strokes_map.has(s):
+			continue
 		var is_selected := is_transforming and selected_strokes_map.has(s)
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 		if view.intersects(sb):
@@ -10984,6 +12499,25 @@ func _draw_bg_highlights() -> void:
 				bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
 
 
+func _draw_pdf_tex_snapped(tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_scale: Vector2) -> void:
+	var dst_pos := (world_rect.position - ro) * zoom
+	var dst_sz := world_rect.size * zoom
+	var phys_pos := dst_pos * phys_scale
+	var phys_sz := dst_sz * phys_scale
+	var tex_sz := tex.get_size()
+	if absf(tex_sz.x - phys_sz.x) <= 4.0 and absf(tex_sz.y - phys_sz.y) <= 4.0:
+		var snap_pos := phys_pos.round() / phys_scale
+		var snap_sz := tex_sz / phys_scale
+		pdf_layer.draw_texture_rect(tex, Rect2(snap_pos, snap_sz), false)
+	else:
+		var is_nav := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
+		if not is_nav:
+			var snap_pos := phys_pos.round() / phys_scale
+			pdf_layer.draw_texture_rect(tex, Rect2(snap_pos, dst_sz), false)
+		else:
+			pdf_layer.draw_texture_rect(tex, Rect2(dst_pos, dst_sz), false)
+
+
 func _draw_pdf_pages() -> void:
 	_ensure_render_batches()
 	var ro := _render_origin()
@@ -10992,8 +12526,16 @@ func _draw_pdf_pages() -> void:
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
 	world_xform.origin = -ro * zoom
-	for img: NoteImage in _ordered_images:
-		if not img.is_pdf_document_page():
+	var phys_scale := Vector2.ONE
+	if viewport != null and viewport.size_2d_override.x > 0 and viewport.size_2d_override.y > 0:
+		phys_scale = Vector2(
+			float(viewport.size.x) / float(viewport.size_2d_override.x),
+			float(viewport.size.y) / float(viewport.size_2d_override.y)
+		)
+	var rng := _find_pdf_page_range(view.position.y, view.end.y)
+	for pi in range(rng.x, rng.y):
+		var img: NoteImage = _cached_pdf_pages[pi]
+		if _sel_live_active and selected_images_map.has(img):
 			continue
 		var is_selected := is_transforming and selected_images_map.has(img)
 		var raw_bounds := img.get_bounds()
@@ -11005,7 +12547,17 @@ func _draw_pdf_pages() -> void:
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
-				pdf_layer.draw_texture_rect(img.texture, img.rect, false)
+				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+				_draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale)
+				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
+					var uv_r := img.pdf_tile_uv_rect
+					var tile_world := Rect2(
+						img.rect.position + Vector2(uv_r.position.x * img.rect.size.x, uv_r.position.y * img.rect.size.y),
+						Vector2(uv_r.size.x * img.rect.size.x, uv_r.size.y * img.rect.size.y)
+					)
+					if view.intersects(tile_world):
+						_draw_pdf_tex_snapped(img.pdf_tile_tex, tile_world, ro, phys_scale)
+				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			else:
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
@@ -11023,8 +12575,8 @@ func _draw_strokes() -> void:
 	world_xform.origin = -ro * zoom
 
 	# Non-PDF images (PDF pages render in pdf_layer)
-	for img: NoteImage in _ordered_images:
-		if img.is_pdf_document_page():
+	for img: NoteImage in _cached_non_pdf_images:
+		if _sel_live_active and selected_images_map.has(img):
 			continue
 		var is_selected := is_transforming and selected_images_map.has(img)
 		var raw_bounds := img.get_bounds()
@@ -11044,7 +12596,7 @@ func _draw_strokes() -> void:
 				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
 
-func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool) -> void:
+func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool, target_canvas: CanvasItem = null) -> void:
 	if txt.text.is_empty():
 		return
 	var item_xform := Transform2D(txt.rotation, txt.get_center())
@@ -11053,7 +12605,82 @@ func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool)
 	var dpi_scale := maxf(1.0, win.content_scale_factor if win != null else 1.0)
 	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length()) * dpi_scale
 	var hs := txt.size * 0.5
-	txt.draw_rich(ink_layer, total_xform, -hs, eff_scale, world_xform)
+	var tgt: CanvasItem = target_canvas if target_canvas != null else ink_layer
+	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform)
+
+
+func _draw_sel_live_hl_group_entry(kind: String, idx: int) -> void:
+	if not _sel_live_active:
+		return
+	var pool: Array = _sel_live_hl_pools[kind]
+	if idx < 0 or idx >= pool.size():
+		return
+	var entry: Dictionary = pool[idx]
+	if not bool(entry.get("active", false)):
+		return
+	var lyr: Node2D = entry["layer"]
+	if lyr == null:
+		return
+	lyr.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	var c: Color = entry["color"]
+	var col := _display_color(c) if dark_mode else c
+	var draw_col := Color(col.r, col.g, col.b, 1.0)
+	for s: Stroke in entry["strokes"]:
+		s.ensure_mesh()
+		if s.has_geometry():
+			lyr.draw_mesh(s.mesh, null, Transform2D.IDENTITY, draw_col)
+
+
+func _draw_sel_live_pdf() -> void:
+	if not _sel_live_active or _sel_live_pdf_node == null:
+		return
+	_sel_live_pdf_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	for img: NoteImage in selected_images:
+		if img.texture == null:
+			continue
+		if not img.is_pdf_document_page():
+			continue
+		if is_zero_approx(img.rotation):
+			_sel_live_pdf_node.draw_texture_rect(img.texture, img.rect, false)
+		else:
+			_sel_live_pdf_node.draw_set_transform((img.rect.get_center() - _sel_live_ro) * _sel_live_zoom, img.rotation, Vector2(_sel_live_zoom, _sel_live_zoom))
+			_sel_live_pdf_node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+			_sel_live_pdf_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+
+
+func _draw_sel_live_img() -> void:
+	if not _sel_live_active or _sel_live_img_node == null:
+		return
+	_sel_live_img_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	for img: NoteImage in selected_images:
+		if img.texture == null:
+			continue
+		if img.is_pdf_document_page():
+			continue
+		if is_zero_approx(img.rotation):
+			_sel_live_img_node.draw_texture_rect(img.texture, img.rect, false)
+		else:
+			_sel_live_img_node.draw_set_transform((img.rect.get_center() - _sel_live_ro) * _sel_live_zoom, img.rotation, Vector2(_sel_live_zoom, _sel_live_zoom))
+			_sel_live_img_node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+			_sel_live_img_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+
+
+func _draw_sel_live_ink() -> void:
+	if not _sel_live_active or _sel_live_ink_node == null:
+		return
+	_sel_live_ink_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	var world_xform := Transform2D(Vector2(_sel_live_zoom, 0.0), Vector2(0.0, _sel_live_zoom), -_sel_live_ro * _sel_live_zoom)
+	for s: Stroke in selected_strokes:
+		if not s.is_highlighter:
+			s.ensure_mesh()
+			if s.has_geometry():
+				if s.has_fill_geometry():
+					_sel_live_ink_node.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+				_sel_live_ink_node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+	for txt: NoteText in selected_texts:
+		if _is_editing_text() and txt == editing_text:
+			continue
+		_draw_note_text(txt, world_xform, false, _sel_live_ink_node)
 
 
 func _draw_ink() -> void:
@@ -11076,6 +12703,8 @@ func _draw_ink() -> void:
 				ink_layer.draw_mesh(entry["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
 		elif kind == "dynamic_stroke":
 			var s: Stroke = entry["stroke"]
+			if _sel_live_active and selected_strokes_map.has(s):
+				continue
 			var is_selected := is_transforming and selected_strokes_map.has(s)
 			var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 			if view.intersects(stroke_bounds):
@@ -11089,22 +12718,25 @@ func _draw_ink() -> void:
 			var txt: NoteText = entry["text"]
 			if _is_editing_text() and txt == editing_text:
 				continue
+			if _sel_live_active and selected_texts_map.has(txt):
+				continue
 			var is_selected := is_transforming and selected_texts_map.has(txt)
 			var raw_bounds := txt.get_bounds()
 			var txt_bounds := _transform_rect(raw_bounds, selection_transform) if is_selected else raw_bounds
 			if view.intersects(txt_bounds):
 				_draw_note_text(txt, world_xform, is_selected)
 
-	for s: Stroke in _detached_selected_ink:
-		var is_selected := is_transforming and selected_strokes_map.has(s)
-		var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
-		if view.intersects(stroke_bounds):
-			s.ensure_mesh()
-			if s.has_geometry():
-				var xform := selection_transform if is_selected else Transform2D.IDENTITY
-				if s.has_fill_geometry():
-					ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-				ink_layer.draw_mesh(s.mesh, null, xform, s.color)
+	if not _sel_live_active:
+		for s: Stroke in _detached_selected_ink:
+			var is_selected := is_transforming and selected_strokes_map.has(s)
+			var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
+			if view.intersects(stroke_bounds):
+				s.ensure_mesh()
+				if s.has_geometry():
+					var xform := selection_transform if is_selected else Transform2D.IDENTITY
+					if s.has_fill_geometry():
+						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
 
 	for s: Stroke in _erase_dynamic_ink:
 		if view.intersects(s.bounds):
@@ -11116,6 +12748,8 @@ func _draw_ink() -> void:
 
 	# 2. Highlights explicitly brought to Top (in front of ink)
 	for s: Stroke in _top_hl_strokes:
+		if _sel_live_active and selected_strokes_map.has(s):
+			continue
 		var is_selected := is_transforming and selected_strokes_map.has(s)
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 		if view.intersects(sb):
@@ -11144,7 +12778,11 @@ func _ensure_hl_pool_slot(slot: int) -> void:
 		vp.add_child(lyr)
 		lyr.draw.connect(func(): _draw_hl_slot(idx))
 
-		_hl_pool.append({"vp": vp, "layer": lyr, "strokes": [], "chunks": [], "live": null})
+		var sel_lyr := Node2D.new()
+		vp.add_child(sel_lyr)
+		sel_lyr.draw.connect(func(): _draw_hl_slot_sel(idx))
+
+		_hl_pool.append({"vp": vp, "layer": lyr, "sel_layer": sel_lyr, "strokes": [], "sel_strokes": [], "has_sel": false, "chunks": [], "live": null})
 
 
 func _refresh_highlighters() -> void:
@@ -11160,15 +12798,31 @@ func _refresh_highlighters() -> void:
 	if active_hl_mat != null and hl_composite.material != active_hl_mat:
 		hl_composite.material = active_hl_mat
 
+	_sel_live_hl_slots.clear()
+	_live_hl_slot = -1
+	_live_hl_ref = null
+	var sel_buckets: Dictionary = {}
+	var sel_screen_xform := _compute_sel_live_screen_xform() if _sel_live_active else Transform2D.IDENTITY
 	var dyn_buckets: Dictionary = {}
-	for s: Stroke in _detached_selected_mid_hl:
-		var is_selected := is_transforming and selected_strokes_map.has(s)
-		var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
-		if view.intersects(stroke_bounds):
-			var dkey := s.color.to_html(false)
-			if not dyn_buckets.has(dkey):
-				dyn_buckets[dkey] = {"color": s.color, "strokes": []}
-			dyn_buckets[dkey]["strokes"].append(s)
+	if _sel_live_active:
+		for s: Stroke in _detached_selected_mid_hl:
+			var skey := s.color.to_html(false)
+			if not sel_buckets.has(skey):
+				sel_buckets[skey] = {"color": s.color, "strokes": []}
+			(sel_buckets[skey]["strokes"] as Array).append(s)
+		for skey in sel_buckets:
+			var sl: Array = sel_buckets[skey]["strokes"]
+			if sl.size() > 1:
+				sl.sort_custom(func(a: Stroke, c: Stroke): return a.opacity < c.opacity)
+	else:
+		for s: Stroke in _detached_selected_mid_hl:
+			var is_selected := is_transforming and selected_strokes_map.has(s)
+			var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
+			if view.intersects(stroke_bounds):
+				var dkey := s.color.to_html(false)
+				if not dyn_buckets.has(dkey):
+					dyn_buckets[dkey] = {"color": s.color, "strokes": []}
+				dyn_buckets[dkey]["strokes"].append(s)
 	for s: Stroke in _erase_dynamic_mid_hl:
 		if view.intersects(s.bounds):
 			var dkey := s.color.to_html(false)
@@ -11181,6 +12835,7 @@ func _refresh_highlighters() -> void:
 			dl.sort_custom(func(a: Stroke, c: Stroke): return a.opacity < c.opacity)
 
 	var consumed_dyn: Dictionary = {}
+	var consumed_sel: Dictionary = {}
 	var live_consumed := false
 
 	for key in _hl_color_batches:
@@ -11202,8 +12857,9 @@ func _refresh_highlighters() -> void:
 			b["bounds"] = rebuilt_u
 		var u_bounds: Rect2 = b["bounds"]
 		var matches_dyn: bool = dyn_buckets.has(key)
+		var matches_sel: bool = _sel_live_active and sel_buckets.has(key)
 		var matches_live: bool = has_live_hl and key == live_key
-		if not view.intersects(u_bounds) and not matches_dyn and not matches_live:
+		if not view.intersects(u_bounds) and not matches_dyn and not matches_live and not matches_sel:
 			continue
 		if slot >= 8:
 			break
@@ -11211,12 +12867,22 @@ func _refresh_highlighters() -> void:
 		var entry: Dictionary = _hl_pool[slot]
 		entry["chunks"] = chunks
 		entry["strokes"] = dyn_buckets[key]["strokes"] if matches_dyn else []
+		entry["sel_strokes"] = sel_buckets[key]["strokes"] if matches_sel else []
+		entry["has_sel"] = matches_sel
 		entry["live"] = live if matches_live else null
 		if matches_dyn:
 			consumed_dyn[key] = true
+		if matches_sel:
+			consumed_sel[key] = true
+			_sel_live_hl_slots.append(slot)
 		if matches_live:
 			live_consumed = true
+			_live_hl_slot = slot
+			_live_hl_ref = live
 
+		var slyr: Node2D = entry["sel_layer"]
+		slyr.transform = sel_screen_xform if matches_sel else Transform2D.IDENTITY
+		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		entry["layer"].queue_redraw()
@@ -11232,15 +12898,27 @@ func _refresh_highlighters() -> void:
 		if slot >= 8:
 			break
 		var db: Dictionary = dyn_buckets[key]
+		var matches_sel: bool = _sel_live_active and sel_buckets.has(key)
 		var matches_live: bool = has_live_hl and key == live_key
+		if matches_sel:
+			consumed_sel[key] = true
 		if matches_live:
 			live_consumed = true
+			_live_hl_slot = slot
+			_live_hl_ref = live
 		_ensure_hl_pool_slot(slot)
 		var entry: Dictionary = _hl_pool[slot]
 		entry["chunks"] = []
 		entry["strokes"] = db["strokes"]
+		entry["sel_strokes"] = sel_buckets[key]["strokes"] if matches_sel else []
+		entry["has_sel"] = matches_sel
 		entry["live"] = live if matches_live else null
+		if matches_sel:
+			_sel_live_hl_slots.append(slot)
 
+		var slyr: Node2D = entry["sel_layer"]
+		slyr.transform = sel_screen_xform if matches_sel else Transform2D.IDENTITY
+		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		entry["layer"].queue_redraw()
@@ -11250,12 +12928,51 @@ func _refresh_highlighters() -> void:
 		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
 		slot += 1
 
+	for key in sel_buckets:
+		if consumed_sel.has(key):
+			continue
+		if slot >= 8:
+			break
+		var sb: Dictionary = sel_buckets[key]
+		var matches_live: bool = has_live_hl and key == live_key
+		if matches_live:
+			live_consumed = true
+			_live_hl_slot = slot
+			_live_hl_ref = live
+		_ensure_hl_pool_slot(slot)
+		var entry: Dictionary = _hl_pool[slot]
+		entry["chunks"] = []
+		entry["strokes"] = []
+		entry["sel_strokes"] = sb["strokes"]
+		entry["has_sel"] = true
+		entry["live"] = live if matches_live else null
+		_sel_live_hl_slots.append(slot)
+
+		var slyr: Node2D = entry["sel_layer"]
+		slyr.transform = sel_screen_xform
+		slyr.queue_redraw()
+		var vp: SubViewport = entry["vp"]
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		entry["layer"].queue_redraw()
+
+		var col: Color = sb["color"]
+		active_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
+		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(col.r, col.g, col.b))
+		slot += 1
+
 	if has_live_hl and not live_consumed and slot < 8:
 		_ensure_hl_pool_slot(slot)
 		var entry: Dictionary = _hl_pool[slot]
 		entry["chunks"] = []
 		entry["strokes"] = []
+		entry["sel_strokes"] = []
+		entry["has_sel"] = false
 		entry["live"] = live
+		_live_hl_slot = slot
+		_live_hl_ref = live
+		var slyr: Node2D = entry["sel_layer"]
+		slyr.transform = Transform2D.IDENTITY
+		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		entry["layer"].queue_redraw()
@@ -11265,6 +12982,22 @@ func _refresh_highlighters() -> void:
 
 	active_hl_mat.set_shader_parameter("active_count", slot)
 	hl_composite.visible = (slot > 0)
+
+
+func _draw_hl_slot_sel(slot: int) -> void:
+	if not _sel_live_active or slot < 0 or slot >= _hl_pool.size():
+		return
+	var entry: Dictionary = _hl_pool[slot]
+	var sel_strokes: Array = entry.get("sel_strokes", [])
+	if sel_strokes.is_empty():
+		return
+	var slyr: Node2D = entry["sel_layer"]
+	slyr.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	for s: Stroke in sel_strokes:
+		s.ensure_mesh()
+		if s.has_geometry():
+			var op_col := Color(s.opacity, s.opacity, s.opacity, 1.0)
+			slyr.draw_mesh(s.mesh, null, Transform2D.IDENTITY, op_col)
 
 
 func _draw_hl_slot(slot: int) -> void:
@@ -11326,7 +13059,12 @@ func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
 
 
 func _draw_overlay() -> void:
-	_check_emit_pdf_view_changed()
+	if _last_pdf_stats_origin != origin or _last_pdf_stats_zoom != zoom or _last_pdf_stats_size != size or _last_pdf_stats_img_count != images.size():
+		_last_pdf_stats_origin = origin
+		_last_pdf_stats_zoom = zoom
+		_last_pdf_stats_size = size
+		_last_pdf_stats_img_count = images.size()
+		_check_emit_pdf_view_changed()
 	# Subtle page number badge at bottom-right of each visible PDF page
 	var view_ov := _visible_world_rect()
 	var f_badge: Font = get_theme_default_font()
@@ -11347,9 +13085,9 @@ func _draw_overlay() -> void:
 			_pdf_badge_style_dark.set_corner_radius_all(5)
 		var b_style := _pdf_badge_style_themed if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (_pdf_badge_style_dark if dark_mode else _pdf_badge_style_light)
 		var b_txt_col := _pdf_badge_text_color if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (Color(0.10, 0.12, 0.16, 0.95) if dark_mode else Color(0.96, 0.97, 0.99, 0.95))
-		for img: NoteImage in _ordered_images:
-			if not img.is_pdf_document_page():
-				continue
+		var b_rng := _find_pdf_page_range(view_ov.position.y, view_ov.end.y)
+		for bi in range(b_rng.x, b_rng.y):
+			var img: NoteImage = _cached_pdf_pages[bi]
 			if not view_ov.intersects(img.get_bounds()):
 				continue
 			if img.rect.size.x * zoom < 64.0:
@@ -11519,7 +13257,7 @@ func _draw_overlay() -> void:
 					if f != null:
 						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
 						overlay.draw_string(f, handles[selection_drag_handle] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.15, 0.35, 0.75, 0.95))
-			elif sh.shape_type == "rect" and handles.size() >= 9:
+			elif (sh.shape_type == "rect" or sh.shape_type == "coords") and handles.size() >= 9:
 				var poly_scr := PackedVector2Array([handles[0], handles[1], handles[2], handles[3], handles[0]])
 				overlay.draw_polyline(poly_scr, Color(0.2, 0.5, 0.95, 0.75), 1.5, true)
 				overlay.draw_line(handles[5], handles[8], Color(0.2, 0.5, 0.95, 0.8), 1.5, true)
@@ -11531,6 +13269,9 @@ func _draw_overlay() -> void:
 					overlay.draw_arc(handles[i], 3.5, 0.0, TAU, 16, blue, 1.5, true)
 				overlay.draw_circle(handles[8], 4.0, blue)
 				overlay.draw_circle(handles[8], 2.0, Color.WHITE)
+				if sh.shape_type == "coords" and handles.size() >= 10:
+					overlay.draw_circle(handles[9], 4.5, Color(0.96, 0.56, 0.14))
+					overlay.draw_arc(handles[9], 4.5, 0.0, TAU, 16, Color.WHITE, 1.5, true)
 				if ((selection_drag_mode == 4 and selection_drag_handle == 8) or selection_drag_mode == 3) and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
@@ -11586,10 +13327,15 @@ func _draw_overlay() -> void:
 					overlay.draw_line(hp + Vector2(-2.5, 0), hp + Vector2(2.5, 0), Color.WHITE, 1.3, true)
 					overlay.draw_line(hp + Vector2(0, -2.5), hp + Vector2(0, 2.5), Color.WHITE, 1.3, true)
 		else:
-			var sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+			var raw_sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+			var sr := _get_selection_screen_rect()
 			if selection_drag_mode != 3 and not drag_duplicate_active:
 				if selection_fill_enabled:
 					overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.12), true)
+				if raw_sr.size.x + 1.0 < sr.size.x or raw_sr.size.y + 1.0 < sr.size.y:
+					if raw_sr.size.x >= 2.0 and raw_sr.size.y >= 2.0:
+						overlay.draw_rect(raw_sr, Color(0.2, 0.5, 1.0, 0.06), true)
+					overlay.draw_rect(raw_sr, Color(0.2, 0.5, 1.0, 0.38), false, 1.25)
 				overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.9), false, 2.0)
 				var handles = _get_selection_handles_screen()
 
@@ -11907,6 +13653,22 @@ func _update_selection_menu() -> void:
 			selection_corner_radius_slider.set_value_no_signal(disp_cr)
 		if lbl_selection_corner_radius != null:
 			lbl_selection_corner_radius.text = "%d" % roundi(disp_cr)
+	var has_coords := _has_coords_selected()
+	if has_coords:
+		var cs := _get_selected_coords()
+		if cs != null:
+			for i in range(selection_coord_mode_buttons.size()):
+				selection_coord_mode_buttons[i].modulate = Color(1.35, 1.35, 1.35) if cs.coord_axes_mode == i else Color(1, 1, 1, 0.65)
+			for i in range(selection_coord_arrow_buttons.size()):
+				selection_coord_arrow_buttons[i].modulate = Color(1.35, 1.35, 1.35) if cs.coord_arrows == i else Color(1, 1, 1, 0.65)
+			if chk_sel_coord_ticks != null:
+				chk_sel_coord_ticks.set_pressed_no_signal(cs.coord_ticks)
+			if chk_sel_coord_grid != null:
+				chk_sel_coord_grid.set_pressed_no_signal(cs.coord_grid)
+			if slider_sel_coord_step != null:
+				slider_sel_coord_step.set_value_no_signal(cs.coord_tick_step)
+			if lbl_sel_coord_step != null:
+				lbl_sel_coord_step.text = "%d" % roundi(cs.coord_tick_step)
 	_syncing_sel_sliders = false
 
 	if selection_size_row != null:
@@ -11921,6 +13683,8 @@ func _update_selection_menu() -> void:
 		selection_arrow_style_row.visible = has_arrow
 	if selection_corner_radius_row != null:
 		selection_corner_radius_row.visible = has_cr
+	if selection_coords_box != null:
+		selection_coords_box.visible = has_coords
 	if top_size_row != null:
 		top_size_row.visible = show_size_top
 	if top_opacity_row != null:
@@ -11942,7 +13706,7 @@ func _update_selection_menu() -> void:
 
 	selection_menu.reset_size()
 	
-	var sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
+	var sr := _get_selection_screen_rect()
 	var menu_size := selection_menu.size
 	if menu_size.x <= 1.0:
 		menu_size = selection_menu.get_combined_minimum_size()
@@ -12391,6 +14155,115 @@ func _setup_gui() -> void:
 	lbl_selection_corner_radius.text = "0"
 	lbl_selection_corner_radius.custom_minimum_size = Vector2(36, 0)
 	selection_corner_radius_row.add_child(lbl_selection_corner_radius)
+
+	# Coordinate system controls (visible when a Coordinate System shape is selected)
+	selection_coords_box = VBoxContainer.new()
+	selection_coords_box.add_theme_constant_override("separation", 4)
+	selection_coords_box.visible = false
+	m_vbox.add_child(selection_coords_box)
+
+	var cm_row := HBoxContainer.new()
+	cm_row.add_theme_constant_override("separation", 4)
+	selection_coords_box.add_child(cm_row)
+	var l_cm := Label.new()
+	l_cm.text = "Axes"
+	l_cm.custom_minimum_size = Vector2(44, 0)
+	cm_row.add_child(l_cm)
+	selection_coord_mode_buttons.clear()
+	for ci in range(4):
+		var cb := Button.new()
+		UiIcons.apply_button_icon(cb, COORD_MODE_ICONS[ci], 16.0)
+		cb.tooltip_text = COORD_MODE_TOOLTIPS[ci]
+		cb.focus_mode = Control.FOCUS_NONE
+		cb.custom_minimum_size = Vector2(30, 26)
+		var mode_i: int = ci
+		cb.pressed.connect(func():
+			_change_selected_coords({"axes_mode": mode_i})
+			_update_selection_menu()
+		)
+		cm_row.add_child(cb)
+		selection_coord_mode_buttons.append(cb)
+
+	var ca_row := HBoxContainer.new()
+	ca_row.add_theme_constant_override("separation", 4)
+	selection_coords_box.add_child(ca_row)
+	var l_ca := Label.new()
+	l_ca.text = "Arrows"
+	l_ca.custom_minimum_size = Vector2(44, 0)
+	ca_row.add_child(l_ca)
+	selection_coord_arrow_buttons.clear()
+	var ca_labels := ["None", "+", "±"]
+	for ai in range(3):
+		var ab := Button.new()
+		ab.text = ca_labels[ai]
+		ab.focus_mode = Control.FOCUS_NONE
+		ab.custom_minimum_size = Vector2(38, 24)
+		var arr_i: int = ai
+		ab.pressed.connect(func():
+			_change_selected_coords({"arrows": arr_i})
+			_update_selection_menu()
+		)
+		ca_row.add_child(ab)
+		selection_coord_arrow_buttons.append(ab)
+
+	var ct_row := HBoxContainer.new()
+	ct_row.add_theme_constant_override("separation", 8)
+	selection_coords_box.add_child(ct_row)
+	chk_sel_coord_ticks = CheckButton.new()
+	chk_sel_coord_ticks.text = "Ticks"
+	chk_sel_coord_ticks.focus_mode = Control.FOCUS_NONE
+	chk_sel_coord_ticks.toggled.connect(func(on: bool):
+		if _syncing_sel_sliders:
+			return
+		_change_selected_coords({"ticks": on})
+		_update_selection_menu()
+	)
+	ct_row.add_child(chk_sel_coord_ticks)
+
+	chk_sel_coord_grid = CheckButton.new()
+	chk_sel_coord_grid.text = "Grid"
+	chk_sel_coord_grid.focus_mode = Control.FOCUS_NONE
+	chk_sel_coord_grid.toggled.connect(func(on: bool):
+		if _syncing_sel_sliders:
+			return
+		_change_selected_coords({"grid": on})
+		_update_selection_menu()
+	)
+	ct_row.add_child(chk_sel_coord_grid)
+
+	var cs_row := HBoxContainer.new()
+	cs_row.add_theme_constant_override("separation", 6)
+	selection_coords_box.add_child(cs_row)
+	var l_cs := Label.new()
+	l_cs.text = "Step"
+	l_cs.custom_minimum_size = Vector2(44, 0)
+	cs_row.add_child(l_cs)
+	slider_sel_coord_step = HSlider.new()
+	slider_sel_coord_step.focus_mode = Control.FOCUS_NONE
+	slider_sel_coord_step.min_value = 12.0
+	slider_sel_coord_step.max_value = 120.0
+	slider_sel_coord_step.step = 2.0
+	slider_sel_coord_step.value = 32.0
+	slider_sel_coord_step.custom_minimum_size = Vector2(88, 0)
+	slider_sel_coord_step.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	slider_sel_coord_step.drag_started.connect(func(): _sel_slider_dragging = true)
+	slider_sel_coord_step.drag_ended.connect(func(_vc: bool):
+		_sel_slider_dragging = false
+		_update_selection_menu()
+	)
+	slider_sel_coord_step.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		lbl_sel_coord_step.text = "%d" % roundi(v)
+		_change_selected_coords({"tick_step": v})
+	)
+	cs_row.add_child(UiIcons.make_slider_step_button(slider_sel_coord_step, -1.0))
+	cs_row.add_child(slider_sel_coord_step)
+	cs_row.add_child(UiIcons.make_slider_step_button(slider_sel_coord_step, 1.0))
+	lbl_sel_coord_step = Label.new()
+	lbl_sel_coord_step.text = "32"
+	lbl_sel_coord_step.custom_minimum_size = Vector2(30, 0)
+	cs_row.add_child(lbl_sel_coord_step)
 	
 	#m_hbox.add_theme_constant_override("separation", 6)
 	#selection_menu.add_child(m_hbox)

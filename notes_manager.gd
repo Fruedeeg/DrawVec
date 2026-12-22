@@ -2027,7 +2027,9 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
-		"images_locked": bool(snap.get("images_locked", false))
+		"images_locked": bool(snap.get("images_locked", false)),
+		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
+		"custom_outline": snap.get("custom_outline", [])
 	}
 
 
@@ -2126,6 +2128,13 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 						ex["ahy"] = fd["ahy"]
 					if fd.has("scp"):
 						ex["scp"] = fd["scp"]
+					if str(fd.get("st", "")) == "coords":
+						ex["cam"] = fd.get("cam", 0)
+						ex["car"] = fd.get("car", 1)
+						ex["ctk"] = fd.get("ctk", true)
+						ex["cgr"] = fd.get("cgr", false)
+						ex["cts"] = fd.get("cts", 32.0)
+						ex["cof"] = fd.get("cof", Vector2.ZERO)
 				s_extras[si] = ex
 			si += 1
 		elif t == "i":
@@ -2151,6 +2160,8 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
+		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
+		"custom_outline": snap.get("custom_outline", []),
 		"s_pts": s_pts,
 		"s_ws": s_ws,
 		"s_offs": s_offs,
@@ -2905,7 +2916,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			var fa := 0.0
 			if (flg & 8) != 0:
 				var ex: Dictionary = s_extras.get(si, {})
-				fa = float(ex.get("fa", 0.0))
+				fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
 			_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], fa, scale, off_x, off_y)
 		_preview_composite_hl_masks(img, hl_masks_top)
 	else:
@@ -3252,7 +3263,7 @@ func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: fl
 		return
 	var col := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
 	col.a = 1.0
-	var fill_alpha := clampf(float(sdata.get("fa", 0.0)), 0.0, 1.0)
+	var fill_alpha := 0.0 if str(sdata.get("shape", "")) == "coords" else clampf(float(sdata.get("fa", 0.0)), 0.0, 1.0)
 
 	var max_samples := 64
 	var prev_set := false

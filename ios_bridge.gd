@@ -22,6 +22,8 @@ static var _poll_accum: float = 0.0
 static var _force_poll_tcp: bool = false
 static var _tmp_seq: int = 0
 static var _tmp_mutex: Mutex = Mutex.new()
+static var _reconnect_mutex: Mutex = Mutex.new()
+static var _last_reconnect_msec: int = -100000
 
 
 static func initialize(override_port: int = 0) -> bool:
@@ -287,7 +289,90 @@ static func set_status_bar_hidden(hidden: bool, light_content: bool = true) -> b
 	return bool(res.get("ok", false))
 
 
+static func reconnect(force: bool = false) -> bool:
+	_reconnect_mutex.lock()
+	var now_ms := Time.get_ticks_msec()
+	if not force and (now_ms - _last_reconnect_msec) < 600:
+		var ok_cur := _initialized and _rpc_port > 0
+		_reconnect_mutex.unlock()
+		return ok_cur
+	_last_reconnect_msec = now_ms
+	if OS.get_name() != "iOS" and _rpc_port <= 0:
+		_reconnect_mutex.unlock()
+		return false
+
+	var port_path := OS.get_user_data_dir().path_join(".ios_bridge/rpc_port.txt")
+	var found_port := 0
+	var ok_ping := false
+	for attempt in range(6):
+		var cand_port := 0
+		if FileAccess.file_exists(port_path):
+			var txt := FileAccess.get_file_as_string(port_path).strip_edges()
+			if txt.is_valid_int():
+				cand_port = int(txt)
+		if cand_port <= 0:
+			cand_port = _rpc_port
+		if cand_port > 0:
+			var prev_port := _rpc_port
+			_rpc_port = cand_port
+			var ping_res := _rpc_call_once({"cmd": "ping"}, 1000)
+			if bool(ping_res.get("ok", false)):
+				found_port = cand_port
+				ok_ping = true
+				break
+			_rpc_port = prev_port
+		if attempt < 5:
+			OS.delay_msec(25)
+
+	if not ok_ping or found_port <= 0:
+		_reconnect_mutex.unlock()
+		return false
+
+	_rpc_port = found_port
+	if _udp == null:
+		_udp = PacketPeerUDP.new()
+	else:
+		_udp.close()
+	if _udp.bind(0, "127.0.0.1") == OK:
+		_udp_port = _udp.get_local_port()
+		_rpc_call_once({"cmd": "register_udp", "port": _udp_port}, 1000)
+	else:
+		_udp_port = 0
+	_initialized = true
+	_reconnect_mutex.unlock()
+	return true
+
+
+static func on_app_resumed() -> void:
+	pencil_active = false
+	hover_active = false
+	pencil_last_msec = -100000
+	hover_last_msec = -100000
+	if OS.get_name() != "iOS":
+		return
+	var need_reconn := (_rpc_port <= 0)
+	var port_path := OS.get_user_data_dir().path_join(".ios_bridge/rpc_port.txt")
+	if not need_reconn and FileAccess.file_exists(port_path):
+		var txt := FileAccess.get_file_as_string(port_path).strip_edges()
+		if txt.is_valid_int() and int(txt) > 0 and int(txt) != _rpc_port:
+			need_reconn = true
+	if not need_reconn:
+		var ping_res := _rpc_call_once({"cmd": "ping"}, 600)
+		if not bool(ping_res.get("ok", false)):
+			need_reconn = true
+	if need_reconn:
+		reconnect(true)
+
+
 static func _rpc_call(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
+	var res := _rpc_call_once(req, timeout_ms)
+	if res.is_empty() and OS.get_name() == "iOS" and str(req.get("cmd", "")) != "ping":
+		if reconnect(false):
+			return _rpc_call_once(req, timeout_ms)
+	return res
+
+
+static func _rpc_call_once(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
 	if _rpc_port <= 0:
 		return {}
 	var tcp := StreamPeerTCP.new()

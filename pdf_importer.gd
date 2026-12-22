@@ -6,8 +6,82 @@ static var _outline_cache := {}  # global_path -> Array[Dictionary]
 static var _rx_cache := {}  # pattern -> RegEx
 static var _pdf_mutex: Mutex = Mutex.new()
 static var _thumb_dir_ready := false
+static var _pdftoppm_checked := false
+static var _pdftoppm_available := false
+static var _tile_dir_ready := false
+static var _tile_seq := 0
 const MAX_TEX_SIDE := 4096
+const MAX_TEX_SIDE_DESKTOP := 6144
 const THUMB_SCALE := 0.75
+
+
+static func get_max_tex_side() -> int:
+	return MAX_TEX_SIDE if OS.get_name() in ["Android", "iOS", "Web"] else MAX_TEX_SIDE_DESKTOP
+
+
+static func can_render_region() -> bool:
+	if OS.get_name() in ["Android", "iOS", "Web"]:
+		return false
+	_pdf_mutex.lock()
+	if not _pdftoppm_checked:
+		var out: Array = []
+		var rc := OS.execute("pdftoppm", ["-v"], out, true)
+		_pdftoppm_available = (rc == 0)
+		_pdftoppm_checked = true
+	var avail := _pdftoppm_available
+	_pdf_mutex.unlock()
+	return avail
+
+
+static func render_page_region(global_path: String, page_index: int, scale: float, base_size: Vector2, norm_rect: Rect2) -> Dictionary:
+	if not can_render_region() or global_path.is_empty() or page_index < 0 or scale <= 0.0 or base_size.x <= 0.0 or base_size.y <= 0.0:
+		return {}
+	var clamped := norm_rect.intersection(Rect2(0.0, 0.0, 1.0, 1.0))
+	if clamped.size.x <= 0.0001 or clamped.size.y <= 0.0001:
+		return {}
+	var full_w := maxi(1, roundi(base_size.x * scale))
+	var full_h := maxi(1, roundi(base_size.y * scale))
+	var px := clampi(floori(clamped.position.x * float(full_w)), 0, full_w - 1)
+	var py := clampi(floori(clamped.position.y * float(full_h)), 0, full_h - 1)
+	var pw := clampi(ceili(clamped.end.x * float(full_w)) - px, 1, full_w - px)
+	var ph := clampi(ceili(clamped.end.y * float(full_h)) - py, 1, full_h - py)
+	pw = mini(pw, 3072)
+	ph = mini(ph, 3072)
+	var tile_dir := OS.get_user_data_dir() + "/.pdf_tiles"
+	_pdf_mutex.lock()
+	if not _tile_dir_ready:
+		if not DirAccess.dir_exists_absolute(tile_dir):
+			DirAccess.make_dir_recursive_absolute(tile_dir)
+		_tile_dir_ready = true
+	_tile_seq += 1
+	var seq := _tile_seq
+	_pdf_mutex.unlock()
+	var prefix := "%s/t_%d_%d" % [tile_dir, OS.get_thread_caller_id(), seq]
+	var out_png := prefix + ".png"
+	var dpi := scale * 72.0
+	var args := PackedStringArray([
+		"-png", "-cropbox", "-singlefile",
+		"-r", "%.3f" % dpi,
+		"-f", str(page_index + 1),
+		"-l", str(page_index + 1),
+		"-x", str(px), "-y", str(py),
+		"-W", str(pw), "-H", str(ph),
+		global_path, prefix
+	])
+	var out: Array = []
+	var rc := OS.execute("pdftoppm", args, out, true)
+	var img: Image = Image.load_from_file(out_png) if (rc == 0 and FileAccess.file_exists(out_png)) else null
+	if FileAccess.file_exists(out_png):
+		DirAccess.remove_absolute(out_png)
+	if img == null or img.is_empty():
+		return {}
+	var actual_uv := Rect2(
+		float(px) / float(full_w),
+		float(py) / float(full_h),
+		float(pw) / float(full_w),
+		float(ph) / float(full_h)
+	)
+	return {"img": img, "uv_rect": actual_uv, "scale": scale}
 
 
 static func _get_doc_unlocked(global_path: String):

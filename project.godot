@@ -22,7 +22,7 @@ window/size/viewport_width=1280
 window/size/viewport_height=800
 window/stretch/scale=1.73
 window/handheld/orientation=6
-window/vsync/vsync_mode=0
+window/vsync/vsync_mode=1
 
 [editor_plugins]
 

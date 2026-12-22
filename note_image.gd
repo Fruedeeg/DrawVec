@@ -14,6 +14,11 @@ var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
 var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
 var pdf_global_path := ""
+var pdf_tile_tex: ImageTexture = null
+var pdf_tile_uv_rect: Rect2 = Rect2()
+var pdf_tile_scale: float = 0.0
+var pdf_last_used_msec: int = 0
+var pdf_mem_bytes: int = 0
 static var _pdf_placeholder_tex: ImageTexture = null
 
 
@@ -52,6 +57,12 @@ static func create_from_image(img: Image, world_center: Vector2, max_world_size:
 
 func is_pdf_document_page() -> bool:
 	return is_pdf_page or pdf_doc_id != ""
+
+
+func clear_pdf_tile() -> void:
+	pdf_tile_tex = null
+	pdf_tile_uv_rect = Rect2()
+	pdf_tile_scale = 0.0
 
 
 func get_pdf_group_key() -> String:

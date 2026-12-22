@@ -74,7 +74,7 @@ var fill_alpha: float = 0.0
 #var opacity := 0.48
 var hl_layer := 0  # -1 = behind images, 0 = middle (Mixbox), 1 = above ink
 
-# Editable vector shape metadata ("" = freehand, "line", "rect", "circle", "triangle", "curve")
+# Editable vector shape metadata ("" = freehand, "line", "arrow", "rect", "circle", "triangle", "curve", "coords")
 var shape_type: String = ""
 var shape_center := Vector2.ZERO
 var shape_half_size := Vector2.ZERO
@@ -83,6 +83,12 @@ var shape_corner_radius := 0.0
 var arrow_head_scale := 1.0
 var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle
 var shape_control_points := PackedVector2Array()
+var coord_axes_mode: int = 0   # 0=4-Quad Cross, 1=1st-Quad L, 2=Right-Half ⊢, 3=3D XYZ
+var coord_arrows: int = 1      # 0=None, 1=+Ends, 2=±Ends
+var coord_ticks: bool = true
+var coord_grid: bool = false
+var coord_tick_step: float = 32.0
+var coord_origin_frac := Vector2.ZERO
 
 func ensure_tris() -> PackedVector2Array:
 	if _stale or _dirty:
@@ -101,7 +107,7 @@ func ensure_fill_tris() -> PackedVector2Array:
 		return PackedVector2Array()
 	if _stale or _dirty:
 		ensure_tris()
-	elif cached_fill_tris.is_empty() and points.size() >= 3 and shape_type != "line":
+	elif cached_fill_tris.is_empty() and ((shape_type == "coords" and coord_grid) or (points.size() >= 3 and shape_type != "line" and shape_type != "coords")):
 		cached_fill_tris = _generate_fill_tris(points)
 	return cached_fill_tris
 
@@ -188,6 +194,12 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 				maxf(2.0, shape_half_size.x * absf(factor.x)),
 				maxf(2.0, shape_half_size.y * absf(factor.y))
 			)
+	elif shape_type == "coords":
+		shape_center = pivot + (shape_center - pivot) * factor
+		shape_half_size = Vector2(
+			maxf(8.0, shape_half_size.x * absf(factor.x)),
+			maxf(8.0, shape_half_size.y * absf(factor.y))
+		)
 	elif shape_type == "triangle" or shape_type == "curve" or shape_type == "arrow":
 		var sum_c := Vector2.ZERO
 		for i in range(shape_control_points.size()):
@@ -307,6 +319,28 @@ static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector
 		for k in range(1, span_segs + 1):
 			out.append(eval_natural_spline_span(cps, sp, s_i, float(k) / float(span_segs)))
 	return out
+
+
+static func default_coord_origin_frac(axes_mode: int) -> Vector2:
+	if axes_mode == 1:
+		return Vector2(-1.0, 1.0)
+	elif axes_mode == 2:
+		return Vector2(-1.0, 0.0)
+	return Vector2.ZERO
+
+
+func _coords_local_to_world(lp: Vector2) -> Vector2:
+	return shape_center + lp.rotated(shape_rotation)
+
+
+func get_coord_origin_world() -> Vector2:
+	var hw := maxf(8.0, shape_half_size.x)
+	var hh := maxf(8.0, shape_half_size.y)
+	if coord_axes_mode == 3:
+		return _coords_local_to_world(Vector2.ZERO)
+	var ox := clampf(coord_origin_frac.x, -1.0, 1.0) * hw
+	var oy := clampf(coord_origin_frac.y, -1.0, 1.0) * hh
+	return _coords_local_to_world(Vector2(ox, oy))
 
 
 func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool = true) -> void:
@@ -442,6 +476,40 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 			for p in shape_control_points:
 				sum_c += p
 			shape_center = sum_c / float(shape_control_points.size())
+	elif shape_type == "coords":
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		shape_half_size = Vector2(hw, hh)
+		if coord_grid:
+			if fill_alpha <= 0.001:
+				fill_alpha = 0.22
+		else:
+			fill_alpha = 0.0
+		var trace := PackedVector2Array()
+		if coord_axes_mode == 3:
+			var org := _coords_local_to_world(Vector2.ZERO)
+			var x_end := _coords_local_to_world(Vector2(hw, 0.0))
+			var y_end := _coords_local_to_world(Vector2(0.0, -hh))
+			var z_len := minf(hw, hh) * 0.92
+			var z_end := _coords_local_to_world(Vector2(-0.70710678, 0.70710678) * z_len)
+			trace = PackedVector2Array([org, x_end, org, y_end, org, z_end])
+		else:
+			var ox := clampf(coord_origin_frac.x, -1.0, 1.0) * hw
+			var oy := clampf(coord_origin_frac.y, -1.0, 1.0) * hh
+			var org := _coords_local_to_world(Vector2(ox, oy))
+			var x_min := _coords_local_to_world(Vector2(-hw, oy))
+			var x_max := _coords_local_to_world(Vector2(hw, oy))
+			var y_bot := _coords_local_to_world(Vector2(ox, hh))
+			var y_top := _coords_local_to_world(Vector2(ox, -hh))
+			var raw_t: Array[Vector2] = [x_min, org, x_max, org, y_bot, org, y_top]
+			for pt in raw_t:
+				if trace.is_empty() or trace[trace.size() - 1].distance_squared_to(pt) > 0.25:
+					trace.append(pt)
+			if trace.size() < 2:
+				trace = PackedVector2Array([org, x_max, org, y_top])
+		points = trace
+		widths.resize(points.size())
+		widths.fill(w)
 	if rebuild_mesh_now:
 		finalize()
 	else:
@@ -652,7 +720,19 @@ func _recalculate_bounds() -> void:
 		mn = mn.min(points[i])
 		mx = mx.max(points[i])
 		wmax = maxf(wmax, widths[i])
-	bounds = Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
+	if shape_type == "coords":
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		var corners := [
+			Vector2(-hw, -hh), Vector2(hw, -hh), Vector2(hw, hh), Vector2(-hw, hh)
+		]
+		for c in corners:
+			var wc := _coords_local_to_world(c)
+			mn = mn.min(wc)
+			mx = mx.max(wc)
+		bounds = Rect2(mn, mx - mn).grow(maxf(wmax * 4.0, 14.0))
+	else:
+		bounds = Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
 
 
 # ---------------------------------------------------------------- Mesh generation
@@ -663,8 +743,100 @@ static func _arc_step(r: float) -> float:
 	return clampf(step, TAU / float(max_circle_segs), TAU / float(min_circle_segs))
 
 
+func _append_coord_segment(p0: Vector2, p1: Vector2, w: float, dashed: bool, tris: PackedVector2Array) -> void:
+	var seg_len := p0.distance_to(p1)
+	if seg_len < 0.05:
+		return
+	if dashed:
+		var dash_len := maxf(4.0, w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+		var gap_len := maxf(3.0, w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+		var pos := 0.0
+		var in_dash := true
+		while pos < seg_len - 0.0001:
+			var take := minf(dash_len if in_dash else gap_len, seg_len - pos)
+			if in_dash:
+				var pa := p0.lerp(p1, pos / seg_len)
+				var pb := p0.lerp(p1, (pos + take) / seg_len)
+				_append_polyline_mesh(PackedVector2Array([pa, pb]), PackedFloat32Array([w, w]), tris)
+			pos += take
+			in_dash = not in_dash
+	else:
+		_append_polyline_mesh(PackedVector2Array([p0, p1]), PackedFloat32Array([w, w]), tris)
+
+
+func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: PackedVector2Array) -> void:
+	var d := dir.normalized()
+	var perp := Vector2(-d.y, d.x)
+	var head_len := clampf(maxf(6.0, w * 4.5) * clampf(arrow_head_scale, 0.35, 3.0), 5.0, 48.0)
+	var head_half_w := head_len * 0.45
+	var lw := tip - d * head_len + perp * head_half_w
+	var rw := tip - d * head_len - perp * head_half_w
+	if arrow_head_style == 2 or arrow_head_style == 3:
+		_append_polyline_mesh(PackedVector2Array([lw, tip, rw, lw]), PackedFloat32Array([w, w, w, w]), tris)
+		if arrow_head_style == 3:
+			tris.append(lw)
+			tris.append(tip)
+			tris.append(rw)
+	else:
+		_append_polyline_mesh(PackedVector2Array([lw, tip, rw]), PackedFloat32Array([w, w, w]), tris)
+
+
+func _append_coord_ticks_along(org: Vector2, axis_dir: Vector2, arm_len: float, has_arrow: bool, head_len: float, step: float, tick_half: float, tick_w: float, tris: PackedVector2Array) -> void:
+	var max_d := arm_len - (head_len * 1.15 if has_arrow else tick_w)
+	if max_d < step * 0.99:
+		return
+	var perp := Vector2(-axis_dir.y, axis_dir.x)
+	var max_count := mini(120, int(floor(max_d / step)))
+	for k in range(1, max_count + 1):
+		var c := org + axis_dir * (float(k) * step)
+		_append_polyline_mesh(PackedVector2Array([c - perp * tick_half, c + perp * tick_half]), PackedFloat32Array([tick_w, tick_w]), tris)
+
+
 func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
 	var out := PackedVector2Array()
+	if shape_type == "coords":
+		if not coord_grid:
+			return out
+		var w := widths[0] if not widths.is_empty() else 2.0
+		var gw := maxf(0.6, w * 0.45)
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		var step := maxf(8.0, coord_tick_step)
+		if coord_axes_mode == 3:
+			var z_len := minf(hw, hh) * 0.92
+			var x_dir := Vector2.RIGHT.rotated(shape_rotation)
+			var z_dir := Vector2(-0.70710678, 0.70710678).rotated(shape_rotation)
+			var org := _coords_local_to_world(Vector2.ZERO)
+			var nx := mini(60, int(floor(hw / step)))
+			var nz := mini(60, int(floor(z_len / step)))
+			for kx in range(1, nx + 1):
+				var p0 := org + x_dir * (float(kx) * step)
+				var p1 := p0 + z_dir * z_len
+				_append_polyline_mesh(PackedVector2Array([p0, p1]), PackedFloat32Array([gw, gw]), out)
+			for kz in range(1, nz + 1):
+				var p0 := org + z_dir * (float(kz) * step)
+				var p1 := p0 + x_dir * hw
+				_append_polyline_mesh(PackedVector2Array([p0, p1]), PackedFloat32Array([gw, gw]), out)
+		else:
+			var ox := clampf(coord_origin_frac.x, -1.0, 1.0) * hw
+			var oy := clampf(coord_origin_frac.y, -1.0, 1.0) * hh
+			var k_pos_x := mini(120, int(floor((hw - ox) / step)))
+			for kx in range(1, k_pos_x + 1):
+				var x := ox + float(kx) * step
+				_append_polyline_mesh(PackedVector2Array([_coords_local_to_world(Vector2(x, -hh)), _coords_local_to_world(Vector2(x, hh))]), PackedFloat32Array([gw, gw]), out)
+			var k_neg_x := mini(120, int(floor((ox + hw) / step)))
+			for kx in range(1, k_neg_x + 1):
+				var x := ox - float(kx) * step
+				_append_polyline_mesh(PackedVector2Array([_coords_local_to_world(Vector2(x, -hh)), _coords_local_to_world(Vector2(x, hh))]), PackedFloat32Array([gw, gw]), out)
+			var k_pos_y := mini(120, int(floor((hh - oy) / step)))
+			for ky in range(1, k_pos_y + 1):
+				var y := oy + float(ky) * step
+				_append_polyline_mesh(PackedVector2Array([_coords_local_to_world(Vector2(-hw, y)), _coords_local_to_world(Vector2(hw, y))]), PackedFloat32Array([gw, gw]), out)
+			var k_neg_y := mini(120, int(floor((oy + hh) / step)))
+			for ky in range(1, k_neg_y + 1):
+				var y := oy - float(ky) * step
+				_append_polyline_mesh(PackedVector2Array([_coords_local_to_world(Vector2(-hw, y)), _coords_local_to_world(Vector2(hw, y))]), PackedFloat32Array([gw, gw]), out)
+		return out
 	if pts_in.size() < 3 or shape_type == "line":
 		return out
 	if shape_type == "arrow" and pts_in.size() >= 5:
@@ -714,6 +886,95 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 
 	var tris := PackedVector2Array()
 	if pts_in.is_empty():
+		return tris
+
+	if shape_type == "coords":
+		var w := ws_in[0] if not ws_in.is_empty() else 2.0
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		var head_len := clampf(maxf(6.0, w * 4.5) * clampf(arrow_head_scale, 0.35, 3.0), 5.0, 48.0)
+		var step := maxf(8.0, coord_tick_step)
+		var tick_half := maxf(3.5, w * 2.2)
+		var tick_w := maxf(0.8, w * 0.75)
+		if coord_axes_mode == 3:
+			var org := _coords_local_to_world(Vector2.ZERO)
+			var x_dir := Vector2.RIGHT.rotated(shape_rotation)
+			var y_dir := Vector2.UP.rotated(shape_rotation)
+			var z_dir := Vector2(-0.70710678, 0.70710678).rotated(shape_rotation)
+			var z_len := minf(hw, hh) * 0.92
+			var x_end := org + x_dir * hw
+			var y_end := org + y_dir * hh
+			var z_end := org + z_dir * z_len
+			if coord_arrows == 2:
+				var nx_end := org - x_dir * hw
+				var ny_end := org - y_dir * hh
+				var nz_len := z_len * 0.65
+				var nz_end := org - z_dir * nz_len
+				_append_coord_segment(nx_end, x_end, w, is_dashed, tris)
+				_append_coord_segment(ny_end, y_end, w, is_dashed, tris)
+				_append_coord_segment(nz_end, z_end, w, is_dashed, tris)
+				if hw > head_len * 1.35:
+					_append_coord_arrow_head(x_end, x_dir, w, tris)
+					_append_coord_arrow_head(nx_end, -x_dir, w, tris)
+				if hh > head_len * 1.35:
+					_append_coord_arrow_head(y_end, y_dir, w, tris)
+					_append_coord_arrow_head(ny_end, -y_dir, w, tris)
+				if z_len > head_len * 1.35:
+					_append_coord_arrow_head(z_end, z_dir, w, tris)
+				if nz_len > head_len * 1.35:
+					_append_coord_arrow_head(nz_end, -z_dir, w, tris)
+				if coord_ticks:
+					_append_coord_ticks_along(org, -x_dir, hw, hw > head_len * 1.35, head_len, step, tick_half, tick_w, tris)
+					_append_coord_ticks_along(org, -y_dir, hh, hh > head_len * 1.35, head_len, step, tick_half, tick_w, tris)
+					_append_coord_ticks_along(org, -z_dir, nz_len, nz_len > head_len * 1.35, head_len, step, tick_half, tick_w, tris)
+			else:
+				_append_coord_segment(org, x_end, w, is_dashed, tris)
+				_append_coord_segment(org, y_end, w, is_dashed, tris)
+				_append_coord_segment(org, z_end, w, is_dashed, tris)
+				if coord_arrows >= 1:
+					if hw > head_len * 1.35:
+						_append_coord_arrow_head(x_end, x_dir, w, tris)
+					if hh > head_len * 1.35:
+						_append_coord_arrow_head(y_end, y_dir, w, tris)
+					if z_len > head_len * 1.35:
+						_append_coord_arrow_head(z_end, z_dir, w, tris)
+			if coord_ticks:
+				_append_coord_ticks_along(org, x_dir, hw, coord_arrows >= 1, head_len, step, tick_half, tick_w, tris)
+				_append_coord_ticks_along(org, y_dir, hh, coord_arrows >= 1, head_len, step, tick_half, tick_w, tris)
+				_append_coord_ticks_along(org, z_dir, z_len, coord_arrows >= 1, head_len, step, tick_half, tick_w, tris)
+		else:
+			var ox := clampf(coord_origin_frac.x, -1.0, 1.0) * hw
+			var oy := clampf(coord_origin_frac.y, -1.0, 1.0) * hh
+			var org := _coords_local_to_world(Vector2(ox, oy))
+			var x_min := _coords_local_to_world(Vector2(-hw, oy))
+			var x_max := _coords_local_to_world(Vector2(hw, oy))
+			var y_top := _coords_local_to_world(Vector2(ox, -hh))
+			var y_bot := _coords_local_to_world(Vector2(ox, hh))
+			var x_dir := Vector2.RIGHT.rotated(shape_rotation)
+			var y_up_dir := Vector2.UP.rotated(shape_rotation)
+			_append_coord_segment(x_min, x_max, w, is_dashed, tris)
+			_append_coord_segment(y_bot, y_top, w, is_dashed, tris)
+			var len_px := hw - ox
+			var len_nx := ox + hw
+			var len_py := oy + hh
+			var len_ny := hh - oy
+			var arr_px := coord_arrows >= 1 and len_px > head_len * 1.35
+			var arr_py := coord_arrows >= 1 and len_py > head_len * 1.35
+			var arr_nx := coord_arrows == 2 and len_nx > head_len * 1.35
+			var arr_ny := coord_arrows == 2 and len_ny > head_len * 1.35
+			if arr_px:
+				_append_coord_arrow_head(x_max, x_dir, w, tris)
+			if arr_py:
+				_append_coord_arrow_head(y_top, y_up_dir, w, tris)
+			if arr_nx:
+				_append_coord_arrow_head(x_min, -x_dir, w, tris)
+			if arr_ny:
+				_append_coord_arrow_head(y_bot, -y_up_dir, w, tris)
+			if coord_ticks:
+				_append_coord_ticks_along(org, x_dir, len_px, arr_px, head_len, step, tick_half, tick_w, tris)
+				_append_coord_ticks_along(org, -x_dir, len_nx, arr_nx, head_len, step, tick_half, tick_w, tris)
+				_append_coord_ticks_along(org, y_up_dir, len_py, arr_py, head_len, step, tick_half, tick_w, tris)
+				_append_coord_ticks_along(org, -y_up_dir, len_ny, arr_ny, head_len, step, tick_half, tick_w, tris)
 		return tris
 
 	if shape_type == "arrow" and pts_in.size() >= 5:
@@ -1199,7 +1460,7 @@ func hit_select_click(p: Vector2, r: float) -> bool:
 		return false
 	if is_hull:
 		return points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points)
-	if fill_alpha > 0.001 and shape_type != "line" and points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points):
+	if fill_alpha > 0.001 and shape_type != "line" and shape_type != "coords" and points.size() >= 3 and Geometry2D.is_point_in_polygon(p, points):
 		return true
 	if points.size() == 1:
 		return points[0].distance_to(p) <= r + widths[0] * 0.5
@@ -1610,6 +1871,13 @@ func to_dict() -> Dictionary:
 				scp[i * 2] = snappedf(cp.x, 0.01)
 				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
 			d["scp"] = scp
+		if shape_type == "coords":
+			d["cam"] = coord_axes_mode
+			d["car"] = coord_arrows
+			d["ctk"] = coord_ticks
+			d["cgr"] = coord_grid
+			d["cts"] = snappedf(coord_tick_step, 0.1)
+			d["cof"] = [snappedf(coord_origin_frac.x, 0.001), snappedf(coord_origin_frac.y, 0.001)]
 	return d
 
 
@@ -1649,6 +1917,13 @@ func to_fast_dict() -> Dictionary:
 			fd["ahy"] = arrow_head_style
 		if not shape_control_points.is_empty():
 			fd["scp"] = shape_control_points.duplicate()
+		if shape_type == "coords":
+			fd["cam"] = coord_axes_mode
+			fd["car"] = coord_arrows
+			fd["ctk"] = coord_ticks
+			fd["cgr"] = coord_grid
+			fd["cts"] = coord_tick_step
+			fd["cof"] = coord_origin_frac
 	return fd
 
 
@@ -1678,6 +1953,15 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 		s.arrow_head_scale = clampf(float(fd.get("ahs", 1.0)), 0.35, 3.5)
 		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 3)
 		s.shape_control_points = fd.get("scp", PackedVector2Array())
+		if s.shape_type == "coords":
+			s.coord_axes_mode = clampi(int(fd.get("cam", 0)), 0, 3)
+			s.coord_arrows = clampi(int(fd.get("car", 1)), 0, 2)
+			s.coord_ticks = bool(fd.get("ctk", true))
+			s.coord_grid = bool(fd.get("cgr", false))
+			s.coord_tick_step = clampf(float(fd.get("cts", 32.0)), 8.0, 200.0)
+			var cof_v: Variant = fd.get("cof", Vector2.ZERO)
+			if cof_v is Vector2:
+				s.coord_origin_frac = cof_v
 	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
 		s.bounds = fd["b"]
 	else:
@@ -1748,6 +2032,14 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 				scp[i * 2] = snappedf(cp.x, 0.01)
 				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
 			d["scp"] = scp
+		if st == "coords":
+			d["cam"] = clampi(int(fd.get("cam", 0)), 0, 3)
+			d["car"] = clampi(int(fd.get("car", 1)), 0, 2)
+			d["ctk"] = bool(fd.get("ctk", true))
+			d["cgr"] = bool(fd.get("cgr", false))
+			d["cts"] = snappedf(float(fd.get("cts", 32.0)), 0.1)
+			var cof_fd: Vector2 = fd.get("cof", Vector2.ZERO)
+			d["cof"] = [snappedf(cof_fd.x, 0.001), snappedf(cof_fd.y, 0.001)]
 	return d
 
 
@@ -1780,6 +2072,15 @@ static func from_dict(d: Dictionary) -> Stroke:
 			s.shape_control_points.resize(cp_cnt)
 			for i in cp_cnt:
 				s.shape_control_points[i] = Vector2(float(scp[i * 2]), float(scp[i * 2 + 1]))
+		if s.shape_type == "coords":
+			s.coord_axes_mode = clampi(int(d.get("cam", 0)), 0, 3)
+			s.coord_arrows = clampi(int(d.get("car", 1)), 0, 2)
+			s.coord_ticks = bool(d.get("ctk", true))
+			s.coord_grid = bool(d.get("cgr", false))
+			s.coord_tick_step = clampf(float(d.get("cts", 32.0)), 8.0, 200.0)
+			var cof = d.get("cof", [0.0, 0.0])
+			if typeof(cof) == TYPE_ARRAY and cof.size() >= 2:
+				s.coord_origin_frac = Vector2(float(cof[0]), float(cof[1]))
 	var flat: Array = d["pts"]
 	var n := int(flat.size() / 3.0)
 	if n == 0:
