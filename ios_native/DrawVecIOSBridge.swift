@@ -136,7 +136,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	@objc private func onAppWillEnterForeground() {
 		DispatchQueue.global(qos: .userInitiated).async {
-			self.ensureSocketsAlive()
+			self.ensureSocketsAlive(forceUDPRecreate: true)
 		}
 		DispatchQueue.main.async {
 			self.attachToMainWindowIfNeeded()
@@ -145,7 +145,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	@objc private func onAppDidBecomeActive() {
 		DispatchQueue.global(qos: .userInitiated).async {
-			self.ensureSocketsAlive()
+			self.ensureSocketsAlive(forceUDPRecreate: true)
 		}
 		attachToMainWindowIfNeeded()
 	}
@@ -165,9 +165,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		return errVal == 0
 	}
 
-	private func ensureSocketsAlive() {
+	private func ensureSocketsAlive(forceUDPRecreate: Bool = false) {
 		lock.lock()
-		let needUDP = (udpSocket < 0 || fcntl(udpSocket, F_GETFD) == -1)
+		let needUDP = forceUDPRecreate || (udpSocket < 0 || fcntl(udpSocket, F_GETFD) == -1)
 		let oldUDP = needUDP ? udpSocket : -1
 		if needUDP {
 			udpSocket = -1

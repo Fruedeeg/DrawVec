@@ -29,6 +29,10 @@ static func get_pdf_placeholder_texture() -> ImageTexture:
 		_pdf_placeholder_tex = ImageTexture.create_from_image(img)
 	return _pdf_placeholder_tex
 
+
+static func clear_static_caches() -> void:
+	_pdf_placeholder_tex = null
+
 static func make_mipmapped_texture(img: Image) -> ImageTexture:
 	if img == null or img.is_empty():
 		return null

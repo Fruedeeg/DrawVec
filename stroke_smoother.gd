@@ -173,7 +173,7 @@ func filter(raw: Vector2) -> Vector2:
 		return raw
 
 	var now := Time.get_ticks_usec()
-	var dt := clampf(float(now - _last_time_usec) / 1_000_000.0, 0.001, 0.05)
+	var dt := clampf(float(now - _last_time_usec) / 1_000_000.0, 0.001, 0.15)
 	_last_time_usec = now
 
 	match algorithm:

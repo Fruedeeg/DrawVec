@@ -23,7 +23,13 @@ static var _force_poll_tcp: bool = false
 static var _tmp_seq: int = 0
 static var _tmp_mutex: Mutex = Mutex.new()
 static var _reconnect_mutex: Mutex = Mutex.new()
+static var _udp_mutex: Mutex = Mutex.new()
+static var _ev_mutex: Mutex = Mutex.new()
 static var _last_reconnect_msec: int = -100000
+static var _bg_poll_inflight: bool = false
+static var _bg_resume_inflight: bool = false
+static var _bg_raw_events: Array[Dictionary] = []
+static var _bg_task_ids: Array[int] = []
 
 
 static func initialize(override_port: int = 0) -> bool:
@@ -78,10 +84,12 @@ static func reset_for_test() -> void:
 	_initialized = false
 	_init_attempted = false
 	_rpc_port = 0
+	_udp_mutex.lock()
 	if _udp != null:
 		_udp.close()
 		_udp = null
 	_udp_port = 0
+	_udp_mutex.unlock()
 	pencil_active = false
 	pencil_pressure = 0.0
 	pencil_norm_pos = Vector2.ZERO
@@ -96,14 +104,21 @@ static func reset_for_test() -> void:
 
 
 static func poll_udp_now() -> void:
-	if not is_available() or _udp == null:
+	if not is_available():
+		return
+	_udp_mutex.lock()
+	if _udp == null:
+		_udp_mutex.unlock()
 		return
 	var guard := 0
+	var pkts: Array[PackedByteArray] = []
 	while _udp.get_available_packet_count() > 0 and guard < 128:
 		guard += 1
 		var pkt := _udp.get_packet()
-		if _udp.get_packet_error() != OK or pkt.is_empty():
-			continue
+		if _udp.get_packet_error() == OK and not pkt.is_empty():
+			pkts.append(pkt)
+	_udp_mutex.unlock()
+	for pkt in pkts:
 		var parsed: Variant = JSON.parse_string(pkt.get_string_from_utf8())
 		if parsed is Dictionary:
 			_ingest_event(parsed)
@@ -144,28 +159,82 @@ static func _ingest_event(d: Dictionary) -> void:
 	_event_queue.append(d)
 
 
+static func _reap_bg_tasks_unlocked() -> void:
+	for i in range(_bg_task_ids.size() - 1, -1, -1):
+		var tid := _bg_task_ids[i]
+		if WorkerThreadPool.is_task_completed(tid):
+			_bg_task_ids.remove_at(i)
+			WorkerThreadPool.wait_for_task_completion(tid)
+
+
+static func shutdown() -> void:
+	_ev_mutex.lock()
+	var tids := _bg_task_ids.duplicate()
+	_bg_task_ids.clear()
+	_bg_poll_inflight = false
+	_bg_resume_inflight = false
+	_bg_raw_events.clear()
+	_ev_mutex.unlock()
+	for tid in tids:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_udp_mutex.lock()
+	if _udp != null:
+		_udp.close()
+		_udp = null
+	_udp_port = 0
+	_udp_mutex.unlock()
+	_event_queue.clear()
+	_seen_event_ids.clear()
+
+
+static func _start_bg_tcp_poll() -> void:
+	_ev_mutex.lock()
+	if _bg_poll_inflight:
+		_ev_mutex.unlock()
+		return
+	_bg_poll_inflight = true
+	var tid := WorkerThreadPool.add_task(func():
+		var res := _rpc_call({"cmd": "poll_events"}, 350)
+		var incoming: Array[Dictionary] = []
+		if bool(res.get("ok", false)):
+			var evs: Variant = res.get("events", [])
+			if evs is Array:
+				for item in evs:
+					if item is Dictionary:
+						incoming.append(item)
+		_ev_mutex.lock()
+		for item in incoming:
+			_bg_raw_events.append(item)
+		_bg_poll_inflight = false
+		_ev_mutex.unlock()
+	)
+	_bg_task_ids.append(tid)
+	_ev_mutex.unlock()
+
+
 static func drain_events(delta: float = 0.016) -> Array[Dictionary]:
 	if not is_available():
 		return []
 	poll_udp_now()
+	_ev_mutex.lock()
+	_reap_bg_tasks_unlocked()
+	var bg_evs: Array[Dictionary] = _bg_raw_events.duplicate()
+	_bg_raw_events.clear()
+	_ev_mutex.unlock()
+	for item in bg_evs:
+		_ingest_event(item)
 	var should_poll := _force_poll_tcp
 	if _force_poll_tcp:
 		_force_poll_tcp = false
 		_poll_accum = 0.0
 	elif not pencil_active:
 		_poll_accum += delta
-		var tcp_interval := 1.0 if (_udp != null and _udp_port > 0) else 0.45
+		var tcp_interval := 6.0 if (_udp != null and _udp_port > 0) else 2.5
 		if _poll_accum >= tcp_interval:
 			_poll_accum = 0.0
 			should_poll = true
 	if should_poll:
-		var res := _rpc_call({"cmd": "poll_events"}, 400)
-		if bool(res.get("ok", false)):
-			var evs: Variant = res.get("events", [])
-			if evs is Array:
-				for item in evs:
-					if item is Dictionary:
-						_ingest_event(item)
+		_start_bg_tcp_poll()
 	if _event_queue.is_empty():
 		return []
 	var out: Array[Dictionary] = _event_queue.duplicate()
@@ -313,14 +382,11 @@ static func reconnect(force: bool = false) -> bool:
 		if cand_port <= 0:
 			cand_port = _rpc_port
 		if cand_port > 0:
-			var prev_port := _rpc_port
-			_rpc_port = cand_port
-			var ping_res := _rpc_call_once({"cmd": "ping"}, 1000)
+			var ping_res := _rpc_call_once({"cmd": "ping"}, 500, cand_port)
 			if bool(ping_res.get("ok", false)):
 				found_port = cand_port
 				ok_ping = true
 				break
-			_rpc_port = prev_port
 		if attempt < 5:
 			OS.delay_msec(25)
 
@@ -329,15 +395,20 @@ static func reconnect(force: bool = false) -> bool:
 		return false
 
 	_rpc_port = found_port
-	if _udp == null:
-		_udp = PacketPeerUDP.new()
+	var next_udp := PacketPeerUDP.new()
+	var next_udp_port := 0
+	if next_udp.bind(0, "127.0.0.1") == OK:
+		next_udp_port = next_udp.get_local_port()
+		_rpc_call_once({"cmd": "register_udp", "port": next_udp_port}, 600)
 	else:
+		next_udp.close()
+		next_udp = null
+	_udp_mutex.lock()
+	if _udp != null:
 		_udp.close()
-	if _udp.bind(0, "127.0.0.1") == OK:
-		_udp_port = _udp.get_local_port()
-		_rpc_call_once({"cmd": "register_udp", "port": _udp_port}, 1000)
-	else:
-		_udp_port = 0
+	_udp = next_udp
+	_udp_port = next_udp_port
+	_udp_mutex.unlock()
 	_initialized = true
 	_reconnect_mutex.unlock()
 	return true
@@ -350,18 +421,23 @@ static func on_app_resumed() -> void:
 	hover_last_msec = -100000
 	if OS.get_name() != "iOS":
 		return
-	var need_reconn := (_rpc_port <= 0)
-	var port_path := OS.get_user_data_dir().path_join(".ios_bridge/rpc_port.txt")
-	if not need_reconn and FileAccess.file_exists(port_path):
-		var txt := FileAccess.get_file_as_string(port_path).strip_edges()
-		if txt.is_valid_int() and int(txt) > 0 and int(txt) != _rpc_port:
-			need_reconn = true
-	if not need_reconn:
-		var ping_res := _rpc_call_once({"cmd": "ping"}, 600)
-		if not bool(ping_res.get("ok", false)):
-			need_reconn = true
-	if need_reconn:
+	_ev_mutex.lock()
+	if _bg_resume_inflight:
+		_ev_mutex.unlock()
+		return
+	_bg_resume_inflight = true
+	var rtid := WorkerThreadPool.add_task(func():
+		# Give DrawVecIOSBridge.onAppWillEnterForeground/didBecomeActive a moment
+		# to recreate TCP/UDP sockets, then always rebind Godot's UDP socket & re-register
+		# (iOS revokes bound UDP sockets during background suspension even when TCP survives).
+		OS.delay_msec(120)
 		reconnect(true)
+		_ev_mutex.lock()
+		_bg_resume_inflight = false
+		_ev_mutex.unlock()
+	)
+	_bg_task_ids.append(rtid)
+	_ev_mutex.unlock()
 
 
 static func _rpc_call(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
@@ -372,11 +448,12 @@ static func _rpc_call(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
 	return res
 
 
-static func _rpc_call_once(req: Dictionary, timeout_ms: int = 3000) -> Dictionary:
-	if _rpc_port <= 0:
+static func _rpc_call_once(req: Dictionary, timeout_ms: int = 3000, port_override: int = 0) -> Dictionary:
+	var target_port := port_override if port_override > 0 else _rpc_port
+	if target_port <= 0:
 		return {}
 	var tcp := StreamPeerTCP.new()
-	if tcp.connect_to_host("127.0.0.1", _rpc_port) != OK:
+	if tcp.connect_to_host("127.0.0.1", target_port) != OK:
 		return {}
 	var deadline := Time.get_ticks_msec() + timeout_ms
 	while Time.get_ticks_msec() < deadline:

@@ -3,17 +3,27 @@ extends RefCounted
 
 const MEASURE_FONT_SIZE := 64
 const RASTER_STEPS := [8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256]
+const FONT_PRESETS: Array[Dictionary] = [
+	{"id": "", "name": "Default Sans", "preview": "Aa Bb 123", "path": ""},
+	{"id": "space_grotesk", "name": "Space Grotesk", "preview": "Aa Bb 123", "path": "res://fonts/SpaceGrotesk.ttf"},
+	{"id": "nunito", "name": "Nunito", "preview": "Aa Bb 123", "path": "res://fonts/Nunito.ttf"},
+	{"id": "lora", "name": "Lora Serif", "preview": "Aa Bb 123", "path": "res://fonts/Lora.ttf"},
+	{"id": "ibm_plex_mono", "name": "IBM Plex Mono", "preview": "Aa Bb 123", "path": "res://fonts/IBMPlexMono.ttf"},
+	{"id": "sys_serif", "name": "Classic Serif", "preview": "Aa Bb 123", "sys": ["Georgia", "Times New Roman", "Liberation Serif", "DejaVu Serif", "Noto Serif", "serif"]},
+	{"id": "sys_cursive", "name": "Handwriting", "preview": "Aa Bb 123", "sys": ["Noteworthy", "Bradley Hand", "Segoe Print", "Comic Sans MS", "Purisa", "URW Chancery L", "cursive"]}
+]
 
 var text: String = ""
 var position: Vector2 = Vector2.ZERO   # Top-left in world coordinates
 var font_size: float = 20.0            # Base font height in world units
 var color: Color = Color.BLACK         # Base color
+var font_id: String = ""               # Base font preset ID ("" = Default Sans)
 var rotation: float = 0.0              # Angle in radians
 var max_width: float = 0.0             # 0.0 = auto width; > 0.0 = wrap width in world units
 var size: Vector2 = Vector2(20.0, 24.0)
 
 ## Normalized rich-text runs:
-## {"text": String, "bold": bool, "italic": bool, "underline": bool, "strike": bool, "size": float, "color": Color}
+## {"text": String, "bold": bool, "italic": bool, "underline": bool, "strike": bool, "size": float, "color": Color, "font": String}
 var runs: Array[Dictionary] = []
 
 ## Computed visual lines in local world coords (0..size):
@@ -21,54 +31,106 @@ var runs: Array[Dictionary] = []
 var layout_lines: Array[Dictionary] = []
 
 static var _font_cache: Dictionary = {}
+static var _bundled_font_files: Dictionary = {}
 static var _cached_base_font: Font = null
 static var _italic_needs_shear: Dictionary = {}
 
 
-static func needs_italic_shear(is_bold: bool, is_italic: bool) -> bool:
-	var key := int(is_bold) | (int(is_italic) << 1)
+static func clear_static_caches() -> void:
+	_font_cache.clear()
+	_bundled_font_files.clear()
+	_cached_base_font = null
+	_italic_needs_shear.clear()
+
+
+static func _find_font_preset(f_id: String) -> Dictionary:
+	for p in FONT_PRESETS:
+		if str(p.get("id", "")) == f_id:
+			return p
+	return FONT_PRESETS[0]
+
+
+static func get_font_preset_name(f_id: String) -> String:
+	return str(_find_font_preset(f_id).get("name", "Default Sans"))
+
+
+static func get_available_font_presets() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for p in FONT_PRESETS:
+		if p.has("sys"):
+			var sf := SystemFont.new()
+			sf.font_names = PackedStringArray(p["sys"])
+			if sf.get_rids().is_empty():
+				continue
+		out.append(p)
+	return out
+
+
+static func needs_italic_shear(is_bold: bool, is_italic: bool, f_id: String = "") -> bool:
+	var key := "%s|%d|%d" % [f_id, int(is_bold), int(is_italic)]
 	return bool(_italic_needs_shear.get(key, false))
 
 
-static func get_styled_font(is_bold: bool, is_italic: bool) -> Font:
+static func get_styled_font(is_bold: bool, is_italic: bool, f_id: String = "") -> Font:
 	var base := ThemeDB.fallback_font
 	if _cached_base_font != base:
 		_font_cache.clear()
 		_italic_needs_shear.clear()
 		_cached_base_font = base
 
-	var key := int(is_bold) | (int(is_italic) << 1)
+	var key := "%s|%d|%d" % [f_id, int(is_bold), int(is_italic)]
 	if _font_cache.has(key):
 		return _font_cache[key]
 
-	var sf := SystemFont.new()
-	sf.font_names = PackedStringArray([
-		"Helvetica Neue", "Arial", "Avenir Next", "Roboto", "Noto Sans",
-		"DejaVu Sans", "Liberation Sans", "Segoe UI", "sans-serif"
-	])
-	sf.font_weight = 700 if is_bold else 400
-	sf.font_italic = is_italic
-	sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
+	var preset := _find_font_preset(f_id)
+	var path := str(preset.get("path", ""))
+	var src_font: Font = null
+	var need_embolden := false
+	var need_shear := false
 
-	var rids := sf.get_rids()
-	var has_sys := not rids.is_empty()
-	var has_real_bold := false
-	var has_real_italic := false
-	if has_sys:
-		var ts := TextServerManager.get_primary_interface()
-		if ts != null:
-			var rid := rids[0]
-			var actual_style := ts.font_get_style(rid)
-			var actual_weight := ts.font_get_weight(rid)
-			has_real_bold = ((actual_style & TextServer.FONT_BOLD) != 0) or (actual_weight >= 600)
-			has_real_italic = (actual_style & TextServer.FONT_ITALIC) != 0
+	if not path.is_empty():
+		var loaded: FontFile = _bundled_font_files.get(path, null)
+		if loaded == null and ResourceLoader.exists(path):
+			loaded = ResourceLoader.load(path) as FontFile
+			if loaded != null:
+				_bundled_font_files[path] = loaded
+		src_font = loaded if loaded != null else base
+		if src_font == null:
+			return null
+		need_embolden = is_bold
+		need_shear = is_italic
+	else:
+		var sf := SystemFont.new()
+		if preset.has("sys"):
+			sf.font_names = PackedStringArray(preset["sys"])
+		else:
+			sf.font_names = PackedStringArray([
+				"Helvetica Neue", "Arial", "Avenir Next", "Roboto", "Noto Sans",
+				"DejaVu Sans", "Liberation Sans", "Segoe UI", "sans-serif"
+			])
+		sf.font_weight = 700 if is_bold else 400
+		sf.font_italic = is_italic
+		sf.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 
-	var src_font: Font = sf if has_sys else base
-	if src_font == null:
-		return null
+		var rids := sf.get_rids()
+		var has_sys := not rids.is_empty()
+		var has_real_bold := false
+		var has_real_italic := false
+		if has_sys:
+			var ts := TextServerManager.get_primary_interface()
+			if ts != null:
+				var rid := rids[0]
+				var actual_style := ts.font_get_style(rid)
+				var actual_weight := ts.font_get_weight(rid)
+				has_real_bold = ((actual_style & TextServer.FONT_BOLD) != 0) or (actual_weight >= 600)
+				has_real_italic = (actual_style & TextServer.FONT_ITALIC) != 0
 
-	var need_embolden := is_bold and not has_real_bold
-	var need_shear := is_italic and not has_real_italic
+		src_font = sf if has_sys else base
+		if src_font == null:
+			return null
+		need_embolden = is_bold and not has_real_bold
+		need_shear = is_italic and not has_real_italic
+
 	_italic_needs_shear[key] = need_shear
 
 	if need_embolden:
@@ -82,14 +144,15 @@ static func get_styled_font(is_bold: bool, is_italic: bool) -> Font:
 	return src_font
 
 
-static func make_style(f_size: float, col: Color, b: bool = false, it: bool = false, u: bool = false, st: bool = false) -> Dictionary:
+static func make_style(f_size: float, col: Color, b: bool = false, it: bool = false, u: bool = false, st: bool = false, f_id: String = "") -> Dictionary:
 	return {
 		"bold": b,
 		"italic": it,
 		"underline": u,
 		"strike": st,
 		"size": clampf(f_size, 4.0, 400.0),
-		"color": col
+		"color": col,
+		"font": f_id
 	}
 
 
@@ -101,6 +164,7 @@ static func styles_equal(a: Dictionary, b: Dictionary) -> bool:
 		and bool(a.get("strike", false)) == bool(b.get("strike", false))
 		and is_equal_approx(float(a.get("size", 20.0)), float(b.get("size", 20.0)))
 		and (a.get("color", Color.BLACK) as Color).is_equal_approx(b.get("color", Color.BLACK) as Color)
+		and str(a.get("font", "")) == str(b.get("font", ""))
 	)
 
 
@@ -112,7 +176,8 @@ static func _copy_run_with_text(r: Dictionary, t: String) -> Dictionary:
 		"underline": bool(r.get("underline", false)),
 		"strike": bool(r.get("strike", false)),
 		"size": clampf(float(r.get("size", 20.0)), 4.0, 400.0),
-		"color": r.get("color", Color.BLACK)
+		"color": r.get("color", Color.BLACK),
+		"font": str(r.get("font", ""))
 	}
 
 
@@ -164,14 +229,14 @@ func normalize_runs() -> void:
 	runs = merged
 	text = combined_text
 	if runs.is_empty() and not text.is_empty():
-		var fallback := make_style(font_size, color)
+		var fallback := make_style(font_size, color, false, false, false, false, font_id)
 		fallback["text"] = text
 		runs = [fallback]
 
 
 func _ensure_runs_synced() -> void:
 	if runs.is_empty() and not text.is_empty():
-		var r := make_style(font_size, color)
+		var r := make_style(font_size, color, false, false, false, false, font_id)
 		r["text"] = text
 		runs = [r]
 
@@ -179,17 +244,17 @@ func _ensure_runs_synced() -> void:
 func get_style_at(char_idx: int) -> Dictionary:
 	_ensure_runs_synced()
 	if runs.is_empty():
-		return make_style(font_size, color)
+		return make_style(font_size, color, false, false, false, false, font_id)
 	var target := clampi(char_idx, 0, maxi(0, text.length() - 1))
 	var pos := 0
 	for r in runs:
 		var t: String = r["text"]
 		var next_pos := pos + t.length()
 		if target < next_pos:
-			return make_style(float(r["size"]), r["color"], bool(r["bold"]), bool(r["italic"]), bool(r["underline"]), bool(r["strike"]))
+			return make_style(float(r["size"]), r["color"], bool(r["bold"]), bool(r["italic"]), bool(r["underline"]), bool(r["strike"]), str(r.get("font", "")))
 		pos = next_pos
 	var last := runs[-1]
-	return make_style(float(last["size"]), last["color"], bool(last["bold"]), bool(last["italic"]), bool(last["underline"]), bool(last["strike"]))
+	return make_style(float(last["size"]), last["color"], bool(last["bold"]), bool(last["italic"]), bool(last["underline"]), bool(last["strike"]), str(last.get("font", "")))
 
 
 func get_range_format_state(start_idx: int, end_idx: int) -> Dictionary:
@@ -205,6 +270,7 @@ func get_range_format_state(start_idx: int, end_idx: int) -> Dictionary:
 	var all_strike := true
 	var first_size := -1.0
 	var first_col := Color.BLACK
+	var first_font := font_id
 	var has_any := false
 
 	var pos := 0
@@ -216,6 +282,7 @@ func get_range_format_state(start_idx: int, end_idx: int) -> Dictionary:
 				has_any = true
 				first_size = float(r["size"])
 				first_col = r["color"]
+				first_font = str(r.get("font", ""))
 			if not bool(r["bold"]):
 				all_bold = false
 			if not bool(r["italic"]):
@@ -227,8 +294,8 @@ func get_range_format_state(start_idx: int, end_idx: int) -> Dictionary:
 		pos = r_end
 
 	if not has_any:
-		return make_style(font_size, color)
-	return make_style(first_size, first_col, all_bold, all_italic, all_underline, all_strike)
+		return make_style(font_size, color, false, false, false, false, font_id)
+	return make_style(first_size, first_col, all_bold, all_italic, all_underline, all_strike, first_font)
 
 
 func apply_format_to_range(start_idx: int, end_idx: int, patch: Dictionary) -> void:
@@ -240,6 +307,8 @@ func apply_format_to_range(start_idx: int, end_idx: int, patch: Dictionary) -> v
 			font_size = clampf(float(patch["size"]), 4.0, 400.0)
 		if patch.has("color"):
 			color = patch["color"]
+		if patch.has("font"):
+			font_id = str(patch["font"])
 		recalculate_size()
 		return
 
@@ -248,6 +317,8 @@ func apply_format_to_range(start_idx: int, end_idx: int, patch: Dictionary) -> v
 			font_size = clampf(float(patch["size"]), 4.0, 400.0)
 		if patch.has("color"):
 			color = patch["color"]
+		if patch.has("font"):
+			font_id = str(patch["font"])
 
 	var out: Array[Dictionary] = []
 	var pos := 0
@@ -430,7 +501,8 @@ func recalculate_size(font: Font = null) -> void:
 		for lr in line_runs:
 			var lr_txt: String = lr["text"]
 			var lr_start: int = lr["char_start"]
-			var f := get_styled_font(bool(lr["bold"]), bool(lr["italic"]))
+			var lr_font: String = str(lr.get("font", ""))
+			var f := get_styled_font(bool(lr["bold"]), bool(lr["italic"]), lr_font)
 			var f_sz := float(lr["size"])
 			var s_scale := f_sz / float(MEASURE_FONT_SIZE)
 			var asc := f.get_ascent(MEASURE_FONT_SIZE) * s_scale
@@ -449,6 +521,7 @@ func recalculate_size(font: Font = null) -> void:
 					"italic": lr["italic"],
 					"underline": lr["underline"],
 					"strike": lr["strike"],
+					"font": lr_font,
 					"char_start": lr_start,
 					"char_end": lr_start + lr_txt.length()
 				})
@@ -483,6 +556,7 @@ func recalculate_size(font: Font = null) -> void:
 									"italic": lr["italic"],
 									"underline": lr["underline"],
 									"strike": lr["strike"],
+									"font": lr_font,
 									"char_start": lr_start + tok_start + sub_start,
 									"char_end": lr_start + tok_start + ci
 								})
@@ -503,6 +577,7 @@ func recalculate_size(font: Font = null) -> void:
 								"italic": lr["italic"],
 								"underline": lr["underline"],
 								"strike": lr["strike"],
+								"font": lr_font,
 								"char_start": lr_start + tok_start + sub_start,
 								"char_end": lr_start + tok_start + tok_str.length()
 							})
@@ -518,6 +593,7 @@ func recalculate_size(font: Font = null) -> void:
 							"italic": lr["italic"],
 							"underline": lr["underline"],
 							"strike": lr["strike"],
+							"font": lr_font,
 							"char_start": lr_start + tok_start,
 							"char_end": lr_start + pos
 						})
@@ -542,7 +618,7 @@ func recalculate_size(font: Font = null) -> void:
 				var prev_seg := cur_segs[-1]
 				prev_seg["text"] = str(prev_seg["text"]) + str(tok["text"])
 				prev_seg["char_end"] = tok["char_end"]
-				var mf := get_styled_font(bool(prev_seg["bold"]), bool(prev_seg["italic"]))
+				var mf := get_styled_font(bool(prev_seg["bold"]), bool(prev_seg["italic"]), str(prev_seg.get("font", "")))
 				var ms := float(prev_seg["size"]) / float(MEASURE_FONT_SIZE)
 				var new_w := mf.get_string_size(prev_seg["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * ms
 				cur_w = cur_w - float(prev_seg["width"]) + new_w
@@ -578,7 +654,8 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 			var seg_col: Color = seg["color"]
 			if dark_mode:
 				seg_col = InkCanvas.dark_adapt_color(seg_col)
-			var seg_font := get_styled_font(bool(seg["bold"]), bool(seg["italic"]))
+			var seg_font_id := str(seg.get("font", ""))
+			var seg_font := get_styled_font(bool(seg["bold"]), bool(seg["italic"]), seg_font_id)
 			if seg_font == null:
 				continue
 
@@ -593,7 +670,7 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 
 			var seg_pos := Vector2(world_origin_offset.x + float(seg["x"]), baseline_y)
 			var seg_xform := base_xform * Transform2D.IDENTITY.translated(seg_pos)
-			if bool(seg["italic"]) and needs_italic_shear(bool(seg["bold"]), true):
+			if bool(seg["italic"]) and needs_italic_shear(bool(seg["bold"]), true, seg_font_id):
 				seg_xform = seg_xform * Transform2D(Vector2(1.0, 0.0), Vector2(-0.22, 1.0), Vector2.ZERO)
 			canvas_item.draw_set_transform_matrix(seg_xform * Transform2D.IDENTITY.scaled(Vector2(inv_s, inv_s)))
 			canvas_item.draw_string(
@@ -641,7 +718,7 @@ func get_char_x_in_line(vline: Dictionary, char_idx: int) -> float:
 			if target == s1:
 				return sx + float(seg["width"])
 			var sub: String = str(seg["text"]).substr(0, target - s0)
-			var f := get_styled_font(bool(seg["bold"]), bool(seg["italic"]))
+			var f := get_styled_font(bool(seg["bold"]), bool(seg["italic"]), str(seg.get("font", "")))
 			if f == null:
 				return sx
 			var sc := float(seg["size"]) / float(MEASURE_FONT_SIZE)
@@ -693,7 +770,7 @@ func get_char_index_at_local_point(local_pt: Vector2) -> int:
 		var s1: int = seg["char_end"]
 		if x <= sx + sw or seg == segs[-1]:
 			var seg_txt: String = seg["text"]
-			var f := get_styled_font(bool(seg["bold"]), bool(seg["italic"]))
+			var f := get_styled_font(bool(seg["bold"]), bool(seg["italic"]), str(seg.get("font", "")))
 			if f == null or seg_txt.is_empty():
 				return s0
 			var sc := float(seg["size"]) / float(MEASURE_FONT_SIZE)
@@ -878,6 +955,9 @@ func to_dict() -> Dictionary:
 			rd["u"] = true
 		if bool(r["strike"]):
 			rd["s"] = true
+		var rf := str(r.get("font", ""))
+		if not rf.is_empty():
+			rd["f"] = rf
 		runs_out.append(rd)
 
 	var d := {
@@ -888,6 +968,8 @@ func to_dict() -> Dictionary:
 		"color": color.to_html(false),
 		"runs": runs_out
 	}
+	if not font_id.is_empty():
+		d["font"] = font_id
 	if not is_zero_approx(rotation):
 		d["rot"] = snappedf(rotation, 0.0001)
 	if max_width > 0.0:
@@ -904,6 +986,7 @@ static func from_dict(d: Dictionary) -> NoteText:
 	item.position = Vector2(float(d.get("x", 0.0)), float(d.get("y", 0.0)))
 	item.font_size = clampf(float(d.get("size", 20.0)), 4.0, 400.0)
 	item.color = Color.html(str(d.get("color", "000000")))
+	item.font_id = str(d.get("font", ""))
 	item.rotation = float(d.get("rot", 0.0))
 	item.max_width = maxf(0.0, float(d.get("max_w", 0.0)))
 
@@ -921,7 +1004,8 @@ static func from_dict(d: Dictionary) -> NoteText:
 				bool(rd.get("b", false)),
 				bool(rd.get("i", false)),
 				bool(rd.get("u", false)),
-				bool(rd.get("s", false))
+				bool(rd.get("s", false)),
+				str(rd.get("f", item.font_id))
 			)
 			r_dict["text"] = rt
 			loaded_runs.append(r_dict)
@@ -931,7 +1015,7 @@ static func from_dict(d: Dictionary) -> NoteText:
 	else:
 		if txt_str.is_empty():
 			return null
-		var single := make_style(item.font_size, item.color)
+		var single := make_style(item.font_size, item.color, false, false, false, false, item.font_id)
 		single["text"] = txt_str
 		item.set_runs([single])
 

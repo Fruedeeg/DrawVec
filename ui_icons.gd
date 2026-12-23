@@ -55,6 +55,18 @@ const SVG_DATA: Dictionary = {
 	"outline": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"8\" y1=\"6\" x2=\"21\" y2=\"6\"/><line x1=\"8\" y1=\"12\" x2=\"21\" y2=\"12\"/><line x1=\"8\" y1=\"18\" x2=\"21\" y2=\"18\"/><circle cx=\"4\" cy=\"6\" r=\"1\" fill=\"#ffffff\"/><circle cx=\"4\" cy=\"12\" r=\"1\" fill=\"#ffffff\"/><circle cx=\"4\" cy=\"18\" r=\"1\" fill=\"#ffffff\"/></svg>",
 	"redo": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m15 14 5-5-5-5\" /><path d=\"M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13\" /></svg>",
 	"rotate_cw": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\" /><path d=\"M21 3v5h-5\" /></svg>",
+	"rotate_ccw": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 12a9 9 0 1 0 9-9c-2.52 0-4.93 1-6.74 2.74L3 8\" /><path d=\"M3 3v5h5\" /></svg>",
+	"color_swatch": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"#ffffff\"/><path d=\"M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z\"/></svg>",
+	"fill_bucket": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z\"/><path d=\"m5 2 5 5\"/><path d=\"M2 13h15\"/><path d=\"M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z\"/></svg>",
+	"bring_forward": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"8\" y=\"8\" width=\"12\" height=\"12\" rx=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/><path d=\"m11 13 3-3 3 3\"/><path d=\"M14 10v7\"/></svg>",
+	"send_backward": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4\" y=\"4\" width=\"12\" height=\"12\" rx=\"2\"/><path d=\"M8 20h10c1.1 0 2-.9 2-2V8\"/><path d=\"m7 11 3 3 3-3\"/><path d=\"M10 14V7\"/></svg>",
+	"select_similar": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72\"/><path d=\"m14 7 3 3\"/><path d=\"M5 6v4\"/><path d=\"M19 14v4\"/><path d=\"M10 2v2\"/><path d=\"M7 8H3\"/><path d=\"M21 16h-4\"/><path d=\"M11 3H9\"/></svg>",
+	"align_horizontal": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"12\" y1=\"2\" x2=\"12\" y2=\"22\"/><rect x=\"5\" y=\"6\" width=\"14\" height=\"4\" rx=\"1\"/><rect x=\"8\" y=\"14\" width=\"8\" height=\"4\" rx=\"1\"/></svg>",
+	"align_vertical": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><line x1=\"2\" y1=\"12\" x2=\"22\" y2=\"12\"/><rect x=\"6\" y=\"5\" width=\"4\" height=\"14\" rx=\"1\"/><rect x=\"14\" y=\"8\" width=\"4\" height=\"8\" rx=\"1\"/></svg>",
+	"reset_rotation": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 17h18\"/><path d=\"M6 17a6 6 0 0 1 12 0\"/><path d=\"M12 7V4\"/><circle cx=\"12\" cy=\"17\" r=\"1.5\" fill=\"#ffffff\"/></svg>",
+	"clear_format": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 7V4h16v3\"/><path d=\"M5 20h6\"/><path d=\"M13 4 8 20\"/><path d=\"m15 15 5 5\"/><path d=\"m20 15-5 5\"/></svg>",
+	"font_family": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m3 18 4.5-12h1L13 18\"/><path d=\"M4.7 14h6.6\"/><circle cx=\"17.5\" cy=\"14.5\" r=\"3.5\"/><path d=\"M21 11v7\"/></svg>",
+	"select_all": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\" stroke-dasharray=\"3 2.5\"/><path d=\"M8 9h8\"/><path d=\"M8 12h8\"/><path d=\"M8 15h5\"/></svg>",
 	"send_back": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M12 17V3\" /><path d=\"m6 11 6 6 6-6\" /><path d=\"M19 21H5\" /></svg>",
 	"shape_circle": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><circle cx=\"12\" cy=\"12\" r=\"10\" /></svg>",
 	"shape_curve": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><circle cx=\"19\" cy=\"5\" r=\"2\" /><circle cx=\"5\" cy=\"19\" r=\"2\" /><path d=\"M5 17A12 12 0 0 1 17 5\" /></svg>",
@@ -136,8 +148,20 @@ const COLORFUL_PALETTE: Dictionary = {
 	"layout_grid": "#38bdf8",
 	"select_all_pages": "#c084fc",
 	"bring_front": "#60a5fa",
+	"bring_forward": "#60a5fa",
 	"send_back": "#818cf8",
+	"send_backward": "#818cf8",
 	"rotate_cw": "#2dd4bf",
+	"rotate_ccw": "#2dd4bf",
+	"reset_rotation": "#38bdf8",
+	"color_swatch": "#f472b6",
+	"fill_bucket": "#fbbf24",
+	"select_similar": "#a78bfa",
+	"align_horizontal": "#34d399",
+	"align_vertical": "#34d399",
+	"clear_format": "#f87171",
+	"font_family": "#38bdf8",
+	"select_all": "#60a5fa",
 	"finger_draw": "#fb923c",
 	"bold": "#f8fafc",
 	"italic": "#f8fafc",
@@ -192,8 +216,20 @@ const PASTEL_PALETTE: Dictionary = {
 	"layout_grid": "#7dd3fc",
 	"select_all_pages": "#d8b4fe",
 	"bring_front": "#93c5fd",
+	"bring_forward": "#93c5fd",
 	"send_back": "#a5b4fc",
+	"send_backward": "#a5b4fc",
 	"rotate_cw": "#5eead4",
+	"rotate_ccw": "#5eead4",
+	"reset_rotation": "#7dd3fc",
+	"color_swatch": "#f9a8d4",
+	"fill_bucket": "#fde68a",
+	"select_similar": "#c4b5fd",
+	"align_horizontal": "#6ee7b7",
+	"align_vertical": "#6ee7b7",
+	"clear_format": "#fca5a5",
+	"font_family": "#7dd3fc",
+	"select_all": "#93c5fd",
 	"finger_draw": "#fdba74",
 	"close": "#fca5a5",
 	"cloud_sync": "#7dd3fc",
@@ -292,6 +328,10 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 	return raw_svg.replace("#ffffff", mono_hex)
 
 
+static func clear_cache() -> void:
+	_cache.clear()
+
+
 static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	var tool_key := ""
 	if current_icon_set == "colorful_lucide" and icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text", "highlighter", "lasso_highlighter"]:
@@ -299,7 +339,7 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	var key := "%s_%d_%s_%s%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px]
 	if _cache.has(key):
 		return _cache[key]
-	if _cache.size() > 800:
+	if _cache.size() > 256:
 		_cache.clear()
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
@@ -563,7 +603,7 @@ static func make_pixel_moss_texture() -> Texture2D:
 	return tex
 
 
-static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float = 1.2) -> StyleBoxFlat:
+static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 1.2) -> StyleBoxFlat:
 	if sb == null:
 		return null
 	sb.corner_detail = detail
@@ -573,7 +613,7 @@ static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 20, aa_size: float =
 	return sb
 
 
-static func update_theme_corner_detail(t: Theme, detail: int = 20, aa_size: float = 1.2) -> void:
+static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float = 1.2) -> void:
 	if t == null:
 		return
 	for tn in t.get_stylebox_type_list():
@@ -583,7 +623,7 @@ static func update_theme_corner_detail(t: Theme, detail: int = 20, aa_size: floa
 				smooth_stylebox(sb as StyleBoxFlat, detail, aa_size)
 
 
-static func apply_smooth_theme(ctrl: Control, detail: int = 20, aa_size: float = 1.2) -> void:
+static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 1.2) -> void:
 	if ctrl == null:
 		return
 	var t: Theme = ctrl.theme.duplicate() if ctrl.theme != null else Theme.new()
@@ -598,3 +638,81 @@ static func apply_smooth_theme(ctrl: Control, detail: int = 20, aa_size: float =
 					smooth_stylebox(dup, detail, aa_size)
 					t.set_stylebox(sn, tn, dup)
 	ctrl.theme = t
+
+
+static func _is_visible_under(node: Control, stop_ancestor: Control) -> bool:
+	var cur: Node = node
+	while cur != null:
+		if cur == stop_ancestor:
+			return true
+		if cur is Control and not (cur as Control).visible:
+			return false
+		cur = cur.get_parent()
+	return true
+
+
+static func align_slider_rows(rows: Array, stop_ancestor: Control = null, min_val_width: float = 38.0) -> void:
+	var vis_rows: Array[HBoxContainer] = []
+	for r_var in rows:
+		if not (r_var is HBoxContainer):
+			continue
+		var row := r_var as HBoxContainer
+		if row.get_child_count() < 5:
+			continue
+		var lbl := row.get_child(0) as Label
+		var sld := row.get_child(2) as HSlider
+		var val_lbl := row.get_child(4) as Label
+		if lbl == null or sld == null or val_lbl == null:
+			continue
+		sld.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+		lbl.custom_minimum_size.x = 0.0
+		var is_vis := _is_visible_under(row, stop_ancestor) if stop_ancestor != null else row.visible
+		if is_vis:
+			vis_rows.append(row)
+	if vis_rows.is_empty():
+		return
+	var max_lbl_w := 0.0
+	var max_val_w := min_val_width
+	for row in vis_rows:
+		var lbl := row.get_child(0) as Label
+		var val_lbl := row.get_child(4) as Label
+		var l_font := lbl.get_theme_font("font")
+		var l_fs := lbl.get_theme_font_size("font_size")
+		var lw := lbl.get_combined_minimum_size().x
+		if l_font != null and l_fs > 0:
+			lw = maxf(lw, l_font.get_string_size(lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, l_fs).x)
+		if lw > max_lbl_w:
+			max_lbl_w = lw
+		val_lbl.custom_minimum_size.x = 0.0
+		var v_font := val_lbl.get_theme_font("font")
+		var v_fs := val_lbl.get_theme_font_size("font_size")
+		var vw := val_lbl.get_combined_minimum_size().x
+		if v_font != null and v_fs > 0:
+			vw = maxf(vw, v_font.get_string_size("100%", HORIZONTAL_ALIGNMENT_LEFT, -1, v_fs).x + 2.0)
+		if vw > max_val_w:
+			max_val_w = vw
+	var target_lbl_w := ceilf(max_lbl_w) if vis_rows.size() >= 2 else 0.0
+	var target_val_w := ceilf(max_val_w)
+	for row in vis_rows:
+		(row.get_child(0) as Label).custom_minimum_size.x = target_lbl_w
+		(row.get_child(4) as Label).custom_minimum_size.x = target_val_w
+
+
+static func configure_simple_color_picker(picker: ColorPicker, sv_w: int = 152, sv_h: int = 130, h_w: int = 18) -> void:
+	if picker == null:
+		return
+	picker.edit_alpha = false
+	if "edit_intensity" in picker:
+		picker.set("edit_intensity", false)
+	picker.presets_visible = false
+	picker.sampler_visible = false
+	picker.color_modes_visible = false
+	picker.sliders_visible = false
+	picker.hex_visible = false
+	picker.can_add_swatches = false
+	picker.add_theme_constant_override("sv_width", sv_w)
+	picker.add_theme_constant_override("sv_height", sv_h)
+	picker.add_theme_constant_override("h_width", h_w)
+	picker.add_theme_constant_override("margin", 0)
+	picker.custom_minimum_size = Vector2(sv_w + h_w + 14, sv_h + 6)

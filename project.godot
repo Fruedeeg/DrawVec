@@ -22,7 +22,6 @@ window/size/viewport_width=1280
 window/size/viewport_height=800
 window/stretch/scale=1.73
 window/handheld/orientation=6
-window/vsync/vsync_mode=1
 
 [editor_plugins]
 
@@ -44,4 +43,3 @@ common/physics_ticks_per_second=10
 
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
-anti_aliasing/quality/msaa_2d=2

@@ -66,6 +66,12 @@ var _last_reported_outline_sel: bool = false
 @export_range(1, 4) var supersample := 2
 @export_range(0.5, 1.0) var canvas_render_scale: float = 1.0
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
+@export_enum("Off:0", "2x:1", "4x:2") var live_stroke_aa: int = 2
+var live_ink_viewport: SubViewport
+var live_ink_layer: Node2D
+var live_ink_shown: TextureRect
+var _live_ink_mat: ShaderMaterial
+var _live_ink_vp_size := Vector2i(2, 2)
 @export_enum("Low:0", "Medium:1", "High:2") var pdf_quality: int = 2
 @export var fast_nav_low_res := false
 @export_range(0.5, 1.5, 0.05) var pdf_scale_mult: float = 1.0
@@ -73,11 +79,15 @@ var _last_reported_outline_sel: bool = false
 @export var pdf_max_tex_side: int = 4096
 @export var pdf_deep_tiles_enabled: bool = true
 @export_range(0, 4) var pdf_preload_pages: int = 2
-@export_range(64, 512, 32) var pdf_cache_mb: int = 192
+@export_range(24, 512, 32) var pdf_cache_mb: int = 192
 @export_range(1, 4) var pdf_worker_threads: int = 3
 @export_range(60, 350, 10) var pdf_zoom_debounce_ms: int = 120
 @export var raw_stylus_input: bool = true
 @export var unload_inactive_tab_pdfs: bool = true
+@export var low_end_shaders: bool = false
+@export var low_ram_mode: bool = false
+var _tab_hibernated: bool = false
+var _hl_active_slots: int = 0
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
 @export var selection_fill_enabled := false
@@ -177,6 +187,8 @@ var current_note := "Quick Note"
 
 signal tool_changed
 signal pdf_view_changed
+signal popup_toolbar_edit_requested(kind: String)
+signal popup_toolbar_items_changed(kind: String, items: Array)
 @export var show_internal_toolbar: bool = true
 # To this:
 
@@ -310,6 +322,141 @@ var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_add_outline: Button
+var btn_sel_color: Button
+var _sel_color_swatch_style: StyleBoxFlat
+var btn_sel_fill: Button
+var btn_sel_same_color: Button
+var btn_sel_align_h: Button
+var btn_sel_align_v: Button
+var btn_sel_reset_rot: Button
+var btn_tf_color: Button
+var _tf_color_swatch_style: StyleBoxFlat
+var btn_tf_font: Button
+var _tf_font_popup: PanelContainer
+var _tf_font_list: VBoxContainer
+var _tf_font_anchor: Control = null
+var btn_touch_color: Button
+var _touch_color_swatch_style: StyleBoxFlat
+var btn_touch_fill: Button
+var _sel_color_popup: PanelContainer
+var _sel_color_quick_row: HBoxContainer
+var _sel_color_picker: ColorPicker
+var _sel_color_popup_mode: String = ""
+var _sel_color_anchor: Control = null
+var _syncing_sel_color_picker: bool = false
+var _last_color_undo_msec: int = -10000
+var _sel_action_hbox: HBoxContainer
+var _tf_btns_hbox: HBoxContainer
+var _tf_size_row: HBoxContainer
+var _tm_hbox: HBoxContainer
+var _sel_btn_map: Dictionary = {}
+var _tf_btn_map: Dictionary = {}
+var _tm_btn_map: Dictionary = {}
+var _popup_hold_timer: Timer
+var _popup_hold_kind: String = ""
+var _popup_hold_start: Vector2 = Vector2.ZERO
+var _popup_hold_touch_idx: int = -1
+var _popup_hold_triggered: bool = false
+var _popup_edit_kind: String = ""
+var _popup_edit_slots: Array[Dictionary] = []
+var _popup_drag_slot_idx: int = -1
+var _popup_drag_active: bool = false
+var _popup_drag_start: Vector2 = Vector2.ZERO
+var _popup_drag_touch_idx: int = -1
+var _popup_drop_target_idx: int = -1
+var _popup_drag_remove_ready: bool = false
+var _popup_drop_indicator: ColorRect
+var _popup_drag_ghost: PanelContainer
+var theme_selection_handles: bool = true
+var _sel_theme_accent: Color = Color(0.2, 0.5, 1.0, 1.0)
+var _sel_theme_handle_fill: Color = Color.WHITE
+var _sel_theme_sharp: bool = false
+var _ui_theme_btn_radius: int = 6
+var _ui_theme_border_color: Color = Color(1, 1, 1, 0.14)
+var _outline_jump_flash_rect: Rect2 = Rect2()
+var _outline_jump_flash_until_msec: int = 0
+
+const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b", "#22c55e", "#a855f7", "#ec4899"]
+
+const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
+	"bring_front", "send_back", "drag_duplicate", "delete", "copy",
+	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "arrange_grid"
+]
+const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
+const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
+	"all": "All",
+	"stroke": "Strokes",
+	"pdf": "PDF",
+	"image": "Images",
+	"text_box": "Text Box"
+}
+const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
+	{"id": "bring_front", "label": "Bring Front", "icon": "bring_front", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "send_back", "label": "Send Back", "icon": "send_back", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "bring_forward", "label": "Step Up", "icon": "bring_forward", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "send_backward", "label": "Step Down", "icon": "send_backward", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "drag_duplicate", "label": "Drag Dup", "icon": "drag_duplicate", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "duplicate", "label": "Duplicate", "icon": "copy", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "copy", "label": "Copy", "icon": "copy", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "cut", "label": "Cut", "icon": "close", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "delete", "label": "Delete", "icon": "trash", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "color", "label": "Color", "icon": "color_swatch", "scopes": ["stroke", "text_box"]},
+	{"id": "fill", "label": "Fill", "icon": "fill_bucket", "scopes": ["stroke"]},
+	{"id": "rotate_90", "label": "Rotate 90°", "icon": "rotate_cw", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "rotate_ccw", "label": "Rotate -90°", "icon": "rotate_ccw", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "reset_rotation", "label": "Straighten", "icon": "reset_rotation", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "flip_h", "label": "Flip H", "icon": "flip_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "flip_v", "label": "Flip V", "icon": "flip_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "align_h", "label": "Align H", "icon": "align_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "align_v", "label": "Align V", "icon": "align_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "select_same_color", "label": "Same Color", "icon": "select_similar", "scopes": ["stroke", "text_box"]},
+	{"id": "edit_text", "label": "Edit Text", "icon": "pen", "scopes": ["text_box"]},
+	{"id": "dashed", "label": "Dashed", "icon": "dashed", "scopes": ["stroke"]},
+	{"id": "pdf_dual", "label": "Dual Page", "icon": "book_open", "scopes": ["pdf"]},
+	{"id": "whole_pdf", "label": "Select PDF", "icon": "select_all_pages", "scopes": ["pdf"]},
+	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
+	{"id": "lock_img", "label": "Lock Image", "icon": "lock", "scopes": ["image"]},
+	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
+	{"id": "add_outline", "label": "Add Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]}
+]
+const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike"]
+const TEXT_POPUP_CATALOG: Array[Dictionary] = [
+	{"id": "bold", "label": "Bold", "icon": "bold"},
+	{"id": "italic", "label": "Italic", "icon": "italic"},
+	{"id": "underline", "label": "Underline", "icon": "underline"},
+	{"id": "strike", "label": "Strike", "icon": "strikethrough"},
+	{"id": "color", "label": "Text Color", "icon": "color_swatch"},
+	{"id": "font", "label": "Font", "icon": "font_family"},
+	{"id": "clear_format", "label": "Clear Format", "icon": "clear_format"},
+	{"id": "select_all", "label": "Select All", "icon": "select_all"},
+	{"id": "copy", "label": "Copy", "icon": "copy"},
+	{"id": "paste", "label": "Paste", "icon": "paste"},
+	{"id": "cut", "label": "Cut", "icon": "close"},
+	{"id": "delete", "label": "Delete", "icon": "trash"}
+]
+const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "delete", "paste"]
+const TOUCH_MENU_CATALOG: Array[Dictionary] = [
+	{"id": "copy", "label": "Copy", "icon": "copy"},
+	{"id": "cut", "label": "Cut", "icon": "close"},
+	{"id": "delete", "label": "Delete", "icon": "trash"},
+	{"id": "paste", "label": "Paste", "icon": "paste"},
+	{"id": "duplicate", "label": "Duplicate", "icon": "drag_duplicate"},
+	{"id": "color", "label": "Color", "icon": "color_swatch"},
+	{"id": "fill", "label": "Fill", "icon": "fill_bucket"},
+	{"id": "flip_h", "label": "Flip H", "icon": "flip_horizontal"},
+	{"id": "flip_v", "label": "Flip V", "icon": "flip_vertical"},
+	{"id": "rotate_90", "label": "Rotate 90°", "icon": "rotate_cw"},
+	{"id": "bring_front", "label": "Bring Front", "icon": "bring_front"},
+	{"id": "send_back", "label": "Send Back", "icon": "send_back"},
+	{"id": "add_outline", "label": "Add Outline", "icon": "outline"}
+]
+var selection_popup_items: Array[String] = DEFAULT_SELECTION_POPUP_ITEMS.duplicate()
+var selection_popup_by_scope: Dictionary = {}
+var _popup_edit_sel_scope: String = "all"
+var _last_sel_popup_layout_key: String = ""
+var text_popup_items: Array[String] = DEFAULT_TEXT_POPUP_ITEMS.duplicate()
+var text_popup_show_size: bool = true
+var touch_menu_items: Array[String] = DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
 var _last_select_text_tap_item: NoteText = null
@@ -355,6 +502,7 @@ var _sel_live_bg_node: Node2D
 var _sel_live_pdf_node: Node2D
 var _sel_live_img_node: Node2D
 var _sel_live_ink_node: Node2D
+var _sel_live_aa_ink_node: Node2D
 var _sel_live_top_hl_node: Node2D
 var _sel_live_hl_pools: Dictionary = {"bg": [], "top": []}
 var _sel_live_hl_slots: Array[int] = []
@@ -373,6 +521,9 @@ var _ignored_edge_touches: Dictionary = {}
 var _snap_modifier_touches: Dictionary = {}
 const IOS_BOTTOM_EDGE_IGNORE_PX := 30.0
 var last_pen_time_msec := -100000
+var _android_stylus_hover_pos := Vector2(-10000.0, -10000.0)
+var _android_stylus_hover_msec: int = -100000
+var _android_stylus_hover_pressure: float = 0.0
 var last_touch_time_msec := -100000
 var single_touch_start_pos := Vector2.ZERO
 var single_touch_dragging := false
@@ -421,6 +572,7 @@ var _pdf_badge_style_themed: StyleBoxFlat
 var _pdf_badge_text_color: Color = Color(0.96, 0.97, 0.99, 0.95)
 var _pdf_badge_has_theme := false
 var _pdf_badge_digit_metrics_cache := {}
+var _pdf_badge_size_cache := {}
 var _pan_vel_px := Vector2.ZERO
 var _pan_inertia_active := false
 var cursor_pos := Vector2(-100, -100)
@@ -445,6 +597,7 @@ var selection_arrow_style_row: HBoxContainer
 var selection_arrow_style_buttons: Array[Button] = []
 var _last_arrow_undo_msec := -10000
 var selection_corner_radius_row: HBoxContainer
+var selection_coord_step_row: HBoxContainer
 var selection_corner_radius_slider: HSlider
 var lbl_selection_corner_radius: Label
 var _last_corner_radius_undo_msec := -10000
@@ -533,6 +686,7 @@ var _detached_selected_strokes: Dictionary = {}
 var _detached_selected_ink: Array[Stroke] = []
 var _detached_selected_mid_hl: Array[Stroke] = []
 var _stroke_to_chunk: Dictionary = {}
+var _dynamic_ink_strokes: Dictionary = {}
 var _erase_dynamic_strokes: Dictionary = {}
 var _erase_dynamic_ink: Array[Stroke] = []
 var _erase_dynamic_mid_hl: Array[Stroke] = []
@@ -597,9 +751,16 @@ func _ready() -> void:
 	_resize_debounce_timer.timeout.connect(_commit_viewport_resize)
 	add_child(_resize_debounce_timer)
 
+	_popup_hold_timer = Timer.new()
+	_popup_hold_timer.one_shot = true
+	_popup_hold_timer.wait_time = 0.45
+	_popup_hold_timer.timeout.connect(_on_popup_hold_timeout)
+	add_child(_popup_hold_timer)
+
 	clip_contents = true
 	
-	Input.use_accumulated_input = true
+	var is_mobile_os := (OS.get_name() == "iOS" or OS.get_name() == "Android")
+	Input.use_accumulated_input = (not raw_stylus_input) if is_mobile_os else true
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_entered.connect(_on_mouse_entered)
 	mouse_exited.connect(_on_mouse_exited)
@@ -729,79 +890,89 @@ vec3 _dark_adapt_pdf_rgb(vec3 rgb, float gamma_exp) {
 """
 
 	const PDF_CRISP_SAMPLE_GLSL := """
-	vec2 _pdf_tex_sz = vec2(textureSize(TEXTURE, 0));
-	vec2 _pdf_dx = dFdx(UV);
-	vec2 _pdf_dy = dFdy(UV);
-	float _pdf_footprint = max(length(_pdf_dx * _pdf_tex_sz), length(_pdf_dy * _pdf_tex_sz));
+	vec2 _pdf_tex_sz = max(vec2(1.0), vec2(textureSize(TEXTURE, 0)));
 	vec4 _pdf_sample;
-	if (_pdf_footprint <= 1.18) {
-		_pdf_sample = textureLod(TEXTURE, UV, 0.0);
-	} else if (_pdf_footprint <= 2.2) {
-		float _pdf_spread = clamp((_pdf_footprint - 1.0) / _pdf_footprint, 0.0, 0.5) * 0.5;
-		vec2 _pdf_ox = _pdf_dx * _pdf_spread;
-		vec2 _pdf_oy = _pdf_dy * _pdf_spread;
-		_pdf_sample = 0.25 * (
-			textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
-		);
+	if (fast_mode > 0.5) {
+		_pdf_sample = texture(TEXTURE, UV);
 	} else {
-		float _pdf_t = clamp((_pdf_footprint - 2.2) / 0.8, 0.0, 1.0);
-		vec2 _pdf_ox = _pdf_dx * 0.25;
-		vec2 _pdf_oy = _pdf_dy * 0.25;
-		vec4 _pdf_ss = 0.25 * (
-			textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
-			textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
-		);
-		_pdf_sample = mix(_pdf_ss, texture(TEXTURE, UV), _pdf_t);
+		vec2 _pdf_dx = dFdx(UV);
+		vec2 _pdf_dy = dFdy(UV);
+		float _pdf_footprint = max(length(_pdf_dx * _pdf_tex_sz), length(_pdf_dy * _pdf_tex_sz));
+		if (_pdf_footprint <= 1.18) {
+			_pdf_sample = textureLod(TEXTURE, UV, 0.0);
+		} else if (_pdf_footprint <= 2.2) {
+			float _pdf_spread = clamp((_pdf_footprint - 1.0) / _pdf_footprint, 0.0, 0.5) * 0.5;
+			vec2 _pdf_ox = _pdf_dx * _pdf_spread;
+			vec2 _pdf_oy = _pdf_dy * _pdf_spread;
+			_pdf_sample = 0.25 * (
+				textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
+			);
+		} else {
+			float _pdf_t = clamp((_pdf_footprint - 2.2) / 0.8, 0.0, 1.0);
+			vec2 _pdf_ox = _pdf_dx * 0.25;
+			vec2 _pdf_oy = _pdf_dy * 0.25;
+			vec4 _pdf_ss = 0.25 * (
+				textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
+				textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
+			);
+			_pdf_sample = mix(_pdf_ss, texture(TEXTURE, UV), _pdf_t);
+		}
 	}
 """
 
 	if _shared_pdf_light_shader == null:
 		_shared_pdf_light_shader = Shader.new()
-		_shared_pdf_light_shader.code = "shader_type canvas_item;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + "\tCOLOR = _pdf_sample * _v_mod;\n}\n"
+		_shared_pdf_light_shader.code = "shader_type canvas_item;\nuniform float fast_mode = 0.0;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + "\tCOLOR = _pdf_sample * _v_mod;\n}\n"
 	_pdf_light_mat = ShaderMaterial.new()
 	_pdf_light_mat.shader = _shared_pdf_light_shader
+	_pdf_light_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
 
 	if _shared_pdf_dark_shader == null:
 		_shared_pdf_dark_shader = Shader.new()
-		_shared_pdf_dark_shader.code = "shader_type canvas_item;\nuniform float dark_pdf_contrast = 1.55;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\n" + DARK_ADAPT_GLSL + DARK_ADAPT_PDF_GLSL + "\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + """
+		_shared_pdf_dark_shader.code = "shader_type canvas_item;\nuniform float fast_mode = 0.0;\nuniform float dark_pdf_contrast = 1.55;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\n" + DARK_ADAPT_GLSL + DARK_ADAPT_PDF_GLSL + "\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + """
 	vec4 tex = _pdf_sample * _v_mod;
-	vec2 _px = vec2(1.0 / max(_pdf_tex_sz.x, 1.0), 0.0);
-	vec3 _lc = textureLod(TEXTURE, UV - _px, 0.0).rgb * _v_mod.rgb;
-	vec3 _rc = textureLod(TEXTURE, UV + _px, 0.0).rgb * _v_mod.rgb;
-	vec3 _cc = tex.rgb;
-	float _lum_c = dot(_cc, vec3(0.299, 0.587, 0.114));
-	float _lum_l = dot(_lc, vec3(0.299, 0.587, 0.114));
-	float _lum_r = dot(_rc, vec3(0.299, 0.587, 0.114));
-	float _rb_c = _cc.r - _cc.b;
-	float _rb_l = _lc.r - _lc.b;
-	float _rb_r = _rc.r - _rc.b;
-	float _mono_ok = (((_cc.r + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.b) || (_cc.b + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.r)) ? 1.0 : 0.0);
-	float _grad = _lum_l - _lum_r;
-	float _sgn = (_rb_c >= 0.0) ? 1.0 : -1.0;
-	float _same_sign = (_grad * _rb_c > 0.0) ? 1.0 : 0.0;
-	float _nb_same_chroma = max(_rb_l * _sgn, _rb_r * _sgn);
-	float _edge_str = smoothstep(0.05, 0.18, abs(_grad));
-	float _nb_neutral = 1.0 - smoothstep(0.08, 0.22, _nb_same_chroma);
-	float _c_chroma = max(_cc.r, max(_cc.g, _cc.b)) - min(_cc.r, min(_cc.g, _cc.b));
-	float _already_gray = 1.0 - smoothstep(0.06, 0.20, _c_chroma);
-	vec3 _avg3 = (_lc + _cc + _rc) * (1.0 / 3.0);
-	float _avg_chroma = max(_avg3.r, max(_avg3.g, _avg3.b)) - min(_avg3.r, min(_avg3.g, _avg3.b));
-	float _local_gray = 1.0 - smoothstep(0.06, 0.15, _avg_chroma);
-	float _is_lcd_fringe = clamp(max(_already_gray, _local_gray) + _mono_ok * _same_sign * _edge_str * _nb_neutral, 0.0, 1.0);
-	float _inv_l = pow(clamp(1.0 - _lum_c, 0.0, 1.0), dark_pdf_contrast);
-	vec3 _gray_dark = vec3(mix(0.085, 0.945, _inv_l));
-	vec3 _col_dark = _dark_adapt_pdf_rgb(_cc, mix(1.0, dark_pdf_contrast, 0.55));
-	COLOR = vec4(mix(_col_dark, _gray_dark, _is_lcd_fringe), tex.a);
+	if (fast_mode > 0.5) {
+		COLOR = vec4(_dark_adapt_pdf_rgb(tex.rgb, mix(1.0, dark_pdf_contrast, 0.55)), tex.a);
+	} else {
+		vec2 _px = vec2(1.0 / _pdf_tex_sz.x, 0.0);
+		vec3 _lc = textureLod(TEXTURE, UV - _px, 0.0).rgb * _v_mod.rgb;
+		vec3 _rc = textureLod(TEXTURE, UV + _px, 0.0).rgb * _v_mod.rgb;
+		vec3 _cc = tex.rgb;
+		float _lum_c = dot(_cc, vec3(0.299, 0.587, 0.114));
+		float _lum_l = dot(_lc, vec3(0.299, 0.587, 0.114));
+		float _lum_r = dot(_rc, vec3(0.299, 0.587, 0.114));
+		float _rb_c = _cc.r - _cc.b;
+		float _rb_l = _lc.r - _lc.b;
+		float _rb_r = _rc.r - _rc.b;
+		float _mono_ok = (((_cc.r + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.b) || (_cc.b + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.r)) ? 1.0 : 0.0);
+		float _grad = _lum_l - _lum_r;
+		float _sgn = (_rb_c >= 0.0) ? 1.0 : -1.0;
+		float _same_sign = (_grad * _rb_c > 0.0) ? 1.0 : 0.0;
+		float _nb_same_chroma = max(_rb_l * _sgn, _rb_r * _sgn);
+		float _edge_str = smoothstep(0.05, 0.18, abs(_grad));
+		float _nb_neutral = 1.0 - smoothstep(0.08, 0.22, _nb_same_chroma);
+		float _c_chroma = max(_cc.r, max(_cc.g, _cc.b)) - min(_cc.r, min(_cc.g, _cc.b));
+		float _already_gray = 1.0 - smoothstep(0.06, 0.20, _c_chroma);
+		vec3 _avg3 = (_lc + _cc + _rc) * (1.0 / 3.0);
+		float _avg_chroma = max(_avg3.r, max(_avg3.g, _avg3.b)) - min(_avg3.r, min(_avg3.g, _avg3.b));
+		float _local_gray = 1.0 - smoothstep(0.06, 0.15, _avg_chroma);
+		float _is_lcd_fringe = clamp(max(_already_gray, _local_gray) + _mono_ok * _same_sign * _edge_str * _nb_neutral, 0.0, 1.0);
+		float _inv_l = pow(clamp(1.0 - _lum_c, 0.0, 1.0), dark_pdf_contrast);
+		vec3 _gray_dark = vec3(mix(0.085, 0.945, _inv_l));
+		vec3 _col_dark = _dark_adapt_pdf_rgb(_cc, mix(1.0, dark_pdf_contrast, 0.55));
+		COLOR = vec4(mix(_col_dark, _gray_dark, _is_lcd_fringe), tex.a);
+	}
 }
 """
 	_pdf_dark_mat = ShaderMaterial.new()
 	_pdf_dark_mat.shader = _shared_pdf_dark_shader
 	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
+	_pdf_dark_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
 
 	if _shared_dark_adapt_shader == null:
 		_shared_dark_adapt_shader = Shader.new()
@@ -865,6 +1036,7 @@ render_mode blend_mul;
 
 uniform sampler2D mixbox_lut : filter_linear, repeat_disable;
 uniform int active_count = 0;
+uniform float fast_blend = 0.0;
 
 uniform sampler2D mask_0 : filter_linear, repeat_disable; uniform vec3 col_0;
 uniform sampler2D mask_1 : filter_linear, repeat_disable; uniform vec3 col_1;
@@ -930,31 +1102,52 @@ mat3 _mixbox_rgb_to_latent(vec3 rgb) {
 vec3 _mixbox_latent_to_rgb(mat3 latent) {
 	return clamp(_mixbox_eval_polynomial(latent[0]) + latent[1], 0.0, 1.0);
 }
-void add_mixbox(float w, vec3 col, inout mat3 latent_sum, inout float total_w, inout float max_op) {
+void add_mixbox(float w, vec3 col, inout int hits, inout vec3 first_col, inout float first_w, inout vec3 rgb_sum, inout mat3 latent_sum, inout float total_w, inout float max_op) {
 	if (w <= 0.001) return;
-	latent_sum += w * _mixbox_rgb_to_latent(col);
-	total_w += w;
 	max_op = max(max_op, w);
+	total_w += w;
+	if (hits == 0) {
+		first_col = col;
+		first_w = w;
+		hits = 1;
+		return;
+	}
+	if (fast_blend > 0.5) {
+		if (hits == 1) {
+			rgb_sum = first_col * first_w;
+		}
+		rgb_sum += col * w;
+	} else {
+		if (hits == 1) {
+			latent_sum = first_w * _mixbox_rgb_to_latent(first_col);
+		}
+		latent_sum += w * _mixbox_rgb_to_latent(col);
+	}
+	hits += 1;
 }
 
 void fragment() {
 	mat3 latent_sum = mat3(vec3(0.0), vec3(0.0), vec3(0.0));
+	vec3 first_col = vec3(0.0);
+	vec3 rgb_sum = vec3(0.0);
+	float first_w = 0.0;
 	float total_w = 0.0;
 	float max_op = 0.0;
+	int hits = 0;
 
-	if (active_count > 0) add_mixbox(texture(mask_0, UV).r, col_0, latent_sum, total_w, max_op);
-	if (active_count > 1) add_mixbox(texture(mask_1, UV).r, col_1, latent_sum, total_w, max_op);
-	if (active_count > 2) add_mixbox(texture(mask_2, UV).r, col_2, latent_sum, total_w, max_op);
-	if (active_count > 3) add_mixbox(texture(mask_3, UV).r, col_3, latent_sum, total_w, max_op);
-	if (active_count > 4) add_mixbox(texture(mask_4, UV).r, col_4, latent_sum, total_w, max_op);
-	if (active_count > 5) add_mixbox(texture(mask_5, UV).r, col_5, latent_sum, total_w, max_op);
-	if (active_count > 6) add_mixbox(texture(mask_6, UV).r, col_6, latent_sum, total_w, max_op);
-	if (active_count > 7) add_mixbox(texture(mask_7, UV).r, col_7, latent_sum, total_w, max_op);
+	if (active_count > 0) add_mixbox(texture(mask_0, UV).r, col_0, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 1) add_mixbox(texture(mask_1, UV).r, col_1, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 2) add_mixbox(texture(mask_2, UV).r, col_2, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 3) add_mixbox(texture(mask_3, UV).r, col_3, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 4) add_mixbox(texture(mask_4, UV).r, col_4, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 5) add_mixbox(texture(mask_5, UV).r, col_5, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 6) add_mixbox(texture(mask_6, UV).r, col_6, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
+	if (active_count > 7) add_mixbox(texture(mask_7, UV).r, col_7, hits, first_col, first_w, rgb_sum, latent_sum, total_w, max_op);
 
-	if (total_w <= 0.001) {
+	if (hits == 0) {
 		COLOR = vec4(1.0);
 	} else {
-		vec3 mixed = _mixbox_latent_to_rgb(latent_sum / total_w);
+		vec3 mixed = (hits == 1) ? first_col : ((fast_blend > 0.5) ? (rgb_sum / total_w) : _mixbox_latent_to_rgb(latent_sum / total_w));
 		COLOR = vec4(mix(vec3(1.0), mixed, max_op), 1.0);
 	}
 }
@@ -970,16 +1163,16 @@ void fragment() {
 			"render_mode blend_mul;",
 			"render_mode blend_mix;"
 		).replace(
-"""	if (total_w <= 0.001) {
+"""	if (hits == 0) {
 		COLOR = vec4(1.0);
 	} else {
-		vec3 mixed = _mixbox_latent_to_rgb(latent_sum / total_w);
+		vec3 mixed = (hits == 1) ? first_col : ((fast_blend > 0.5) ? (rgb_sum / total_w) : _mixbox_latent_to_rgb(latent_sum / total_w));
 		COLOR = vec4(mix(vec3(1.0), mixed, max_op), 1.0);
 	}""",
-"""	if (total_w <= 0.001) {
+"""	if (hits == 0) {
 		COLOR = vec4(0.0);
 	} else {
-		vec3 mixed = _mixbox_latent_to_rgb(latent_sum / total_w);
+		vec3 mixed = (hits == 1) ? first_col : ((fast_blend > 0.5) ? (rgb_sum / total_w) : _mixbox_latent_to_rgb(latent_sum / total_w));
 		float lum = dot(mixed, vec3(0.299, 0.587, 0.114));
 		vec3 hl_rgb = mix(mixed, vec3(1.0), clamp((0.35 - lum) * 0.65, 0.0, 0.35));
 		COLOR = vec4(hl_rgb, clamp(max_op * 0.58, 0.0, 0.62));
@@ -988,10 +1181,12 @@ void fragment() {
 	_hl_dark_mat = ShaderMaterial.new()
 	_hl_dark_mat.shader = _shared_km_dark_shader
 	_hl_dark_mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
+	_hl_dark_mat.set_shader_parameter("fast_blend", 1.0 if low_end_shaders else 0.0)
 
 	_hl_mat = ShaderMaterial.new()
 	_hl_mat.shader = _shared_km_shader
 	_hl_mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
+	_hl_mat.set_shader_parameter("fast_blend", 1.0 if low_end_shaders else 0.0)
 
 	hl_composite = ColorRect.new()
 	hl_composite.color = Color.WHITE
@@ -1055,6 +1250,37 @@ void fragment() {
 	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
+
+	live_ink_viewport = SubViewport.new()
+	live_ink_viewport.transparent_bg = true
+	live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	live_ink_viewport.size_2d_override_stretch = true
+	live_ink_viewport.size = Vector2i(2, 2)
+	live_ink_viewport.msaa_2d = _get_live_aa_msaa_enum()
+	add_child(live_ink_viewport)
+
+	live_ink_layer = Node2D.new()
+	live_ink_layer.draw.connect(_draw_live_ink)
+	live_ink_viewport.add_child(live_ink_layer)
+
+	_sel_live_aa_ink_node = Node2D.new()
+	_sel_live_aa_ink_node.visible = false
+	_sel_live_aa_ink_node.draw.connect(_draw_sel_live_aa_ink)
+	live_ink_viewport.add_child(_sel_live_aa_ink_node)
+
+	live_ink_shown = TextureRect.new()
+	live_ink_shown.texture = live_ink_viewport.get_texture()
+	live_ink_shown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	live_ink_shown.stretch_mode = TextureRect.STRETCH_SCALE
+	live_ink_shown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	live_ink_shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	live_ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	live_ink_shown.visible = false
+	_live_ink_mat = ShaderMaterial.new()
+	_live_ink_mat.shader = _shared_ink_light_shader
+	_live_ink_mat.set_shader_parameter("ss_factor", 1.0)
+	live_ink_shown.material = _live_ink_mat
+	add_child(live_ink_shown)
 
 	_sel_live_node = Node2D.new()
 	_sel_live_node.visible = false
@@ -1303,6 +1529,19 @@ static func wait_all_detached_tasks() -> void:
 			WorkerThreadPool.wait_for_task_completion(tid)
 
 
+static func clear_static_caches() -> void:
+	_shared_grid_shader = null
+	_shared_pdf_light_shader = null
+	_shared_pdf_dark_shader = null
+	_shared_dark_adapt_shader = null
+	_shared_km_shader = null
+	_shared_km_dark_shader = null
+	_shared_ink_light_shader = null
+	_shared_ink_dark_shader = null
+	_shared_mixbox_lut = null
+	selection_clipboard.clear()
+
+
 func _detach_and_dispose_heavy_arrays() -> void:
 	_end_selection_live_proxy()
 	selected_strokes.clear()
@@ -1319,6 +1558,7 @@ func _detach_and_dispose_heavy_arrays() -> void:
 		_ink_batches, _bg_hl_strokes, _mid_hl_strokes, _top_hl_strokes,
 		_ordered_images, _hl_color_batches, _detached_selected_strokes,
 		_detached_selected_ink, _detached_selected_mid_hl, _stroke_to_chunk,
+		_dynamic_ink_strokes,
 		_erase_dynamic_strokes, _erase_dynamic_ink, _erase_dynamic_mid_hl,
 	]
 	strokes = []
@@ -1335,6 +1575,7 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	_detached_selected_ink = []
 	_detached_selected_mid_hl = []
 	_stroke_to_chunk = {}
+	_dynamic_ink_strokes = {}
 	_erase_dynamic_strokes = {}
 	_erase_dynamic_ink = []
 	_erase_dynamic_mid_hl = []
@@ -1356,6 +1597,11 @@ func _exit_tree() -> void:
 		_pdf_task_ids.clear()
 		_img_task_ids.clear()
 	_detach_and_dispose_heavy_arrays()
+	for d_map in [_sel_btn_map, _tf_btn_map, _tm_btn_map]:
+		for bk in d_map.keys():
+			var b: Variant = d_map[bk]
+			if b is Node and is_instance_valid(b) and (b as Node).get_parent() == null:
+				(b as Node).queue_free()
 	if notes_manager == null or not notes_manager.is_inside_tree():
 		wait_all_detached_tasks()
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
@@ -1363,7 +1609,8 @@ func _exit_tree() -> void:
 
 
 func _set_raw_input_active(active: bool) -> void:
-	var want_raw := active and raw_stylus_input
+	var is_mobile_os := (OS.get_name() == "iOS" or OS.get_name() == "Android")
+	var want_raw := raw_stylus_input if is_mobile_os else (active and raw_stylus_input)
 	if _raw_input_active == want_raw:
 		return
 	_raw_input_active = want_raw
@@ -1456,10 +1703,12 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 			if ink_viewport != null:
 				ink_viewport.size = vp_sz
 				ink_viewport.size_2d_override = s
-			for entry in _hl_pool:
-				var vp: SubViewport = entry["vp"]
-				vp.size = vp_sz
-				vp.size_2d_override = s
+			var hl_vp_sz := Vector2i(mini(4096, phys.x), mini(4096, phys.y))
+			for i in range(_hl_pool.size()):
+				if i < _hl_active_slots:
+					var vp: SubViewport = _hl_pool[i]["vp"]
+					vp.size = hl_vp_sz
+					vp.size_2d_override = s
 			if _ink_light_mat != null:
 				_ink_light_mat.set_shader_parameter("ss_factor", 1.0)
 			if _ink_dark_mat != null:
@@ -1480,12 +1729,22 @@ func _update_viewport_size() -> void:
 
 
 func _commit_viewport_resize() -> void:
-	if viewport == null:
+	if viewport == null or _tab_hibernated:
 		return
 	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
 	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
 	var target_base_vp := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
-	var target_ink_vp := Vector2i(mini(8192, phys.x * supersample), mini(8192, phys.y * supersample))
+	var win := get_window()
+	var win_scale := win.content_scale_factor if win != null else 1.0
+	var base_eff := win_scale * clampf(canvas_render_scale, 0.5, 1.0)
+	var eff_ss := float(supersample)
+	if supersample <= 2 and win_scale >= 1.5:
+		eff_ss = clampf(float(supersample), 1.0, maxf(1.0, 3.0 / maxf(1.0, base_eff)))
+	var max_ink_side := 4096 if (OS.get_name() in ["iOS", "Android"]) else 6144
+	var target_ink_vp := Vector2i(
+		mini(max_ink_side, maxi(1, roundi(float(phys.x) * eff_ss))),
+		mini(max_ink_side, maxi(1, roundi(float(phys.y) * eff_ss)))
+	)
 	if viewport.size != target_base_vp:
 		viewport.size = target_base_vp
 	if viewport.size_2d_override != s:
@@ -1502,14 +1761,18 @@ func _commit_viewport_resize() -> void:
 		_ink_light_mat.set_shader_parameter("ss_factor", actual_ss)
 	if _ink_dark_mat != null:
 		_ink_dark_mat.set_shader_parameter("ss_factor", actual_ss)
-	var hl_scale := mini(2, supersample)
-	var target_hl := Vector2i(mini(8192, phys.x * hl_scale), mini(8192, phys.y * hl_scale))
-	for entry in _hl_pool:
-		var vp: SubViewport = entry["vp"]
-		if vp.size != target_hl:
-			vp.size = target_hl
-		if vp.size_2d_override != s:
-			vp.size_2d_override = s
+	var target_hl := Vector2i(mini(4096, phys.x), mini(4096, phys.y))
+	for i in range(_hl_pool.size()):
+		var vp: SubViewport = _hl_pool[i]["vp"]
+		if i < _hl_active_slots:
+			if vp.size != target_hl:
+				vp.size = target_hl
+			if vp.size_2d_override != s:
+				vp.size_2d_override = s
+		else:
+			if vp.size != Vector2i(2, 2):
+				vp.size = Vector2i(2, 2)
+			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh()
 	
 
@@ -1572,6 +1835,40 @@ static func dark_adapt_color(col: Color) -> Color:
 	l_dark = minf(0.94, l_dark + d * s0 * (1.0 - s1) * 0.14)
 	var out := _hsl_to_rgb_c(h, d, l_dark)
 	return Color(out.r, out.g, out.b, col.a)
+
+
+static func dark_unadapt_color(disp_col: Color) -> Color:
+	var cmax := maxf(disp_col.r, maxf(disp_col.g, disp_col.b))
+	var cmin := minf(disp_col.r, minf(disp_col.g, disp_col.b))
+	var d_tgt := cmax - cmin
+	var l_tgt := 0.5 * (cmax + cmin)
+	if d_tgt <= 0.0001:
+		var l_raw := clampf(1.0 - (l_tgt - 0.095) / (0.935 - 0.095), 0.0, 1.0)
+		return Color(l_raw, l_raw, l_raw, disp_col.a)
+	var h := 0.0
+	if cmax == disp_col.r:
+		h = (disp_col.g - disp_col.b) / d_tgt + (6.0 if disp_col.g < disp_col.b else 0.0)
+	elif cmax == disp_col.g:
+		h = (disp_col.b - disp_col.r) / d_tgt + 2.0
+	else:
+		h = (disp_col.r - disp_col.g) / d_tgt + 4.0
+	h /= 6.0
+	var lo := 0.0
+	var hi := 1.0
+	for _it in range(16):
+		var mid := (lo + hi) * 0.5
+		var c_mid := minf(d_tgt, 2.0 * minf(mid, 1.0 - mid))
+		var cand := _hsl_to_rgb_c(h, c_mid, mid)
+		var adapted := dark_adapt_color(cand)
+		var adapted_l := 0.5 * (maxf(adapted.r, maxf(adapted.g, adapted.b)) + minf(adapted.r, minf(adapted.g, adapted.b)))
+		if adapted_l > l_tgt:
+			lo = mid
+		else:
+			hi = mid
+	var l_res := (lo + hi) * 0.5
+	var c_res := minf(d_tgt, 2.0 * minf(l_res, 1.0 - l_res))
+	var out := _hsl_to_rgb_c(h, c_res, l_res)
+	return Color(out.r, out.g, out.b, disp_col.a)
 
 
 func _display_color(col: Color) -> Color:
@@ -1696,6 +1993,10 @@ func _queue_sel_live_redraw() -> void:
 		_sel_live_img_node.queue_redraw()
 	if _sel_live_ink_node != null:
 		_sel_live_ink_node.queue_redraw()
+	if _sel_live_aa_ink_node != null:
+		_sel_live_aa_ink_node.queue_redraw()
+	if _has_sel_live_aa_ink():
+		_sync_live_ink_viewport(false)
 	for kind in ["bg", "top"]:
 		var pool: Array = _sel_live_hl_pools[kind]
 		for entry_var in pool:
@@ -1723,6 +2024,10 @@ func _update_sel_live_transform() -> void:
 	if _sel_live_base_node != null:
 		_sel_live_base_node.transform = screen_xform
 	_sel_live_node.transform = screen_xform
+	if _sel_live_aa_ink_node != null:
+		_sel_live_aa_ink_node.transform = screen_xform
+	if _has_sel_live_aa_ink():
+		_sync_live_ink_viewport(false)
 	for slot in _sel_live_hl_slots:
 		if slot >= 0 and slot < _hl_pool.size():
 			var entry: Dictionary = _hl_pool[slot]
@@ -1799,6 +2104,11 @@ func _end_selection_live_proxy() -> void:
 		_sel_live_node.visible = false
 		_sel_live_node.transform = Transform2D.IDENTITY
 		_queue_sel_live_redraw()
+	if _sel_live_aa_ink_node != null:
+		_sel_live_aa_ink_node.visible = false
+		_sel_live_aa_ink_node.transform = Transform2D.IDENTITY
+		_sel_live_aa_ink_node.queue_redraw()
+	_sync_live_ink_viewport()
 
 
 func set_dark_mode(enabled: bool) -> void:
@@ -1866,7 +2176,7 @@ func _invalidate_render_batches() -> void:
 
 
 func _has_visible_ink(view: Rect2) -> bool:
-	if live != null and not live.is_highlighter:
+	if live != null and not live.is_highlighter and not _uses_live_ink_viewport():
 		return true
 	if strokes.is_empty() and texts.is_empty():
 		return false
@@ -1905,6 +2215,7 @@ func _refresh() -> void:
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 			ink_layer.queue_redraw()
 			_ink_vp_was_empty = ink_empty
+	_sync_live_ink_viewport()
 	overlay.queue_redraw()
 	if _is_editing_text():
 		_sync_text_editor_layout()
@@ -1937,6 +2248,7 @@ func _flush_navigation_refresh() -> void:
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 			ink_layer.queue_redraw()
 			_ink_vp_was_empty = ink_empty
+	_sync_live_ink_viewport()
 	overlay.queue_redraw()
 	if _is_editing_text():
 		_sync_text_editor_layout()
@@ -1963,7 +2275,102 @@ func _refresh_live_stroke() -> void:
 				_refresh_highlighters()
 		else:
 			_refresh_highlighters()
+	_sync_live_ink_viewport()
 	overlay.queue_redraw()
+
+
+func _get_live_aa_msaa_enum() -> Viewport.MSAA:
+	if live_stroke_aa >= 2:
+		return Viewport.MSAA_4X
+	if live_stroke_aa == 1:
+		return Viewport.MSAA_2X
+	return Viewport.MSAA_DISABLED
+
+
+func _uses_live_ink_viewport() -> bool:
+	return live_stroke_aa > 0 and live_ink_viewport != null and live_ink_shown != null
+
+
+func _has_sel_live_aa_ink() -> bool:
+	if not _sel_live_active or not _uses_live_ink_viewport() or _sel_live_aa_ink_node == null:
+		return false
+	if not selected_texts.is_empty():
+		return true
+	for s: Stroke in selected_strokes:
+		if not s.is_highlighter:
+			return true
+	return false
+
+
+func set_live_stroke_aa(level: int) -> void:
+	var cl := clampi(level, 0, 2)
+	if live_stroke_aa == cl:
+		return
+	live_stroke_aa = cl
+	if live_ink_viewport != null:
+		live_ink_viewport.msaa_2d = _get_live_aa_msaa_enum()
+		if live_stroke_aa == 0:
+			if live_ink_shown != null:
+				live_ink_shown.visible = false
+			if _sel_live_aa_ink_node != null:
+				_sel_live_aa_ink_node.visible = false
+			live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			if live_ink_viewport.size != Vector2i(2, 2):
+				live_ink_viewport.size = Vector2i(2, 2)
+				_live_ink_vp_size = Vector2i(2, 2)
+	if _sel_live_active:
+		_queue_sel_live_redraw()
+		_sync_live_ink_viewport()
+	if live != null and not live.is_highlighter:
+		_refresh_live_stroke()
+
+
+func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
+	var need_live := _uses_live_ink_viewport() and live != null and not live.is_highlighter
+	var need_sel := _has_sel_live_aa_ink()
+	if not need_live and not need_sel:
+		if live_ink_shown != null:
+			live_ink_shown.visible = false
+		if _sel_live_aa_ink_node != null:
+			_sel_live_aa_ink_node.visible = false
+		if live_ink_viewport != null:
+			live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		return
+	var cur_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else (size if (size.x > 1.0 and size.y > 1.0) else get_viewport_rect().size)
+	var phys := _get_physical_canvas_size(cur_sz.max(Vector2.ONE))
+	phys = Vector2i(mini(4096, maxi(2, phys.x)), mini(4096, maxi(2, phys.y)))
+	var log_s := Vector2i(maxi(1, roundi(cur_sz.x)), maxi(1, roundi(cur_sz.y)))
+	if live_ink_viewport.size != phys or live_ink_viewport.size_2d_override != log_s:
+		live_ink_viewport.size = phys
+		live_ink_viewport.size_2d_override = log_s
+		_live_ink_vp_size = phys
+	var want_msaa := _get_live_aa_msaa_enum()
+	if live_ink_viewport.msaa_2d != want_msaa:
+		live_ink_viewport.msaa_2d = want_msaa
+	live_ink_shown.visible = true
+	if _sel_live_aa_ink_node != null:
+		_sel_live_aa_ink_node.visible = need_sel
+	live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if redraw_live:
+		live_ink_layer.queue_redraw()
+
+
+func _draw_live_ink() -> void:
+	if live == null or live.is_highlighter or not _uses_live_ink_viewport():
+		return
+	live.update_mesh()
+	if not live.has_geometry():
+		return
+	var ro := _render_origin()
+	live_ink_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	var disp_col := _display_color(live.color)
+	if live.has_fill_geometry():
+		live_ink_layer.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+	if live.mesh != null and live.mesh.get_surface_count() > 0:
+		live_ink_layer.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
+	if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
+		live_ink_layer.draw_mesh(live.preview_mesh, null, Transform2D.IDENTITY, disp_col)
+	live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
 func _stroke_layer_mask(s: Stroke) -> int:
@@ -1985,6 +2392,8 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 		_bg_hl_strokes.erase(s)
 		_top_hl_strokes.erase(s)
 		_mid_hl_strokes.erase(s)
+		if not _batches_dirty:
+			_cached_draw_order_size = draw_order.size()
 		return mask
 	if _stroke_to_chunk.has(s):
 		var chunk: Dictionary = _stroke_to_chunk[s]
@@ -1994,6 +2403,8 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 		chunk["dirty"] = true
 		if s.is_highlighter and s.hl_layer == 0:
 			_mid_hl_strokes.erase(s)
+		if not _batches_dirty:
+			_cached_draw_order_size = draw_order.size()
 		return mask
 	if s.is_highlighter:
 		if s.hl_layer < 0:
@@ -2005,7 +2416,26 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 			_detached_selected_mid_hl.erase(s)
 		_detached_selected_strokes.erase(s)
 		_detached_selected_ink.erase(s)
+		if not _batches_dirty:
+			_cached_draw_order_size = draw_order.size()
 		return mask
+	if _dynamic_ink_strokes.has(s):
+		_dynamic_ink_strokes.erase(s)
+		for bi in range(_ink_batches.size() - 1, -1, -1):
+			var ent: Dictionary = _ink_batches[bi]
+			if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
+				_ink_batches.remove_at(bi)
+				break
+		if not _batches_dirty:
+			_cached_draw_order_size = draw_order.size()
+		return mask
+	for bi in range(_ink_batches.size() - 1, -1, -1):
+		var ent: Dictionary = _ink_batches[bi]
+		if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
+			_ink_batches.remove_at(bi)
+			if not _batches_dirty:
+				_cached_draw_order_size = draw_order.size()
+			return mask
 	if not _batches_dirty:
 		_invalidate_render_batches()
 	return mask
@@ -2013,6 +2443,8 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 
 func _add_erase_dynamic_piece(piece: Stroke) -> int:
 	_erase_dynamic_strokes[piece] = true
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
 	if piece.is_highlighter:
 		if piece.hl_layer < 0:
 			_bg_hl_strokes.append(piece)
@@ -2072,11 +2504,12 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 				var added := false
 				if not chunks.is_empty():
 					var tail: Dictionary = chunks[-1]
-					if int(tail.get("vert_count", 0)) + s.cached_tris.size() <= 8000:
+					var s_verts := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
+					if int(tail.get("vert_count", 0)) + s_verts <= 8000:
 						(tail["strokes"] as Array).append(s)
 						_stroke_to_chunk[s] = tail
 						tail["dirty"] = true
-						tail["vert_count"] = int(tail.get("vert_count", 0)) + s.cached_tris.size()
+						tail["vert_count"] = int(tail.get("vert_count", 0)) + s_verts
 						added = true
 				if not added:
 					_append_merged_stroke_chunks([s], chunks, true)
@@ -2085,20 +2518,30 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 					chunks[-1]["bounds"] = s.bounds if tail_b.size == Vector2.ZERO else tail_b.merge(s.bounds)
 				var u_b: Rect2 = b["bounds"]
 				b["bounds"] = s.bounds if u_b.size == Vector2.ZERO else u_b.merge(s.bounds)
+		_cached_draw_order_size = draw_order.size()
 		return mask
 
-	if not _ink_batches.is_empty() and _ink_batches[-1]["kind"] == "mesh":
-		var tail: Dictionary = _ink_batches[-1]
-		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
-		if int(tail.get("vert_count", 0)) + est_v <= 8000:
-			(tail["strokes"] as Array).append(s)
-			_stroke_to_chunk[s] = tail
-			tail["dirty"] = true
-			tail["vert_count"] = int(tail.get("vert_count", 0)) + est_v
-			var tb: Rect2 = tail["bounds"]
-			tail["bounds"] = s.bounds if tb.size == Vector2.ZERO else tb.merge(s.bounds)
-			return mask
-	_append_merged_stroke_chunks([s], _ink_batches, false)
+	if _dynamic_ink_strokes.has(s) or _stroke_to_chunk.has(s):
+		_cached_draw_order_size = draw_order.size()
+		return mask
+	_ink_batches.append({"kind": "dynamic_stroke", "stroke": s})
+	_dynamic_ink_strokes[s] = true
+	var dyn_tail := 0
+	for bi in range(_ink_batches.size() - 1, -1, -1):
+		if _ink_batches[bi]["kind"] == "dynamic_stroke":
+			dyn_tail += 1
+		else:
+			break
+	if dyn_tail >= 24:
+		var start_i := _ink_batches.size() - dyn_tail
+		var to_merge: Array = []
+		for bi in range(start_i, _ink_batches.size()):
+			var ms: Stroke = _ink_batches[bi]["stroke"]
+			_dynamic_ink_strokes.erase(ms)
+			to_merge.append(ms)
+		_ink_batches.resize(start_i)
+		_append_merged_stroke_chunks(to_merge, _ink_batches, false)
+	_cached_draw_order_size = draw_order.size()
 	return mask
 
 
@@ -2113,6 +2556,14 @@ func _detach_selected_strokes_for_edit() -> void:
 			(ch["strokes"] as Array).erase(s)
 			ch["dirty"] = true
 			_detached_selected_strokes[s] = ch
+		elif _dynamic_ink_strokes.has(s):
+			_dynamic_ink_strokes.erase(s)
+			for bi in range(_ink_batches.size() - 1, -1, -1):
+				var ent: Dictionary = _ink_batches[bi]
+				if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
+					_ink_batches.remove_at(bi)
+					break
+			_detached_selected_strokes[s] = null
 		else:
 			_detached_selected_strokes[s] = null
 		if s.is_highlighter:
@@ -2135,12 +2586,13 @@ func _reattach_detached_selected_strokes() -> int:
 		if not s.is_highlighter:
 			mask |= 4
 			if orig_ch is Dictionary and _ink_batches.has(orig_ch):
-				(orig_ch["strokes"] as Array).append(s)
-				_stroke_to_chunk[s] = orig_ch
-				orig_ch["dirty"] = true
-				var cb: Rect2 = orig_ch["bounds"]
-				orig_ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
-			else:
+				if not _stroke_to_chunk.has(s):
+					(orig_ch["strokes"] as Array).append(s)
+					_stroke_to_chunk[s] = orig_ch
+					orig_ch["dirty"] = true
+					var cb: Rect2 = orig_ch["bounds"]
+					orig_ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
+			elif not _stroke_to_chunk.has(s) and not _dynamic_ink_strokes.has(s):
 				_append_stroke_to_batches(s)
 		elif s.hl_layer == 0:
 			mask |= 2
@@ -2165,6 +2617,8 @@ func _refresh_selection_edit() -> void:
 			if _sel_live_base_node != null:
 				_sel_live_base_node.transform = Transform2D.IDENTITY
 			_sel_live_node.transform = Transform2D.IDENTITY
+			if _sel_live_aa_ink_node != null:
+				_sel_live_aa_ink_node.transform = Transform2D.IDENTITY
 			_queue_sel_live_redraw()
 		else:
 			_update_sel_live_transform()
@@ -2204,6 +2658,8 @@ func _on_mouse_exited() -> void:
 	cursor_inside = false
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	mouse_default_cursor_shape = Control.CURSOR_ARROW
+	if live == null and not live_erasing and not lasso_active and not line_active and selection_drag_mode == 0:
+		_set_raw_input_active(false)
 	overlay.queue_redraw()
 
 
@@ -2393,7 +2849,7 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 		total_bytes += item.pdf_mem_bytes
 		if not item.rect.intersects(view):
 			offscreen_hires.append(item)
-	var budget_bytes := clampi(pdf_cache_mb, 64, 512) * 1024 * 1024
+	var budget_bytes := clampi(pdf_cache_mb, 24, 512) * 1024 * 1024
 	if total_bytes > budget_bytes and not offscreen_hires.is_empty():
 		offscreen_hires.sort_custom(func(a: NoteImage, b: NoteImage) -> bool:
 			return a.pdf_last_used_msec < b.pdf_last_used_msec
@@ -2426,7 +2882,42 @@ func unload_hires_pdf_textures() -> void:
 		_queue_base_layers_redraw()
 
 
+func set_tab_hibernated(hibernated: bool) -> void:
+	if _tab_hibernated == hibernated:
+		return
+	_tab_hibernated = hibernated
+	if hibernated:
+		set_background_throttled(true)
+		if unload_inactive_tab_pdfs:
+			unload_hires_pdf_textures()
+		if viewport != null:
+			viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			if viewport.size != Vector2i(2, 2):
+				viewport.size = Vector2i(2, 2)
+		if ink_viewport != null:
+			ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			if ink_viewport.size != Vector2i(2, 2):
+				ink_viewport.size = Vector2i(2, 2)
+		if live_ink_shown != null:
+			live_ink_shown.visible = false
+		if live_ink_viewport != null:
+			live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			if live_ink_viewport.size != Vector2i(2, 2):
+				live_ink_viewport.size = Vector2i(2, 2)
+				_live_ink_vp_size = Vector2i(2, 2)
+		for entry in _hl_pool:
+			var hvp: SubViewport = entry["vp"]
+			hvp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			if hvp.size != Vector2i(2, 2):
+				hvp.size = Vector2i(2, 2)
+	else:
+		set_background_throttled(false)
+		_commit_viewport_resize()
+
+
 func set_background_throttled(on: bool) -> void:
+	if not on and _tab_hibernated:
+		return
 	if _background_throttled == on:
 		return
 	_background_throttled = on
@@ -2665,6 +3156,7 @@ func _update_process_state() -> void:
 		or (not _img_load_queue.is_empty())
 		or img_busy
 		or _pan_inertia_active
+		or (Time.get_ticks_msec() < _outline_jump_flash_until_msec)
 	)
 
 
@@ -2778,6 +3270,7 @@ func jump_to_pdf_page(page_num_1based: int) -> bool:
 	var z := maxf(0.05, zoom)
 	origin = Vector2(target.rect.get_center().x - (size.x * 0.5) / z, target.rect.position.y - 16.0 / z)
 	_refresh()
+	_check_emit_pdf_view_changed()
 	pdf_view_changed.emit()
 	return true
 
@@ -2811,6 +3304,17 @@ func _serialize_custom_outline() -> Array:
 		var tb := str(it.get("thumb_b64", ""))
 		if not tb.is_empty():
 			d["thumb_b64"] = tb
+		var col_hex := str(it.get("color", ""))
+		if not col_hex.is_empty():
+			d["color"] = col_hex
+		var z_val := float(it.get("zoom", 0.0))
+		if z_val > 0.0:
+			d["zoom"] = z_val
+		if it.has("show_thumb"):
+			d["show_thumb"] = bool(it.get("show_thumb", true))
+		var r_var: Variant = it.get("rect", null)
+		if r_var is Array and (r_var as Array).size() == 4:
+			d["rect"] = r_var
 		out.append(d)
 	return out
 
@@ -2838,6 +3342,17 @@ func _load_custom_outline(raw: Variant) -> void:
 		}
 		if not tb.is_empty():
 			entry["thumb_b64"] = tb
+		var col_hex := str(it.get("color", ""))
+		if not col_hex.is_empty():
+			entry["color"] = col_hex
+		var z_val := float(it.get("zoom", 0.0))
+		if z_val > 0.0:
+			entry["zoom"] = z_val
+		if it.has("show_thumb"):
+			entry["show_thumb"] = bool(it.get("show_thumb", true))
+		var r_var: Variant = it.get("rect", null)
+		if r_var is Array and (r_var as Array).size() == 4:
+			entry["rect"] = [float(r_var[0]), float(r_var[1]), float(r_var[2]), float(r_var[3])]
 		custom_outline.append(entry)
 
 
@@ -2895,7 +3410,7 @@ func _render_strokes_outline_thumb_b64(src_strokes: Array[Stroke]) -> String:
 	if not has_b or wb.size.x < 0.01 and wb.size.y < 0.01:
 		return ""
 	var pad := 4.0
-	var target_h := 44.0
+	var target_h := 52.0
 	var max_w := 340.0
 	var inner_h := target_h - pad * 2.0
 	var src_w := maxf(4.0, wb.size.x)
@@ -2964,7 +3479,10 @@ func _raster_thumb_capsule(img: Image, w: int, h: int, a: Vector2, b: Vector2, r
 					img.set_pixel(px, py, Color(1.0, 1.0, 1.0, cov))
 
 
-func add_selection_to_custom_outline(depth: int = 0) -> int:
+const CUSTOM_OUTLINE_TOP_FRAC := 0.25
+
+
+func add_selection_to_custom_outline(depth: int = 0, color_hex: String = "") -> int:
 	if not has_outline_addable_selection():
 		return -1
 	var title := ""
@@ -3003,16 +3521,22 @@ func add_selection_to_custom_outline(depth: int = 0) -> int:
 	var vh := size.y if size.y > 1.0 else 800.0
 	var cx := target_rect.get_center().x if target_rect.size != Vector2.ZERO else (origin.x + (vw * 0.5) / z)
 	var cy := target_rect.get_center().y if target_rect.size != Vector2.ZERO else (origin.y + (vh * 0.5) / z)
-	var top_y := target_rect.position.y if target_rect.size != Vector2.ZERO else (origin.y + 16.0 / z)
+	var top_y := target_rect.position.y if target_rect.size != Vector2.ZERO else (origin.y + (vh * CUSTOM_OUTLINE_TOP_FRAC) / z)
 	var entry := {
 		"title": title,
 		"cx": cx,
 		"cy": cy,
 		"top_y": top_y,
-		"depth": clampi(depth, 0, 4)
+		"depth": clampi(depth, 0, 4),
+		"zoom": zoom
 	}
+	if not color_hex.is_empty():
+		entry["color"] = color_hex
 	if not thumb_b64.is_empty():
 		entry["thumb_b64"] = thumb_b64
+		entry["show_thumb"] = true
+	if target_rect.size != Vector2.ZERO:
+		entry["rect"] = [target_rect.position.x, target_rect.position.y, target_rect.size.x, target_rect.size.y]
 	var ins_idx := custom_outline.size()
 	custom_outline.append(entry)
 	_custom_outline_ver += 1
@@ -3022,7 +3546,7 @@ func add_selection_to_custom_outline(depth: int = 0) -> int:
 	return ins_idx
 
 
-func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = -1) -> int:
+func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = -1, color_hex: String = "") -> int:
 	var clean := title.strip_edges()
 	if clean.is_empty():
 		clean = "Section %d" % (custom_outline.size() + 1)
@@ -3033,9 +3557,12 @@ func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = 
 		"title": clean,
 		"cx": origin.x + (vw * 0.5) / z,
 		"cy": origin.y + (vh * 0.5) / z,
-		"top_y": origin.y + 16.0 / z,
-		"depth": clampi(depth, 0, 4)
+		"top_y": origin.y + (vh * CUSTOM_OUTLINE_TOP_FRAC) / z,
+		"depth": clampi(depth, 0, 4),
+		"zoom": zoom
 	}
+	if not color_hex.is_empty():
+		entry["color"] = color_hex
 	var ins_idx := custom_outline.size()
 	if at_idx >= 0 and at_idx < custom_outline.size():
 		custom_outline.insert(at_idx, entry)
@@ -3059,17 +3586,130 @@ func remove_custom_outline_entry(idx: int) -> void:
 	pdf_view_changed.emit()
 
 
-func rename_custom_outline_entry(idx: int, new_title: String) -> void:
+func rename_custom_outline_entry(idx: int, new_title: String, clear_thumb: bool = false) -> void:
 	if idx < 0 or idx >= custom_outline.size():
 		return
 	var clean := new_title.strip_edges()
 	if clean.is_empty():
 		return
 	custom_outline[idx]["title"] = clean
-	custom_outline[idx].erase("thumb_b64")
+	if clear_thumb:
+		custom_outline[idx].erase("thumb_b64")
+		custom_outline[idx].erase("show_thumb")
+	elif custom_outline[idx].has("thumb_b64"):
+		custom_outline[idx]["show_thumb"] = false
 	_custom_outline_ver += 1
 	mark_content_dirty()
 	pdf_view_changed.emit()
+
+
+func set_custom_outline_color(idx: int, color_hex: String) -> void:
+	if idx < 0 or idx >= custom_outline.size():
+		return
+	if color_hex.is_empty():
+		custom_outline[idx].erase("color")
+	else:
+		custom_outline[idx]["color"] = color_hex
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	pdf_view_changed.emit()
+
+
+func toggle_custom_outline_thumb(idx: int) -> void:
+	if idx < 0 or idx >= custom_outline.size():
+		return
+	if str(custom_outline[idx].get("thumb_b64", "")).is_empty():
+		return
+	custom_outline[idx]["show_thumb"] = not bool(custom_outline[idx].get("show_thumb", true))
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	pdf_view_changed.emit()
+
+
+func duplicate_custom_outline_entry(idx: int) -> int:
+	if idx < 0 or idx >= custom_outline.size():
+		return -1
+	var copy_d: Dictionary = custom_outline[idx].duplicate(true)
+	copy_d["title"] = str(copy_d.get("title", "Section")) + " Copy"
+	var ins := idx + 1
+	custom_outline.insert(ins, copy_d)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+	return ins
+
+
+func reorder_custom_outline_entry(from_idx: int, to_idx: int) -> int:
+	if from_idx < 0 or from_idx >= custom_outline.size():
+		return from_idx
+	var dst := clampi(to_idx, 0, custom_outline.size())
+	if dst == from_idx or dst == from_idx + 1:
+		return from_idx
+	var item: Dictionary = custom_outline[from_idx]
+	custom_outline.remove_at(from_idx)
+	if dst > from_idx:
+		dst -= 1
+	dst = clampi(dst, 0, custom_outline.size())
+	custom_outline.insert(dst, item)
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+	return dst
+
+
+func sort_custom_outline_by_position() -> void:
+	if custom_outline.size() < 2:
+		return
+	var indexed: Array[Dictionary] = []
+	for i in range(custom_outline.size()):
+		indexed.append({"i": i, "y": float(custom_outline[i].get("top_y", custom_outline[i].get("cy", 0.0))), "d": custom_outline[i]})
+	indexed.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ya := float(a["y"])
+		var yb := float(b["y"])
+		if absf(ya - yb) > 0.5:
+			return ya < yb
+		return int(a["i"]) < int(b["i"])
+	)
+	var next_arr: Array[Dictionary] = []
+	for x in indexed:
+		next_arr.append(x["d"])
+	custom_outline = next_arr
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+
+
+func clear_custom_outline() -> void:
+	if custom_outline.is_empty():
+		return
+	custom_outline.clear()
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+
+
+func get_pdf_page_at_world_y(world_y: float) -> int:
+	var src: Array = _cached_pdf_pages if not _cached_pdf_pages.is_empty() else images
+	if src.is_empty():
+		return 0
+	var best_page := 0
+	var best_dist := INF
+	for img_var in src:
+		var img: NoteImage = img_var
+		if not img.is_pdf_document_page():
+			continue
+		var r := img.get_bounds()
+		if world_y >= r.position.y - 20.0 and world_y <= r.end.y + 20.0:
+			return img.pdf_page_index + 1
+		var dist := minf(absf(world_y - r.position.y), absf(world_y - r.end.y))
+		if dist < best_dist:
+			best_dist = dist
+			best_page = img.pdf_page_index + 1
+	return best_page
 
 
 func move_custom_outline_entry(idx: int, delta: int) -> int:
@@ -3107,9 +3747,34 @@ func update_custom_outline_entry_pos(idx: int) -> void:
 	var z := maxf(0.05, zoom)
 	var vw := size.x if size.x > 1.0 else 1280.0
 	var vh := size.y if size.y > 1.0 else 800.0
-	custom_outline[idx]["cx"] = origin.x + (vw * 0.5) / z
-	custom_outline[idx]["cy"] = origin.y + (vh * 0.5) / z
-	custom_outline[idx]["top_y"] = origin.y + 16.0 / z
+	if has_outline_addable_selection():
+		var target_rect := Rect2()
+		if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
+			target_rect = editing_text.get_bounds()
+		elif not selected_texts.is_empty() and selected_strokes.is_empty():
+			target_rect = selection_rect if selection_rect.size != Vector2.ZERO else selected_texts[0].get_bounds()
+		elif not selected_strokes.is_empty():
+			target_rect = selection_rect
+			var tb := _render_strokes_outline_thumb_b64(selected_strokes)
+			if not tb.is_empty():
+				custom_outline[idx]["thumb_b64"] = tb
+				custom_outline[idx]["show_thumb"] = true
+		elif not selected_images.is_empty():
+			target_rect = selection_rect if selection_rect.size != Vector2.ZERO else selected_images[0].get_bounds()
+		if target_rect.size != Vector2.ZERO:
+			custom_outline[idx]["cx"] = target_rect.get_center().x
+			custom_outline[idx]["cy"] = target_rect.get_center().y
+			custom_outline[idx]["top_y"] = target_rect.position.y
+			custom_outline[idx]["rect"] = [target_rect.position.x, target_rect.position.y, target_rect.size.x, target_rect.size.y]
+		else:
+			custom_outline[idx]["cx"] = origin.x + (vw * 0.5) / z
+			custom_outline[idx]["cy"] = origin.y + (vh * 0.5) / z
+			custom_outline[idx]["top_y"] = origin.y + (vh * CUSTOM_OUTLINE_TOP_FRAC) / z
+	else:
+		custom_outline[idx]["cx"] = origin.x + (vw * 0.5) / z
+		custom_outline[idx]["cy"] = origin.y + (vh * 0.5) / z
+		custom_outline[idx]["top_y"] = origin.y + (vh * CUSTOM_OUTLINE_TOP_FRAC) / z
+	custom_outline[idx]["zoom"] = zoom
 	_custom_outline_ver += 1
 	mark_content_dirty()
 	_last_reported_custom_outline_idx = -1
@@ -3123,9 +3788,20 @@ func jump_to_custom_outline_entry(idx: int) -> bool:
 	_stop_pan_inertia(true)
 	var z := maxf(0.05, zoom)
 	var vw := size.x if size.x > 1.0 else 1280.0
-	origin = Vector2(float(it.get("cx", 0.0)) - (vw * 0.5) / z, float(it.get("top_y", it.get("cy", 0.0))) - 16.0 / z)
+	var vh := size.y if size.y > 1.0 else 800.0
+	var cx := float(it.get("cx", 0.0))
+	var top_y := float(it.get("top_y", it.get("cy", 0.0)))
+	origin = Vector2(cx - (vw * 0.5) / z, top_y - (vh * CUSTOM_OUTLINE_TOP_FRAC) / z)
+	var r_var: Variant = it.get("rect", null)
+	if r_var is Array and (r_var as Array).size() == 4:
+		_outline_jump_flash_rect = Rect2(float(r_var[0]), float(r_var[1]), float(r_var[2]), float(r_var[3]))
+	else:
+		_outline_jump_flash_rect = Rect2(cx - 80.0 / z, top_y, 160.0 / z, 40.0 / z)
+	_outline_jump_flash_until_msec = Time.get_ticks_msec() + 750
+	_update_process_state()
 	_refresh()
 	_last_reported_custom_outline_idx = idx
+	_check_emit_pdf_view_changed()
 	pdf_view_changed.emit()
 	return true
 
@@ -3216,6 +3892,16 @@ func _process(delta: float) -> void:
 			_refresh_navigation()
 			if _pan_vel_px.length() < PAN_INERTIA_STOP_PX:
 				_stop_pan_inertia()
+
+	if _outline_jump_flash_until_msec > 0:
+		if Time.get_ticks_msec() < _outline_jump_flash_until_msec:
+			if overlay != null:
+				overlay.queue_redraw()
+		else:
+			_outline_jump_flash_until_msec = 0
+			if overlay != null:
+				overlay.queue_redraw()
+			_update_process_state()
 
 	_reap_async_asset_tasks()
 	var uploaded_any := false
@@ -3636,6 +4322,10 @@ func _cancel_live_drawing() -> void:
 	_shape_snapped = false
 	_shape_kind = ""
 	live = null
+	if live_ink_shown != null:
+		live_ink_shown.visible = false
+	if live_ink_viewport != null:
+		live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	line_active = false
 	text_drag_active = false
 	screenshot_drag_active = false
@@ -4258,6 +4948,31 @@ func load_notes() -> void:
 # ---------------------------------------------------------------- Input & Gestures
 
 func _input(event: InputEvent) -> void:
+	if _handle_popup_toolbar_input(event):
+		return
+	if _sel_color_popup != null and _sel_color_popup.visible:
+		var dismiss_check: bool = (
+			(event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION)
+			or (event is InputEventScreenTouch and event.pressed and not event.is_canceled())
+		)
+		if dismiss_check:
+			var gp: Vector2 = (event as InputEventScreenTouch).position if event is InputEventScreenTouch else ((event as InputEventMouseButton).global_position if (event as InputEventMouseButton).global_position != Vector2.ZERO else get_global_mouse_position())
+			var inside_pop := _sel_color_popup.get_global_rect().has_point(gp)
+			var inside_anc := _sel_color_anchor != null and is_instance_valid(_sel_color_anchor) and _sel_color_anchor.is_visible_in_tree() and _sel_color_anchor.get_global_rect().has_point(gp)
+			if not inside_pop and not inside_anc:
+				_hide_sel_color_popup()
+	if _tf_font_popup != null and _tf_font_popup.visible:
+		var dismiss_fp: bool = (
+			(event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION)
+			or (event is InputEventScreenTouch and event.pressed and not event.is_canceled())
+		)
+		if dismiss_fp:
+			var gp_f: Vector2 = (event as InputEventScreenTouch).position if event is InputEventScreenTouch else ((event as InputEventMouseButton).global_position if (event as InputEventMouseButton).global_position != Vector2.ZERO else get_global_mouse_position())
+			var inside_fp := _tf_font_popup.get_global_rect().has_point(gp_f)
+			var inside_fanc := _tf_font_anchor != null and is_instance_valid(_tf_font_anchor) and _tf_font_anchor.is_visible_in_tree() and _tf_font_anchor.get_global_rect().has_point(gp_f)
+			if not inside_fp and not inside_fanc:
+				_hide_tf_font_popup()
+
 	if drag_duplicate_active:
 		if event is InputEventMouseMotion:
 			if event.device == InputEvent.DEVICE_ID_EMULATION:
@@ -4357,6 +5072,12 @@ func _gui_input(event: InputEvent) -> void:
 	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
 
+	if event is InputEventMouseMotion:
+		if OS.get_name() == "Android" or _is_pen_pressure(event.pressure) or event.pen_inverted or event.tilt.length_squared() > 0.0001:
+			_android_stylus_hover_pos = event.position
+			_android_stylus_hover_msec = Time.get_ticks_msec()
+			_android_stylus_hover_pressure = event.pressure
+
 	if IOSBridge.is_available() and (event is InputEventScreenTouch or event is InputEventScreenDrag):
 		IOSBridge.poll_udp_now()
 
@@ -4448,6 +5169,25 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_finger_gesture_lock = false
 			_stylus_touch_idx = e.index
 			_begin_stylus_touch(e.position, IOSBridge.pencil_pressure)
+			return
+
+	if e.pressed and not e.is_canceled() and OS.get_name() == "Android":
+		var hover_age := Time.get_ticks_msec() - _android_stylus_hover_msec
+		if hover_age <= 350 and e.position.distance_to(_android_stylus_hover_pos) <= 72.0:
+			last_pen_time_msec = Time.get_ticks_msec()
+			_cancel_touch_hold()
+			_snap_modifier_touches.clear()
+			if not active_touches.is_empty():
+				for tidx in active_touches.keys():
+					if tidx != e.index:
+						_snap_modifier_touches[tidx] = true
+			active_touches.clear()
+			touch_last_seen.clear()
+			_finger_drawing = false
+			_finger_erase_pending = false
+			_finger_gesture_lock = false
+			_stylus_touch_idx = e.index
+			_begin_stylus_touch(e.position, _android_stylus_hover_pressure if _android_stylus_hover_pressure > 0.0 else 0.5)
 			return
 
 	if _snap_modifier_touches.has(e.index):
@@ -4734,11 +5474,17 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 	var is_screen_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))
 	if not is_screen_stylus and OS.get_name() != "Android":
 		is_screen_stylus = _is_pen_pressure(e.pressure)
+	elif not is_screen_stylus and OS.get_name() == "Android":
+		var st_p: Vector2 = _touch_gesture_start_pos.get(e.index, e.position)
+		if (Time.get_ticks_msec() - _android_stylus_hover_msec <= 450) and (st_p.distance_to(_android_stylus_hover_pos) <= 72.0 or e.position.distance_to(_android_stylus_hover_pos) <= 72.0):
+			is_screen_stylus = true
 	if not finger_draw_mode and active_touches.size() <= 1 and is_screen_stylus:
 		last_pen_time_msec = Time.get_ticks_msec()
 		pen_inverted = e.pen_inverted
-		if active_touches.size() <= 1:
+		var panned := false
+		if active_touches.size() <= 1 and not origin.is_equal_approx(_stylus_pre_pan_origin):
 			origin = _stylus_pre_pan_origin
+			panned = true
 		var start_p: Vector2 = _touch_gesture_start_pos.get(e.index, e.position)
 		_touch_gesture_start_pos.clear()
 		_touch_gesture_max_fingers = 0
@@ -4753,7 +5499,10 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		var p0 := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
 		_begin_stylus_touch(start_p, p0)
 		_drag_stylus_touch(e.position, p0, e.tilt)
-		_refresh()
+		if panned:
+			_refresh_navigation()
+		else:
+			_refresh_live_stroke()
 		return
 
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
@@ -5259,9 +6008,13 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 	live.set_preview(out_p, out_w)
 
 
-func _hide_touch_context_menu() -> void:
+func _hide_touch_context_menu(keep_color_popup: bool = false) -> void:
+	if _popup_edit_kind == "touch":
+		return
 	if touch_context_menu != null:
 		touch_context_menu.visible = false
+	if not keep_color_popup and _sel_color_popup_mode == "touch":
+		_hide_sel_color_popup()
 
 
 func _has_pasteable_clipboard() -> bool:
@@ -5284,10 +6037,30 @@ func _show_touch_context_menu(screen_p: Vector2) -> void:
 		return
 
 	_touch_menu_world_pos = to_world(screen_p)
-	btn_touch_copy.visible = has_sel
-	btn_touch_cut.visible = has_sel
-	btn_touch_delete.visible = has_sel
-	btn_touch_paste.visible = has_paste
+	var any_vis := false
+	for item_id in touch_menu_items:
+		if item_id == "spacer":
+			continue
+		var btn: Button = _tm_btn_map.get(item_id, null)
+		if btn == null:
+			continue
+		var vis := false
+		if item_id == "paste":
+			vis = has_paste
+		elif item_id == "color":
+			vis = has_sel and (not selected_strokes.is_empty() or not selected_texts.is_empty())
+			if vis and _touch_color_swatch_style != null:
+				_set_color_swatch_display(_touch_color_swatch_style, _get_active_popup_color("touch"))
+		elif item_id == "fill":
+			vis = has_sel and _has_fillable_strokes_selected()
+		else:
+			vis = has_sel
+		btn.visible = vis
+		if vis:
+			any_vis = true
+	if not any_vis:
+		touch_context_menu.visible = false
+		return
 
 	touch_context_menu.visible = true
 	touch_context_menu.reset_size()
@@ -5737,7 +6510,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	live.color = _safe_color(highlighter_color_index) if live.is_highlighter else _safe_color(color_index)
 	start_screen = screen_p
 	live_tip = to_world(screen_p)
-	pen_stroke = false
+	pen_stroke = finger_draw_mode or (Time.get_ticks_msec() - _android_stylus_hover_msec <= 350 and screen_p.distance_to(_android_stylus_hover_pos) <= 32.0)
 	_stylus_has_pressure = false
 	pressure = 1.0
 	_stroke_speed_px = 0.0
@@ -5856,8 +6629,11 @@ func _end_stroke(screen_p: Vector2) -> int:
 			if smoothing > 0.01 and filter.uses_end_catchup():
 				var raw_end := to_world(screen_p)
 				var end_gap := raw_end.distance_to(live_tip)
-				if end_gap > 0.0001 and end_gap * zoom < 64.0:
-					live.add_point(live_tip.lerp(raw_end, 0.65), sampler.last_width())
+				var end_gap_px := end_gap * zoom
+				if end_gap_px > 0.5 and end_gap_px < 180.0:
+					if end_gap_px > 16.0:
+						live.add_point(live_tip.lerp(raw_end, 0.45), sampler.last_width())
+					live.add_point(live_tip.lerp(raw_end, 0.90), sampler.last_width())
 			if filter.is_post_algorithm() and smoothing > 0.01 and live.points.size() >= 3:
 				var smoothed := filter.post_smooth(live.points, live.widths, 1.0 / maxf(zoom, 0.01))
 				live.points = smoothed["points"]
@@ -7028,6 +7804,7 @@ func _begin_edit_text(item: NoteText, caret_world_pos: Vector2 = Vector2.INF) ->
 		"runs": item.clone_runs(),
 		"color": item.color,
 		"font_size": item.font_size,
+		"font_id": item.font_id,
 		"max_width": item.max_width
 	}
 	text_size = item.font_size
@@ -7040,6 +7817,7 @@ func _open_text_editor(caret_world_pos: Vector2 = Vector2.INF) -> void:
 		return
 	text_editor.paper_color = paper_color
 	text_editor.dark_mode = dark_mode
+	_sync_text_editor_theme()
 	text_editor.begin_edit(editing_text, zoom, caret_world_pos)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
@@ -7088,6 +7866,9 @@ func _commit_text_edit() -> void:
 		text_editor.end_edit()
 	if text_format_menu != null:
 		text_format_menu.visible = false
+	if _sel_color_popup_mode == "text":
+		_hide_sel_color_popup()
+	_hide_tf_font_popup()
 
 	if cursor_inside and hide_os_cursor:
 		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
@@ -7156,6 +7937,7 @@ func _cancel_text_edit() -> void:
 	if editing_text != null and not editing_text_is_new and not editing_text_orig.is_empty():
 		editing_text.color = editing_text_orig.get("color", editing_text.color)
 		editing_text.font_size = float(editing_text_orig.get("font_size", editing_text.font_size))
+		editing_text.font_id = str(editing_text_orig.get("font_id", editing_text.font_id))
 		editing_text.max_width = float(editing_text_orig.get("max_width", editing_text.max_width))
 		editing_text.set_runs(editing_text_orig.get("runs", []))
 	editing_text = null
@@ -7165,6 +7947,9 @@ func _cancel_text_edit() -> void:
 		text_editor.end_edit()
 	if text_format_menu != null:
 		text_format_menu.visible = false
+	if _sel_color_popup_mode == "text":
+		_hide_sel_color_popup()
+	_hide_tf_font_popup()
 	if cursor_inside and hide_os_cursor:
 		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
 
@@ -8455,6 +9240,218 @@ func rotate_selection_90(clockwise: bool = true) -> void:
 	_refresh_selection_edit()
 
 
+func flip_selection(horizontal: bool) -> void:
+	if not _has_selection():
+		return
+	_detach_selected_strokes_for_edit()
+	_cache_selection_original_data()
+	var pivot := selection_rect.get_center()
+	var sx := -1.0 if horizontal else 1.0
+	var sy := 1.0 if horizontal else -1.0
+	for s in selected_strokes:
+		s.flip_around(pivot, horizontal)
+	for img in selected_images:
+		var ic := img.rect.get_center()
+		var new_ic := Vector2(pivot.x + (ic.x - pivot.x) * sx, pivot.y + (ic.y - pivot.y) * sy)
+		img.rect.position = new_ic - img.rect.size * 0.5
+		img.rotation = wrapf(-img.rotation, -PI, PI)
+	for txt in selected_texts:
+		var tc := txt.get_center()
+		var new_tc := Vector2(pivot.x + (tc.x - pivot.x) * sx, pivot.y + (tc.y - pivot.y) * sy)
+		txt.position += new_tc - tc
+		txt.rotation = wrapf(-txt.rotation, -PI, PI)
+	_recalculate_selection_bounds()
+	_record_transform_undo()
+	_invalidate_render_batches()
+	_refresh_selection_edit()
+
+
+func align_selection(horizontal: bool) -> void:
+	var n := selected_strokes.size() + selected_images.size() + selected_texts.size()
+	if n < 2:
+		return
+	_detach_selected_strokes_for_edit()
+	_cache_selection_original_data()
+	var target_c := selection_rect.get_center()
+	for s in selected_strokes:
+		var sc := s.bounds.get_center()
+		var delta := Vector2(target_c.x - sc.x, 0.0) if horizontal else Vector2(0.0, target_c.y - sc.y)
+		if not delta.is_zero_approx():
+			s.translate(delta)
+	for img in selected_images:
+		var ic := img.rect.get_center()
+		var delta := Vector2(target_c.x - ic.x, 0.0) if horizontal else Vector2(0.0, target_c.y - ic.y)
+		if not delta.is_zero_approx():
+			img.rect.position += delta
+	for txt in selected_texts:
+		var tc := txt.get_center()
+		var delta := Vector2(target_c.x - tc.x, 0.0) if horizontal else Vector2(0.0, target_c.y - tc.y)
+		if not delta.is_zero_approx():
+			txt.position += delta
+	_recalculate_selection_bounds()
+	_record_transform_undo()
+	_invalidate_render_batches()
+	_refresh_selection_edit()
+
+
+func _has_rotated_selection() -> bool:
+	for img in selected_images:
+		if not is_zero_approx(img.rotation):
+			return true
+	for txt in selected_texts:
+		if not is_zero_approx(txt.rotation):
+			return true
+	for s in selected_strokes:
+		if s.shape_type != "" and not is_zero_approx(s.shape_rotation):
+			return true
+	return false
+
+
+func reset_selection_rotation() -> void:
+	if not _has_rotated_selection():
+		return
+	_detach_selected_strokes_for_edit()
+	_cache_selection_original_data()
+	for s in selected_strokes:
+		if s.shape_type != "" and not is_zero_approx(s.shape_rotation):
+			s.rotate_around(s.shape_center, -s.shape_rotation)
+			s.shape_rotation = 0.0
+	for img in selected_images:
+		if not is_zero_approx(img.rotation):
+			img.rotation = 0.0
+	for txt in selected_texts:
+		if not is_zero_approx(txt.rotation):
+			txt.rotation = 0.0
+	_recalculate_selection_bounds()
+	_record_transform_undo()
+	_invalidate_render_batches()
+	_refresh_selection_edit()
+
+
+func _is_stroke_fillable(s: Stroke) -> bool:
+	return s != null and not s.is_highlighter and not s.is_hull and s.shape_type != "line" and s.shape_type != "arrow" and s.shape_type != "coords"
+
+
+func _has_fillable_strokes_selected() -> bool:
+	for s in selected_strokes:
+		if _is_stroke_fillable(s):
+			return true
+	return false
+
+
+func toggle_selected_fill() -> void:
+	var targets: Array[Stroke] = []
+	var any_filled := false
+	for s in selected_strokes:
+		if _is_stroke_fillable(s):
+			targets.append(s)
+			if s.fill_alpha > 0.001:
+				any_filled = true
+	if targets.is_empty():
+		return
+	_detach_selected_strokes_for_edit()
+	var target_alpha := 0.0 if any_filled else clampf(fill_opacity, 0.05, 1.0)
+	var old_ops: Array = []
+	for s in targets:
+		old_ops.append({"stroke": s, "fill_alpha": s.fill_alpha})
+		s.fill_alpha = target_alpha
+		s._stale = true
+	undo_stack.append({
+		"type": "fill_opacity_change",
+		"strokes": targets.duplicate(),
+		"old_ops": old_ops,
+		"new_fill_alpha": target_alpha
+	})
+	_last_fill_op_undo_msec = -10000
+	redo_stack.clear()
+	_refresh_selection_edit()
+	tool_changed.emit()
+
+
+func step_selection_order(forward: bool) -> void:
+	if not _has_selection():
+		return
+	var old_order := draw_order.duplicate()
+	if forward:
+		for i in range(draw_order.size() - 2, -1, -1):
+			var cur = draw_order[i]
+			var nxt = draw_order[i + 1]
+			var cur_sel := selected_strokes_map.has(cur) or selected_images_map.has(cur) or selected_texts_map.has(cur)
+			var nxt_sel := selected_strokes_map.has(nxt) or selected_images_map.has(nxt) or selected_texts_map.has(nxt)
+			if cur_sel and not nxt_sel:
+				draw_order[i] = nxt
+				draw_order[i + 1] = cur
+	else:
+		for i in range(1, draw_order.size()):
+			var cur = draw_order[i]
+			var prv = draw_order[i - 1]
+			var cur_sel := selected_strokes_map.has(cur) or selected_images_map.has(cur) or selected_texts_map.has(cur)
+			var prv_sel := selected_strokes_map.has(prv) or selected_images_map.has(prv) or selected_texts_map.has(prv)
+			if cur_sel and not prv_sel:
+				draw_order[i] = prv
+				draw_order[i - 1] = cur
+	if draw_order == old_order:
+		return
+	strokes.clear()
+	images.clear()
+	texts.clear()
+	for item in draw_order:
+		if item is Stroke:
+			strokes.append(item)
+		elif item is NoteImage:
+			images.append(item)
+		elif item is NoteText:
+			texts.append(item)
+	_update_selection_maps()
+	undo_stack.append({
+		"type": "reorder",
+		"old_order": old_order,
+		"new_order": draw_order.duplicate(),
+		"old_hl": [],
+		"new_hl": []
+	})
+	redo_stack.clear()
+	_invalidate_render_batches()
+	_refresh()
+
+
+static func _colors_close(a: Color, b: Color) -> bool:
+	return absf(a.r - b.r) < 0.03 and absf(a.g - b.g) < 0.03 and absf(a.b - b.b) < 0.03
+
+
+func select_same_color_as_selection() -> void:
+	var ref_col := Color.BLACK
+	var has_ref := false
+	var include_texts := not selected_texts.is_empty() or select_strokes
+	if not selected_strokes.is_empty():
+		ref_col = selected_strokes[0].color
+		has_ref = true
+	elif not selected_texts.is_empty():
+		ref_col = selected_texts[0].color
+		has_ref = true
+	if not has_ref:
+		return
+	_reattach_detached_selected_strokes()
+	selected_strokes.clear()
+	selected_images.clear()
+	selected_texts.clear()
+	for s in strokes:
+		if s.is_highlighter and not select_highlights:
+			continue
+		if not s.is_highlighter and not select_strokes:
+			continue
+		if _colors_close(s.color, ref_col):
+			selected_strokes.append(s)
+	if include_texts:
+		for txt in texts:
+			if _colors_close(txt.color, ref_col):
+				selected_texts.append(txt)
+	_update_selection_maps()
+	_recalculate_selection_bounds()
+	_update_selection_menu()
+	_refresh()
+
+
 func _record_transform_undo() -> void:
 	if selection_orig_strokes_data.is_empty() and selection_orig_images_data.is_empty() and selection_orig_texts_data.is_empty():
 		return
@@ -8895,6 +9892,8 @@ func _recalculate_selection_bounds() -> void:
 func _clear_selection() -> void:
 	_end_selection_live_proxy()
 	_hide_touch_context_menu()
+	if _sel_color_popup_mode == "selection":
+		_hide_sel_color_popup()
 	_text_live_reflow_active = false
 	selection_live_box_world = Rect2()
 	var re_mask := _reattach_detached_selected_strokes()
@@ -9032,27 +10031,51 @@ func send_selection_to_bottom() -> void:
 	_refresh()
 
 
-func _change_selected_strokes_color(new_col: Color) -> void:
+func _change_selected_strokes_color(new_col: Color, coalesce: bool = false) -> void:
 	if selected_strokes.is_empty() and selected_texts.is_empty():
 		return
 	_detach_selected_strokes_for_edit()
+	var now := Time.get_ticks_msec()
+	var can_coalesce := false
+	if coalesce and not undo_stack.is_empty() and undo_stack[-1]["type"] == "color_change" and now - _last_color_undo_msec < 800:
+		var top: Dictionary = undo_stack[-1]
+		var prev_sc: Array = top.get("old_colors", [])
+		var prev_tc: Array = top.get("old_text_colors", [])
+		if prev_sc.size() == selected_strokes.size() and prev_tc.size() == selected_texts.size():
+			can_coalesce = true
+			for i in range(selected_strokes.size()):
+				if prev_sc[i]["stroke"] != selected_strokes[i]:
+					can_coalesce = false
+					break
+			if can_coalesce:
+				for i in range(selected_texts.size()):
+					if prev_tc[i]["text"] != selected_texts[i]:
+						can_coalesce = false
+						break
 	var old_colors: Array = []
-	for s in selected_strokes:
-		old_colors.append({"stroke": s, "color": s.color})
-		s.color = new_col
 	var old_text_colors: Array = []
+	for s in selected_strokes:
+		if not can_coalesce:
+			old_colors.append({"stroke": s, "color": s.color})
+		s.color = new_col
 	for txt in selected_texts:
-		old_text_colors.append({"text": txt, "color": txt.color, "runs": txt.clone_runs()})
+		if not can_coalesce:
+			old_text_colors.append({"text": txt, "color": txt.color, "runs": txt.clone_runs()})
 		txt.color = new_col
 		txt.apply_format_to_range(0, txt.text.length(), {"color": new_col})
-
-	undo_stack.append({
-		"type": "color_change",
-		"old_colors": old_colors,
-		"old_text_colors": old_text_colors,
-		"new_color": new_col
-	})
+	if can_coalesce:
+		undo_stack[-1]["new_color"] = new_col
+		mark_content_dirty()
+	else:
+		undo_stack.append({
+			"type": "color_change",
+			"old_colors": old_colors,
+			"old_text_colors": old_text_colors,
+			"new_color": new_col
+		})
+	_last_color_undo_msec = now
 	redo_stack.clear()
+	_sync_popup_color_swatches()
 	_refresh_selection_edit()
 
 
@@ -9882,6 +10905,7 @@ func _clone_text(txt: NoteText) -> NoteText:
 	cloned.position = txt.position
 	cloned.font_size = txt.font_size
 	cloned.color = txt.color
+	cloned.font_id = txt.font_id
 	cloned.rotation = txt.rotation
 	cloned.max_width = txt.max_width
 	cloned.set_runs(txt.clone_runs())
@@ -10246,7 +11270,11 @@ func set_pdf_zoom_debounce_ms(ms: int) -> void:
 
 func set_raw_stylus_input(on: bool) -> void:
 	raw_stylus_input = on
-	if not on:
+	var is_mobile_os := (OS.get_name() == "iOS" or OS.get_name() == "Android")
+	if is_mobile_os:
+		_raw_input_active = on
+		Input.use_accumulated_input = not on
+	elif not on:
 		_set_raw_input_active(false)
 
 
@@ -10276,7 +11304,7 @@ func apply_pdf_perf_settings(s: Dictionary) -> void:
 	if pdf_preload_pages != pp:
 		pdf_preload_pages = pp
 		need_pdf = true
-	var cm := clampi(int(s.get("pdf_cache_mb", pdf_cache_mb)), 64, 512)
+	var cm := clampi(int(s.get("pdf_cache_mb", pdf_cache_mb)), 24, 512)
 	if pdf_cache_mb != cm:
 		pdf_cache_mb = cm
 		need_pdf = true
@@ -10284,6 +11312,23 @@ func apply_pdf_perf_settings(s: Dictionary) -> void:
 	set_pdf_zoom_debounce_ms(int(s.get("pdf_zoom_debounce_ms", pdf_zoom_debounce_ms)))
 	set_raw_stylus_input(bool(s.get("raw_stylus_input", raw_stylus_input)))
 	unload_inactive_tab_pdfs = bool(s.get("unload_inactive_tab_pdfs", unload_inactive_tab_pdfs))
+	var next_low_shaders := bool(s.get("low_end_shaders", low_end_shaders))
+	var next_low_ram := bool(s.get("low_ram_mode", low_ram_mode))
+	low_ram_mode = next_low_ram
+	if low_end_shaders != next_low_shaders:
+		low_end_shaders = next_low_shaders
+		var fm := 1.0 if low_end_shaders else 0.0
+		if _pdf_light_mat != null:
+			_pdf_light_mat.set_shader_parameter("fast_mode", fm)
+		if _pdf_dark_mat != null:
+			_pdf_dark_mat.set_shader_parameter("fast_mode", fm)
+		if _hl_mat != null:
+			_hl_mat.set_shader_parameter("fast_blend", fm)
+		if _hl_dark_mat != null:
+			_hl_dark_mat.set_shader_parameter("fast_blend", fm)
+		_queue_base_layers_redraw()
+		if viewport != null:
+			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	if need_pdf and visible and not images.is_empty():
 		_update_pdf_pages()
 	elif need_pdf:
@@ -10359,9 +11404,10 @@ func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, 
 			viewport.msaa_2d = Viewport.MSAA_DISABLED
 		if ink_viewport != null:
 			ink_viewport.msaa_2d = msaa_enum
+		var hl_msaa := mini(cl_ms, int(Viewport.MSAA_2X)) as Viewport.MSAA
 		for entry in _hl_pool:
 			var vp: SubViewport = entry["vp"]
-			vp.msaa_2d = msaa_enum
+			vp.msaa_2d = hl_msaa
 		if visible and get_viewport() != null:
 			get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 		need_ref = true
@@ -10414,9 +11460,27 @@ func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
 	_pdf_badge_text_color = txt_col
 	_pdf_badge_has_theme = true
 	_pdf_badge_digit_metrics_cache.clear()
+	_sel_theme_accent = pal.get("accent", Color(0.2, 0.5, 1.0, 1.0))
+	var fill_cand: Color = pal.get("tab_active_bg", Color.WHITE)
+	fill_cand.a = 1.0
+	var acc_lum := 0.299 * _sel_theme_accent.r + 0.587 * _sel_theme_accent.g + 0.114 * _sel_theme_accent.b
+	var fill_lum := 0.299 * fill_cand.r + 0.587 * fill_cand.g + 0.114 * fill_cand.b
+	if absf(fill_lum - acc_lum) < 0.28:
+		fill_cand = Color(0.10, 0.12, 0.16, 1.0) if acc_lum > 0.55 else Color.WHITE
+	_sel_theme_handle_fill = fill_cand
+	_sel_theme_sharp = (btn_rad == 0)
+	_ui_theme_btn_radius = btn_rad
+	_ui_theme_border_color = border_col
+	for sw_st in [_sel_color_swatch_style, _tf_color_swatch_style, _touch_color_swatch_style]:
+		if sw_st != null:
+			sw_st.set_corner_radius_all(mini(btn_rad, 8))
+			sw_st.set_border_width_all(1)
+			sw_st.border_color = border_col
+			UiIcons.smooth_stylebox(sw_st, 8 if btn_rad > 0 else 1, 1.0 if btn_rad > 0 else 0.0)
+	_sync_text_editor_theme()
 	if overlay != null:
 		overlay.queue_redraw()
-	for pc_var in [selection_menu, text_format_menu, selection_top_bar, touch_context_menu]:
+	for pc_var in [selection_menu, text_format_menu, selection_top_bar, touch_context_menu, _sel_color_popup, _tf_font_popup]:
 		var pc := pc_var as PanelContainer
 		if pc == null:
 			continue
@@ -10432,6 +11496,9 @@ func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
 			sf.shadow_color = sh_col
 		if refresh_icons:
 			UiIcons.refresh_tree_icons(pc)
+	if selection_menu != null and selection_menu.visible:
+		_sync_selection_popup_slider_alignment()
+		selection_menu.reset_size()
 
 
 func rebuild_strokes_for_detail() -> void:
@@ -10456,9 +11523,10 @@ func set_msaa_level(level: int) -> void:
 		viewport.msaa_2d = Viewport.MSAA_DISABLED
 	if ink_viewport != null:
 		ink_viewport.msaa_2d = msaa_enum
+	var hl_msaa := mini(cl, int(Viewport.MSAA_2X)) as Viewport.MSAA
 	for entry in _hl_pool:
 		var vp: SubViewport = entry["vp"]
-		vp.msaa_2d = msaa_enum
+		vp.msaa_2d = hl_msaa
 	if get_viewport() != null:
 		get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 	_refresh()
@@ -12586,6 +13654,10 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	chunk["mesh"] = _make_colored_batch_mesh(verts, cols) if not verts.is_empty() else null
 	chunk["bounds"] = u_bounds
 	chunk["vert_count"] = verts.size()
+	for s_var in st_list:
+		var s: Stroke = s_var
+		if s != live and not selected_strokes_map.has(s) and not _detached_selected_strokes.has(s):
+			s.release_standalone_meshes(low_ram_mode)
 
 
 func _ensure_render_batches() -> void:
@@ -12599,6 +13671,7 @@ func _ensure_render_batches() -> void:
 	_detached_selected_ink.clear()
 	_detached_selected_mid_hl.clear()
 	_stroke_to_chunk.clear()
+	_dynamic_ink_strokes.clear()
 	_erase_dynamic_strokes.clear()
 	_erase_dynamic_ink.clear()
 	_erase_dynamic_mid_hl.clear()
@@ -12788,7 +13861,7 @@ func _draw_strokes() -> void:
 				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
 
-func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool, target_canvas: CanvasItem = null) -> void:
+func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool, target_canvas: CanvasItem = null, use_dark_adapt: bool = false) -> void:
 	if txt.text.is_empty():
 		return
 	var item_xform := Transform2D(txt.rotation, txt.get_center())
@@ -12798,7 +13871,7 @@ func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool,
 	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length()) * dpi_scale
 	var hs := txt.size * 0.5
 	var tgt: CanvasItem = target_canvas if target_canvas != null else ink_layer
-	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform)
+	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform, use_dark_adapt)
 
 
 func _draw_sel_live_hl_group_entry(kind: String, idx: int) -> void:
@@ -12858,7 +13931,7 @@ func _draw_sel_live_img() -> void:
 
 
 func _draw_sel_live_ink() -> void:
-	if not _sel_live_active or _sel_live_ink_node == null:
+	if not _sel_live_active or _sel_live_ink_node == null or _has_sel_live_aa_ink():
 		return
 	_sel_live_ink_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 	var world_xform := Transform2D(Vector2(_sel_live_zoom, 0.0), Vector2(0.0, _sel_live_zoom), -_sel_live_ro * _sel_live_zoom)
@@ -12873,6 +13946,25 @@ func _draw_sel_live_ink() -> void:
 		if _is_editing_text() and txt == editing_text:
 			continue
 		_draw_note_text(txt, world_xform, false, _sel_live_ink_node)
+
+
+func _draw_sel_live_aa_ink() -> void:
+	if not _has_sel_live_aa_ink():
+		return
+	_sel_live_aa_ink_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	var world_xform := Transform2D(Vector2(_sel_live_zoom, 0.0), Vector2(0.0, _sel_live_zoom), -_sel_live_ro * _sel_live_zoom)
+	for s: Stroke in selected_strokes:
+		if not s.is_highlighter:
+			s.ensure_mesh()
+			if s.has_geometry():
+				var disp_col := _display_color(s.color)
+				if s.has_fill_geometry():
+					_sel_live_aa_ink_node.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, s.fill_alpha))
+				_sel_live_aa_ink_node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, disp_col)
+	for txt: NoteText in selected_texts:
+		if _is_editing_text() and txt == editing_text:
+			continue
+		_draw_note_text(txt, world_xform, false, _sel_live_aa_ink_node, dark_mode)
 
 
 func _draw_ink() -> void:
@@ -12952,17 +14044,18 @@ func _draw_ink() -> void:
 
 
 func _ensure_hl_pool_slot(slot: int) -> void:
+	var target_logical := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else size
+	var slot_s := Vector2i(maxi(1, roundi(target_logical.x)), maxi(1, roundi(target_logical.y)))
+	var slot_phys := _get_physical_canvas_size(target_logical.max(Vector2.ONE))
+	var target_hl := Vector2i(mini(4096, slot_phys.x), mini(4096, slot_phys.y))
 	while _hl_pool.size() <= slot:
 		var idx := _hl_pool.size()
-		var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
-		var phys := _get_physical_canvas_size(s)
-		var hl_scale := mini(2, supersample)
 		var vp := SubViewport.new()
 		vp.transparent_bg = true
 		vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-		vp.msaa_2d = msaa_level as Viewport.MSAA
-		vp.size = Vector2i(mini(8192, phys.x * hl_scale), mini(8192, phys.y * hl_scale))
-		vp.size_2d_override = s
+		vp.msaa_2d = mini(msaa_level, int(Viewport.MSAA_2X)) as Viewport.MSAA
+		vp.size = target_hl
+		vp.size_2d_override = slot_s
 		vp.size_2d_override_stretch = true
 		add_child(vp)
 
@@ -12975,6 +14068,11 @@ func _ensure_hl_pool_slot(slot: int) -> void:
 		sel_lyr.draw.connect(func(): _draw_hl_slot_sel(idx))
 
 		_hl_pool.append({"vp": vp, "layer": lyr, "sel_layer": sel_lyr, "strokes": [], "sel_strokes": [], "has_sel": false, "chunks": [], "live": null})
+	var slot_vp: SubViewport = _hl_pool[slot]["vp"]
+	if slot_vp.size != target_hl:
+		slot_vp.size = target_hl
+	if slot_vp.size_2d_override != slot_s:
+		slot_vp.size_2d_override = slot_s
 
 
 func _refresh_highlighters() -> void:
@@ -13172,6 +14270,18 @@ func _refresh_highlighters() -> void:
 		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(live.color.r, live.color.g, live.color.b))
 		slot += 1
 
+	_hl_active_slots = slot
+	for i in range(slot, _hl_pool.size()):
+		var unused_entry: Dictionary = _hl_pool[i]
+		unused_entry["chunks"] = []
+		unused_entry["strokes"] = []
+		unused_entry["sel_strokes"] = []
+		unused_entry["has_sel"] = false
+		unused_entry["live"] = null
+		var uvp: SubViewport = unused_entry["vp"]
+		uvp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		if uvp.size != Vector2i(2, 2):
+			uvp.size = Vector2i(2, 2)
 	active_hl_mat.set_shader_parameter("active_count", slot)
 	hl_composite.visible = (slot > 0)
 
@@ -13212,8 +14322,10 @@ func _draw_hl_slot(slot: int) -> void:
 		var op_col := Color(s.opacity, s.opacity, s.opacity, 1.0)
 		if s == live:
 			live.update_mesh()
-			if live.has_geometry():
+			if live.mesh != null and live.mesh.get_surface_count() > 0:
 				lyr.draw_mesh(live.mesh, null, Transform2D.IDENTITY, op_col)
+			if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
+				lyr.draw_mesh(live.preview_mesh, null, Transform2D.IDENTITY, op_col)
 		else:
 			s.ensure_mesh()
 			if s.has_geometry():
@@ -13227,7 +14339,10 @@ func _draw_hl_slot(slot: int) -> void:
 		ls.update_mesh()
 		if ls.has_geometry():
 			var op_col := Color(ls.opacity, ls.opacity, ls.opacity, 1.0)
-			lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
+			if ls.mesh != null and ls.mesh.get_surface_count() > 0:
+				lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
+			if ls.preview_mesh != null and ls.preview_mesh.get_surface_count() > 0:
+				lyr.draw_mesh(ls.preview_mesh, null, Transform2D.IDENTITY, op_col)
 
 func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
 	var key := "%d_%d" % [f.get_instance_id(), fsz]
@@ -13287,7 +14402,15 @@ func _draw_overlay() -> void:
 			var br := to_screen(img.rect.position + img.rect.size)
 			var p_txt := str(img.pdf_page_index + 1)
 			var fsz := 11
-			var tsz := f_badge.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+			var sz_key := "%d:%d:%s" % [f_badge.get_instance_id(), fsz, p_txt]
+			var tsz: Vector2
+			if _pdf_badge_size_cache.has(sz_key):
+				tsz = _pdf_badge_size_cache[sz_key]
+			else:
+				if _pdf_badge_size_cache.size() > 256:
+					_pdf_badge_size_cache.clear()
+				tsz = f_badge.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+				_pdf_badge_size_cache[sz_key] = tsz
 			var dm := _get_badge_digit_metrics(f_badge, fsz)
 			var digit_top := dm.x
 			var digit_h := dm.y
@@ -13298,66 +14421,77 @@ func _draw_overlay() -> void:
 			var baseline_y := brect.position.y + bh * 0.5 - (digit_top + digit_h * 0.5)
 			overlay.draw_string(f_badge, Vector2(brect.position.x, baseline_y), p_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, fsz, b_txt_col)
 
-	if live != null and not live.is_highlighter:
+	# Brief pulse highlight when jumping to a custom outline bookmark
+	if _outline_jump_flash_until_msec > 0:
+		var rem_ms := _outline_jump_flash_until_msec - Time.get_ticks_msec()
+		if rem_ms > 0 and _outline_jump_flash_rect.size != Vector2.ZERO:
+			var t_fade := clampf(float(rem_ms) / 750.0, 0.0, 1.0)
+			var tl_s := to_screen(_outline_jump_flash_rect.position)
+			var br_s := to_screen(_outline_jump_flash_rect.end)
+			var f_rect := Rect2(tl_s, (br_s - tl_s).max(Vector2(24.0, 18.0))).grow(8.0)
+			var fsb := StyleBoxFlat.new()
+			var fac := _get_sel_accent(1.0)
+			fsb.bg_color = Color(fac.r, fac.g, fac.b, 0.18 * t_fade)
+			fsb.border_color = Color(fac.r, fac.g, fac.b, 0.90 * t_fade)
+			fsb.set_border_width_all(2)
+			fsb.set_corner_radius_all(0 if (theme_selection_handles and _sel_theme_sharp) else 8)
+			overlay.draw_style_box(fsb, f_rect)
+
+	if live != null and not live.is_highlighter and not _uses_live_ink_viewport():
 		live.update_mesh()
 		if live.has_geometry():
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
 			var disp_col := _display_color(live.color)
 			if live.has_fill_geometry():
 				overlay.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
-			overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
+			if live.mesh != null and live.mesh.get_surface_count() > 0:
+				overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
+			if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
+				overlay.draw_mesh(live.preview_mesh, null, Transform2D.IDENTITY, disp_col)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if live != null and not _shape_snapped and smoothing > 0.01 and smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING:
 		var tip_s := to_screen(live_tip)
 		if tip_s.distance_to(cursor_pos) > 1.5:
-			overlay.draw_line(tip_s, cursor_pos, Color(0.3, 0.65, 1.0, 0.55), 1.2, true)
-			overlay.draw_circle(tip_s, 3.0, Color(0.3, 0.65, 1.0, 0.85))
+			overlay.draw_line(tip_s, cursor_pos, _get_sel_accent(0.55), 1.2, true)
+			overlay.draw_circle(tip_s, 3.0, _get_sel_accent(0.85))
 
 	if _shape_snapped and live != null:
-		var anchor_col := Color(0.2, 0.5, 0.95, 0.9)
 		if (_shape_kind == "line" or _shape_kind == "arrow") and live.points.size() >= 2:
 			var p0 := to_screen(live.points[0])
 			var p1 := to_screen(live.points[1] if _shape_kind == "arrow" else live.points[live.points.size() - 1])
-			overlay.draw_circle(p0, 3.5, Color.WHITE)
-			overlay.draw_arc(p0, 3.5, 0.0, TAU, 16, anchor_col, 1.5, true)
-			overlay.draw_circle(p1, 3.5, Color.WHITE)
-			overlay.draw_arc(p1, 3.5, 0.0, TAU, 16, anchor_col, 1.5, true)
+			_draw_sel_handle_dot(p0, 3.5, 1.5, 0.9)
+			_draw_sel_handle_dot(p1, 3.5, 1.5, 0.9)
 		else:
 			var sc := to_screen(_shape_origin)
 			var st := to_screen(live_tip)
-			overlay.draw_circle(sc, 3.0, Color.WHITE)
-			overlay.draw_arc(sc, 3.0, 0.0, TAU, 16, anchor_col, 1.5, true)
-			overlay.draw_circle(st, 3.5, Color.WHITE)
-			overlay.draw_arc(st, 3.5, 0.0, TAU, 16, anchor_col, 1.5, true)
+			_draw_sel_handle_dot(sc, 3.0, 1.5, 0.9)
+			_draw_sel_handle_dot(st, 3.5, 1.5, 0.9)
 
 	if line_active:
 		if line_shape_mode == "line":
 			var p0 := to_screen(line_start)
 			var p1 := to_screen(line_end)
-			overlay.draw_circle(p0, 3.0, Color.WHITE)
-			overlay.draw_arc(p0, 3.0, 0.0, TAU, 16, Color(0.2, 0.5, 0.95, 0.9), 1.5, true)
-			overlay.draw_circle(p1, 3.0, Color.WHITE)
-			overlay.draw_arc(p1, 3.0, 0.0, TAU, 16, Color(0.2, 0.5, 0.95, 0.9), 1.5, true)
+			_draw_sel_handle_dot(p0, 3.0, 1.5, 0.9)
+			_draw_sel_handle_dot(p1, 3.0, 1.5, 0.9)
 			if Input.is_key_pressed(KEY_SHIFT) and p0.distance_to(p1) > 4.0:
 				var f := ThemeDB.fallback_font
 				if f != null:
 					var deg := roundi(rad_to_deg((line_end - line_start).angle()))
 					var lbl := "%d°" % deg
-					overlay.draw_string(f, p1 + Vector2(12, -10), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.15, 0.35, 0.75, 0.95))
+					overlay.draw_string(f, p1 + Vector2(12, -10), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, _get_sel_accent(0.95))
 		elif live != null:
 			var sh_handles := _get_shape_handles_screen(live)
 			for h in sh_handles:
-				overlay.draw_circle(h, 3.0, Color.WHITE)
-				overlay.draw_arc(h, 3.0, 0.0, TAU, 16, Color(0.2, 0.5, 0.95, 0.85), 1.5, true)
+				_draw_sel_handle_dot(h, 3.0, 1.5, 0.85)
 
 	if text_drag_active:
 		var s0 := to_screen(text_drag_start_world)
 		var s1 := to_screen(text_drag_cur_world)
 		if s0.distance_to(s1) > CLICK_DRAG_THRESHOLD:
 			var drag_r := Rect2(s0.min(s1), (s1 - s0).abs())
-			overlay.draw_rect(drag_r, Color(0.2, 0.5, 0.95, 0.08), true)
-			overlay.draw_rect(drag_r, Color(0.2, 0.5, 0.95, 0.85), false, 1.5)
+			overlay.draw_rect(drag_r, _get_sel_accent(0.08), true)
+			overlay.draw_rect(drag_r, _get_sel_accent(0.85), false, 1.5)
 
 	if screenshot_drag_active:
 		var sel_r := Rect2(screenshot_start_screen.min(screenshot_cur_screen), (screenshot_cur_screen - screenshot_start_screen).abs()).intersection(Rect2(Vector2.ZERO, size))
@@ -13371,10 +14505,11 @@ func _draw_overlay() -> void:
 		if sel_r.end.x < size.x and sel_r.size.y > 0.0:
 			overlay.draw_rect(Rect2(sel_r.end.x, sel_r.position.y, size.x - sel_r.end.x, sel_r.size.y), dim_col, true)
 		if sel_r.size.x > 1.0 and sel_r.size.y > 1.0:
-			overlay.draw_rect(sel_r, Color(0.2, 0.55, 1.0, 0.95), false, 2.0)
-			overlay.draw_rect(sel_r.grow(-1.5), Color(1.0, 1.0, 1.0, 0.9), false, 1.0)
+			overlay.draw_rect(sel_r, _get_sel_accent(0.95), false, 2.0)
+			var hf := _get_sel_handle_fill()
+			overlay.draw_rect(sel_r.grow(-1.5), Color(hf.r, hf.g, hf.b, 0.9), false, 1.0)
 			var bl := minf(12.0, minf(sel_r.size.x, sel_r.size.y) * 0.35)
-			var bc := Color(1.0, 1.0, 1.0, 0.98)
+			var bc := Color(hf.r, hf.g, hf.b, 0.98)
 			overlay.draw_line(sel_r.position, sel_r.position + Vector2(bl, 0), bc, 2.5)
 			overlay.draw_line(sel_r.position, sel_r.position + Vector2(0, bl), bc, 2.5)
 			overlay.draw_line(Vector2(sel_r.end.x, sel_r.position.y), Vector2(sel_r.end.x - bl, sel_r.position.y), bc, 2.5)
@@ -13399,12 +14534,12 @@ func _draw_overlay() -> void:
 			var hc := _safe_color(highlighter_color_index)
 			col = Color(hc.r, hc.g, hc.b, 0.85)
 		else:
-			col = Color(0.2, 0.5, 0.95, 0.8)
+			col = _get_sel_accent(0.85)
 		if (current_tool == Tool.LASSO_SELECT and selection_rect_mode) or (current_tool == Tool.LASSO_ERASER and lasso_eraser_rect_mode):
 			var s0 := to_screen(lasso_points[0])
 			var s1 := to_screen(lasso_points[lasso_points.size() - 1])
 			var sel_r := Rect2(s0.min(s1), (s1 - s0).abs())
-			var fill_c := Color(0.9, 0.25, 0.25, 0.08) if current_tool == Tool.LASSO_ERASER else Color(0.2, 0.5, 0.95, 0.08)
+			var fill_c := Color(0.9, 0.25, 0.25, 0.08) if current_tool == Tool.LASSO_ERASER else _get_sel_accent(0.08)
 			overlay.draw_rect(sel_r, fill_c, true)
 			overlay.draw_rect(sel_r, col, false, 2.0)
 		else:
@@ -13418,8 +14553,8 @@ func _draw_overlay() -> void:
 		var dy_w := vspace_cur_y - vspace_start_y
 		var top_y := minf(y0_s, y1_s)
 		var band_h := absf(y1_s - y0_s)
-		var band_col := Color(0.20, 0.52, 0.95, 0.14) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.14)
-		var line_col := Color(0.20, 0.52, 0.95, 0.85) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.85)
+		var band_col := _get_sel_accent(0.14) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.14)
+		var line_col := _get_sel_accent(0.85) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.85)
 		if band_h > 0.5:
 			overlay.draw_rect(Rect2(0.0, top_y, size.x, band_h), band_col, true)
 		overlay.draw_line(Vector2(0.0, y0_s), Vector2(size.x, y0_s), Color(line_col.r, line_col.g, line_col.b, 0.45), 1.5, true)
@@ -13436,31 +14571,27 @@ func _draw_overlay() -> void:
 	if _has_selection() and not vspace_active:
 		var sh := _get_selected_editable_shape()
 		if sh != null and not drag_duplicate_active:
-			var blue := Color(0.2, 0.5, 0.95, 0.9)
+			var acc := _get_sel_accent(0.95)
 			var sh_xform := selection_transform if (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY) else Transform2D.IDENTITY
 			var handles := _get_shape_handles_screen(sh, sh_xform)
 			if (sh.shape_type == "line" or sh.shape_type == "arrow") and handles.size() >= 2:
-				overlay.draw_line(handles[0], handles[1], Color(0.2, 0.5, 0.95, 0.45), 1.5, true)
+				overlay.draw_line(handles[0], handles[1], _get_sel_accent(0.45), 1.5, true)
 				for h in handles:
-					overlay.draw_circle(h, 4.5, Color.WHITE)
-					overlay.draw_arc(h, 4.5, 0.0, TAU, 16, blue, 1.8, true)
+					_draw_sel_handle_dot(h, 4.5, 1.8, 0.95)
 				if selection_drag_mode == 4 and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
 						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
-						overlay.draw_string(f, handles[selection_drag_handle] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.15, 0.35, 0.75, 0.95))
+						overlay.draw_string(f, handles[selection_drag_handle] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, acc)
 			elif (sh.shape_type == "rect" or sh.shape_type == "coords") and handles.size() >= 9:
 				var poly_scr := PackedVector2Array([handles[0], handles[1], handles[2], handles[3], handles[0]])
-				overlay.draw_polyline(poly_scr, Color(0.2, 0.5, 0.95, 0.75), 1.5, true)
-				overlay.draw_line(handles[5], handles[8], Color(0.2, 0.5, 0.95, 0.8), 1.5, true)
+				overlay.draw_polyline(poly_scr, _get_sel_accent(0.75), 1.5, true)
+				overlay.draw_line(handles[5], handles[8], _get_sel_accent(0.80), 1.5, true)
 				for i in range(4, 8):
-					overlay.draw_circle(handles[i], 3.0, Color.WHITE)
-					overlay.draw_arc(handles[i], 3.0, 0.0, TAU, 16, blue, 1.5, true)
+					_draw_sel_handle_dot(handles[i], 3.0, 1.5, 0.95)
 				for i in range(4):
-					overlay.draw_circle(handles[i], 3.5, Color.WHITE)
-					overlay.draw_arc(handles[i], 3.5, 0.0, TAU, 16, blue, 1.5, true)
-				overlay.draw_circle(handles[8], 4.0, blue)
-				overlay.draw_circle(handles[8], 2.0, Color.WHITE)
+					_draw_sel_handle_dot(handles[i], 3.5, 1.5, 0.95)
+				_draw_sel_rot_handle(handles[8], 4.0)
 				if sh.shape_type == "coords" and handles.size() >= 10:
 					overlay.draw_circle(handles[9], 4.5, Color(0.96, 0.56, 0.14))
 					overlay.draw_arc(handles[9], 4.5, 0.0, TAU, 16, Color.WHITE, 1.5, true)
@@ -13469,7 +14600,7 @@ func _draw_overlay() -> void:
 					if f != null:
 						var cur_rot := wrapf(sh.shape_rotation + (selection_rot_angle if selection_drag_mode == 3 else 0.0), -PI, PI)
 						var deg := roundi(rad_to_deg(cur_rot))
-						overlay.draw_string(f, handles[8] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.15, 0.35, 0.75, 0.95))
+						overlay.draw_string(f, handles[8] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, acc)
 			elif sh.shape_type == "circle" and handles.size() >= 6:
 				var ell_scr := PackedVector2Array()
 				var segs := 48
@@ -13481,27 +14612,21 @@ func _draw_overlay() -> void:
 					var lx := cos(a) * sh.shape_half_size.x
 					var ly := sin(a) * sh.shape_half_size.y
 					ell_scr[k] = to_screen(sh_xform * (sh.shape_center + Vector2(lx * cs - ly * sn, lx * sn + ly * cs)))
-				overlay.draw_polyline(ell_scr, Color(0.2, 0.5, 0.95, 0.75), 1.5, true)
+				overlay.draw_polyline(ell_scr, _get_sel_accent(0.75), 1.5, true)
 				var sc := to_screen(sh_xform * sh.shape_center)
-				overlay.draw_circle(sc, 3.0, Color.WHITE)
-				overlay.draw_arc(sc, 3.0, 0.0, TAU, 16, blue, 1.5, true)
-				overlay.draw_line(handles[0], handles[5], Color(0.2, 0.5, 0.95, 0.8), 1.5, true)
+				_draw_sel_handle_dot(sc, 3.0, 1.5, 0.95)
+				overlay.draw_line(handles[0], handles[5], _get_sel_accent(0.80), 1.5, true)
 				for i in range(4):
-					overlay.draw_circle(handles[i], 3.2, Color.WHITE)
-					overlay.draw_arc(handles[i], 3.2, 0.0, TAU, 16, blue, 1.5, true)
-				overlay.draw_circle(handles[4], 4.0, Color.WHITE)
-				overlay.draw_arc(handles[4], 4.0, 0.0, TAU, 16, blue, 1.8, true)
-				overlay.draw_circle(handles[5], 4.0, blue)
-				overlay.draw_circle(handles[5], 2.0, Color.WHITE)
+					_draw_sel_handle_dot(handles[i], 3.2, 1.5, 0.95)
+				_draw_sel_handle_dot(handles[4], 4.0, 1.8, 0.95)
+				_draw_sel_rot_handle(handles[5], 4.0)
 			elif sh.shape_type == "triangle" and handles.size() >= 4:
 				var tri_scr := PackedVector2Array([handles[0], handles[1], handles[2], handles[0]])
-				overlay.draw_polyline(tri_scr, Color(0.2, 0.5, 0.95, 0.75), 1.5, true)
-				overlay.draw_line(handles[0], handles[3], Color(0.2, 0.5, 0.95, 0.8), 1.5, true)
+				overlay.draw_polyline(tri_scr, _get_sel_accent(0.75), 1.5, true)
+				overlay.draw_line(handles[0], handles[3], _get_sel_accent(0.80), 1.5, true)
 				for i in range(3):
-					overlay.draw_circle(handles[i], 3.8, Color.WHITE)
-					overlay.draw_arc(handles[i], 3.8, 0.0, TAU, 16, blue, 1.8, true)
-				overlay.draw_circle(handles[3], 4.0, blue)
-				overlay.draw_circle(handles[3], 2.0, Color.WHITE)
+					_draw_sel_handle_dot(handles[i], 3.8, 1.8, 0.95)
+				_draw_sel_rot_handle(handles[3], 4.0)
 			elif sh.shape_type == "curve" and handles.size() >= 3:
 				var n_cp := sh.shape_control_points.size()
 				var poly_scr := PackedVector2Array()
@@ -13509,42 +14634,40 @@ func _draw_overlay() -> void:
 				for k in range(sh.points.size()):
 					poly_scr[k] = to_screen(sh_xform * sh.points[k])
 				if poly_scr.size() >= 2:
-					overlay.draw_polyline(poly_scr, Color(0.2, 0.5, 0.95, 0.45), 1.4, true)
+					overlay.draw_polyline(poly_scr, _get_sel_accent(0.45), 1.4, true)
 				for i in range(n_cp):
-					overlay.draw_circle(handles[i], 4.2, Color.WHITE)
-					overlay.draw_arc(handles[i], 4.2, 0.0, TAU, 16, blue, 1.8, true)
+					_draw_sel_handle_dot(handles[i], 4.2, 1.8, 0.95)
 				for i in range(n_cp, handles.size()):
 					var hp := handles[i]
-					overlay.draw_circle(hp, 5.5, Color(0.18, 0.52, 0.95, 0.9))
-					overlay.draw_line(hp + Vector2(-2.5, 0), hp + Vector2(2.5, 0), Color.WHITE, 1.3, true)
-					overlay.draw_line(hp + Vector2(0, -2.5), hp + Vector2(0, 2.5), Color.WHITE, 1.3, true)
+					var plus_fill := _get_sel_handle_fill()
+					if theme_selection_handles and _sel_theme_sharp:
+						overlay.draw_rect(Rect2(hp - Vector2(5.5, 5.5), Vector2(11.0, 11.0)), _get_sel_accent(0.95), true)
+					else:
+						overlay.draw_circle(hp, 5.5, _get_sel_accent(0.95))
+					overlay.draw_line(hp + Vector2(-2.5, 0), hp + Vector2(2.5, 0), plus_fill, 1.3, true)
+					overlay.draw_line(hp + Vector2(0, -2.5), hp + Vector2(0, 2.5), plus_fill, 1.3, true)
 		else:
 			var raw_sr := Rect2(to_screen(selection_rect.position), selection_rect.size * zoom)
 			var sr := _get_selection_screen_rect()
 			if selection_drag_mode != 3 and not drag_duplicate_active:
 				if selection_fill_enabled:
-					overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.12), true)
+					overlay.draw_rect(sr, _get_sel_accent(0.12), true)
 				if raw_sr.size.x + 1.0 < sr.size.x or raw_sr.size.y + 1.0 < sr.size.y:
 					if raw_sr.size.x >= 2.0 and raw_sr.size.y >= 2.0:
-						overlay.draw_rect(raw_sr, Color(0.2, 0.5, 1.0, 0.06), true)
-					overlay.draw_rect(raw_sr, Color(0.2, 0.5, 1.0, 0.38), false, 1.25)
-				overlay.draw_rect(sr, Color(0.2, 0.5, 1.0, 0.9), false, 2.0)
+						overlay.draw_rect(raw_sr, _get_sel_accent(0.06), true)
+					overlay.draw_rect(raw_sr, _get_sel_accent(0.38), false, 1.25)
+				overlay.draw_rect(sr, _get_sel_accent(0.92), false, 2.0)
 				var handles = _get_selection_handles_screen()
 
-				overlay.draw_line(handles[5], handles[8], Color(0.2, 0.5, 1.0, 0.8), 1.5, true)
+				overlay.draw_line(handles[5], handles[8], _get_sel_accent(0.82), 1.5, true)
 
 				for i in range(4, 8):
-					var h: Vector2 = handles[i]
-					overlay.draw_circle(h, 2.5, Color.WHITE)
-					overlay.draw_arc(h, 2.5, 0.0, TAU, 16, Color(0.2, 0.5, 1.0), 1.5, true)
+					_draw_sel_handle_dot(handles[i], 2.5, 1.5, 1.0)
 
 				for i in range(4):
-					var h: Vector2 = handles[i]
-					overlay.draw_circle(h, 3, Color.WHITE)
-					overlay.draw_arc(h, 3, 0.0, TAU, 16, Color(0.2, 0.5, 1.0), 1.5, true)
+					_draw_sel_handle_dot(handles[i], 3.0, 1.5, 1.0)
 
-				overlay.draw_circle(handles[8], 4, Color(0.2, 0.5, 1.0))
-				overlay.draw_circle(handles[8], 2.0, Color.WHITE)
+				_draw_sel_rot_handle(handles[8], 4.0)
 
 	if (cursor_inside or live != null) and not _is_editing_text() and current_tool == Tool.LASSO_SELECT and (_hover_select_cursor == "rotate" or selection_drag_mode == 3):
 		var rot_pos := cursor_pos if hide_os_cursor else (cursor_pos + Vector2(14.0, -14.0))
@@ -13568,7 +14691,7 @@ func _draw_overlay() -> void:
 			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, arm), cross_col, 1.5, true)
 			overlay.draw_circle(cursor_pos, maxf(1.5, brush_size * 0.5 * zoom), lc)
 		elif current_tool == Tool.TEXT:
-			var tc := _display_color(_safe_color(color_index))
+			var tc := _get_sel_accent(0.95) if theme_selection_handles else _display_color(_safe_color(color_index))
 			var hh := clampf(text_size * 0.45 * zoom, 7.0, 18.0)
 			var serif := 4.0
 			overlay.draw_line(cursor_pos + Vector2(0, -hh), cursor_pos + Vector2(0, hh), tc, 1.5, true)
@@ -13585,19 +14708,19 @@ func _draw_overlay() -> void:
 			overlay.draw_circle(cursor_pos, 3.0, Color(hc.r, hc.g, hc.b, 0.85))
 		elif current_tool == Tool.SCREENSHOT:
 			var arm := 9.0
-			var sc := Color(1.0, 1.0, 1.0, 0.85) if dark_mode else Color(0.10, 0.12, 0.16, 0.85)
+			var sc := _get_sel_accent(0.92) if theme_selection_handles else (Color(1.0, 1.0, 1.0, 0.85) if dark_mode else Color(0.10, 0.12, 0.16, 0.85))
 			overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(-3.0, 0), sc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(3.0, 0), cursor_pos + Vector2(arm, 0), sc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, -3.0), sc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(0, 3.0), cursor_pos + Vector2(0, arm), sc, 1.5, true)
 		elif current_tool == Tool.VERTICAL_SPACE:
 			if not vspace_active:
-				var gc := Color(0.20, 0.52, 0.95, 0.45)
+				var gc := _get_sel_accent(0.45)
 				var dash_x := 0.0
 				while dash_x < size.x:
 					overlay.draw_line(Vector2(dash_x, cursor_pos.y), Vector2(minf(size.x, dash_x + 8.0), cursor_pos.y), gc, 1.2, true)
 					dash_x += 14.0
-				var ac := Color(0.20, 0.52, 0.95, 0.92)
+				var ac := _get_sel_accent(0.92)
 				overlay.draw_line(cursor_pos + Vector2(0, -10.0), cursor_pos + Vector2(0, 10.0), ac, 1.6, true)
 				overlay.draw_line(cursor_pos + Vector2(-3.5, -6.5), cursor_pos + Vector2(0, -10.0), ac, 1.6, true)
 				overlay.draw_line(cursor_pos + Vector2(3.5, -6.5), cursor_pos + Vector2(0, -10.0), ac, 1.6, true)
@@ -13606,30 +14729,31 @@ func _draw_overlay() -> void:
 		elif current_tool == Tool.LASSO_SELECT:
 			if _hover_select_cursor == "move" or selection_drag_mode == 1:
 				var arm := 6.5
-				overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(arm, 0), Color(0.15, 0.45, 0.95, 0.95), 1.6, true)
-				overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, arm), Color(0.15, 0.45, 0.95, 0.95), 1.6, true)
-				overlay.draw_circle(cursor_pos, 2.0, Color.WHITE)
+				var mc := _get_sel_accent(0.95)
+				overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(arm, 0), mc, 1.6, true)
+				overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, arm), mc, 1.6, true)
+				overlay.draw_circle(cursor_pos, 2.0, _get_sel_handle_fill())
 			elif _hover_select_cursor == "handle" or selection_drag_mode in [2, 4]:
-				overlay.draw_circle(cursor_pos, 4.0, Color(0.15, 0.45, 0.95, 0.9))
-				overlay.draw_circle(cursor_pos, 2.0, Color.WHITE)
+				_draw_sel_rot_handle(cursor_pos, 4.0)
 			else:
 				var arm := 6.0
-				var sc := Color(0.2, 0.5, 0.95, 0.9)
+				var sc := _get_sel_accent(0.92)
 				overlay.draw_line(cursor_pos + Vector2(-arm, 0), cursor_pos + Vector2(-2.0, 0), sc, 1.5, true)
 				overlay.draw_line(cursor_pos + Vector2(2.0, 0), cursor_pos + Vector2(arm, 0), sc, 1.5, true)
 				overlay.draw_line(cursor_pos + Vector2(0, -arm), cursor_pos + Vector2(0, -2.0), sc, 1.5, true)
 				overlay.draw_line(cursor_pos + Vector2(0, 2.0), cursor_pos + Vector2(0, arm), sc, 1.5, true)
 				overlay.draw_circle(cursor_pos, 1.8, sc)
 		else:
-			overlay.draw_circle(cursor_pos, 2, Color(0.9, 0.25, 0.25, 0.8))
+			overlay.draw_circle(cursor_pos, 2, _get_sel_accent(0.85))
 
 
 func _draw_rotate_cursor_icon(pos: Vector2) -> void:
 	var r := 8.0
 	var start_a := -PI * 0.75
 	var end_a := PI * 0.65
-	var col := Color(0.18, 0.50, 0.96, 0.98)
-	overlay.draw_arc(pos, r, start_a, end_a, 18, Color(1, 1, 1, 0.85), 3.2, true)
+	var col := _get_sel_accent(0.98)
+	var fill_c := _get_sel_handle_fill()
+	overlay.draw_arc(pos, r, start_a, end_a, 18, Color(fill_c.r, fill_c.g, fill_c.b, 0.85), 3.2, true)
 	overlay.draw_arc(pos, r, start_a, end_a, 18, col, 1.8, true)
 	var tip := pos + Vector2.from_angle(end_a) * r
 	var tang := Vector2.from_angle(end_a + PI * 0.5)
@@ -13656,12 +14780,66 @@ func _set_tool(t: Tool) -> void:
 	tool_changed.emit()
 
 
+func _sync_text_editor_theme() -> void:
+	if text_editor != null:
+		text_editor.set_selection_theme(theme_selection_handles, _sel_theme_accent, _sel_theme_handle_fill, _sel_theme_sharp)
+
+
+func set_theme_selection_handles(on: bool) -> void:
+	if theme_selection_handles == on:
+		return
+	theme_selection_handles = on
+	_sync_text_editor_theme()
+	if overlay != null:
+		overlay.queue_redraw()
+
+
+func _get_sel_accent(alpha: float = 1.0) -> Color:
+	var c := _sel_theme_accent if theme_selection_handles else Color(0.2, 0.5, 1.0, 1.0)
+	return Color(c.r, c.g, c.b, alpha)
+
+
+func _get_sel_handle_fill() -> Color:
+	return _sel_theme_handle_fill if theme_selection_handles else Color.WHITE
+
+
+func _draw_sel_handle_dot(pos: Vector2, r: float, border_w: float = 1.5, border_alpha: float = 1.0) -> void:
+	var fill_c := _get_sel_handle_fill()
+	var bord_c := _get_sel_accent(border_alpha)
+	if theme_selection_handles and _sel_theme_sharp:
+		var sr := Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0))
+		overlay.draw_rect(sr, fill_c, true)
+		overlay.draw_rect(sr, bord_c, false, border_w)
+	else:
+		overlay.draw_circle(pos, r, fill_c)
+		overlay.draw_arc(pos, r, 0.0, TAU, 16, bord_c, border_w, true)
+
+
+func _draw_sel_rot_handle(pos: Vector2, r: float) -> void:
+	var acc := _get_sel_accent(1.0)
+	var fill_c := _get_sel_handle_fill()
+	if theme_selection_handles and _sel_theme_sharp:
+		var sr := Rect2(pos - Vector2(r, r), Vector2(r * 2.0, r * 2.0))
+		overlay.draw_rect(sr, acc, true)
+		var ir := maxf(1.5, r * 0.45)
+		overlay.draw_rect(Rect2(pos - Vector2(ir, ir), Vector2(ir * 2.0, ir * 2.0)), fill_c, true)
+	else:
+		overlay.draw_circle(pos, r, acc)
+		overlay.draw_circle(pos, maxf(1.5, r * 0.5), fill_c)
+
+
 func _update_text_format_menu() -> void:
 	_notify_outline_selection_if_changed()
 	if text_format_menu == null:
 		return
+	if _popup_edit_kind == "text":
+		text_format_menu.visible = true
+		return
 	if not _is_editing_text():
 		text_format_menu.visible = false
+		if _sel_color_popup_mode == "text":
+			_hide_sel_color_popup()
+		_hide_tf_font_popup()
 		return
 
 	text_format_menu.visible = true
@@ -13671,6 +14849,11 @@ func _update_text_format_menu() -> void:
 	var is_u := bool(st.get("underline", false))
 	var is_s := bool(st.get("strike", false))
 	var sz := float(st.get("size", editing_text.font_size))
+	var t_col: Color = st.get("color", editing_text.color)
+	if btn_tf_font != null:
+		btn_tf_font.tooltip_text = "Font: %s" % NoteText.get_font_preset_name(str(st.get("font", "")))
+	if _tf_color_swatch_style != null:
+		_set_color_swatch_display(_tf_color_swatch_style, _display_color(t_col))
 
 	btn_fmt_bold.modulate = Color(1.35, 1.35, 1.35) if is_b else Color(1, 1, 1, 0.65)
 	btn_fmt_italic.modulate = Color(1.35, 1.35, 1.35) if is_i else Color(1, 1, 1, 0.65)
@@ -13699,6 +14882,10 @@ func _update_text_format_menu() -> void:
 	px = clampf(px, 8.0, maxf(8.0, size.x - menu_size.x - 8.0))
 	py = clampf(py, 8.0, maxf(8.0, size.y - menu_size.y - 8.0))
 	text_format_menu.position = Vector2(px, py)
+	if _sel_color_popup != null and _sel_color_popup.visible and _sel_color_popup_mode == "text" and _sel_color_anchor != null and is_instance_valid(_sel_color_anchor):
+		_position_sel_color_popup("text", _sel_color_anchor)
+	if _tf_font_popup != null and _tf_font_popup.visible and _tf_font_anchor != null and is_instance_valid(_tf_font_anchor):
+		_position_tf_font_popup(_tf_font_anchor)
 
 
 func _format_sel_size(v: float) -> String:
@@ -13739,25 +14926,61 @@ func _update_selection_menu() -> void:
 	_notify_outline_selection_if_changed()
 	if selection_menu == null:
 		return
+	if _popup_edit_kind == "selection":
+		selection_menu.visible = true
+		return
 
 	var has_selection := _has_selection()
 	if not has_selection or selection_drag_mode != 0 or lasso_active or drag_duplicate_active or vspace_active or _is_editing_text():
 		selection_menu.visible = false
+		if _sel_color_popup_mode == "selection":
+			_hide_sel_color_popup()
 		if selection_top_bar != null:
 			selection_top_bar.visible = false
 		return
 
 	selection_menu.visible = true
+	var cur_sel_scope := get_active_selection_popup_scope()
+	var active_items := get_selection_popup_items_for_scope(cur_sel_scope)
+	var lkey := cur_sel_scope + ":" + ",".join(active_items)
+	if _last_sel_popup_layout_key != lkey:
+		_last_sel_popup_layout_key = lkey
+		_rebuild_single_popup_row(_sel_action_hbox, _sel_btn_map, active_items, "")
+	if btn_sel_color != null:
+		var has_col_target := not selected_strokes.is_empty() or not selected_texts.is_empty()
+		btn_sel_color.visible = active_items.has("color") and has_col_target
+		if btn_sel_color.visible and _sel_color_swatch_style != null:
+			_set_color_swatch_display(_sel_color_swatch_style, _get_active_popup_color("selection"))
+	if btn_sel_fill != null:
+		var can_fill := _has_fillable_strokes_selected()
+		btn_sel_fill.visible = active_items.has("fill") and can_fill
+		if btn_sel_fill.visible:
+			var any_f := false
+			for s in selected_strokes:
+				if _is_stroke_fillable(s) and s.fill_alpha > 0.001:
+					any_f = true
+					break
+			btn_sel_fill.modulate = Color(1.35, 1.35, 1.35) if any_f else Color(1, 1, 1, 0.72)
+	if btn_sel_same_color != null:
+		btn_sel_same_color.visible = active_items.has("select_same_color") and (not selected_strokes.is_empty() or not selected_texts.is_empty())
+	var sel_count := selected_strokes.size() + selected_images.size() + selected_texts.size()
+	if btn_sel_align_h != null:
+		btn_sel_align_h.visible = active_items.has("align_h") and sel_count >= 2
+	if btn_sel_align_v != null:
+		btn_sel_align_v.visible = active_items.has("align_v") and sel_count >= 2
+	if btn_sel_reset_rot != null:
+		btn_sel_reset_rot.visible = active_items.has("reset_rotation") and _has_rotated_selection()
 	if btn_edit_text != null:
-		btn_edit_text.visible = (selected_texts.size() == 1 and selected_strokes.is_empty() and selected_images.is_empty())
+		btn_edit_text.visible = active_items.has("edit_text") and (selected_texts.size() == 1 and selected_strokes.is_empty() and selected_images.is_empty())
 	if btn_sel_dashed != null:
 		var has_non_hull_stroke := false
 		for s in selected_strokes:
 			if not s.is_hull:
 				has_non_hull_stroke = true
 				break
-		btn_sel_dashed.visible = has_non_hull_stroke
-		if has_non_hull_stroke:
+		var want_dashed := active_items.has("dashed") and has_non_hull_stroke
+		btn_sel_dashed.visible = want_dashed
+		if want_dashed:
 			btn_sel_dashed.modulate = Color(1.35, 1.35, 1.35) if selected_strokes[0].is_dashed else Color(1, 1, 1, 0.7)
 	if btn_sel_pdf_dual != null:
 		var has_pdf_sel := false
@@ -13767,23 +14990,25 @@ func _update_selection_menu() -> void:
 				has_pdf_sel = true
 			else:
 				non_pdf_count += 1
-		btn_sel_pdf_dual.visible = has_pdf_sel
-		if has_pdf_sel:
+		btn_sel_pdf_dual.visible = active_items.has("pdf_dual") and has_pdf_sel
+		if btn_sel_pdf_dual.visible:
 			UiIcons.apply_button_icon(btn_sel_pdf_dual, "file_text" if pdf_dual_page else "book_open", 16.0, "Single Page" if pdf_dual_page else "Dual Page")
 			btn_sel_pdf_dual.modulate = Color(1.35, 1.35, 1.35) if pdf_dual_page else Color(1, 1, 1, 0.8)
 		if btn_sel_whole_pdf != null:
-			btn_sel_whole_pdf.visible = has_pdf_sel
+			btn_sel_whole_pdf.visible = active_items.has("whole_pdf") and has_pdf_sel
 		if btn_sel_lock_pdf != null:
-			btn_sel_lock_pdf.visible = has_pdf_sel and not pdf_locked
+			btn_sel_lock_pdf.visible = active_items.has("lock_pdf") and has_pdf_sel and not pdf_locked
 		if btn_sel_lock_img != null:
-			btn_sel_lock_img.visible = (non_pdf_count > 0)
+			btn_sel_lock_img.visible = active_items.has("lock_img") and (non_pdf_count > 0)
 			if btn_sel_lock_img.visible:
 				UiIcons.apply_button_icon(btn_sel_lock_img, "unlock" if images_locked else "lock", 18.0)
 				btn_sel_lock_img.tooltip_text = "Unlock Images (currently locked)" if images_locked else "Lock Images (only selectable when alone)"
 		if btn_sel_arrange_grid != null:
-			btn_sel_arrange_grid.visible = (selected_images.size() >= 2 and non_pdf_count > 0)
+			btn_sel_arrange_grid.visible = active_items.has("arrange_grid") and (selected_images.size() >= 2 and non_pdf_count > 0)
 	elif btn_sel_arrange_grid != null:
-		btn_sel_arrange_grid.visible = (selected_images.size() >= 2)
+		btn_sel_arrange_grid.visible = active_items.has("arrange_grid") and (selected_images.size() >= 2)
+	if btn_sel_add_outline != null:
+		btn_sel_add_outline.visible = active_items.has("add_outline") and has_outline_addable_selection()
 
 	var has_size := _has_resizable_strokes_selected()
 	var only_hl := _is_only_highlights_selected()
@@ -13885,6 +15110,7 @@ func _update_selection_menu() -> void:
 		top_opacity_row.visible = show_op_top
 	if selection_top_bar != null:
 		selection_top_bar.visible = (show_size_top or show_op_top)
+	_sync_selection_popup_slider_alignment()
 
 	if _sel_slider_dragging:
 		return
@@ -13914,6 +15140,8 @@ func _update_selection_menu() -> void:
 	py = clampf(py, 10.0, maxf(10.0, size.y - menu_size.y - 10.0))
 
 	selection_menu.position = Vector2(px, py)
+	if _sel_color_popup != null and _sel_color_popup.visible and _sel_color_popup_mode == "selection" and _sel_color_anchor != null and is_instance_valid(_sel_color_anchor):
+		_position_sel_color_popup("selection", _sel_color_anchor)
 
 
 func _on_drag_dup_button_input(event: InputEvent, btn: Control = null) -> void:
@@ -14128,19 +15356,20 @@ func _setup_gui() -> void:
 
 	#var m_hbox := HBoxContainer.new()
 	m_hbox.add_theme_constant_override("separation", 6)
+	m_hbox.alignment = BoxContainer.ALIGNMENT_BEGIN
 	m_vbox.add_child(m_hbox)
 
 	# ... (keep b_top, b_bottom, b_drag_dup, b_del, b_rot added to m_hbox as before) ...
 
 	# Size slider row (visible when non-hull strokes/lines/shapes are selected and placement includes POPUP)
 	selection_size_row = HBoxContainer.new()
-	selection_size_row.add_theme_constant_override("separation", 6)
+	selection_size_row.add_theme_constant_override("separation", 4)
 	selection_size_row.visible = false
 	m_vbox.add_child(selection_size_row)
 
 	var l_sz := Label.new()
 	l_sz.text = "Size"
-	l_sz.custom_minimum_size = Vector2(48, 0)
+	l_sz.custom_minimum_size = Vector2.ZERO
 	selection_size_row.add_child(l_sz)
 
 	selection_size_slider = HSlider.new()
@@ -14149,7 +15378,8 @@ func _setup_gui() -> void:
 	selection_size_slider.max_value = 25.0
 	selection_size_slider.step = 0.1
 	selection_size_slider.value = 2.5
-	selection_size_slider.custom_minimum_size = Vector2(96, 0)
+	selection_size_slider.custom_minimum_size = Vector2(148, 0)
+	selection_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_size_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_size_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_size_slider.drag_ended.connect(func(_vc: bool):
@@ -14167,18 +15397,19 @@ func _setup_gui() -> void:
 
 	lbl_selection_size = Label.new()
 	lbl_selection_size.text = "2.5"
-	lbl_selection_size.custom_minimum_size = Vector2(36, 0)
+	lbl_selection_size.custom_minimum_size = Vector2(32, 0)
+	lbl_selection_size.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	selection_size_row.add_child(lbl_selection_size)
 
 	# Opacity slider row (visible ONLY when only highlights/hulls are selected and placement includes POPUP)
 	selection_opacity_row = HBoxContainer.new()
-	selection_opacity_row.add_theme_constant_override("separation", 6)
+	selection_opacity_row.add_theme_constant_override("separation", 4)
 	selection_opacity_row.visible = false
 	m_vbox.add_child(selection_opacity_row)
 
 	var l_op := Label.new()
 	l_op.text = "Opacity"
-	l_op.custom_minimum_size = Vector2(48, 0)
+	l_op.custom_minimum_size = Vector2.ZERO
 	selection_opacity_row.add_child(l_op)
 
 	selection_opacity_slider = HSlider.new()
@@ -14187,7 +15418,8 @@ func _setup_gui() -> void:
 	selection_opacity_slider.max_value = 1.0
 	selection_opacity_slider.step = 0.01
 	selection_opacity_slider.value = 0.48
-	selection_opacity_slider.custom_minimum_size = Vector2(110, 0)
+	selection_opacity_slider.custom_minimum_size = Vector2(148, 0)
+	selection_opacity_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_opacity_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_opacity_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_opacity_slider.drag_ended.connect(func(_vc: bool):
@@ -14205,18 +15437,19 @@ func _setup_gui() -> void:
 
 	lbl_selection_opacity = Label.new()
 	lbl_selection_opacity.text = "48%"
-	lbl_selection_opacity.custom_minimum_size = Vector2(36, 0)
+	lbl_selection_opacity.custom_minimum_size = Vector2(32, 0)
+	lbl_selection_opacity.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	selection_opacity_row.add_child(lbl_selection_opacity)
 
 	# Fill Opacity slider row (visible when any filled stroke/shape is selected)
 	selection_fill_opacity_row = HBoxContainer.new()
-	selection_fill_opacity_row.add_theme_constant_override("separation", 6)
+	selection_fill_opacity_row.add_theme_constant_override("separation", 4)
 	selection_fill_opacity_row.visible = false
 	m_vbox.add_child(selection_fill_opacity_row)
 
 	var l_fop := Label.new()
 	l_fop.text = "Fill Op"
-	l_fop.custom_minimum_size = Vector2(48, 0)
+	l_fop.custom_minimum_size = Vector2.ZERO
 	selection_fill_opacity_row.add_child(l_fop)
 
 	selection_fill_opacity_slider = HSlider.new()
@@ -14225,7 +15458,8 @@ func _setup_gui() -> void:
 	selection_fill_opacity_slider.max_value = 1.0
 	selection_fill_opacity_slider.step = 0.05
 	selection_fill_opacity_slider.value = 0.35
-	selection_fill_opacity_slider.custom_minimum_size = Vector2(96, 0)
+	selection_fill_opacity_slider.custom_minimum_size = Vector2(148, 0)
+	selection_fill_opacity_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_fill_opacity_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_fill_opacity_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_fill_opacity_slider.drag_ended.connect(func(_vc: bool):
@@ -14244,18 +15478,19 @@ func _setup_gui() -> void:
 
 	lbl_selection_fill_opacity = Label.new()
 	lbl_selection_fill_opacity.text = "35%"
-	lbl_selection_fill_opacity.custom_minimum_size = Vector2(36, 0)
+	lbl_selection_fill_opacity.custom_minimum_size = Vector2(32, 0)
+	lbl_selection_fill_opacity.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	selection_fill_opacity_row.add_child(lbl_selection_fill_opacity)
 
 	# Arrow head size & style rows (visible when an arrow is selected)
 	selection_arrow_size_row = HBoxContainer.new()
-	selection_arrow_size_row.add_theme_constant_override("separation", 6)
+	selection_arrow_size_row.add_theme_constant_override("separation", 4)
 	selection_arrow_size_row.visible = false
 	m_vbox.add_child(selection_arrow_size_row)
 
 	var l_ah := Label.new()
 	l_ah.text = "Head"
-	l_ah.custom_minimum_size = Vector2(48, 0)
+	l_ah.custom_minimum_size = Vector2.ZERO
 	selection_arrow_size_row.add_child(l_ah)
 
 	selection_arrow_size_slider = HSlider.new()
@@ -14264,7 +15499,8 @@ func _setup_gui() -> void:
 	selection_arrow_size_slider.max_value = 2.5
 	selection_arrow_size_slider.step = 0.1
 	selection_arrow_size_slider.value = 1.0
-	selection_arrow_size_slider.custom_minimum_size = Vector2(96, 0)
+	selection_arrow_size_slider.custom_minimum_size = Vector2(148, 0)
+	selection_arrow_size_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_arrow_size_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_arrow_size_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_arrow_size_slider.drag_ended.connect(func(_vc: bool):
@@ -14283,7 +15519,8 @@ func _setup_gui() -> void:
 
 	lbl_selection_arrow_size = Label.new()
 	lbl_selection_arrow_size.text = "1.0x"
-	lbl_selection_arrow_size.custom_minimum_size = Vector2(36, 0)
+	lbl_selection_arrow_size.custom_minimum_size = Vector2(32, 0)
+	lbl_selection_arrow_size.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	selection_arrow_size_row.add_child(lbl_selection_arrow_size)
 
 	selection_arrow_style_row = HBoxContainer.new()
@@ -14293,7 +15530,7 @@ func _setup_gui() -> void:
 
 	var l_ahs := Label.new()
 	l_ahs.text = "Style"
-	l_ahs.custom_minimum_size = Vector2(48, 0)
+	l_ahs.custom_minimum_size = Vector2.ZERO
 	selection_arrow_style_row.add_child(l_ahs)
 
 	selection_arrow_style_buttons.clear()
@@ -14313,13 +15550,13 @@ func _setup_gui() -> void:
 
 	# Corner radius slider row (visible when Rectangle, Triangle, or Highlight Rectangle is selected)
 	selection_corner_radius_row = HBoxContainer.new()
-	selection_corner_radius_row.add_theme_constant_override("separation", 6)
+	selection_corner_radius_row.add_theme_constant_override("separation", 4)
 	selection_corner_radius_row.visible = false
 	m_vbox.add_child(selection_corner_radius_row)
 
 	var l_scr := Label.new()
 	l_scr.text = "Corners"
-	l_scr.custom_minimum_size = Vector2(48, 0)
+	l_scr.custom_minimum_size = Vector2.ZERO
 	selection_corner_radius_row.add_child(l_scr)
 
 	selection_corner_radius_slider = HSlider.new()
@@ -14328,7 +15565,8 @@ func _setup_gui() -> void:
 	selection_corner_radius_slider.max_value = 48.0
 	selection_corner_radius_slider.step = 1.0
 	selection_corner_radius_slider.value = 0.0
-	selection_corner_radius_slider.custom_minimum_size = Vector2(96, 0)
+	selection_corner_radius_slider.custom_minimum_size = Vector2(148, 0)
+	selection_corner_radius_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	selection_corner_radius_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	selection_corner_radius_slider.drag_started.connect(func(): _sel_slider_dragging = true)
 	selection_corner_radius_slider.drag_ended.connect(func(_vc: bool):
@@ -14347,7 +15585,8 @@ func _setup_gui() -> void:
 
 	lbl_selection_corner_radius = Label.new()
 	lbl_selection_corner_radius.text = "0"
-	lbl_selection_corner_radius.custom_minimum_size = Vector2(36, 0)
+	lbl_selection_corner_radius.custom_minimum_size = Vector2(32, 0)
+	lbl_selection_corner_radius.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	selection_corner_radius_row.add_child(lbl_selection_corner_radius)
 
 	# Coordinate system controls (visible when a Coordinate System shape is selected)
@@ -14426,11 +15665,12 @@ func _setup_gui() -> void:
 	ct_row.add_child(chk_sel_coord_grid)
 
 	var cs_row := HBoxContainer.new()
-	cs_row.add_theme_constant_override("separation", 6)
+	cs_row.add_theme_constant_override("separation", 4)
 	selection_coords_box.add_child(cs_row)
+	selection_coord_step_row = cs_row
 	var l_cs := Label.new()
 	l_cs.text = "Step"
-	l_cs.custom_minimum_size = Vector2(44, 0)
+	l_cs.custom_minimum_size = Vector2.ZERO
 	cs_row.add_child(l_cs)
 	slider_sel_coord_step = HSlider.new()
 	slider_sel_coord_step.focus_mode = Control.FOCUS_NONE
@@ -14438,7 +15678,8 @@ func _setup_gui() -> void:
 	slider_sel_coord_step.max_value = 120.0
 	slider_sel_coord_step.step = 2.0
 	slider_sel_coord_step.value = 32.0
-	slider_sel_coord_step.custom_minimum_size = Vector2(88, 0)
+	slider_sel_coord_step.custom_minimum_size = Vector2(140, 0)
+	slider_sel_coord_step.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider_sel_coord_step.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	slider_sel_coord_step.drag_started.connect(func(): _sel_slider_dragging = true)
 	slider_sel_coord_step.drag_ended.connect(func(_vc: bool):
@@ -14456,7 +15697,8 @@ func _setup_gui() -> void:
 	cs_row.add_child(UiIcons.make_slider_step_button(slider_sel_coord_step, 1.0))
 	lbl_sel_coord_step = Label.new()
 	lbl_sel_coord_step.text = "32"
-	lbl_sel_coord_step.custom_minimum_size = Vector2(30, 0)
+	lbl_sel_coord_step.custom_minimum_size = Vector2(32, 0)
+	lbl_sel_coord_step.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	cs_row.add_child(lbl_sel_coord_step)
 	
 	#m_hbox.add_theme_constant_override("separation", 6)
@@ -14577,12 +15819,140 @@ func _setup_gui() -> void:
 	)
 	m_hbox.add_child(btn_sel_add_outline)
 
+	var btn_sel_cut := Button.new()
+	UiIcons.apply_button_icon(btn_sel_cut, "close", 18.0)
+	btn_sel_cut.custom_minimum_size = Vector2(32, 30)
+	btn_sel_cut.focus_mode = Control.FOCUS_NONE
+	btn_sel_cut.tooltip_text = "Cut (Ctrl+X)"
+	btn_sel_cut.pressed.connect(cut_selection)
+
+	var btn_sel_dup := Button.new()
+	UiIcons.apply_button_icon(btn_sel_dup, "copy", 18.0)
+	btn_sel_dup.custom_minimum_size = Vector2(32, 30)
+	btn_sel_dup.focus_mode = Control.FOCUS_NONE
+	btn_sel_dup.tooltip_text = "Duplicate (Ctrl+D)"
+	btn_sel_dup.pressed.connect(duplicate_selection)
+
+	var btn_sel_rot90 := Button.new()
+	UiIcons.apply_button_icon(btn_sel_rot90, "rotate_cw", 18.0)
+	btn_sel_rot90.custom_minimum_size = Vector2(32, 30)
+	btn_sel_rot90.focus_mode = Control.FOCUS_NONE
+	btn_sel_rot90.tooltip_text = "Rotate 90° (Ctrl+R)"
+	btn_sel_rot90.pressed.connect(func(): rotate_selection_90(true))
+
+	var btn_sel_rot_ccw := Button.new()
+	UiIcons.apply_button_icon(btn_sel_rot_ccw, "rotate_ccw", 18.0)
+	btn_sel_rot_ccw.custom_minimum_size = Vector2(32, 30)
+	btn_sel_rot_ccw.focus_mode = Control.FOCUS_NONE
+	btn_sel_rot_ccw.tooltip_text = "Rotate -90°"
+	btn_sel_rot_ccw.pressed.connect(func(): rotate_selection_90(false))
+
+	var btn_sel_flip_h := Button.new()
+	UiIcons.apply_button_icon(btn_sel_flip_h, "flip_horizontal", 18.0)
+	btn_sel_flip_h.custom_minimum_size = Vector2(32, 30)
+	btn_sel_flip_h.focus_mode = Control.FOCUS_NONE
+	btn_sel_flip_h.tooltip_text = "Flip Horizontal"
+	btn_sel_flip_h.pressed.connect(func(): flip_selection(true))
+
+	var btn_sel_flip_v := Button.new()
+	UiIcons.apply_button_icon(btn_sel_flip_v, "flip_vertical", 18.0)
+	btn_sel_flip_v.custom_minimum_size = Vector2(32, 30)
+	btn_sel_flip_v.focus_mode = Control.FOCUS_NONE
+	btn_sel_flip_v.tooltip_text = "Flip Vertical"
+	btn_sel_flip_v.pressed.connect(func(): flip_selection(false))
+
+	var btn_sel_step_up := Button.new()
+	UiIcons.apply_button_icon(btn_sel_step_up, "bring_forward", 18.0)
+	btn_sel_step_up.custom_minimum_size = Vector2(32, 30)
+	btn_sel_step_up.focus_mode = Control.FOCUS_NONE
+	btn_sel_step_up.tooltip_text = "Bring Forward One Step"
+	btn_sel_step_up.pressed.connect(func(): step_selection_order(true))
+
+	var btn_sel_step_down := Button.new()
+	UiIcons.apply_button_icon(btn_sel_step_down, "send_backward", 18.0)
+	btn_sel_step_down.custom_minimum_size = Vector2(32, 30)
+	btn_sel_step_down.focus_mode = Control.FOCUS_NONE
+	btn_sel_step_down.tooltip_text = "Send Backward One Step"
+	btn_sel_step_down.pressed.connect(func(): step_selection_order(false))
+
+	var sel_col_info := _create_color_swatch_button(Vector2(32, 30), 18.0, "Change Color")
+	btn_sel_color = sel_col_info["btn"]
+	_sel_color_swatch_style = sel_col_info["style"]
+	btn_sel_color.pressed.connect(func(): _toggle_sel_color_popup("selection", btn_sel_color))
+
+	btn_sel_fill = Button.new()
+	UiIcons.apply_button_icon(btn_sel_fill, "fill_bucket", 18.0)
+	btn_sel_fill.custom_minimum_size = Vector2(32, 30)
+	btn_sel_fill.focus_mode = Control.FOCUS_NONE
+	btn_sel_fill.tooltip_text = "Toggle Fill"
+	btn_sel_fill.pressed.connect(toggle_selected_fill)
+
+	btn_sel_same_color = Button.new()
+	UiIcons.apply_button_icon(btn_sel_same_color, "select_similar", 18.0)
+	btn_sel_same_color.custom_minimum_size = Vector2(32, 30)
+	btn_sel_same_color.focus_mode = Control.FOCUS_NONE
+	btn_sel_same_color.tooltip_text = "Select Same Color"
+	btn_sel_same_color.pressed.connect(select_same_color_as_selection)
+
+	btn_sel_align_h = Button.new()
+	UiIcons.apply_button_icon(btn_sel_align_h, "align_horizontal", 18.0)
+	btn_sel_align_h.custom_minimum_size = Vector2(32, 30)
+	btn_sel_align_h.focus_mode = Control.FOCUS_NONE
+	btn_sel_align_h.tooltip_text = "Align Centers Horizontally"
+	btn_sel_align_h.pressed.connect(func(): align_selection(true))
+
+	btn_sel_align_v = Button.new()
+	UiIcons.apply_button_icon(btn_sel_align_v, "align_vertical", 18.0)
+	btn_sel_align_v.custom_minimum_size = Vector2(32, 30)
+	btn_sel_align_v.focus_mode = Control.FOCUS_NONE
+	btn_sel_align_v.tooltip_text = "Align Centers Vertically"
+	btn_sel_align_v.pressed.connect(func(): align_selection(false))
+
+	btn_sel_reset_rot = Button.new()
+	UiIcons.apply_button_icon(btn_sel_reset_rot, "reset_rotation", 18.0)
+	btn_sel_reset_rot.custom_minimum_size = Vector2(32, 30)
+	btn_sel_reset_rot.focus_mode = Control.FOCUS_NONE
+	btn_sel_reset_rot.tooltip_text = "Straighten (Reset Rotation)"
+	btn_sel_reset_rot.pressed.connect(reset_selection_rotation)
+
+	_sel_action_hbox = m_hbox
+	_sel_btn_map = {
+		"bring_front": b_top,
+		"send_back": b_bottom,
+		"bring_forward": btn_sel_step_up,
+		"send_backward": btn_sel_step_down,
+		"drag_duplicate": b_drag_dup,
+		"duplicate": btn_sel_dup,
+		"copy": b_sel_copy,
+		"cut": btn_sel_cut,
+		"delete": b_del,
+		"color": btn_sel_color,
+		"fill": btn_sel_fill,
+		"rotate_90": btn_sel_rot90,
+		"rotate_ccw": btn_sel_rot_ccw,
+		"reset_rotation": btn_sel_reset_rot,
+		"flip_h": btn_sel_flip_h,
+		"flip_v": btn_sel_flip_v,
+		"align_h": btn_sel_align_h,
+		"align_v": btn_sel_align_v,
+		"select_same_color": btn_sel_same_color,
+		"edit_text": btn_edit_text,
+		"dashed": btn_sel_dashed,
+		"pdf_dual": btn_sel_pdf_dual,
+		"whole_pdf": btn_sel_whole_pdf,
+		"lock_pdf": btn_sel_lock_pdf,
+		"lock_img": btn_sel_lock_img,
+		"arrange_grid": btn_sel_arrange_grid,
+		"add_outline": btn_sel_add_outline
+	}
+
 	# Inline WYSIWYG rich text editor for Text Tool
 	text_editor = RichNoteTextEditor.new()
 	text_editor.visible = false
 	text_editor.content_changed.connect(_on_text_editor_changed)
 	text_editor.selection_changed.connect(_on_text_editor_selection_changed)
 	text_editor.commit_requested.connect(_commit_text_edit)
+	_sync_text_editor_theme()
 	add_child(text_editor)
 
 	# Floating formatting popup while editing text (Bold, Italic, Underline, Strike, Size)
@@ -14597,6 +15967,7 @@ func _setup_gui() -> void:
 
 	var tf_btns := HBoxContainer.new()
 	tf_btns.add_theme_constant_override("separation", 4)
+	tf_btns.alignment = BoxContainer.ALIGNMENT_BEGIN
 	tf_vbox.add_child(tf_btns)
 
 	btn_fmt_bold = Button.new()
@@ -14651,6 +16022,107 @@ func _setup_gui() -> void:
 	tf_size_row.add_theme_constant_override("separation", 6)
 	tf_vbox.add_child(tf_size_row)
 
+	var btn_tf_copy := Button.new()
+	UiIcons.apply_button_icon(btn_tf_copy, "copy", 16.0)
+	btn_tf_copy.focus_mode = Control.FOCUS_NONE
+	btn_tf_copy.tooltip_text = "Copy Text"
+	btn_tf_copy.custom_minimum_size = Vector2(30, 28)
+	btn_tf_copy.pressed.connect(func():
+		if _is_editing_text():
+			DisplayServer.clipboard_set(editing_text.text)
+			text_editor.grab_focus()
+	)
+
+	var btn_tf_cut := Button.new()
+	UiIcons.apply_button_icon(btn_tf_cut, "close", 16.0)
+	btn_tf_cut.focus_mode = Control.FOCUS_NONE
+	btn_tf_cut.tooltip_text = "Cut Text Box"
+	btn_tf_cut.custom_minimum_size = Vector2(30, 28)
+	btn_tf_cut.pressed.connect(func():
+		if _is_editing_text():
+			var t_ref := editing_text
+			_commit_text_edit()
+			selected_texts = [t_ref]
+			selected_texts_map = {t_ref: true}
+			cut_selection()
+	)
+
+	var btn_tf_del := Button.new()
+	UiIcons.apply_button_icon(btn_tf_del, "trash", 16.0)
+	btn_tf_del.focus_mode = Control.FOCUS_NONE
+	btn_tf_del.tooltip_text = "Delete Text Box"
+	btn_tf_del.custom_minimum_size = Vector2(30, 28)
+	btn_tf_del.pressed.connect(func():
+		if _is_editing_text():
+			var t_ref := editing_text
+			_commit_text_edit()
+			selected_texts = [t_ref]
+			selected_texts_map = {t_ref: true}
+			_delete_selection()
+	)
+
+	var tf_col_info := _create_color_swatch_button(Vector2(30, 28), 16.0, "Text Color")
+	btn_tf_color = tf_col_info["btn"]
+	_tf_color_swatch_style = tf_col_info["style"]
+	btn_tf_color.pressed.connect(func(): _toggle_sel_color_popup("text", btn_tf_color))
+
+	btn_tf_font = Button.new()
+	UiIcons.apply_button_icon(btn_tf_font, "font_family", 16.0)
+	btn_tf_font.focus_mode = Control.FOCUS_NONE
+	btn_tf_font.tooltip_text = "Font"
+	btn_tf_font.custom_minimum_size = Vector2(30, 28)
+	btn_tf_font.pressed.connect(func(): _toggle_tf_font_popup(btn_tf_font))
+
+	var btn_tf_clear_fmt := Button.new()
+	UiIcons.apply_button_icon(btn_tf_clear_fmt, "clear_format", 16.0)
+	btn_tf_clear_fmt.focus_mode = Control.FOCUS_NONE
+	btn_tf_clear_fmt.tooltip_text = "Clear Formatting"
+	btn_tf_clear_fmt.custom_minimum_size = Vector2(30, 28)
+	btn_tf_clear_fmt.pressed.connect(func():
+		if _is_editing_text():
+			text_editor.clear_formatting()
+			text_editor.grab_focus()
+	)
+
+	var btn_tf_sel_all := Button.new()
+	UiIcons.apply_button_icon(btn_tf_sel_all, "select_all", 16.0)
+	btn_tf_sel_all.focus_mode = Control.FOCUS_NONE
+	btn_tf_sel_all.tooltip_text = "Select All (Ctrl+A)"
+	btn_tf_sel_all.custom_minimum_size = Vector2(30, 28)
+	btn_tf_sel_all.pressed.connect(func():
+		if _is_editing_text():
+			text_editor.select_all_text()
+			text_editor.grab_focus()
+	)
+
+	var btn_tf_paste := Button.new()
+	UiIcons.apply_button_icon(btn_tf_paste, "paste", 16.0)
+	btn_tf_paste.focus_mode = Control.FOCUS_NONE
+	btn_tf_paste.tooltip_text = "Paste Text (Ctrl+V)"
+	btn_tf_paste.custom_minimum_size = Vector2(30, 28)
+	btn_tf_paste.pressed.connect(func():
+		if _is_editing_text():
+			text_editor.paste_clipboard_text()
+			text_editor.grab_focus()
+	)
+
+	_tf_btns_hbox = tf_btns
+	_tf_size_row = tf_size_row
+	_tf_btn_map = {
+		"bold": btn_fmt_bold,
+		"italic": btn_fmt_italic,
+		"underline": btn_fmt_underline,
+		"strike": btn_fmt_strike,
+		"color": btn_tf_color,
+		"font": btn_tf_font,
+		"clear_format": btn_tf_clear_fmt,
+		"select_all": btn_tf_sel_all,
+		"copy": btn_tf_copy,
+		"paste": btn_tf_paste,
+		"cut": btn_tf_cut,
+		"delete": btn_tf_del
+	}
+
 	var l_fsz := Label.new()
 	l_fsz.text = "Size"
 	tf_size_row.add_child(l_fsz)
@@ -14662,6 +16134,7 @@ func _setup_gui() -> void:
 	slider_fmt_size.value = 20.0
 	slider_fmt_size.focus_mode = Control.FOCUS_NONE
 	slider_fmt_size.custom_minimum_size = Vector2(105, 0)
+	slider_fmt_size.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	slider_fmt_size.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	slider_fmt_size.drag_started.connect(func(): _fmt_size_dragging = true)
 	slider_fmt_size.drag_ended.connect(func(_vc: bool):
@@ -14683,7 +16156,8 @@ func _setup_gui() -> void:
 
 	lbl_fmt_size = Label.new()
 	lbl_fmt_size.text = "20"
-	lbl_fmt_size.custom_minimum_size = Vector2(28, 0)
+	lbl_fmt_size.custom_minimum_size = Vector2(32, 0)
+	lbl_fmt_size.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	tf_size_row.add_child(lbl_fmt_size)
 
 	add_child(text_format_menu)
@@ -14739,6 +16213,7 @@ func _setup_gui() -> void:
 	lbl_top_size = Label.new()
 	lbl_top_size.text = "2.5"
 	lbl_top_size.custom_minimum_size = Vector2(36, 0)
+	lbl_top_size.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	top_size_row.add_child(lbl_top_size)
 
 	top_opacity_row = HBoxContainer.new()
@@ -14775,6 +16250,7 @@ func _setup_gui() -> void:
 	lbl_top_opacity = Label.new()
 	lbl_top_opacity.text = "48%"
 	lbl_top_opacity.custom_minimum_size = Vector2(36, 0)
+	lbl_top_opacity.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	top_opacity_row.add_child(lbl_top_opacity)
 
 	add_child(selection_top_bar)
@@ -14793,6 +16269,7 @@ func _setup_gui() -> void:
 
 	var tm_hbox := HBoxContainer.new()
 	tm_hbox.add_theme_constant_override("separation", 4)
+	tm_hbox.alignment = BoxContainer.ALIGNMENT_BEGIN
 	touch_context_menu.add_child(tm_hbox)
 
 	btn_touch_copy = Button.new()
@@ -14831,8 +16308,1111 @@ func _setup_gui() -> void:
 	)
 	tm_hbox.add_child(btn_touch_paste)
 
+	var btn_touch_dup := Button.new()
+	btn_touch_dup.text = "Duplicate"
+	btn_touch_dup.focus_mode = Control.FOCUS_NONE
+	btn_touch_dup.pressed.connect(func():
+		duplicate_selection()
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_front := Button.new()
+	btn_touch_front.text = "Front"
+	btn_touch_front.focus_mode = Control.FOCUS_NONE
+	btn_touch_front.pressed.connect(func():
+		bring_selection_to_top()
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_back := Button.new()
+	btn_touch_back.text = "Back"
+	btn_touch_back.focus_mode = Control.FOCUS_NONE
+	btn_touch_back.pressed.connect(func():
+		send_selection_to_bottom()
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_outline := Button.new()
+	btn_touch_outline.text = "Outline"
+	btn_touch_outline.focus_mode = Control.FOCUS_NONE
+	btn_touch_outline.pressed.connect(func():
+		add_selection_to_custom_outline(0)
+		_hide_touch_context_menu()
+	)
+
+	var tm_col_info := _create_color_swatch_button(Vector2(30, 28), 16.0, "Change Color")
+	btn_touch_color = tm_col_info["btn"]
+	_touch_color_swatch_style = tm_col_info["style"]
+	btn_touch_color.pressed.connect(func():
+		var anc := touch_context_menu
+		_toggle_sel_color_popup("touch", anc)
+		_hide_touch_context_menu(true)
+	)
+
+	btn_touch_fill = Button.new()
+	btn_touch_fill.text = "Fill"
+	btn_touch_fill.focus_mode = Control.FOCUS_NONE
+	btn_touch_fill.pressed.connect(func():
+		toggle_selected_fill()
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_flip_h := Button.new()
+	btn_touch_flip_h.text = "Flip H"
+	btn_touch_flip_h.focus_mode = Control.FOCUS_NONE
+	btn_touch_flip_h.pressed.connect(func():
+		flip_selection(true)
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_flip_v := Button.new()
+	btn_touch_flip_v.text = "Flip V"
+	btn_touch_flip_v.focus_mode = Control.FOCUS_NONE
+	btn_touch_flip_v.pressed.connect(func():
+		flip_selection(false)
+		_hide_touch_context_menu()
+	)
+
+	var btn_touch_rot90 := Button.new()
+	btn_touch_rot90.text = "Rotate"
+	btn_touch_rot90.focus_mode = Control.FOCUS_NONE
+	btn_touch_rot90.pressed.connect(func():
+		rotate_selection_90(true)
+		_hide_touch_context_menu()
+	)
+
+	_tm_hbox = tm_hbox
+	_tm_btn_map = {
+		"copy": btn_touch_copy,
+		"cut": btn_touch_cut,
+		"delete": btn_touch_delete,
+		"paste": btn_touch_paste,
+		"duplicate": btn_touch_dup,
+		"color": btn_touch_color,
+		"fill": btn_touch_fill,
+		"flip_h": btn_touch_flip_h,
+		"flip_v": btn_touch_flip_v,
+		"rotate_90": btn_touch_rot90,
+		"bring_front": btn_touch_front,
+		"send_back": btn_touch_back,
+		"add_outline": btn_touch_outline
+	}
+
+	_rebuild_popup_toolbar_layouts()
+
+	# Floating inline color picker popup (shared by Selection, Text Format, and Touch menus)
+	_sel_color_popup = PanelContainer.new()
+	_sel_color_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	_sel_color_popup.visible = false
+	_sel_color_popup.z_index = 115
+	var cp_style := m_style.duplicate() as StyleBoxFlat
+	cp_style.content_margin_left = 6
+	cp_style.content_margin_right = 6
+	cp_style.content_margin_top = 6
+	cp_style.content_margin_bottom = 6
+	_sel_color_popup.add_theme_stylebox_override("panel", cp_style)
+	var cp_vbox := VBoxContainer.new()
+	cp_vbox.add_theme_constant_override("separation", 6)
+	_sel_color_popup.add_child(cp_vbox)
+	_sel_color_quick_row = HBoxContainer.new()
+	_sel_color_quick_row.add_theme_constant_override("separation", 5)
+	_sel_color_quick_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	cp_vbox.add_child(_sel_color_quick_row)
+	_sel_color_picker = ColorPicker.new()
+	UiIcons.configure_simple_color_picker(_sel_color_picker, 148, 126, 18)
+	_sel_color_picker.color_changed.connect(func(col: Color):
+		if _syncing_sel_color_picker:
+			return
+		_refresh_sel_color_quick_checks(col)
+		if _sel_color_popup_mode == "text":
+			if _is_editing_text():
+				var store_tc := dark_unadapt_color(col) if dark_mode else col
+				text_editor.apply_color(store_tc)
+				_sync_text_editor_layout()
+				_update_text_format_menu()
+				_sync_popup_color_swatches()
+				tool_changed.emit()
+		elif _sel_color_popup_mode == "selection" or _sel_color_popup_mode == "touch":
+			var is_hl_sel := (not selected_strokes.is_empty() and selected_strokes[0].is_highlighter)
+			var store_sc := dark_unadapt_color(col) if (dark_mode and not is_hl_sel) else col
+			_change_selected_strokes_color(store_sc, true)
+			_sync_popup_color_swatches()
+			tool_changed.emit()
+	)
+	cp_vbox.add_child(_sel_color_picker)
+	add_child(_sel_color_popup)
+
+	# Floating font family picker popup for Text Format menu
+	_tf_font_popup = PanelContainer.new()
+	_tf_font_popup.mouse_filter = Control.MOUSE_FILTER_STOP
+	_tf_font_popup.visible = false
+	_tf_font_popup.z_index = 115
+	var fp_style := m_style.duplicate() as StyleBoxFlat
+	fp_style.content_margin_left = 6
+	fp_style.content_margin_right = 6
+	fp_style.content_margin_top = 6
+	fp_style.content_margin_bottom = 6
+	_tf_font_popup.add_theme_stylebox_override("panel", fp_style)
+	_tf_font_list = VBoxContainer.new()
+	_tf_font_list.add_theme_constant_override("separation", 3)
+	_tf_font_popup.add_child(_tf_font_list)
+	add_child(_tf_font_popup)
+
+	_popup_drop_indicator = ColorRect.new()
+	_popup_drop_indicator.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_popup_drop_indicator.visible = false
+	_popup_drop_indicator.z_index = 120
+	add_child(_popup_drop_indicator)
+
+	_popup_drag_ghost = PanelContainer.new()
+	_popup_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_popup_drag_ghost.visible = false
+	_popup_drag_ghost.z_index = 130
+	var pg_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+	pg_sb.bg_color = Color(0.12, 0.14, 0.18, 0.94)
+	pg_sb.border_color = Color(1, 1, 1, 0.25)
+	pg_sb.set_border_width_all(1)
+	pg_sb.set_corner_radius_all(6)
+	pg_sb.content_margin_left = 8
+	pg_sb.content_margin_right = 8
+	pg_sb.content_margin_top = 4
+	pg_sb.content_margin_bottom = 4
+	_popup_drag_ghost.add_theme_stylebox_override("panel", pg_sb)
+	var pg_lbl := Label.new()
+	pg_lbl.name = "GhostLabel"
+	pg_lbl.add_theme_font_size_override("font_size", 11)
+	_popup_drag_ghost.add_child(pg_lbl)
+	add_child(_popup_drag_ghost)
+
 	add_child(touch_context_menu)
 	
 	add_child(toolbar_panel)
 	if not show_internal_toolbar:
 		toolbar_panel.visible = false
+
+
+static func _sanitize_popup_items(raw: Variant, catalog: Array[Dictionary], defaults: Array[String]) -> Array[String]:
+	var valid := {}
+	for entry in catalog:
+		valid[str(entry["id"])] = true
+	var out: Array[String] = []
+	var seen := {}
+	if raw is Array:
+		for v in (raw as Array):
+			var sid := str(v)
+			if sid == "spacer":
+				out.append(sid)
+			elif valid.has(sid) and not seen.has(sid):
+				seen[sid] = true
+				out.append(sid)
+	else:
+		out = defaults.duplicate()
+	var has_btn := false
+	for x in out:
+		if x != "spacer":
+			has_btn = true
+			break
+	if not has_btn and not defaults.is_empty():
+		out.append(defaults[0])
+	return out
+
+
+static func get_selection_catalog_for_scope(scope: String) -> Array[Dictionary]:
+	if scope.is_empty() or scope == "all":
+		return SELECTION_POPUP_CATALOG
+	var out: Array[Dictionary] = []
+	for entry in SELECTION_POPUP_CATALOG:
+		var sc_arr: Array = entry.get("scopes", [])
+		if sc_arr.has(scope):
+			out.append(entry)
+	return out
+
+
+static func get_default_selection_items_for_scope(scope: String) -> Array[String]:
+	if scope.is_empty() or scope == "all":
+		return DEFAULT_SELECTION_POPUP_ITEMS.duplicate()
+	var valid := {}
+	for entry in get_selection_catalog_for_scope(scope):
+		valid[str(entry["id"])] = true
+	var out: Array[String] = []
+	for id in DEFAULT_SELECTION_POPUP_ITEMS:
+		if valid.has(id):
+			out.append(id)
+	if out.is_empty():
+		var cat := get_selection_catalog_for_scope(scope)
+		if not cat.is_empty():
+			out.append(str(cat[0]["id"]))
+	return out
+
+
+static func filter_selection_items_for_scope(items: Array[String], scope: String) -> Array[String]:
+	if scope.is_empty() or scope == "all":
+		return items.duplicate()
+	var valid := {}
+	for entry in get_selection_catalog_for_scope(scope):
+		valid[str(entry["id"])] = true
+	var out: Array[String] = []
+	for id in items:
+		if id == "spacer":
+			if not out.is_empty() and out[out.size() - 1] != "spacer":
+				out.append(id)
+		elif valid.has(id):
+			out.append(id)
+	while not out.is_empty() and out[out.size() - 1] == "spacer":
+		out.remove_at(out.size() - 1)
+	if out.is_empty():
+		return get_default_selection_items_for_scope(scope)
+	return out
+
+
+func get_active_selection_popup_scope() -> String:
+	if not _has_selection():
+		return "all"
+	var has_st := not selected_strokes.is_empty()
+	var has_tx := not selected_texts.is_empty()
+	var has_pdf := false
+	var has_img := false
+	for img in selected_images:
+		if img.is_pdf_document_page():
+			has_pdf = true
+		else:
+			has_img = true
+	if has_pdf and not has_st and not has_tx and not has_img:
+		return "pdf"
+	if has_img and not has_st and not has_tx and not has_pdf:
+		return "image"
+	if has_tx and not has_st and not has_pdf and not has_img:
+		return "text_box"
+	if has_st and not has_tx and not has_pdf and not has_img:
+		return "stroke"
+	return "all"
+
+
+func get_selection_popup_items_for_scope(scope: String) -> Array[String]:
+	if scope.is_empty() or scope == "all":
+		return selection_popup_items
+	if selection_popup_by_scope.has(scope):
+		return selection_popup_by_scope[scope]
+	return filter_selection_items_for_scope(selection_popup_items, scope)
+
+
+func apply_popup_toolbar_config(cfg: Dictionary) -> void:
+	if cfg.has("selection"):
+		selection_popup_items = _sanitize_popup_items(cfg["selection"], SELECTION_POPUP_CATALOG, DEFAULT_SELECTION_POPUP_ITEMS)
+	if cfg.has("selection_scopes"):
+		var next_sc := {}
+		var raw_sc: Variant = cfg["selection_scopes"]
+		if raw_sc is Dictionary:
+			for sc_key_var in (raw_sc as Dictionary).keys():
+				var sc_key := str(sc_key_var)
+				if sc_key == "all" or not SELECTION_POPUP_SCOPES.has(sc_key):
+					continue
+				next_sc[sc_key] = _sanitize_popup_items((raw_sc as Dictionary)[sc_key_var], get_selection_catalog_for_scope(sc_key), get_default_selection_items_for_scope(sc_key))
+		selection_popup_by_scope = next_sc
+	if cfg.has("text"):
+		text_popup_items = _sanitize_popup_items(cfg["text"], TEXT_POPUP_CATALOG, DEFAULT_TEXT_POPUP_ITEMS)
+	if cfg.has("text_show_size"):
+		text_popup_show_size = bool(cfg["text_show_size"])
+	if cfg.has("touch"):
+		touch_menu_items = _sanitize_popup_items(cfg["touch"], TOUCH_MENU_CATALOG, DEFAULT_TOUCH_MENU_ITEMS)
+	_last_sel_popup_layout_key = ""
+	_rebuild_popup_toolbar_layouts()
+	if selection_menu != null and selection_menu.visible:
+		_update_selection_menu()
+	if text_format_menu != null and text_format_menu.visible:
+		_update_text_format_menu()
+
+
+func _get_popup_items_for_kind(kind: String) -> Array[String]:
+	if kind == "text":
+		return text_popup_items
+	if kind == "touch":
+		return touch_menu_items
+	return get_selection_popup_items_for_scope(_popup_edit_sel_scope)
+
+
+func get_popup_edit_panel(kind: String) -> PanelContainer:
+	if kind == "selection":
+		return selection_menu
+	if kind == "text":
+		return text_format_menu
+	if kind == "touch":
+		return touch_context_menu
+	return null
+
+
+func _get_popup_hbox_for_kind(kind: String) -> HBoxContainer:
+	if kind == "selection":
+		return _sel_action_hbox
+	if kind == "text":
+		return _tf_btns_hbox
+	if kind == "touch":
+		return _tm_hbox
+	return null
+
+
+func _get_popup_btn_map_for_kind(kind: String) -> Dictionary:
+	if kind == "selection":
+		return _sel_btn_map
+	if kind == "text":
+		return _tf_btn_map
+	if kind == "touch":
+		return _tm_btn_map
+	return {}
+
+
+func _is_point_on_popup_slider_or_dragdup(kind: String, gpos: Vector2) -> bool:
+	var panel := get_popup_edit_panel(kind)
+	if panel == null:
+		return false
+	for sld_var in [selection_size_slider, selection_opacity_slider, selection_fill_opacity_slider, selection_arrow_size_slider, selection_corner_radius_slider, slider_sel_coord_step, slider_fmt_size]:
+		var sld := sld_var as Control
+		if sld != null and sld.is_visible_in_tree() and panel.is_ancestor_of(sld) and sld.get_global_rect().grow(6.0).has_point(gpos):
+			return true
+	if kind == "selection" and _sel_btn_map.has("drag_duplicate"):
+		var dd := _sel_btn_map["drag_duplicate"] as Control
+		if dd != null and dd.is_visible_in_tree() and dd.get_global_rect().has_point(gpos):
+			return true
+	return false
+
+
+func _on_popup_hold_timeout() -> void:
+	if _popup_hold_kind.is_empty() or not _popup_edit_kind.is_empty():
+		return
+	var k := _popup_hold_kind
+	_popup_hold_triggered = true
+	popup_toolbar_edit_requested.emit(k)
+
+
+func _handle_popup_toolbar_input(event: InputEvent) -> bool:
+	# 1. Active drag-to-reorder / drag-off-to-remove on a popup toolbar being edited
+	if _popup_drag_slot_idx != -1 and not _popup_edit_kind.is_empty():
+		var is_move: bool = (event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and _popup_drag_touch_idx == -1) or (event is InputEventScreenDrag and event.index == _popup_drag_touch_idx)
+		var is_rel: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION and _popup_drag_touch_idx == -1) or (event is InputEventScreenTouch and (not event.pressed or event.is_canceled()) and event.index == _popup_drag_touch_idx)
+		if is_move:
+			var gpos: Vector2 = (event as InputEventScreenDrag).position if event is InputEventScreenDrag else ((event as InputEventMouseMotion).global_position if (event as InputEventMouseMotion).global_position != Vector2.ZERO else get_global_mouse_position())
+			if not _popup_drag_active and gpos.distance_to(_popup_drag_start) > 6.0:
+				_popup_drag_active = true
+				for sl in _popup_edit_slots:
+					if int(sl["idx"]) == _popup_drag_slot_idx and is_instance_valid(sl["node"]):
+						(sl["node"] as Control).modulate.a = 0.45
+			if _popup_drag_active:
+				_update_popup_reorder_indicator(gpos)
+			get_viewport().set_input_as_handled()
+			return true
+		elif is_rel:
+			var src_i := _popup_drag_slot_idx
+			var dst_i := _popup_drop_target_idx
+			var rm_ready := _popup_drag_remove_ready
+			var was_drag := _popup_drag_active
+			var kind := _popup_edit_kind
+			_popup_drag_slot_idx = -1
+			_popup_drag_active = false
+			_popup_drop_target_idx = -1
+			_popup_drag_remove_ready = false
+			_popup_drag_touch_idx = -1
+			if _popup_drop_indicator != null:
+				_popup_drop_indicator.visible = false
+			if _popup_drag_ghost != null:
+				_popup_drag_ghost.visible = false
+			for sl in _popup_edit_slots:
+				if is_instance_valid(sl["node"]):
+					(sl["node"] as Control).modulate.a = 1.0
+			if was_drag and rm_ready:
+				_remove_popup_item_at(kind, src_i)
+			elif was_drag and dst_i != -1:
+				_reorder_popup_item(kind, src_i, dst_i)
+			get_viewport().set_input_as_handled()
+			return true
+		return false
+
+	# 2. Long-press anywhere on a visible popup toolbar to start editing it
+	if not _popup_edit_kind.is_empty():
+		return false
+	var is_press: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION) or (event is InputEventScreenTouch and event.pressed and not event.is_canceled())
+	if is_press:
+		var gpos: Vector2 = (event as InputEventScreenTouch).position if event is InputEventScreenTouch else ((event as InputEventMouseButton).global_position if (event as InputEventMouseButton).global_position != Vector2.ZERO else get_global_mouse_position())
+		for k in ["selection", "text", "touch"]:
+			var pnl := get_popup_edit_panel(k)
+			if pnl != null and pnl.is_visible_in_tree() and pnl.get_global_rect().has_point(gpos):
+				if not _is_point_on_popup_slider_or_dragdup(k, gpos):
+					_popup_hold_kind = k
+					_popup_hold_start = gpos
+					_popup_hold_touch_idx = (event as InputEventScreenTouch).index if event is InputEventScreenTouch else -1
+					_popup_hold_triggered = false
+					if _popup_hold_timer != null:
+						_popup_hold_timer.start()
+				break
+		return false
+	if _popup_hold_kind != "" or _popup_hold_triggered:
+		var is_move2: bool = (event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and _popup_hold_touch_idx == -1) or (event is InputEventScreenDrag and event.index == _popup_hold_touch_idx)
+		var is_rel2: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION and _popup_hold_touch_idx == -1) or (event is InputEventScreenTouch and (not event.pressed or event.is_canceled()) and event.index == _popup_hold_touch_idx)
+		if is_move2:
+			var gpos2: Vector2 = (event as InputEventScreenDrag).position if event is InputEventScreenDrag else ((event as InputEventMouseMotion).global_position if (event as InputEventMouseMotion).global_position != Vector2.ZERO else get_global_mouse_position())
+			if gpos2.distance_to(_popup_hold_start) > 10.0:
+				if _popup_hold_timer != null:
+					_popup_hold_timer.stop()
+				_popup_hold_kind = ""
+		elif is_rel2:
+			if _popup_hold_timer != null:
+				_popup_hold_timer.stop()
+			var was_trig := _popup_hold_triggered
+			_popup_hold_kind = ""
+			_popup_hold_touch_idx = -1
+			_popup_hold_triggered = false
+			if was_trig:
+				get_viewport().set_input_as_handled()
+				return true
+	return false
+
+
+func set_popup_toolbar_edit_mode(kind: String, sel_scope: String = "all") -> void:
+	if not kind.is_empty():
+		_hide_sel_color_popup()
+		_hide_tf_font_popup()
+	var norm_scope := sel_scope if (kind == "selection" and SELECTION_POPUP_SCOPES.has(sel_scope)) else "all"
+	if _popup_edit_kind == kind and _popup_edit_sel_scope == norm_scope:
+		if not kind.is_empty():
+			_rebuild_popup_toolbar_layouts()
+		return
+	var prev_kind := _popup_edit_kind
+	_popup_edit_kind = kind
+	_popup_edit_sel_scope = norm_scope
+	_popup_drag_slot_idx = -1
+	_popup_drag_active = false
+	_popup_drop_target_idx = -1
+	_popup_drag_remove_ready = false
+	_popup_drag_touch_idx = -1
+	if _popup_hold_timer != null:
+		_popup_hold_timer.stop()
+	_popup_hold_kind = ""
+	_popup_hold_triggered = false
+	if _popup_drop_indicator != null:
+		_popup_drop_indicator.visible = false
+	if _popup_drag_ghost != null:
+		_popup_drag_ghost.visible = false
+	_rebuild_popup_toolbar_layouts()
+	if not prev_kind.is_empty() and prev_kind != kind:
+		if prev_kind == "selection":
+			_update_selection_menu()
+		elif prev_kind == "text":
+			_update_text_format_menu()
+		elif prev_kind == "touch":
+			_hide_touch_context_menu()
+	if not kind.is_empty():
+		var pnl := get_popup_edit_panel(kind)
+		if pnl != null:
+			var was_vis := pnl.visible
+			pnl.visible = true
+			pnl.reset_size()
+			var m_sz := pnl.get_combined_minimum_size()
+			if not was_vis or pnl.position.x < 4.0 or pnl.position.y < 4.0 or pnl.position.y + m_sz.y > size.y:
+				var px := maxf(12.0, (size.x - m_sz.x) * 0.5)
+				var py := clampf(selection_top_bar_y + 12.0, 12.0, maxf(12.0, size.y - m_sz.y - 12.0))
+				pnl.position = Vector2(px, py)
+
+
+func get_popup_edit_drop_info(kind: String, gpos: Vector2) -> Dictionary:
+	var pnl := get_popup_edit_panel(kind)
+	if pnl == null or not pnl.is_visible_in_tree():
+		return {"over": false, "idx": -1, "indicator_rect": Rect2()}
+	var pr := pnl.get_global_rect().grow(36.0)
+	if not pr.has_point(gpos):
+		return {"over": false, "idx": -1, "indicator_rect": Rect2()}
+	var items := _get_popup_items_for_kind(kind)
+	if _popup_edit_kind != kind or _popup_edit_slots.is_empty():
+		var r_end := pnl.get_global_rect()
+		return {"over": true, "idx": items.size(), "indicator_rect": Rect2(r_end.end.x - 4.0, r_end.position.y + 4.0, 3.0, maxf(18.0, r_end.size.y - 8.0))}
+	var best_idx := 0
+	var best_dist := INF
+	var ind_rect := Rect2()
+	for sl in _popup_edit_slots:
+		var node: Control = sl["node"]
+		if not is_instance_valid(node):
+			continue
+		var r := node.get_global_rect()
+		var idx: int = int(sl["idx"])
+		var d_before := absf(gpos.x - r.position.x)
+		if d_before < best_dist:
+			best_dist = d_before
+			best_idx = idx
+			ind_rect = Rect2(r.position.x - 2.0, r.position.y, 3.0, r.size.y)
+		var d_after := absf(gpos.x - r.end.x)
+		if d_after < best_dist:
+			best_dist = d_after
+			best_idx = idx + 1
+			ind_rect = Rect2(r.end.x - 1.0, r.position.y, 3.0, r.size.y)
+	return {"over": true, "idx": best_idx, "indicator_rect": ind_rect}
+
+
+func _update_popup_reorder_indicator(gpos: Vector2) -> void:
+	var pnl := get_popup_edit_panel(_popup_edit_kind)
+	if _popup_drop_indicator == null or pnl == null or _popup_edit_slots.is_empty():
+		return
+	var items := _get_popup_items_for_kind(_popup_edit_kind)
+	var src_id := items[_popup_drag_slot_idx] if (_popup_drag_slot_idx >= 0 and _popup_drag_slot_idx < items.size()) else ""
+	_popup_drag_remove_ready = false
+	var pr := pnl.get_global_rect().grow(54.0)
+	if not pr.has_point(gpos):
+		_popup_drag_remove_ready = true
+		_popup_drop_target_idx = -1
+		_popup_drop_indicator.visible = false
+		if _popup_drag_ghost != null:
+			var gl := _popup_drag_ghost.get_node_or_null("GhostLabel") as Label
+			if gl != null:
+				gl.text = "Release to remove: %s" % src_id
+				gl.modulate = Color(1.0, 0.45, 0.45)
+			_popup_drag_ghost.position = (gpos - global_position) + Vector2(12, 12)
+			_popup_drag_ghost.visible = true
+		return
+	var best_idx := 0
+	var best_dist := INF
+	var ind_rect := Rect2()
+	for sl in _popup_edit_slots:
+		var node: Control = sl["node"]
+		if not is_instance_valid(node):
+			continue
+		var r := node.get_global_rect()
+		var idx: int = int(sl["idx"])
+		var d_before := absf(gpos.x - r.position.x)
+		if d_before < best_dist:
+			best_dist = d_before
+			best_idx = idx
+			ind_rect = Rect2(r.position.x - 2.0, r.position.y, 3.0, r.size.y)
+		var d_after := absf(gpos.x - r.end.x)
+		if d_after < best_dist:
+			best_dist = d_after
+			best_idx = idx + 1
+			ind_rect = Rect2(r.end.x - 1.0, r.position.y, 3.0, r.size.y)
+	_popup_drop_target_idx = best_idx
+	_popup_drop_indicator.color = _get_sel_accent(0.95)
+	_popup_drop_indicator.position = ind_rect.position - global_position
+	_popup_drop_indicator.size = ind_rect.size
+	_popup_drop_indicator.visible = true
+	if _popup_drag_ghost != null:
+		var gl2 := _popup_drag_ghost.get_node_or_null("GhostLabel") as Label
+		if gl2 != null:
+			gl2.text = src_id
+			gl2.modulate = Color.WHITE
+		_popup_drag_ghost.position = (gpos - global_position) + Vector2(12, 12)
+		_popup_drag_ghost.visible = true
+
+
+func _remove_popup_item_at(kind: String, idx: int) -> void:
+	var next_arr := _get_popup_items_for_kind(kind).duplicate()
+	if idx < 0 or idx >= next_arr.size():
+		return
+	var rm_id: String = str(next_arr[idx])
+	if rm_id != "spacer":
+		var non_sp := 0
+		for x in next_arr:
+			if x != "spacer":
+				non_sp += 1
+		if non_sp <= 1:
+			return
+	next_arr.remove_at(idx)
+	if kind == "selection" and _popup_edit_sel_scope != "all":
+		selection_popup_by_scope[_popup_edit_sel_scope] = next_arr
+		_last_sel_popup_layout_key = ""
+		_rebuild_popup_toolbar_layouts()
+		popup_toolbar_items_changed.emit("selection:" + _popup_edit_sel_scope, next_arr)
+	else:
+		apply_popup_toolbar_config({kind: next_arr})
+		popup_toolbar_items_changed.emit(kind, next_arr)
+
+
+func _reorder_popup_item(kind: String, from_idx: int, to_idx: int) -> void:
+	var next_arr := _get_popup_items_for_kind(kind).duplicate()
+	if from_idx < 0 or from_idx >= next_arr.size():
+		return
+	var dst := clampi(to_idx, 0, next_arr.size())
+	if dst == from_idx or dst == from_idx + 1:
+		return
+	var mv: String = str(next_arr[from_idx])
+	next_arr.remove_at(from_idx)
+	if dst > from_idx:
+		dst -= 1
+	next_arr.insert(clampi(dst, 0, next_arr.size()), mv)
+	if kind == "selection" and _popup_edit_sel_scope != "all":
+		selection_popup_by_scope[_popup_edit_sel_scope] = next_arr
+		_last_sel_popup_layout_key = ""
+		_rebuild_popup_toolbar_layouts()
+		popup_toolbar_items_changed.emit("selection:" + _popup_edit_sel_scope, next_arr)
+	else:
+		apply_popup_toolbar_config({kind: next_arr})
+		popup_toolbar_items_changed.emit(kind, next_arr)
+
+
+func _wrap_popup_edit_slot(kind: String, slot_idx: int, item_id: String, inner: Control, can_remove: bool) -> PanelContainer:
+	var acc := _get_sel_accent(1.0)
+	var wrap := PanelContainer.new()
+	wrap.mouse_filter = Control.MOUSE_FILTER_STOP
+	wrap.mouse_default_cursor_shape = Control.CURSOR_MOVE
+	wrap.tooltip_text = "Drag to reorder (%s)" % item_id
+	var ws := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+	ws.bg_color = Color(acc.r, acc.g, acc.b, 0.14 if item_id != "spacer" else 0.08)
+	ws.border_color = Color(acc.r, acc.g, acc.b, 0.72)
+	ws.set_border_width_all(1)
+	ws.set_corner_radius_all(5)
+	ws.content_margin_left = 2
+	ws.content_margin_right = 2
+	ws.content_margin_top = 2
+	ws.content_margin_bottom = 2
+	wrap.add_theme_stylebox_override("panel", ws)
+
+	var host := Control.new()
+	host.mouse_filter = Control.MOUSE_FILTER_PASS
+	wrap.add_child(host)
+
+	var mc := MarginContainer.new()
+	mc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mc.add_theme_constant_override("margin_top", 4)
+	mc.add_theme_constant_override("margin_right", 4)
+	host.add_child(mc)
+
+	inner.visible = true
+	if not inner.has_meta("_orig_mf"):
+		inner.set_meta("_orig_mf", int(inner.mouse_filter))
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mc.add_child(inner)
+	var min_sz := inner.get_combined_minimum_size() + Vector2(6, 6)
+	host.custom_minimum_size = Vector2(maxf(20.0, min_sz.x), maxf(24.0, min_sz.y))
+
+	if can_remove:
+		var rm := Button.new()
+		rm.text = "×"
+		rm.focus_mode = Control.FOCUS_NONE
+		rm.mouse_filter = Control.MOUSE_FILTER_STOP
+		rm.custom_minimum_size = Vector2(14, 14)
+		rm.size = Vector2(14, 14)
+		rm.add_theme_font_size_override("font_size", 10)
+		rm.tooltip_text = "Remove from popup"
+		var rs := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+		rs.bg_color = Color(0.86, 0.24, 0.24, 0.96)
+		rs.set_corner_radius_all(7)
+		rs.content_margin_left = 0
+		rs.content_margin_right = 0
+		rs.content_margin_top = 0
+		rs.content_margin_bottom = 0
+		rm.add_theme_stylebox_override("normal", rs)
+		rm.add_theme_stylebox_override("hover", rs)
+		rm.add_theme_stylebox_override("pressed", rs)
+		rm.add_theme_color_override("font_color", Color.WHITE)
+		rm.set_anchors_preset(Control.PRESET_TOP_RIGHT)
+		rm.offset_left = -13
+		rm.offset_right = 1
+		rm.offset_top = -1
+		rm.offset_bottom = 13
+		var cap_k := kind
+		var cap_i := slot_idx
+		rm.pressed.connect(func(): _remove_popup_item_at(cap_k, cap_i))
+		host.add_child(rm)
+
+	var drag_i := slot_idx
+	wrap.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed and ev.device != InputEvent.DEVICE_ID_EMULATION:
+			_popup_drag_slot_idx = drag_i
+			_popup_drag_touch_idx = -1
+			_popup_drag_active = false
+			_popup_drop_target_idx = drag_i
+			_popup_drag_start = (ev as InputEventMouseButton).global_position if (ev as InputEventMouseButton).global_position != Vector2.ZERO else get_global_mouse_position()
+			wrap.accept_event()
+		elif ev is InputEventScreenTouch and ev.pressed and not ev.is_canceled():
+			_popup_drag_slot_idx = drag_i
+			_popup_drag_touch_idx = (ev as InputEventScreenTouch).index
+			_popup_drag_active = false
+			_popup_drop_target_idx = drag_i
+			_popup_drag_start = (ev as InputEventScreenTouch).position
+			wrap.accept_event()
+	)
+	return wrap
+
+
+func _rebuild_single_popup_row(hbox: HBoxContainer, btn_map: Dictionary, items: Array[String], kind: String = "") -> void:
+	if hbox == null:
+		return
+	var btn_vals := btn_map.values()
+	var is_editing := (not kind.is_empty() and _popup_edit_kind == kind)
+	if is_editing:
+		_popup_edit_slots.clear()
+	for bv in btn_vals:
+		var ctrl_b := bv as Control
+		if ctrl_b != null and ctrl_b.get_parent() != null:
+			ctrl_b.get_parent().remove_child(ctrl_b)
+		if ctrl_b != null and not is_editing and ctrl_b.has_meta("_orig_mf"):
+			ctrl_b.mouse_filter = int(ctrl_b.get_meta("_orig_mf", Control.MOUSE_FILTER_STOP)) as Control.MouseFilter
+			ctrl_b.remove_meta("_orig_mf")
+	var children := hbox.get_children()
+	for ch in children:
+		hbox.remove_child(ch)
+		if not btn_vals.has(ch):
+			ch.queue_free()
+	var non_sp := 0
+	for x in items:
+		if x != "spacer":
+			non_sp += 1
+	for i in range(items.size()):
+		var id := items[i]
+		var inner: Control = null
+		if id == "spacer":
+			var sep := VSeparator.new()
+			if is_editing:
+				sep.custom_minimum_size = Vector2(10, 22)
+			inner = sep
+		elif btn_map.has(id):
+			inner = btn_map[id]
+		if inner == null:
+			continue
+		if is_editing:
+			var can_rm := (id == "spacer") or (non_sp > 1)
+			var slot_wrap := _wrap_popup_edit_slot(kind, i, id, inner, can_rm)
+			hbox.add_child(slot_wrap)
+			_popup_edit_slots.append({"idx": i, "id": id, "node": slot_wrap})
+		else:
+			hbox.add_child(inner)
+
+
+func _sync_selection_popup_slider_alignment() -> void:
+	UiIcons.align_slider_rows([
+		selection_size_row,
+		selection_opacity_row,
+		selection_fill_opacity_row,
+		selection_arrow_size_row,
+		selection_corner_radius_row,
+		selection_coord_step_row
+	], selection_menu, 38.0)
+
+
+func _rebuild_popup_toolbar_layouts() -> void:
+	var sel_layout_items := get_selection_popup_items_for_scope(_popup_edit_sel_scope if _popup_edit_kind == "selection" else get_active_selection_popup_scope())
+	_rebuild_single_popup_row(_sel_action_hbox, _sel_btn_map, sel_layout_items, "selection")
+	_last_sel_popup_layout_key = ""
+	_rebuild_single_popup_row(_tf_btns_hbox, _tf_btn_map, text_popup_items, "text")
+	_rebuild_single_popup_row(_tm_hbox, _tm_btn_map, touch_menu_items, "touch")
+	if _tf_size_row != null:
+		_tf_size_row.visible = text_popup_show_size
+
+
+func _create_color_swatch_button(min_sz: Vector2, swatch_sz: float, tip: String) -> Dictionary:
+	var btn := Button.new()
+	btn.custom_minimum_size = min_sz
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.tooltip_text = tip
+	var cc := CenterContainer.new()
+	cc.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	btn.add_child(cc)
+	var sw := Panel.new()
+	sw.custom_minimum_size = Vector2(swatch_sz, swatch_sz)
+	sw.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8 if _ui_theme_btn_radius > 0 else 1, 1.0 if _ui_theme_btn_radius > 0 else 0.0)
+	sb.set_corner_radius_all(mini(_ui_theme_btn_radius, 8))
+	sb.set_border_width_all(1)
+	sb.bg_color = Color.WHITE
+	sb.border_color = _ui_theme_border_color
+	sb.set_expand_margin_all(0.0)
+	sw.add_theme_stylebox_override("panel", sb)
+	cc.add_child(sw)
+	return {"btn": btn, "swatch": sw, "style": sb}
+
+
+func _set_color_swatch_display(style: StyleBoxFlat, col: Color) -> void:
+	var c := Color(col.r, col.g, col.b, 1.0)
+	style.bg_color = c
+	style.set_border_width_all(1)
+	style.border_color = _ui_theme_border_color
+	style.set_corner_radius_all(mini(_ui_theme_btn_radius, 8))
+	UiIcons.smooth_stylebox(style, 8 if _ui_theme_btn_radius > 0 else 1, 1.0 if _ui_theme_btn_radius > 0 else 0.0)
+
+
+func _sync_popup_color_swatches() -> void:
+	if _sel_color_swatch_style != null and (not selected_strokes.is_empty() or not selected_texts.is_empty()):
+		_set_color_swatch_display(_sel_color_swatch_style, _get_active_popup_color("selection"))
+	if _touch_color_swatch_style != null and (not selected_strokes.is_empty() or not selected_texts.is_empty()):
+		_set_color_swatch_display(_touch_color_swatch_style, _get_active_popup_color("touch"))
+	if _tf_color_swatch_style != null and _is_editing_text():
+		_set_color_swatch_display(_tf_color_swatch_style, _get_active_popup_color("text"))
+
+
+func _get_active_popup_color(mode: String) -> Color:
+	if mode == "text" and _is_editing_text():
+		var st := text_editor.get_active_style()
+		var tc: Color = st.get("color", editing_text.color)
+		return _display_color(tc)
+	if not selected_strokes.is_empty():
+		var s := selected_strokes[0]
+		return s.color if s.is_highlighter else _display_color(s.color)
+	if not selected_texts.is_empty():
+		return _display_color(selected_texts[0].color)
+	return _safe_color(color_index)
+
+
+func _hide_sel_color_popup() -> void:
+	if _sel_color_popup != null:
+		_sel_color_popup.visible = false
+	_sel_color_popup_mode = ""
+	_sel_color_anchor = null
+
+
+func _refresh_sel_color_quick_checks(cur_disp: Color) -> void:
+	if _sel_color_quick_row == null:
+		return
+	for ch in _sel_color_quick_row.get_children():
+		if not (ch is Button):
+			continue
+		var q_btn := ch as Button
+		var sb := q_btn.get_theme_stylebox("normal") as StyleBoxFlat
+		if sb == null:
+			continue
+		if _colors_close(sb.bg_color, cur_disp):
+			q_btn.icon = UiIcons.make_swatch_check_icon(sb.bg_color, 16.0)
+			q_btn.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			q_btn.add_theme_color_override("icon_normal_color", Color.WHITE)
+			q_btn.add_theme_color_override("icon_hover_color", Color.WHITE)
+			q_btn.add_theme_color_override("icon_pressed_color", Color.WHITE)
+		else:
+			q_btn.icon = null
+
+
+func _toggle_sel_color_popup(mode: String, anchor_btn: Control) -> void:
+	if _sel_color_popup == null:
+		return
+	if _sel_color_popup.visible and _sel_color_popup_mode == mode:
+		_hide_sel_color_popup()
+		return
+	_hide_tf_font_popup()
+	_sel_color_popup_mode = mode
+	_sel_color_anchor = anchor_btn
+	for ch in _sel_color_quick_row.get_children():
+		_sel_color_quick_row.remove_child(ch)
+		ch.queue_free()
+	var is_hl_sel := (mode != "text" and not selected_strokes.is_empty() and selected_strokes[0].is_highlighter)
+	var cur_col := _get_active_popup_color(mode)
+	var cur_disp := cur_col if is_hl_sel else cur_col
+	for i in range(colors.size()):
+		var raw_c: Color = colors[i]
+		var disp_c := raw_c if is_hl_sel else _display_color(raw_c)
+		var q_btn := Button.new()
+		q_btn.custom_minimum_size = Vector2(24, 24)
+		q_btn.focus_mode = Control.FOCUS_NONE
+		var q_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8 if _ui_theme_btn_radius > 0 else 1, 1.0 if _ui_theme_btn_radius > 0 else 0.0)
+		q_sb.bg_color = Color(disp_c.r, disp_c.g, disp_c.b, 1.0)
+		q_sb.set_corner_radius_all(_ui_theme_btn_radius)
+		q_sb.set_border_width_all(1)
+		q_sb.border_color = _ui_theme_border_color
+		q_sb.set_expand_margin_all(0.0)
+		q_btn.add_theme_stylebox_override("normal", q_sb)
+		q_btn.add_theme_stylebox_override("hover", q_sb)
+		q_btn.add_theme_stylebox_override("pressed", q_sb)
+		var cap_c := raw_c
+		var cap_mode := mode
+		q_btn.pressed.connect(func():
+			if cap_mode == "text":
+				if _is_editing_text():
+					text_editor.apply_color(cap_c)
+					_sync_text_editor_layout()
+					_update_text_format_menu()
+					tool_changed.emit()
+			else:
+				_change_selected_strokes_color(cap_c, false)
+				tool_changed.emit()
+			_hide_sel_color_popup()
+		)
+		_sel_color_quick_row.add_child(q_btn)
+	_refresh_sel_color_quick_checks(cur_disp)
+	_syncing_sel_color_picker = true
+	_sel_color_picker.color = Color(cur_col.r, cur_col.g, cur_col.b, 1.0)
+	_syncing_sel_color_picker = false
+	_position_sel_color_popup(mode, anchor_btn)
+
+
+static func _rect_overlap_area(a: Rect2, b: Rect2) -> float:
+	if a.size.x <= 0.0 or a.size.y <= 0.0 or b.size.x <= 0.0 or b.size.y <= 0.0:
+		return 0.0
+	var inter := a.intersection(b)
+	if inter.size.x <= 0.0 or inter.size.y <= 0.0:
+		return 0.0
+	return inter.size.x * inter.size.y
+
+
+func _position_sel_color_popup(mode: String, anchor_btn: Control) -> void:
+	_sel_color_popup.visible = true
+	_sel_color_popup.reset_size()
+	var pop_sz := _sel_color_popup.size
+	var min_sz := _sel_color_popup.get_combined_minimum_size()
+	pop_sz = Vector2(maxf(pop_sz.x, min_sz.x), maxf(pop_sz.y, min_sz.y))
+	_sel_color_popup.size = pop_sz
+
+	var target_rect := Rect2()
+	var menu_rect := Rect2()
+	if mode == "text" and _is_editing_text() and text_editor != null:
+		target_rect = Rect2(text_editor.position, text_editor.size)
+		if text_format_menu != null and text_format_menu.visible:
+			menu_rect = Rect2(text_format_menu.position, text_format_menu.size)
+	elif _has_selection():
+		target_rect = _get_selection_screen_rect()
+		if mode == "selection" and selection_menu != null and selection_menu.visible:
+			menu_rect = Rect2(selection_menu.position, selection_menu.size)
+
+	var ar := anchor_btn.get_global_rect()
+	ar.position -= global_position
+	var anchor_c := ar.get_center()
+	var gap := 10.0
+	var max_x := maxf(8.0, size.x - pop_sz.x - 8.0)
+	var max_y := maxf(8.0, size.y - pop_sz.y - 8.0)
+
+	var avoid_boxes: Array[Rect2] = []
+	if target_rect.size.x > 0.0 and target_rect.size.y > 0.0:
+		if menu_rect.size.x > 0.0 and menu_rect.size.y > 0.0:
+			avoid_boxes.append(target_rect.merge(menu_rect))
+		avoid_boxes.append(target_rect)
+	else:
+		avoid_boxes.append(ar)
+
+	var candidates: Array[Vector2] = []
+	for box in avoid_boxes:
+		candidates.append(Vector2(box.end.x + gap, ar.position.y))
+		candidates.append(Vector2(box.end.x + gap, box.position.y))
+		candidates.append(Vector2(box.position.x - pop_sz.x - gap, ar.position.y))
+		candidates.append(Vector2(box.position.x - pop_sz.x - gap, box.position.y))
+		candidates.append(Vector2(box.position.x + (box.size.x - pop_sz.x) * 0.5, box.position.y - pop_sz.y - gap))
+		candidates.append(Vector2(box.position.x + (box.size.x - pop_sz.x) * 0.5, box.end.y + gap))
+
+	var best_pos := Vector2(clampf(ar.position.x, 8.0, max_x), clampf(ar.end.y + gap, 8.0, max_y))
+	var best_score := INF
+	for raw_p in candidates:
+		var cp := Vector2(clampf(raw_p.x, 8.0, max_x), clampf(raw_p.y, 8.0, max_y))
+		var cand := Rect2(cp, pop_sz)
+		var score := _rect_overlap_area(cand, target_rect) * 100.0 + _rect_overlap_area(cand, menu_rect) * 10.0 + cand.get_center().distance_to(anchor_c) * 0.01
+		if score < best_score:
+			best_score = score
+			best_pos = cp
+	_sel_color_popup.position = best_pos
+
+
+func _hide_tf_font_popup() -> void:
+	if _tf_font_popup != null:
+		_tf_font_popup.visible = false
+	_tf_font_anchor = null
+
+
+func _rebuild_tf_font_popup_list() -> void:
+	if _tf_font_list == null:
+		return
+	for ch in _tf_font_list.get_children():
+		_tf_font_list.remove_child(ch)
+		ch.queue_free()
+	var active_fid := ""
+	if _is_editing_text():
+		active_fid = str(text_editor.get_active_style().get("font", editing_text.font_id))
+	var presets := NoteText.get_available_font_presets()
+	var acc := _sel_theme_accent
+	var btn_rad := mini(_ui_theme_btn_radius, 8)
+	for preset in presets:
+		var p_id := str(preset.get("id", ""))
+		var p_name := str(preset.get("name", "Font"))
+		var p_preview := str(preset.get("preview", "Aa Bb 123"))
+		var is_act := (p_id == active_fid)
+		var btn := Button.new()
+		btn.text = "%s%s  —  %s" % ["✓ " if is_act else "", p_name, p_preview]
+		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.custom_minimum_size = Vector2(210, 30)
+		btn.set_meta("font_id", p_id)
+		var pf := NoteText.get_styled_font(false, false, p_id)
+		if pf != null:
+			btn.add_theme_font_override("font", pf)
+		btn.add_theme_font_size_override("font_size", 14)
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8 if btn_rad > 0 else 1, 1.0 if btn_rad > 0 else 0.0)
+		sb.set_corner_radius_all(btn_rad)
+		sb.set_border_width_all(1)
+		sb.content_margin_left = 8
+		sb.content_margin_right = 8
+		sb.content_margin_top = 4
+		sb.content_margin_bottom = 4
+		if is_act:
+			sb.bg_color = Color(acc.r, acc.g, acc.b, 0.28)
+			sb.border_color = acc
+		else:
+			sb.bg_color = Color(1, 1, 1, 0.04)
+			sb.border_color = Color(_ui_theme_border_color.r, _ui_theme_border_color.g, _ui_theme_border_color.b, 0.35)
+		btn.add_theme_stylebox_override("normal", sb)
+		var sb_hov := sb.duplicate() as StyleBoxFlat
+		sb_hov.bg_color = Color(acc.r, acc.g, acc.b, 0.34 if is_act else 0.16)
+		sb_hov.border_color = acc if is_act else _ui_theme_border_color
+		btn.add_theme_stylebox_override("hover", sb_hov)
+		btn.add_theme_stylebox_override("pressed", sb_hov)
+		var cap_fid := p_id
+		btn.pressed.connect(func():
+			if _is_editing_text():
+				text_editor.apply_font(cap_fid)
+				_sync_text_editor_layout()
+				_update_text_format_menu()
+				text_editor.grab_focus()
+				tool_changed.emit()
+			_hide_tf_font_popup()
+		)
+		_tf_font_list.add_child(btn)
+
+
+func _position_tf_font_popup(anchor_btn: Control) -> void:
+	_tf_font_popup.visible = true
+	_tf_font_popup.reset_size()
+	var pop_sz := _tf_font_popup.size
+	var min_sz := _tf_font_popup.get_combined_minimum_size()
+	pop_sz = Vector2(maxf(pop_sz.x, min_sz.x), maxf(pop_sz.y, min_sz.y))
+	_tf_font_popup.size = pop_sz
+
+	var target_rect := Rect2()
+	var menu_rect := Rect2()
+	if _is_editing_text() and text_editor != null:
+		target_rect = Rect2(text_editor.position, text_editor.size)
+		if text_format_menu != null and text_format_menu.visible:
+			menu_rect = Rect2(text_format_menu.position, text_format_menu.size)
+
+	var ar := anchor_btn.get_global_rect()
+	ar.position -= global_position
+	var anchor_c := ar.get_center()
+	var gap := 10.0
+	var max_x := maxf(8.0, size.x - pop_sz.x - 8.0)
+	var max_y := maxf(8.0, size.y - pop_sz.y - 8.0)
+
+	var avoid_boxes: Array[Rect2] = []
+	if target_rect.size.x > 0.0 and target_rect.size.y > 0.0:
+		if menu_rect.size.x > 0.0 and menu_rect.size.y > 0.0:
+			avoid_boxes.append(target_rect.merge(menu_rect))
+		avoid_boxes.append(target_rect)
+	else:
+		avoid_boxes.append(ar)
+
+	var candidates: Array[Vector2] = []
+	for box in avoid_boxes:
+		candidates.append(Vector2(box.end.x + gap, ar.position.y))
+		candidates.append(Vector2(box.end.x + gap, box.position.y))
+		candidates.append(Vector2(box.position.x - pop_sz.x - gap, ar.position.y))
+		candidates.append(Vector2(box.position.x - pop_sz.x - gap, box.position.y))
+		candidates.append(Vector2(box.position.x + (box.size.x - pop_sz.x) * 0.5, box.position.y - pop_sz.y - gap))
+		candidates.append(Vector2(box.position.x + (box.size.x - pop_sz.x) * 0.5, box.end.y + gap))
+
+	var best_pos := Vector2(clampf(ar.position.x, 8.0, max_x), clampf(ar.end.y + gap, 8.0, max_y))
+	var best_score := INF
+	for raw_p in candidates:
+		var cp := Vector2(clampf(raw_p.x, 8.0, max_x), clampf(raw_p.y, 8.0, max_y))
+		var cand := Rect2(cp, pop_sz)
+		var score := _rect_overlap_area(cand, target_rect) * 100.0 + _rect_overlap_area(cand, menu_rect) * 10.0 + cand.get_center().distance_to(anchor_c) * 0.01
+		if score < best_score:
+			best_score = score
+			best_pos = cp
+	_tf_font_popup.position = best_pos
+
+
+func _toggle_tf_font_popup(anchor_btn: Control) -> void:
+	if _tf_font_popup == null:
+		return
+	if _tf_font_popup.visible:
+		_hide_tf_font_popup()
+		return
+	_hide_sel_color_popup()
+	_tf_font_anchor = anchor_btn
+	_rebuild_tf_font_popup_list()
+	_position_tf_font_popup(anchor_btn)

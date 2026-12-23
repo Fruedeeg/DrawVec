@@ -20,9 +20,9 @@ static func set_mesh_detail_level(level: int) -> void:
 	var cl := clampi(level, 0, 2)
 	mesh_detail_level = cl
 	if cl == 0:
-		edge_tolerance = 0.12
-		min_circle_segs = 6
-		max_circle_segs = 16
+		edge_tolerance = 0.06
+		min_circle_segs = 8
+		max_circle_segs = 20
 	elif cl == 1:
 		edge_tolerance = 0.04
 		min_circle_segs = 8
@@ -42,6 +42,7 @@ var widths := PackedFloat32Array()
 var color := Color.BLACK
 var bounds := Rect2()
 var mesh: ArrayMesh = null
+var preview_mesh: ArrayMesh = null
 var cached_tris := PackedVector2Array()
 var cached_fill_tris := PackedVector2Array()
 var fill_mesh: ArrayMesh = null
@@ -53,6 +54,7 @@ var _pw := PackedFloat32Array()
 
 var _baked_tris := PackedVector2Array()
 var _baked_count := 0
+var _baked_mesh_count := -1
 var _baked_has_start := false
 var _baked_has_seg := false
 var _baked_last_p := Vector2.ZERO
@@ -124,6 +126,18 @@ func has_fill_geometry() -> bool:
 	return fill_alpha > 0.001 and not is_hull and fill_mesh != null and fill_mesh.get_surface_count() > 0
 
 
+func release_standalone_meshes(drop_cpu_tris: bool = false) -> void:
+	mesh = null
+	fill_mesh = null
+	preview_mesh = null
+	_mesh_dirty = true
+	if drop_cpu_tris:
+		cached_tris = PackedVector2Array()
+		cached_fill_tris = PackedVector2Array()
+		_stale = true
+		_reset_incremental_bake()
+
+
 func last_point() -> Vector2:
 	return points[points.size() - 1]
 
@@ -133,7 +147,7 @@ func last_width() -> float:
 
 
 func has_geometry() -> bool:
-	return mesh != null and mesh.get_surface_count() > 0
+	return (mesh != null and mesh.get_surface_count() > 0) or (preview_mesh != null and preview_mesh.get_surface_count() > 0)
 
 
 func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
@@ -145,6 +159,8 @@ func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
 func clear_preview() -> void:
 	_pv.clear()
 	_pw.clear()
+	if preview_mesh != null:
+		preview_mesh.clear_surfaces()
 	_dirty = true
 
 
@@ -224,6 +240,29 @@ func rotate_around(pivot: Vector2, angle: float) -> void:
 	if shape_type != "":
 		shape_center = pivot + (shape_center - pivot).rotated(angle)
 		shape_rotation = wrapf(shape_rotation + angle, -PI, PI)
+	_recalculate_bounds()
+	_stale = true
+	_reset_incremental_bake()
+
+
+func flip_around(pivot: Vector2, horizontal: bool) -> void:
+	var sx := -1.0 if horizontal else 1.0
+	var sy := 1.0 if horizontal else -1.0
+	for i in range(points.size()):
+		var rel := points[i] - pivot
+		points[i] = Vector2(pivot.x + rel.x * sx, pivot.y + rel.y * sy)
+	for i in range(shape_control_points.size()):
+		var rel := shape_control_points[i] - pivot
+		shape_control_points[i] = Vector2(pivot.x + rel.x * sx, pivot.y + rel.y * sy)
+	if shape_type != "":
+		var crel := shape_center - pivot
+		shape_center = Vector2(pivot.x + crel.x * sx, pivot.y + crel.y * sy)
+		shape_rotation = wrapf(-shape_rotation, -PI, PI)
+		if shape_type == "coords":
+			if horizontal:
+				coord_origin_frac.x = 1.0 - coord_origin_frac.x
+			else:
+				coord_origin_frac.y = 1.0 - coord_origin_frac.y
 	_recalculate_bounds()
 	_stale = true
 	_reset_incremental_bake()
@@ -536,8 +575,11 @@ func get_max_corner_radius() -> float:
 func _reset_incremental_bake() -> void:
 	_baked_tris.clear()
 	_baked_count = 0
+	_baked_mesh_count = -1
 	_baked_has_start = false
 	_baked_has_seg = false
+	if preview_mesh != null:
+		preview_mesh.clear_surfaces()
 
 
 func _append_segment_and_join(a: Vector2, b: Vector2, ra: float, rb: float, tris: PackedVector2Array, state: Dictionary) -> void:
@@ -644,9 +686,15 @@ func update_mesh() -> void:
 
 		if not _baked_has_start and _pv.is_empty():
 			_build(PackedVector2Array())
+			_build_preview(PackedVector2Array())
+			_baked_mesh_count = _baked_count
 			return
 
-		var out_tris := _baked_tris.duplicate()
+		if _baked_count != _baked_mesh_count:
+			_build(_baked_tris)
+			_baked_mesh_count = _baked_count
+
+		var pv_tris := PackedVector2Array()
 		var cur_p := _baked_last_p
 		var cur_r := _baked_last_r
 		var has_start := _baked_has_start
@@ -656,17 +704,17 @@ func update_mesh() -> void:
 			if has_start and p.distance_squared_to(cur_p) < MIN_PT_DIST_SQ:
 				continue
 			if not has_start:
-				_append_disc(p, r, out_tris)
+				_append_disc(p, r, pv_tris)
 				cur_p = p
 				cur_r = r
 				has_start = true
 			else:
-				_append_segment_and_join(cur_p, p, cur_r, r, out_tris, bake_state)
+				_append_segment_and_join(cur_p, p, cur_r, r, pv_tris, bake_state)
 				cur_p = p
 				cur_r = r
 		if has_start:
-			_append_disc(cur_p, cur_r, out_tris)
-		_build(out_tris)
+			_append_disc(cur_p, cur_r, pv_tris)
+		_build_preview(pv_tris)
 		if fill_alpha > 0.001 and not is_hull:
 			var fpts := points.duplicate()
 			if not _pv.is_empty():
@@ -683,6 +731,7 @@ func update_mesh() -> void:
 			pts.append(_pv[i])
 			ws.append(_pw[i])
 
+	_build_preview(PackedVector2Array())
 	_build(_generate_continuous_mesh(pts, ws))
 	if fill_alpha > 0.001 and not is_hull:
 		_build_fill(_generate_fill_tris(pts))
@@ -1099,11 +1148,16 @@ func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array
 	if n == 0:
 		return
 	if n == 1:
-		_append_disc(pts[0], rad[0], tris)
+		var w1 := _append_disc_at(pts[0], rad[0], tris, tris.size())
+		tris.resize(w1)
 		return
 
+	# Pre-allocate buffer geometrically to avoid O(N^2) realloc+memcpy churn on long strokes.
+	var wpos := tris.size()
+	tris.resize(wpos + n * 18 + 96)
+
 	# Start cap
-	_append_disc(pts[0], rad[0], tris)
+	wpos = _append_disc_at(pts[0], rad[0], tris, wpos)
 
 	var prev_dir := Vector2.ZERO
 	var prev_ln := Vector2.ZERO
@@ -1143,28 +1197,29 @@ func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array
 		# Round join at vertex a (check both outer wedges independently for tapered widths)
 		if i > 0:
 			if is_hairpin:
-				_append_disc(a, ra, tris)
+				wpos = _append_disc_at(a, ra, tris, wpos)
 			else:
 				if prev_rn.distance_squared_to(rn) >= 1e-10 and prev_rn.cross(rn) > 0.0:
-					_append_fan_exact(a, ra, prev_rn, rn, prev_rrb, rra, tris)
+					wpos = _append_fan_exact_at(a, ra, prev_rn, rn, prev_rrb, rra, tris, wpos)
 				if prev_ln.distance_squared_to(ln) >= 1e-10 and ln.cross(prev_ln) > 0.0:
-					_append_fan_exact(a, ra, ln, prev_ln, la, prev_lb, tris)
+					wpos = _append_fan_exact_at(a, ra, ln, prev_ln, la, prev_lb, tris, wpos)
 
 		# Triangulate through centerline vertices `a` and `b` so there are no T-junctions
-		var base := tris.size()
-		tris.resize(base + 12)
-		tris[base] = a
-		tris[base + 1] = la
-		tris[base + 2] = lb
-		tris[base + 3] = a
-		tris[base + 4] = lb
-		tris[base + 5] = b
-		tris[base + 6] = a
-		tris[base + 7] = b
-		tris[base + 8] = rrb
-		tris[base + 9] = a
-		tris[base + 10] = rrb
-		tris[base + 11] = rra
+		if wpos + 12 > tris.size():
+			tris.resize(maxi(tris.size() * 2, wpos + 12))
+		tris[wpos] = a
+		tris[wpos + 1] = la
+		tris[wpos + 2] = lb
+		tris[wpos + 3] = a
+		tris[wpos + 4] = lb
+		tris[wpos + 5] = b
+		tris[wpos + 6] = a
+		tris[wpos + 7] = b
+		tris[wpos + 8] = rrb
+		tris[wpos + 9] = a
+		tris[wpos + 10] = rrb
+		tris[wpos + 11] = rra
+		wpos += 12
 
 		prev_dir = dir
 		prev_ln = ln
@@ -1173,12 +1228,16 @@ func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array
 		prev_rrb = rrb
 
 	# End cap
-	_append_disc(pts[n - 1], rad[n - 1], tris)
+	wpos = _append_disc_at(pts[n - 1], rad[n - 1], tris, wpos)
+	tris.resize(wpos)
 
 
-## Full disc of radius r around c using incremental 2D rotation (1 cos/sin total).
-func _append_disc(c: Vector2, r: float, v: PackedVector2Array) -> void:
+## Full disc of radius r around c using incremental 2D rotation (1 cos/sin total), writing at `wpos`.
+func _append_disc_at(c: Vector2, r: float, v: PackedVector2Array, wpos: int) -> int:
 	var seg := ceili(TAU / _arc_step(r))
+	var need := seg * 3
+	if wpos + need > v.size():
+		v.resize(maxi(v.size() * 2, wpos + need))
 	var step_ang := TAU / float(seg)
 	var cs := cos(step_ang)
 	var sn := sin(step_ang)
@@ -1186,9 +1245,7 @@ func _append_disc(c: Vector2, r: float, v: PackedVector2Array) -> void:
 	var vy := 0.0
 	var first := Vector2(c.x + r, c.y)
 	var prev := first
-	var base := v.size()
-	v.resize(base + seg * 3)
-	var idx := base
+	var idx := wpos
 	for i in range(1, seg):
 		var nx := vx * cs - vy * sn
 		vy = vx * sn + vy * cs
@@ -1202,43 +1259,51 @@ func _append_disc(c: Vector2, r: float, v: PackedVector2Array) -> void:
 	v[idx] = c
 	v[idx + 1] = prev
 	v[idx + 2] = first
+	return wpos + need
 
 
-## Circular wedge around c from unit direction `from_n` to `to_n`, sharing exact endpoints `from_pt` and `to_pt`.
-func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, from_pt: Vector2, to_pt: Vector2, v: PackedVector2Array) -> void:
+## Full disc of radius r around c using incremental 2D rotation (1 cos/sin total).
+func _append_disc(c: Vector2, r: float, v: PackedVector2Array) -> void:
+	var wpos := _append_disc_at(c, r, v, v.size())
+	v.resize(wpos)
+
+
+## Circular wedge around c from unit direction `from_n` to `to_n`, sharing exact endpoints `from_pt` and `to_pt`, writing at `wpos`.
+func _append_fan_exact_at(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, from_pt: Vector2, to_pt: Vector2, v: PackedVector2Array, wpos: int) -> int:
 	if from_pt == to_pt:
-		return
+		return wpos
 	var dot_n := clampf(from_n.dot(to_n), -1.0, 1.0)
 
 	# Fast path: single triangle is already within edge_tolerance (zero trig)
 	if dot_n > 0.0 and r * (1.0 - dot_n) * 0.25 <= edge_tolerance:
-		var b0 := v.size()
-		v.resize(b0 + 3)
-		v[b0] = c
-		v[b0 + 1] = from_pt
-		v[b0 + 2] = to_pt
-		return
+		if wpos + 3 > v.size():
+			v.resize(maxi(v.size() * 2, wpos + 3))
+		v[wpos] = c
+		v[wpos + 1] = from_pt
+		v[wpos + 2] = to_pt
+		return wpos + 3
 
 	var angle := from_n.angle_to(to_n)
 	var steps := maxi(1, ceili(absf(angle) / _arc_step(r)))
 	if steps == 1:
-		var b1 := v.size()
-		v.resize(b1 + 3)
-		v[b1] = c
-		v[b1 + 1] = from_pt
-		v[b1 + 2] = to_pt
-		return
+		if wpos + 3 > v.size():
+			v.resize(maxi(v.size() * 2, wpos + 3))
+		v[wpos] = c
+		v[wpos + 1] = from_pt
+		v[wpos + 2] = to_pt
+		return wpos + 3
 
 	# Incremental 2D rotation (1 cos/sin total)
+	var need := steps * 3
+	if wpos + need > v.size():
+		v.resize(maxi(v.size() * 2, wpos + need))
 	var step_ang := angle / float(steps)
 	var cs := cos(step_ang)
 	var sn := sin(step_ang)
 	var vx := from_n.x * r
 	var vy := from_n.y * r
 	var prev := from_pt
-	var base := v.size()
-	v.resize(base + steps * 3)
-	var idx := base
+	var idx := wpos
 	for k in range(1, steps):
 		var nx := vx * cs - vy * sn
 		vy = vx * sn + vy * cs
@@ -1252,6 +1317,13 @@ func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, fro
 	v[idx] = c
 	v[idx + 1] = prev
 	v[idx + 2] = to_pt
+	return wpos + need
+
+
+## Circular wedge around c from unit direction `from_n` to `to_n`, sharing exact endpoints `from_pt` and `to_pt`.
+func _append_fan_exact(c: Vector2, r: float, from_n: Vector2, to_n: Vector2, from_pt: Vector2, to_pt: Vector2, v: PackedVector2Array) -> void:
+	var wpos := _append_fan_exact_at(c, r, from_n, to_n, from_pt, to_pt, v, v.size())
+	v.resize(wpos)
 
 
 func _build(v: PackedVector2Array) -> void:
@@ -1269,6 +1341,21 @@ func _build(v: PackedVector2Array) -> void:
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+
+
+func _build_preview(v: PackedVector2Array) -> void:
+	if v.is_empty():
+		if preview_mesh != null:
+			preview_mesh.clear_surfaces()
+		return
+	if preview_mesh == null:
+		preview_mesh = ArrayMesh.new()
+	else:
+		preview_mesh.clear_surfaces()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = v
+	preview_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 
 
 func _build_fill(v: PackedVector2Array) -> void:

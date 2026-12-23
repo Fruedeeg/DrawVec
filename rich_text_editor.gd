@@ -10,6 +10,10 @@ var view_zoom: float = 1.0
 var pad := Vector2(6.0, 4.0)
 var paper_color := Color(0.98, 0.97, 0.94)
 var dark_mode: bool = false
+var theme_enabled: bool = true
+var accent_color: Color = Color(0.2, 0.5, 0.95, 1.0)
+var handle_fill_color: Color = Color.WHITE
+var sharp_handles: bool = false
 
 var sel_anchor: int = 0
 var sel_caret: int = 0
@@ -218,6 +222,64 @@ func apply_font_size(new_size: float) -> void:
 	content_changed.emit()
 	selection_changed.emit()
 	queue_redraw()
+
+
+func apply_font(f_id: String) -> void:
+	if target == null:
+		return
+	if has_text_selection():
+		var r := get_selection_range()
+		target.apply_format_to_range(r.x, r.y, {"font": f_id})
+		typing_style["font"] = f_id
+	else:
+		target.font_id = f_id
+		if not target.text.is_empty():
+			target.apply_format_to_range(0, target.text.length(), {"font": f_id})
+		else:
+			target.recalculate_size()
+		typing_style["font"] = f_id
+	_reset_blink()
+	content_changed.emit()
+	selection_changed.emit()
+	queue_redraw()
+
+
+func clear_formatting() -> void:
+	if target == null:
+		return
+	var clr := {"bold": false, "italic": false, "underline": false, "strike": false, "font": ""}
+	if has_text_selection():
+		var r := get_selection_range()
+		target.apply_format_to_range(r.x, r.y, clr)
+	else:
+		target.font_id = ""
+		if not target.text.is_empty():
+			target.apply_format_to_range(0, target.text.length(), clr)
+	for k in clr.keys():
+		typing_style[k] = clr[k]
+	_reset_blink()
+	content_changed.emit()
+	selection_changed.emit()
+	queue_redraw()
+
+
+func select_all_text() -> void:
+	if target == null:
+		return
+	sel_anchor = 0
+	sel_caret = target.text.length()
+	_sync_typing_style_from_caret()
+	_reset_blink()
+	selection_changed.emit()
+	queue_redraw()
+
+
+func paste_clipboard_text() -> void:
+	if target == null:
+		return
+	var clip := DisplayServer.clipboard_get()
+	if not clip.is_empty():
+		_insert_text(clip.replace("\r\n", "\n").replace("\r", "\n"))
 
 
 func get_preferred_screen_size(canvas_size: Vector2) -> Vector2:
@@ -727,12 +789,29 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 
 
+func set_selection_theme(enabled: bool, accent: Color, handle_fill: Color, sharp: bool) -> void:
+	theme_enabled = enabled
+	accent_color = accent
+	handle_fill_color = handle_fill
+	sharp_handles = sharp
+	queue_redraw()
+
+
+func _get_accent(alpha: float = 1.0) -> Color:
+	var c := accent_color if theme_enabled else Color(0.2, 0.5, 0.95, 1.0)
+	return Color(c.r, c.g, c.b, alpha)
+
+
+func _get_handle_fill() -> Color:
+	return handle_fill_color if theme_enabled else Color.WHITE
+
+
 func _draw() -> void:
 	if target == null or not visible:
 		return
 
-	# Transparent background + subtle blue editing border
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.2, 0.5, 0.95, 0.85), false, 1.5)
+	# Transparent background + themed editing border
+	draw_rect(Rect2(Vector2.ZERO, size), _get_accent(0.85), false, 1.5)
 
 	if target.layout_lines.is_empty():
 		target.recalculate_size()
@@ -740,7 +819,7 @@ func _draw() -> void:
 	# Draw selection highlight rectangles (stays visible even when toolbar/popup sliders have focus)
 	if has_text_selection():
 		var r := get_selection_range()
-		var sel_col := Color(0.2, 0.5, 0.95, 0.30)
+		var sel_col := _get_accent(0.30)
 		for vline in target.layout_lines:
 			var l0: int = vline["char_start"]
 			var l1: int = vline["char_end"]
@@ -771,13 +850,22 @@ func _draw() -> void:
 	if has_text_selection():
 		var hpos := _get_selection_handle_positions()
 		if not hpos.is_empty():
-			var pin_col := Color(0.18, 0.50, 0.96, 0.95)
+			var pin_col := _get_accent(0.95)
+			var fill_col := _get_handle_fill()
 			draw_line(hpos["start_knob"], hpos["start_bot"], pin_col, 1.8, true)
-			draw_circle(hpos["start_knob"], 4.5, pin_col)
-			draw_circle(hpos["start_knob"], 1.8, Color.WHITE)
 			draw_line(hpos["end_top"], hpos["end_knob"], pin_col, 1.8, true)
-			draw_circle(hpos["end_knob"], 4.5, pin_col)
-			draw_circle(hpos["end_knob"], 1.8, Color.WHITE)
+			if theme_enabled and sharp_handles:
+				var sk: Vector2 = hpos["start_knob"]
+				var ek: Vector2 = hpos["end_knob"]
+				draw_rect(Rect2(sk - Vector2(4.5, 4.5), Vector2(9.0, 9.0)), pin_col, true)
+				draw_rect(Rect2(sk - Vector2(1.8, 1.8), Vector2(3.6, 3.6)), fill_col, true)
+				draw_rect(Rect2(ek - Vector2(4.5, 4.5), Vector2(9.0, 9.0)), pin_col, true)
+				draw_rect(Rect2(ek - Vector2(1.8, 1.8), Vector2(3.6, 3.6)), fill_col, true)
+			else:
+				draw_circle(hpos["start_knob"], 4.5, pin_col)
+				draw_circle(hpos["start_knob"], 1.8, fill_col)
+				draw_circle(hpos["end_knob"], 4.5, pin_col)
+				draw_circle(hpos["end_knob"], 1.8, fill_col)
 
 	# Draw blinking caret
 	if _caret_visible and has_focus() and not target.layout_lines.is_empty():
@@ -789,7 +877,13 @@ func _draw() -> void:
 		var caret_x := pad.x + cx * view_zoom
 		var caret_y0 := pad.y + ly * view_zoom + 1.0
 		var caret_y1 := pad.y + (ly + lh) * view_zoom - 1.0
-		var caret_col: Color = typing_style.get("color", target.color)
-		if dark_mode:
-			caret_col = InkCanvas.dark_adapt_color(caret_col)
-		draw_line(Vector2(caret_x, caret_y0), Vector2(caret_x, caret_y1), caret_col, 1.5, true)
+		var caret_col: Color
+		var caret_w := 1.5
+		if theme_enabled:
+			caret_col = _get_accent(0.98)
+			caret_w = 1.8
+		else:
+			caret_col = typing_style.get("color", target.color)
+			if dark_mode:
+				caret_col = InkCanvas.dark_adapt_color(caret_col)
+		draw_line(Vector2(caret_x, caret_y0), Vector2(caret_x, caret_y1), caret_col, caret_w, true)

@@ -130,6 +130,18 @@ static func close_docs_under(global_dir_prefix: String) -> void:
 			IOSBridge.pdf_close(k)
 
 
+static func clear_static_caches() -> void:
+	_pdf_mutex.lock()
+	var keys := _docs.keys()
+	_docs.clear()
+	_outline_cache.clear()
+	_rx_cache.clear()
+	_pdf_mutex.unlock()
+	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
+		for k in keys:
+			IOSBridge.pdf_close(str(k))
+
+
 static func page_count(global_path: String) -> int:
 	if ClassDB.class_exists("PDFDocument"):
 		_pdf_mutex.lock()

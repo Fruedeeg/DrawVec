@@ -2373,8 +2373,10 @@ func _process(_delta: float) -> void:
 			_preview_cache[note_p] = {
 				"mtime": int(res.get("mtime", 0)),
 				"tex": tex,
-				"stale": false
+				"stale": false,
+				"last_used": Time.get_ticks_msec()
 			}
+			_evict_preview_cache_if_needed()
 			if int(res.get("gen", -1)) == cur_gen and _preview_card_map.has(note_p):
 				var card = _preview_card_map[note_p]
 				if is_instance_valid(card):
@@ -2513,6 +2515,7 @@ func request_card_preview(folder: String, title: String, card: _NoteCard, defer_
 
 	if _preview_cache.has(note_p):
 		var cached: Dictionary = _preview_cache[note_p]
+		cached["last_used"] = Time.get_ticks_msec()
 		var stale := bool(cached.get("stale", false))
 		var tex: Texture2D = cached.get("tex", null)
 		if tex != null:
@@ -2546,6 +2549,7 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 
 	if _preview_cache.has(note_p):
 		var cached: Dictionary = _preview_cache[note_p]
+		cached["last_used"] = Time.get_ticks_msec()
 		if not bool(cached.get("stale", false)) and int(cached["mtime"]) == eff_mtime:
 			return cached["tex"]
 
@@ -2557,7 +2561,8 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 			var loaded := Image.load_from_file(ProjectSettings.globalize_path(disk_cache))
 			if loaded != null and not loaded.is_empty() and loaded.get_width() == PREVIEW_W and loaded.get_height() == PREVIEW_H:
 				var ctex := ImageTexture.create_from_image(loaded)
-				_preview_cache[note_p] = {"mtime": eff_mtime, "tex": ctex, "stale": false}
+				_preview_cache[note_p] = {"mtime": eff_mtime, "tex": ctex, "stale": false, "last_used": Time.get_ticks_msec()}
+				_evict_preview_cache_if_needed()
 				return ctex
 
 	var img := _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H, view_ov)
@@ -2566,8 +2571,29 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 	img.save_png(ProjectSettings.globalize_path(disk_cache))
 
 	var tex := ImageTexture.create_from_image(img)
-	_preview_cache[note_p] = {"mtime": eff_mtime, "tex": tex, "stale": false}
+	_preview_cache[note_p] = {"mtime": eff_mtime, "tex": tex, "stale": false, "last_used": Time.get_ticks_msec()}
+	_evict_preview_cache_if_needed()
 	return tex
+
+
+func _evict_preview_cache_if_needed() -> void:
+	var max_entries := 32 if (OS.get_name() in ["Android", "iOS"]) else 96
+	if _preview_cache.size() <= max_entries:
+		return
+	var candidates: Array[Dictionary] = []
+	for k_var in _preview_cache.keys():
+		var k := str(k_var)
+		if _preview_card_map.has(k) and is_instance_valid(_preview_card_map[k]):
+			continue
+		var entry: Dictionary = _preview_cache[k]
+		candidates.append({"key": k, "last_used": int(entry.get("last_used", 0))})
+	candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return int(a["last_used"]) < int(b["last_used"])
+	)
+	var ci := 0
+	while _preview_cache.size() > max_entries and ci < candidates.size():
+		_preview_cache.erase(str(candidates[ci]["key"]))
+		ci += 1
 
 
 func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}) -> Image:
