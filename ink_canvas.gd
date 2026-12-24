@@ -2685,9 +2685,17 @@ func _reattach_detached_selected_strokes() -> int:
 		return 0
 	var mask := 0
 	var keys := _detached_selected_strokes.keys()
+	var strokes_set: Dictionary = {}
+	var use_set := keys.size() >= 8 and strokes.size() >= 64
+	if use_set:
+		for st_all in strokes:
+			strokes_set[st_all] = true
 	for s_var in keys:
 		var s: Stroke = s_var
-		if not strokes.has(s):
+		if use_set:
+			if not strokes_set.has(s):
+				continue
+		elif not strokes.has(s):
 			continue
 		var orig_ch: Variant = _detached_selected_strokes[s]
 		if not s.is_highlighter:
@@ -8943,6 +8951,34 @@ func _simplify_lasso_polygon(pts: PackedVector2Array, eps: float) -> PackedVecto
 	return out if out.size() >= 3 else pts
 
 
+func _strokes_touching_polygon(cands: Array[Stroke], poly: PackedVector2Array, pb: Rect2) -> Array[Stroke]:
+	var out: Array[Stroke] = []
+	var n := cands.size()
+	if n == 0:
+		return out
+	if n < 48 or OS.get_processor_count() < 2:
+		for s in cands:
+			if s.touches_polygon(poly, pb):
+				out.append(s)
+		return out
+	# Read-only geometry tests run across worker threads (strokes are not mutated meanwhile).
+	var flags: Array = []
+	flags.resize(n)
+	var chunk := 16
+	var groups := ceili(float(n) / float(chunk))
+	var job := func(g: int) -> void:
+		var lo := g * chunk
+		var hi := mini(n, lo + chunk)
+		for i in range(lo, hi):
+			flags[i] = (cands[i] as Stroke).touches_polygon(poly, pb)
+	var tid := WorkerThreadPool.add_group_task(job, groups, -1, true, "lasso_polygon_scan")
+	WorkerThreadPool.wait_for_group_task_completion(tid)
+	for i in range(n):
+		if flags[i]:
+			out.append(cands[i])
+	return out
+
+
 func _finish_lasso_erase() -> void:
 	_set_raw_input_active(false)
 	lasso_active = false
@@ -9075,12 +9111,28 @@ func _finish_lasso_erase() -> void:
 	var extra_texts: Array[NoteText] = []
 
 	if test_poly.size() >= 3:
-		for s in strokes:
-			if _lasso_erased_set.has(s):
-				continue
-			if s.is_highlighter and not eraser_affects_highlighters:
-				continue
-			if s.bounds.intersects(lasso_bounds) and s.touches_polygon(test_poly, lasso_bounds):
+		if not lasso_eraser_rect_mode and lasso_points.size() >= 3:
+			# Sweep the closing edge live so no remaining unerased stroke crosses test_poly;
+			# then any remaining stroke intersecting lasso_bounds is either 100% inside or 100% outside.
+			mask |= _lasso_erase_live_segment(lasso_points[lasso_points.size() - 1], lasso_points[0])
+			for s in strokes:
+				if _lasso_erased_set.has(s) or s.points.is_empty():
+					continue
+				if s.is_highlighter and not eraser_affects_highlighters:
+					continue
+				if s.bounds.intersects(lasso_bounds) and Geometry2D.is_point_in_polygon(s.points[0], test_poly):
+					extra_strokes.append(s)
+					mask |= _remove_stroke_from_batches(s)
+		else:
+			var erase_pre: Array[Stroke] = []
+			for s in strokes:
+				if _lasso_erased_set.has(s):
+					continue
+				if s.is_highlighter and not eraser_affects_highlighters:
+					continue
+				if s.bounds.intersects(lasso_bounds):
+					erase_pre.append(s)
+			for s in _strokes_touching_polygon(erase_pre, test_poly, lasso_bounds):
 				extra_strokes.append(s)
 				mask |= _remove_stroke_from_batches(s)
 
@@ -10435,15 +10487,16 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 		l_max = l_max.max(p)
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
 
-	var cand_strokes: Array[Stroke] = []
+	var sel_pre: Array[Stroke] = []
 	for s in strokes:
 		if s.is_highlighter:
 			if not select_highlights:
 				continue
 		elif not select_strokes:
 			continue
-		if s.bounds.intersects(lasso_bounds) and s.touches_polygon(sel_poly, lasso_bounds):
-			cand_strokes.append(s)
+		if s.bounds.intersects(lasso_bounds):
+			sel_pre.append(s)
+	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(sel_pre, sel_poly, lasso_bounds)
 
 	var cand_texts: Array[NoteText] = []
 	for txt in texts:
@@ -10535,12 +10588,13 @@ func _finish_hull_highlight() -> void:
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
 
 	# 1. Find regular (non-highlighter) strokes & texts touched by the lasso
-	var cand_strokes: Array[Stroke] = []
+	var hull_pre: Array[Stroke] = []
 	for s in strokes:
 		if s.is_highlighter:
 			continue
-		if s.bounds.intersects(lasso_bounds) and s.touches_polygon(hull_poly, lasso_bounds):
-			cand_strokes.append(s)
+		if s.bounds.intersects(lasso_bounds):
+			hull_pre.append(s)
+	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(hull_pre, hull_poly, lasso_bounds)
 
 	var cand_texts: Array[NoteText] = []
 	for txt in texts:
@@ -10564,7 +10618,7 @@ func _finish_hull_highlight() -> void:
 	lasso_points.clear()
 
 	if cand_strokes.is_empty() and cand_texts.is_empty() and target_images.is_empty():
-		_refresh()
+		overlay.queue_redraw()
 		return
 
 	# 3. Collect point cloud with stroke thickness padding
@@ -10595,7 +10649,7 @@ func _finish_hull_highlight() -> void:
 			pts.append(c)
 
 	if pts.size() < 3:
-		_refresh()
+		overlay.queue_redraw()
 		return
 
 	# 4. Compute convex hull & expand outward with rounded corners
@@ -11302,9 +11356,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		return
 
 	_ensure_render_batches()
-	var re_mask := _reattach_detached_selected_strokes()
-	if re_mask != 0:
-		_refresh_erase_mask(re_mask)
+	_reattach_detached_selected_strokes()
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		var cloned := _clone_stroke(s)
@@ -11623,7 +11675,14 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.group_id = s.group_id
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
-	cloned.finalize()
+	if not s._stale and not s._dirty and not s.cached_tris.is_empty() and s.cached_extra_color_tris.is_empty():
+		# Reuse the source's triangulation (packed arrays are copy-on-write); only the GPU mesh is built.
+		cloned.cached_tris = s.cached_tris
+		cloned.cached_fill_tris = s.cached_fill_tris
+		cloned.bounds = s.bounds
+		cloned.ensure_mesh()
+	else:
+		cloned.finalize()
 	return cloned
 
 
