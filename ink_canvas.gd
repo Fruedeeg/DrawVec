@@ -11680,9 +11680,10 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
 	if not s._stale and not s._dirty and not s.cached_tris.is_empty() and s.cached_extra_color_tris.is_empty():
-		# Reuse the source's triangulation (packed arrays are copy-on-write); only the GPU mesh is built.
-		cloned.cached_tris = s.cached_tris
-		cloned.cached_fill_tris = s.cached_fill_tris
+		# Reuse the source's triangulation; copy packed arrays so transforms on the clone
+		# cannot mutate the original stroke's cached geometry (packed arrays alias on assign).
+		cloned.cached_tris = s.cached_tris.duplicate()
+		cloned.cached_fill_tris = s.cached_fill_tris.duplicate()
 		cloned.bounds = s.bounds
 		cloned.ensure_mesh()
 	else:
