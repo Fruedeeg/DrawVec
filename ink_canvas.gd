@@ -550,6 +550,8 @@ var _stylus_touch_idx: int = -1
 var _stylus_erase_pending := false
 var _stylus_erase_start := Vector2.ZERO
 var _stylus_has_pressure := false
+var _stylus_start_width_provisional: bool = false
+var _recent_raw_screen: Array[Vector2] = []
 var _stylus_pre_pan_origin := Vector2.ZERO
 
 var pen_inverted := false
@@ -5830,9 +5832,34 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	else:
 		_begin_stroke(screen_p)
 		pen_stroke = true
-		_stylus_has_pressure = raw_pressure > 0.0
-		pressure = _normalize_stylus_pressure(raw_pressure)
-		_add_control(to_world(screen_p), _target_width())
+		_stylus_start_width_provisional = true
+		var w0: float
+		if raw_pressure > 0.0:
+			_stylus_has_pressure = true
+			pressure = _normalize_stylus_pressure(raw_pressure)
+			w0 = _target_width()
+		else:
+			_stylus_has_pressure = false
+			pressure = 0.25
+			if current_tool == Tool.HIGHLIGHTER:
+				w0 = (highlighter_size * lerpf(min_pressure_scale, 1.0, 0.25)) if use_pressure else highlighter_size
+			elif use_pressure:
+				w0 = PenDynamics.compute_width(
+					brush_size,
+					width_dynamics_mode,
+					width_dynamics_strength,
+					min_pressure_scale,
+					true,
+					0.25,
+					true,
+					_stroke_speed_px,
+					_stroke_angle,
+					_stroke_tilt,
+					nib_angle_deg
+				)
+			else:
+				w0 = _target_width()
+		_add_control(to_world(screen_p), w0)
 		_hold_anchor_screen = screen_p
 		if hold_shape_enabled and _hold_shape_timer != null:
 			_hold_shape_timer.start()
@@ -5963,10 +5990,58 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 			overlay.queue_redraw()
 
 
+func _record_raw_screen_point(raw: Vector2) -> void:
+	if _recent_raw_screen.is_empty() or raw.distance_to(_recent_raw_screen[_recent_raw_screen.size() - 1]) >= 1.5:
+		_recent_raw_screen.append(raw)
+		if _recent_raw_screen.size() > 16:
+			_recent_raw_screen.remove_at(0)
+
+
+func _build_curved_tail_screen(tip_screen: Vector2, raw_end_screen: Vector2) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var end_p := raw_end_screen
+	if not _recent_raw_screen.is_empty():
+		var last_raw := _recent_raw_screen[_recent_raw_screen.size() - 1]
+		if end_p.distance_to(last_raw) > 24.0:
+			end_p = last_raw
+	var gap_px := end_p.distance_to(tip_screen)
+	if gap_px <= 1.0 or gap_px >= 96.0:
+		return out
+	var n_raw := _recent_raw_screen.size()
+	if n_raw >= 2:
+		var best_i := n_raw - 1
+		var best_d := tip_screen.distance_to(_recent_raw_screen[best_i])
+		for i in range(n_raw - 2, -1, -1):
+			var d := tip_screen.distance_to(_recent_raw_screen[i])
+			if d < best_d:
+				best_d = d
+				best_i = i
+			elif best_d < 12.0 and d > best_d + 24.0:
+				break
+		var tail_raw: Array[Vector2] = []
+		for k in range(best_i + 1, n_raw):
+			tail_raw.append(_recent_raw_screen[k])
+		if tail_raw.is_empty() or end_p.distance_to(tail_raw[tail_raw.size() - 1]) > 1.5:
+			tail_raw.append(end_p)
+		if tail_raw.size() >= 2:
+			var start_offset := tip_screen - _recent_raw_screen[best_i]
+			var cnt := tail_raw.size()
+			out.resize(cnt)
+			for k in range(cnt):
+				var t := float(k + 1) / float(cnt)
+				out[k] = tail_raw[k] + start_offset * pow(1.0 - t, 1.5)
+			return out
+	if gap_px <= 24.0:
+		out.append(tip_screen.lerp(end_p, 0.65))
+	return out
+
+
 func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_tilt: Vector2 = Vector2.ZERO) -> void:
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
+	var had_pressure_before := _stylus_has_pressure
+	_record_raw_screen_point(raw)
 	_update_stroke_kinematics(raw, input_tilt)
 	if input_pressure > 0.0:
 		var norm_p := _normalize_stylus_pressure(input_pressure)
@@ -5982,11 +6057,27 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 		elif _hold_shape_timer.is_stopped():
 			_hold_shape_timer.start()
 
-	var raw_world := to_world(raw)
 	var p := raw
 	if smoothing > 0.01:
 		p = filter.filter(raw)
 	live_tip = to_world(p)
+
+	var got_first_pressure := (not had_pressure_before and _stylus_has_pressure)
+	var ready_for_cp1 := (sampler.cp.size() == 1 and to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX)
+	if _stylus_start_width_provisional and (got_first_pressure or ready_for_cp1):
+		if _stylus_has_pressure or not use_pressure:
+			if sampler.cp.size() <= 2 and live.points.size() <= 4:
+				var real_w0 := _target_width()
+				for i in range(sampler.cw.size()):
+					sampler.cw[i] = real_w0
+				sampler._prev_w = real_w0
+				for i in range(live.widths.size()):
+					live.widths[i] = real_w0
+				live._reset_incremental_bake()
+				live._dirty = true
+			_stylus_start_width_provisional = false
+		elif sampler.cp.size() >= 3:
+			_stylus_start_width_provisional = false
 
 	if not sampler.cp.is_empty() and to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX:
 		var pw := to_world(p)
@@ -5999,12 +6090,16 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 	out_w.clear()
 	sampler.preview(out_p, out_w)
 	if not sampler.cp.is_empty():
+		var tip_w := sampler.last_width()
 		if live_tip.distance_to(sampler.last_control()) > 0.0001:
 			out_p.append(live_tip)
-			out_w.append(sampler.last_width())
-		if raw_world.distance_to(live_tip) > 0.0001:
-			out_p.append(raw_world)
-			out_w.append(sampler.last_width())
+			out_w.append(tip_w)
+		var tail_scr := _build_curved_tail_screen(p, raw)
+		for tp in tail_scr:
+			var tw := to_world(tp)
+			if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
+				out_p.append(tw)
+				out_w.append(tip_w)
 	live.set_preview(out_p, out_w)
 
 
@@ -6512,6 +6607,9 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	live_tip = to_world(screen_p)
 	pen_stroke = finger_draw_mode or (Time.get_ticks_msec() - _android_stylus_hover_msec <= 350 and screen_p.distance_to(_android_stylus_hover_pos) <= 32.0)
 	_stylus_has_pressure = false
+	_stylus_start_width_provisional = false
+	_recent_raw_screen.clear()
+	_recent_raw_screen.append(screen_p)
 	pressure = 1.0
 	_stroke_speed_px = 0.0
 	_stroke_angle = 0.0
@@ -6545,6 +6643,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
+	_record_raw_screen_point(raw)
 	_update_stroke_kinematics(raw, e.tilt)
 
 	if sampler.cp.is_empty():
@@ -6575,7 +6674,6 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 			elif _hold_shape_timer.is_stopped():
 				_hold_shape_timer.start()
 
-	var raw_world := to_world(raw)
 	var p := raw
 	if smoothing > 0.01:
 		p = filter.filter(raw)
@@ -6591,12 +6689,16 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	out_p.clear()
 	out_w.clear()
 	sampler.preview(out_p, out_w)
+	var tip_w := sampler.last_width()
 	if live_tip.distance_to(sampler.last_control()) > 0.0001:
 		out_p.append(live_tip)
-		out_w.append(sampler.last_width())
-	if raw_world.distance_to(live_tip) > 0.0001:
-		out_p.append(raw_world)
-		out_w.append(sampler.last_width())
+		out_w.append(tip_w)
+	var tail_scr := _build_curved_tail_screen(p, raw)
+	for tp in tail_scr:
+		var tw := to_world(tp)
+		if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
+			out_p.append(tw)
+			out_w.append(tip_w)
 	live.set_preview(out_p, out_w)
 
 
@@ -6620,20 +6722,20 @@ func _end_stroke(screen_p: Vector2) -> int:
 		if sampler.cp.is_empty():
 			live.add_point(to_world(start_screen), _target_width())
 		else:
+			if to_screen(sampler.last_control()).distance_to(to_screen(live_tip)) >= 0.5:
+				_add_control(live_tip, sampler.last_width())
+			if smoothing > 0.01 and filter.uses_end_catchup():
+				var tail_scr := _build_curved_tail_screen(to_screen(live_tip), screen_p)
+				var end_w := sampler.last_width()
+				for tp in tail_scr:
+					var tw := to_world(tp)
+					if to_screen(sampler.last_control()).distance_to(tp) >= MIN_POINT_DIST_PX * 0.6:
+						_add_control(tw, end_w)
 			out_p.clear()
 			out_w.clear()
 			sampler.finish(out_p, out_w)
 			for i in out_p.size():
 				live.add_point(out_p[i], out_w[i])
-			live.add_point(live_tip, sampler.last_width())
-			if smoothing > 0.01 and filter.uses_end_catchup():
-				var raw_end := to_world(screen_p)
-				var end_gap := raw_end.distance_to(live_tip)
-				var end_gap_px := end_gap * zoom
-				if end_gap_px > 0.5 and end_gap_px < 180.0:
-					if end_gap_px > 16.0:
-						live.add_point(live_tip.lerp(raw_end, 0.45), sampler.last_width())
-					live.add_point(live_tip.lerp(raw_end, 0.90), sampler.last_width())
 			if filter.is_post_algorithm() and smoothing > 0.01 and live.points.size() >= 3:
 				var smoothed := filter.post_smooth(live.points, live.widths, 1.0 / maxf(zoom, 0.01))
 				live.points = smoothed["points"]
