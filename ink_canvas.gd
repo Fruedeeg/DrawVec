@@ -9137,8 +9137,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 			handles.append(to_screen(xform * s.get_coord_origin_world()))
 		elif s.shape_type == "rect" and minf(hw, hh) * zoom >= 14.0:
 			var max_cr := minf(hw, hh)
-			var min_inset := minf(16.0 / maxf(0.1, zoom), max_cr * 0.45)
-			var inset := maxf(min_inset, clampf(s.shape_corner_radius, 0.0, max_cr))
+			var pad_w := minf(16.0, hw * zoom * 0.28) / maxf(0.1, zoom)
+			var min_inset := minf(pad_w, max_cr * 0.45)
+			var max_vis_inset := maxf(min_inset + 1.0 / maxf(0.1, zoom), minf(max_cr, hw - pad_w))
+			var cr_t := clampf(s.shape_corner_radius, 0.0, max_cr) / maxf(0.001, max_cr)
+			var inset := lerpf(min_inset, max_vis_inset, cr_t)
 			handles.append(to_screen(xform * (c + Vector2(-hw + inset, -hh).rotated(rot))))
 	elif s.shape_type == "circle":
 		var c := s.shape_center
@@ -9619,10 +9622,17 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			var snap_on := _is_shape_snap_active()
 			if sh.shape_type == "rect" and selection_drag_handle == 9:
 				var lp_cr := (wp - c0).rotated(-rot)
-				var max_cr := minf(maxf(2.0, hs0.x), maxf(2.0, hs0.y))
-				var min_inset := minf(16.0 / maxf(0.1, zoom), max_cr * 0.45)
-				var edge_dist := lp_cr.x + hs0.x
-				sh.shape_corner_radius = 0.0 if edge_dist <= min_inset + 2.0 / maxf(0.1, zoom) else clampf(edge_dist, 0.0, max_cr)
+				var hw_cr := maxf(2.0, hs0.x)
+				var max_cr := minf(hw_cr, maxf(2.0, hs0.y))
+				var pad_w := minf(16.0, hw_cr * zoom * 0.28) / maxf(0.1, zoom)
+				var min_inset := minf(pad_w, max_cr * 0.45)
+				var max_vis_inset := maxf(min_inset + 1.0 / maxf(0.1, zoom), minf(max_cr, hw_cr - pad_w))
+				var edge_dist := lp_cr.x + hw_cr
+				if edge_dist <= min_inset + 2.0 / maxf(0.1, zoom):
+					sh.shape_corner_radius = 0.0
+				else:
+					var cr_t := clampf((edge_dist - min_inset) / maxf(0.001, max_vis_inset - min_inset), 0.0, 1.0)
+					sh.shape_corner_radius = cr_t * max_cr
 				if selection_corner_radius_slider != null:
 					selection_corner_radius_slider.max_value = max_cr
 					selection_corner_radius_slider.set_value_no_signal(sh.shape_corner_radius)
@@ -15678,9 +15688,9 @@ func _draw_overlay() -> void:
 				_draw_sel_handle_dot(handles[0], 4.5, 1.8, 0.95)
 				_draw_sel_handle_dot(handles[1], 4.5, 1.8, 0.95)
 				if sh.shape_type == "arrow" and handles.size() >= 3:
-					overlay.draw_circle(handles[2], 3.3, _get_sel_handle_fill(), true, -1.0, true)
-					overlay.draw_arc(handles[2], 3.3, 0.0, TAU, 18, acc, 1.4, true)
-					overlay.draw_circle(handles[2], 1.2, acc, true, -1.0, true)
+					overlay.draw_circle(handles[2], 3.9, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[2], 3.9, 0.0, TAU, 18, acc, 1.5, true)
+					overlay.draw_circle(handles[2], 1.45, acc, true, -1.0, true)
 					if selection_drag_mode == 4 and selection_drag_handle == 2:
 						var f_ah := ThemeDB.fallback_font
 						if f_ah != null:
@@ -15703,9 +15713,9 @@ func _draw_overlay() -> void:
 					overlay.draw_circle(handles[9], 4.5, Color(0.96, 0.56, 0.14))
 					overlay.draw_arc(handles[9], 4.5, 0.0, TAU, 16, Color.WHITE, 1.5, true)
 				elif sh.shape_type == "rect" and handles.size() >= 10:
-					overlay.draw_circle(handles[9], 3.3, _get_sel_handle_fill(), true, -1.0, true)
-					overlay.draw_arc(handles[9], 3.3, 0.0, TAU, 18, acc, 1.4, true)
-					overlay.draw_circle(handles[9], 1.2, acc, true, -1.0, true)
+					overlay.draw_circle(handles[9], 3.9, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[9], 3.9, 0.0, TAU, 18, acc, 1.5, true)
+					overlay.draw_circle(handles[9], 1.45, acc, true, -1.0, true)
 					if selection_drag_mode == 4 and selection_drag_handle == 9:
 						var f_cr := ThemeDB.fallback_font
 						if f_cr != null:
@@ -15766,9 +15776,9 @@ func _draw_overlay() -> void:
 					_draw_sel_handle_dot(handles[i], 3.8, 1.8, 0.95)
 				_draw_sel_rot_handle(handles[3], 4.0)
 				if handles.size() >= 5:
-					overlay.draw_circle(handles[4], 3.3, _get_sel_handle_fill(), true, -1.0, true)
-					overlay.draw_arc(handles[4], 3.3, 0.0, TAU, 18, acc, 1.4, true)
-					overlay.draw_circle(handles[4], 1.2, acc, true, -1.0, true)
+					overlay.draw_circle(handles[4], 3.9, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[4], 3.9, 0.0, TAU, 18, acc, 1.5, true)
+					overlay.draw_circle(handles[4], 1.45, acc, true, -1.0, true)
 					if selection_drag_mode == 4 and selection_drag_handle == 4:
 						var f_tcr := ThemeDB.fallback_font
 						if f_tcr != null:
