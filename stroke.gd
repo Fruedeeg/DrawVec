@@ -85,12 +85,118 @@ var shape_corner_radius := 0.0
 var arrow_head_scale := 1.0
 var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle
 var shape_control_points := PackedVector2Array()
+var curve_closed: bool = false
+var curve_corner_flags := PackedByteArray()  # 0=smooth spline point, 1=straight corner
 var coord_axes_mode: int = 0   # 0=4-Quad Cross, 1=1st-Quad L, 2=Right-Half ⊢, 3=3D XYZ
 var coord_arrows: int = 1      # 0=None, 1=+Ends, 2=±Ends
 var coord_ticks: bool = true
 var coord_grid: bool = false
 var coord_tick_step: float = 32.0
 var coord_origin_frac := Vector2.ZERO
+var grid_rows: int = 4
+var grid_cols: int = 4
+var grid_row_fracs := PackedFloat32Array()
+var grid_col_fracs := PackedFloat32Array()
+var grid_line_styles: Dictionary = {}   # "r:<idx>" or "c:<idx>" -> {"w": float, "c": String}
+var cached_extra_color_tris: Array = [] # [{"color": Color, "tris": PackedVector2Array}]
+var extra_color_meshes: Array = []      # [{"color": Color, "mesh": ArrayMesh}]
+var group_id: String = ""
+
+static func grid_line_key(axis: String, idx: int) -> String:
+	return ("r:%d" % idx) if axis == "row" else ("c:%d" % idx)
+
+func get_grid_line_width(axis: String, idx: int) -> float:
+	var base_w := widths[0] if not widths.is_empty() else 2.0
+	var k := grid_line_key(axis, idx)
+	if grid_line_styles.has(k) and grid_line_styles[k] is Dictionary:
+		var wv: float = float((grid_line_styles[k] as Dictionary).get("w", -1.0))
+		if wv > 0.01:
+			return wv
+	return base_w
+
+func get_grid_line_color(axis: String, idx: int) -> Color:
+	var k := grid_line_key(axis, idx)
+	if grid_line_styles.has(k) and grid_line_styles[k] is Dictionary:
+		var ch := str((grid_line_styles[k] as Dictionary).get("c", ""))
+		if not ch.is_empty():
+			return Color.html(ch)
+	return color
+
+func set_grid_line_width(axis: String, idx: int, new_w: float) -> void:
+	var k := grid_line_key(axis, idx)
+	var st: Dictionary = (grid_line_styles[k] as Dictionary).duplicate() if (grid_line_styles.has(k) and grid_line_styles[k] is Dictionary) else {}
+	st["w"] = maxf(0.2, new_w)
+	grid_line_styles[k] = st
+
+func set_grid_line_color(axis: String, idx: int, new_col: Color) -> void:
+	var k := grid_line_key(axis, idx)
+	var st: Dictionary = (grid_line_styles[k] as Dictionary).duplicate() if (grid_line_styles.has(k) and grid_line_styles[k] is Dictionary) else {}
+	st["c"] = new_col.to_html(false)
+	grid_line_styles[k] = st
+
+func remove_grid_line_style_and_shift(axis: String, removed_idx: int) -> void:
+	if grid_line_styles.is_empty():
+		return
+	var pfx := "r:" if axis == "row" else "c:"
+	var rebuilt: Dictionary = {}
+	for k_var in grid_line_styles.keys():
+		var k := str(k_var)
+		if k.begins_with(pfx):
+			var idx_s := k.substr(2)
+			if idx_s.is_valid_int():
+				var i := int(idx_s)
+				if i == removed_idx:
+					continue
+				elif i > removed_idx:
+					rebuilt[pfx + str(i - 1)] = (grid_line_styles[k] as Dictionary).duplicate()
+					continue
+		rebuilt[k] = (grid_line_styles[k] as Dictionary).duplicate() if grid_line_styles[k] is Dictionary else grid_line_styles[k]
+	grid_line_styles = rebuilt
+
+func clear_grid_line_styles_for_axis(axis: String) -> void:
+	if grid_line_styles.is_empty():
+		return
+	var pfx := "r:" if axis == "row" else "c:"
+	for k_var in grid_line_styles.keys():
+		if str(k_var).begins_with(pfx):
+			grid_line_styles.erase(k_var)
+
+func duplicate_grid_line_styles() -> Dictionary:
+	var out: Dictionary = {}
+	for k_var in grid_line_styles.keys():
+		var v: Variant = grid_line_styles[k_var]
+		out[str(k_var)] = (v as Dictionary).duplicate() if v is Dictionary else v
+	return out
+
+func get_grid_row_fracs() -> PackedFloat32Array:
+	if not grid_row_fracs.is_empty():
+		return grid_row_fracs
+	var rows := clampi(grid_rows, 1, 24)
+	var out := PackedFloat32Array()
+	if rows <= 1:
+		return out
+	out.resize(rows - 1)
+	for r in range(1, rows):
+		out[r - 1] = float(r) / float(rows)
+	return out
+
+func get_grid_col_fracs() -> PackedFloat32Array:
+	if not grid_col_fracs.is_empty():
+		return grid_col_fracs
+	var cols := clampi(grid_cols, 1, 24)
+	var out := PackedFloat32Array()
+	if cols <= 1:
+		return out
+	out.resize(cols - 1)
+	for c in range(1, cols):
+		out[c - 1] = float(c) / float(cols)
+	return out
+
+func ensure_explicit_grid_fracs() -> void:
+	if grid_row_fracs.is_empty() and grid_rows > 1:
+		grid_row_fracs = get_grid_row_fracs()
+	if grid_col_fracs.is_empty() and grid_cols > 1:
+		grid_col_fracs = get_grid_col_fracs()
 
 func ensure_tris() -> PackedVector2Array:
 	if _stale or _dirty:
@@ -130,10 +236,12 @@ func release_standalone_meshes(drop_cpu_tris: bool = false) -> void:
 	mesh = null
 	fill_mesh = null
 	preview_mesh = null
+	extra_color_meshes.clear()
 	_mesh_dirty = true
 	if drop_cpu_tris:
 		cached_tris = PackedVector2Array()
 		cached_fill_tris = PackedVector2Array()
+		cached_extra_color_tris.clear()
 		_stale = true
 		_reset_incremental_bake()
 
@@ -185,6 +293,11 @@ func translate(delta: Vector2) -> void:
 			cached_tris[i] += delta
 		for i in range(cached_fill_tris.size()):
 			cached_fill_tris[i] += delta
+		for extra_e in cached_extra_color_tris:
+			var etris: PackedVector2Array = extra_e["tris"]
+			for i in range(etris.size()):
+				etris[i] += delta
+			extra_e["tris"] = etris
 		if mesh != null:
 			_build(cached_tris)
 			if fill_alpha > 0.001 and not is_hull:
@@ -210,7 +323,7 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 				maxf(2.0, shape_half_size.x * absf(factor.x)),
 				maxf(2.0, shape_half_size.y * absf(factor.y))
 			)
-	elif shape_type == "coords":
+	elif shape_type == "coords" or shape_type == "grid":
 		shape_center = pivot + (shape_center - pivot) * factor
 		shape_half_size = Vector2(
 			maxf(8.0, shape_half_size.x * absf(factor.x)),
@@ -338,25 +451,135 @@ static func eval_natural_spline_span(cps: PackedVector2Array, sp: Dictionary, s_
 	return u * cps[s_i] + t * cps[s_i + 1] + coeff * ((u * u * u - u) * m_arr[s_i] + (t * t * t - t) * m_arr[s_i + 1])
 
 
-static func sample_curve_control_points(cps: PackedVector2Array) -> PackedVector2Array:
+func is_curve_corner(idx: int) -> bool:
+	return idx >= 0 and idx < curve_corner_flags.size() and curve_corner_flags[idx] != 0
+
+func has_any_curve_corner() -> bool:
+	for b in curve_corner_flags:
+		if b != 0:
+			return true
+	return false
+
+func ensure_curve_corner_flags() -> void:
+	var n := shape_control_points.size()
+	if curve_corner_flags.size() < n:
+		var old_n := curve_corner_flags.size()
+		curve_corner_flags.resize(n)
+		for i in range(old_n, n):
+			curve_corner_flags[i] = 0
+	elif curve_corner_flags.size() > n:
+		curve_corner_flags.resize(n)
+
+func toggle_curve_corner(idx: int) -> void:
+	ensure_curve_corner_flags()
+	if idx < 0 or idx >= curve_corner_flags.size():
+		return
+	curve_corner_flags[idx] = 0 if curve_corner_flags[idx] != 0 else 1
+
+static func _is_cf_corner(corner_flags: PackedByteArray, idx: int) -> bool:
+	return idx >= 0 and idx < corner_flags.size() and corner_flags[idx] != 0
+
+static func _has_any_cf_corner(corner_flags: PackedByteArray) -> bool:
+	for b in corner_flags:
+		if b != 0:
+			return true
+	return false
+
+static func _curve_hermite_tangents(cps: PackedVector2Array, closed: bool, corner_flags: PackedByteArray, seg_idx: int) -> Array[Vector2]:
+	var n := cps.size()
+	var i := seg_idx % n
+	var j := (seg_idx + 1) % n if closed else mini(n - 1, seg_idx + 1)
+	var pa := cps[i]
+	var pb := cps[j]
+	var chord := pb - pa
+	var ta: Vector2
+	if _is_cf_corner(corner_flags, i):
+		ta = chord
+	else:
+		var prev_p: Vector2
+		if closed:
+			prev_p = cps[(i + n - 1) % n]
+		elif i > 0:
+			prev_p = cps[i - 1]
+		else:
+			prev_p = pa * 2.0 - pb
+		ta = 0.5 * (pb - prev_p)
+	var tb: Vector2
+	if _is_cf_corner(corner_flags, j):
+		tb = chord
+	else:
+		var next_p: Vector2
+		if closed:
+			next_p = cps[(j + 1) % n]
+		elif j < n - 1:
+			next_p = cps[j + 1]
+		else:
+			next_p = pb * 2.0 - pa
+		tb = 0.5 * (next_p - pa)
+	return [ta, tb]
+
+static func _eval_hermite(pa: Vector2, pb: Vector2, ta: Vector2, tb: Vector2, t: float) -> Vector2:
+	var t2 := t * t
+	var t3 := t2 * t
+	var h00 := 2.0 * t3 - 3.0 * t2 + 1.0
+	var h10 := t3 - 2.0 * t2 + t
+	var h01 := -2.0 * t3 + 3.0 * t2
+	var h11 := t3 - t2
+	return h00 * pa + h10 * ta + h01 * pb + h11 * tb
+
+static func eval_curve_midpoint(cps: PackedVector2Array, closed: bool, corner_flags: PackedByteArray, seg_idx: int) -> Vector2:
+	var n := cps.size()
+	if n < 2:
+		return cps[0] if n == 1 else Vector2.ZERO
+	if not closed and not _has_any_cf_corner(corner_flags):
+		if n == 3:
+			return eval_quad_bezier(cps[0], cps[1], cps[2], 0.25 if seg_idx == 0 else 0.75)
+		var sp := solve_natural_spline(cps)
+		return eval_natural_spline_span(cps, sp, clampi(seg_idx, 0, n - 2), 0.5)
+	var i := seg_idx % n
+	var j := (seg_idx + 1) % n if closed else mini(n - 1, seg_idx + 1)
+	if _is_cf_corner(corner_flags, i) and _is_cf_corner(corner_flags, j):
+		return cps[i].lerp(cps[j], 0.5)
+	var tangs := _curve_hermite_tangents(cps, closed, corner_flags, seg_idx)
+	return _eval_hermite(cps[i], cps[j], tangs[0], tangs[1], 0.5)
+
+static func sample_curve_control_points(cps: PackedVector2Array, closed: bool = false, corner_flags: PackedByteArray = PackedByteArray()) -> PackedVector2Array:
 	var out := PackedVector2Array()
 	var n := cps.size()
 	if n < 2:
 		return cps.duplicate()
 	if n == 2:
 		return PackedVector2Array([cps[0], cps[1]])
-	if n == 3:
-		var segs := 64
-		out.resize(segs + 1)
-		for i in range(segs + 1):
-			out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
+	var any_corner := _has_any_cf_corner(corner_flags)
+	if not closed and not any_corner:
+		if n == 3:
+			var segs := 64
+			out.resize(segs + 1)
+			for i in range(segs + 1):
+				out[i] = eval_quad_bezier(cps[0], cps[1], cps[2], float(i) / float(segs))
+			return out
+		var sp := solve_natural_spline(cps)
+		out.append(cps[0])
+		for s_i in range(n - 1):
+			var span_segs := clampi(roundi(cps[s_i].distance_to(cps[s_i + 1]) * 0.45), 24, 48)
+			for k in range(1, span_segs + 1):
+				out.append(eval_natural_spline_span(cps, sp, s_i, float(k) / float(span_segs)))
 		return out
-	var sp := solve_natural_spline(cps)
+	# Closed splines and/or mixed straight + smooth corners
+	var seg_count := n if closed else (n - 1)
 	out.append(cps[0])
-	for s_i in range(n - 1):
-		var span_segs := clampi(roundi(cps[s_i].distance_to(cps[s_i + 1]) * 0.45), 24, 48)
-		for k in range(1, span_segs + 1):
-			out.append(eval_natural_spline_span(cps, sp, s_i, float(k) / float(span_segs)))
+	for s_i in range(seg_count):
+		var i := s_i % n
+		var j := (s_i + 1) % n if closed else (s_i + 1)
+		var pa := cps[i]
+		var pb := cps[j]
+		if _is_cf_corner(corner_flags, i) and _is_cf_corner(corner_flags, j):
+			out.append(pb)
+		else:
+			var tangs := _curve_hermite_tangents(cps, closed, corner_flags, s_i)
+			var span_segs := clampi(int(ceil(pa.distance_to(pb) / 2.8)), 16, 48)
+			for k in range(1, span_segs + 1):
+				out.append(_eval_hermite(pa, pb, tangs[0], tangs[1], float(k) / float(span_segs)))
 	return out
 
 
@@ -416,7 +639,8 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 		var hh := maxf(2.0, shape_half_size.y)
 		var cr := minf(maxf(0.0, shape_corner_radius), minf(hw, hh))
 		if cr > 0.25:
-			const ARC_STEPS := 7
+			var arc_len_r := (PI * 0.5) * cr
+			var arc_steps := clampi(int(ceil(arc_len_r / 2.5)), 12, 40)
 			var pts_out := PackedVector2Array()
 			var centers := [
 				Vector2(hw - cr, -hh + cr),
@@ -428,8 +652,8 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 			for ci in range(4):
 				var cc: Vector2 = centers[ci]
 				var a0: float = start_angs[ci]
-				for k in range(ARC_STEPS + 1):
-					var a := a0 + (PI * 0.5) * float(k) / float(ARC_STEPS)
+				for k in range(arc_steps + 1):
+					var a := a0 + (PI * 0.5) * float(k) / float(arc_steps)
 					var lp := cc + Vector2(cos(a) * cr, sin(a) * cr)
 					pts_out.append(shape_center + lp.rotated(shape_rotation))
 			pts_out.append(pts_out[0])
@@ -452,7 +676,8 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 	elif shape_type == "circle":
 		var rx := maxf(2.0, shape_half_size.x)
 		var ry := maxf(2.0, shape_half_size.y)
-		var segs := 96
+		var approx_perim := TAU * sqrt(0.5 * (rx * rx + ry * ry))
+		var segs := clampi(int(ceil(approx_perim / 4.0)), 96, 192)
 		points.resize(segs + 1)
 		widths.resize(segs + 1)
 		var cs := cos(shape_rotation)
@@ -479,7 +704,6 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 				var inradius := area2 / perim
 				cr = minf(maxf(0.0, shape_corner_radius), inradius * 0.96)
 			if cr > 0.25:
-				const ARC_STEPS := 7
 				var verts := [v0, v1, v2]
 				var pts_out := PackedVector2Array()
 				for i in range(3):
@@ -496,8 +720,9 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 					var arc_c := cur_v + bis * (cr / maxf(0.001, sin(half_a)))
 					var a_in := (p_in - arc_c).angle()
 					var da := wrapf((p_out - arc_c).angle() - a_in, -PI, PI)
-					for k in range(ARC_STEPS + 1):
-						var a := a_in + da * (float(k) / float(ARC_STEPS))
+					var arc_steps := clampi(int(ceil(absf(da) * cr / 2.5)), 12, 48)
+					for k in range(arc_steps + 1):
+						var a := a_in + da * (float(k) / float(arc_steps))
 						pts_out.append(arc_c + Vector2(cos(a), sin(a)) * cr)
 				pts_out.append(pts_out[0])
 				points = pts_out
@@ -508,7 +733,7 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 				widths = PackedFloat32Array([w, w, w, w])
 	elif shape_type == "curve":
 		if shape_control_points.size() >= 3:
-			points = sample_curve_control_points(shape_control_points)
+			points = sample_curve_control_points(shape_control_points, curve_closed, curve_corner_flags)
 			widths.resize(points.size())
 			widths.fill(w)
 			var sum_c := Vector2.ZERO
@@ -549,6 +774,16 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 		points = trace
 		widths.resize(points.size())
 		widths.fill(w)
+	elif shape_type == "grid":
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		shape_half_size = Vector2(hw, hh)
+		var c0 := _coords_local_to_world(Vector2(-hw, -hh))
+		var c1 := _coords_local_to_world(Vector2(hw, -hh))
+		var c2 := _coords_local_to_world(Vector2(hw, hh))
+		var c3 := _coords_local_to_world(Vector2(-hw, hh))
+		points = PackedVector2Array([c0, c1, c2, c3, c0])
+		widths = PackedFloat32Array([w, w, w, w, w])
 	if rebuild_mesh_now:
 		finalize()
 	else:
@@ -813,6 +1048,43 @@ func _append_coord_segment(p0: Vector2, p1: Vector2, w: float, dashed: bool, tri
 		_append_polyline_mesh(PackedVector2Array([p0, p1]), PackedFloat32Array([w, w]), tris)
 
 
+func _append_flat_quad(p0: Vector2, p1: Vector2, w: float, tris: PackedVector2Array) -> void:
+	var d := p1 - p0
+	var seg_len := d.length()
+	if seg_len < 0.05:
+		return
+	var nrm := Vector2(-d.y, d.x) / seg_len * (w * 0.5)
+	var a0 := p0 + nrm
+	var a1 := p0 - nrm
+	var b0 := p1 + nrm
+	var b1 := p1 - nrm
+	tris.append(a0)
+	tris.append(b0)
+	tris.append(b1)
+	tris.append(a0)
+	tris.append(b1)
+	tris.append(a1)
+
+
+func _append_flat_segment(p0: Vector2, p1: Vector2, w: float, dashed: bool, tris: PackedVector2Array) -> void:
+	var seg_len := p0.distance_to(p1)
+	if seg_len < 0.05:
+		return
+	if dashed:
+		var dash_len := maxf(4.0, w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+		var gap_len := maxf(3.0, w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+		var pos := 0.0
+		var in_dash := true
+		while pos < seg_len - 0.0001:
+			var take := minf(dash_len if in_dash else gap_len, seg_len - pos)
+			if in_dash:
+				_append_flat_quad(p0.lerp(p1, pos / seg_len), p0.lerp(p1, (pos + take) / seg_len), w, tris)
+			pos += take
+			in_dash = not in_dash
+	else:
+		_append_flat_quad(p0, p1, w, tris)
+
+
 func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: PackedVector2Array) -> void:
 	var d := dir.normalized()
 	var perp := Vector2(-d.y, d.x)
@@ -1024,6 +1296,60 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 				_append_coord_ticks_along(org, -x_dir, len_nx, arr_nx, head_len, step, tick_half, tick_w, tris)
 				_append_coord_ticks_along(org, y_up_dir, len_py, arr_py, head_len, step, tick_half, tick_w, tris)
 				_append_coord_ticks_along(org, -y_up_dir, len_ny, arr_ny, head_len, step, tick_half, tick_w, tris)
+		return tris
+
+	if shape_type == "grid":
+		cached_extra_color_tris.clear()
+		var w := ws_in[0] if not ws_in.is_empty() else 2.0
+		var hw := maxf(8.0, shape_half_size.x)
+		var hh := maxf(8.0, shape_half_size.y)
+		# Outer rectangle border
+		_append_coord_segment(_coords_local_to_world(Vector2(-hw, -hh)), _coords_local_to_world(Vector2(hw, -hh)), w, is_dashed, tris)
+		_append_coord_segment(_coords_local_to_world(Vector2(-hw, hh)), _coords_local_to_world(Vector2(hw, hh)), w, is_dashed, tris)
+		_append_coord_segment(_coords_local_to_world(Vector2(-hw, -hh)), _coords_local_to_world(Vector2(-hw, hh)), w, is_dashed, tris)
+		_append_coord_segment(_coords_local_to_world(Vector2(hw, -hh)), _coords_local_to_world(Vector2(hw, hh)), w, is_dashed, tris)
+		# Interior horizontal & vertical lines (supports individually moved/removed/styled lines)
+		var extra_buckets: Dictionary = {}
+		var rfs := get_grid_row_fracs()
+		for ri in range(rfs.size()):
+			var y := lerpf(-hh, hh, clampf(rfs[ri], 0.01, 0.99))
+			var st_r: Variant = grid_line_styles.get("r:%d" % ri, null)
+			var lw_r := float((st_r as Dictionary).get("w", w)) if st_r is Dictionary else w
+			if lw_r <= 0.01:
+				lw_r = w
+			var lc_r := str((st_r as Dictionary).get("c", "")) if st_r is Dictionary else ""
+			var pa := _coords_local_to_world(Vector2(-hw, y))
+			var pb := _coords_local_to_world(Vector2(hw, y))
+			if lc_r.is_empty():
+				_append_flat_segment(pa, pb, lw_r, is_dashed, tris)
+			else:
+				if not extra_buckets.has(lc_r):
+					extra_buckets[lc_r] = PackedVector2Array()
+				var b_arr: PackedVector2Array = extra_buckets[lc_r]
+				_append_flat_segment(pa, pb, lw_r, is_dashed, b_arr)
+				extra_buckets[lc_r] = b_arr
+		var cfs := get_grid_col_fracs()
+		for ci in range(cfs.size()):
+			var x := lerpf(-hw, hw, clampf(cfs[ci], 0.01, 0.99))
+			var st_c: Variant = grid_line_styles.get("c:%d" % ci, null)
+			var lw_c := float((st_c as Dictionary).get("w", w)) if st_c is Dictionary else w
+			if lw_c <= 0.01:
+				lw_c = w
+			var lc_c := str((st_c as Dictionary).get("c", "")) if st_c is Dictionary else ""
+			var pa := _coords_local_to_world(Vector2(x, -hh))
+			var pb := _coords_local_to_world(Vector2(x, hh))
+			if lc_c.is_empty():
+				_append_flat_segment(pa, pb, lw_c, is_dashed, tris)
+			else:
+				if not extra_buckets.has(lc_c):
+					extra_buckets[lc_c] = PackedVector2Array()
+				var b_arr: PackedVector2Array = extra_buckets[lc_c]
+				_append_flat_segment(pa, pb, lw_c, is_dashed, b_arr)
+				extra_buckets[lc_c] = b_arr
+		for hex_k in extra_buckets.keys():
+			var b_tris: PackedVector2Array = extra_buckets[hex_k]
+			if not b_tris.is_empty():
+				cached_extra_color_tris.append({"color": Color.html(str(hex_k)), "tris": b_tris})
 		return tris
 
 	if shape_type == "arrow" and pts_in.size() >= 5:
@@ -1341,6 +1667,17 @@ func _build(v: PackedVector2Array) -> void:
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = v
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	extra_color_meshes.clear()
+	for entry in cached_extra_color_tris:
+		var ev: PackedVector2Array = entry["tris"]
+		if ev.is_empty():
+			continue
+		var em := ArrayMesh.new()
+		var earr := []
+		earr.resize(Mesh.ARRAY_MAX)
+		earr[Mesh.ARRAY_VERTEX] = ev
+		em.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, earr)
+		extra_color_meshes.append({"color": entry["color"], "mesh": em})
 
 
 func _build_preview(v: PackedVector2Array) -> void:
@@ -1958,6 +2295,14 @@ func to_dict() -> Dictionary:
 				scp[i * 2] = snappedf(cp.x, 0.01)
 				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
 			d["scp"] = scp
+		if shape_type == "curve":
+			if curve_closed:
+				d["cc"] = true
+			if has_any_curve_corner():
+				var cfa := []
+				for b in curve_corner_flags:
+					cfa.append(1 if b != 0 else 0)
+				d["ccf"] = cfa
 		if shape_type == "coords":
 			d["cam"] = coord_axes_mode
 			d["car"] = coord_arrows
@@ -1965,6 +2310,23 @@ func to_dict() -> Dictionary:
 			d["cgr"] = coord_grid
 			d["cts"] = snappedf(coord_tick_step, 0.1)
 			d["cof"] = [snappedf(coord_origin_frac.x, 0.001), snappedf(coord_origin_frac.y, 0.001)]
+		elif shape_type == "grid":
+			d["gr"] = grid_rows
+			d["gc"] = grid_cols
+			if not grid_row_fracs.is_empty():
+				var rfa := []
+				for rf in grid_row_fracs:
+					rfa.append(snappedf(rf, 0.0005))
+				d["grf"] = rfa
+			if not grid_col_fracs.is_empty():
+				var cfa := []
+				for cf in grid_col_fracs:
+					cfa.append(snappedf(cf, 0.0005))
+				d["gcf"] = cfa
+			if not grid_line_styles.is_empty():
+				d["gls"] = duplicate_grid_line_styles()
+	if not group_id.is_empty():
+		d["gid"] = group_id
 	return d
 
 
@@ -2004,6 +2366,11 @@ func to_fast_dict() -> Dictionary:
 			fd["ahy"] = arrow_head_style
 		if not shape_control_points.is_empty():
 			fd["scp"] = shape_control_points.duplicate()
+		if shape_type == "curve":
+			if curve_closed:
+				fd["cc"] = true
+			if has_any_curve_corner():
+				fd["ccf"] = curve_corner_flags.duplicate()
 		if shape_type == "coords":
 			fd["cam"] = coord_axes_mode
 			fd["car"] = coord_arrows
@@ -2011,6 +2378,17 @@ func to_fast_dict() -> Dictionary:
 			fd["cgr"] = coord_grid
 			fd["cts"] = coord_tick_step
 			fd["cof"] = coord_origin_frac
+		elif shape_type == "grid":
+			fd["gr"] = grid_rows
+			fd["gc"] = grid_cols
+			if not grid_row_fracs.is_empty():
+				fd["grf"] = grid_row_fracs.duplicate()
+			if not grid_col_fracs.is_empty():
+				fd["gcf"] = grid_col_fracs.duplicate()
+			if not grid_line_styles.is_empty():
+				fd["gls"] = duplicate_grid_line_styles()
+	if not group_id.is_empty():
+		fd["gid"] = group_id
 	return fd
 
 
@@ -2040,6 +2418,11 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 		s.arrow_head_scale = clampf(float(fd.get("ahs", 1.0)), 0.35, 3.5)
 		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 3)
 		s.shape_control_points = fd.get("scp", PackedVector2Array())
+		if s.shape_type == "curve":
+			s.curve_closed = bool(fd.get("cc", false))
+			var ccf_v: Variant = fd.get("ccf", null)
+			if ccf_v is PackedByteArray:
+				s.curve_corner_flags = (ccf_v as PackedByteArray).duplicate()
 		if s.shape_type == "coords":
 			s.coord_axes_mode = clampi(int(fd.get("cam", 0)), 0, 3)
 			s.coord_arrows = clampi(int(fd.get("car", 1)), 0, 2)
@@ -2049,6 +2432,21 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 			var cof_v: Variant = fd.get("cof", Vector2.ZERO)
 			if cof_v is Vector2:
 				s.coord_origin_frac = cof_v
+		elif s.shape_type == "grid":
+			s.grid_rows = clampi(int(fd.get("gr", 4)), 1, 24)
+			s.grid_cols = clampi(int(fd.get("gc", 4)), 1, 24)
+			var grf_v: Variant = fd.get("grf", null)
+			if grf_v is PackedFloat32Array:
+				s.grid_row_fracs = (grf_v as PackedFloat32Array).duplicate()
+			var gcf_v: Variant = fd.get("gcf", null)
+			if gcf_v is PackedFloat32Array:
+				s.grid_col_fracs = (gcf_v as PackedFloat32Array).duplicate()
+			var gls_v: Variant = fd.get("gls", null)
+			if gls_v is Dictionary:
+				for k_var in (gls_v as Dictionary).keys():
+					var sv: Variant = (gls_v as Dictionary)[k_var]
+					s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate() if sv is Dictionary else sv
+	s.group_id = str(fd.get("gid", ""))
 	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
 		s.bounds = fd["b"]
 	else:
@@ -2119,6 +2517,15 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 				scp[i * 2] = snappedf(cp.x, 0.01)
 				scp[i * 2 + 1] = snappedf(cp.y, 0.01)
 			d["scp"] = scp
+		if st == "curve":
+			if bool(fd.get("cc", false)):
+				d["cc"] = true
+			var ccf_fd: Variant = fd.get("ccf", null)
+			if ccf_fd is PackedByteArray and _has_any_cf_corner(ccf_fd as PackedByteArray):
+				var cfa := []
+				for b in (ccf_fd as PackedByteArray):
+					cfa.append(1 if b != 0 else 0)
+				d["ccf"] = cfa
 		if st == "coords":
 			d["cam"] = clampi(int(fd.get("cam", 0)), 0, 3)
 			d["car"] = clampi(int(fd.get("car", 1)), 0, 2)
@@ -2127,6 +2534,27 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 			d["cts"] = snappedf(float(fd.get("cts", 32.0)), 0.1)
 			var cof_fd: Vector2 = fd.get("cof", Vector2.ZERO)
 			d["cof"] = [snappedf(cof_fd.x, 0.001), snappedf(cof_fd.y, 0.001)]
+		elif st == "grid":
+			d["gr"] = clampi(int(fd.get("gr", 4)), 1, 24)
+			d["gc"] = clampi(int(fd.get("gc", 4)), 1, 24)
+			var grf_fd: Variant = fd.get("grf", null)
+			if grf_fd is PackedFloat32Array and not (grf_fd as PackedFloat32Array).is_empty():
+				var rfa := []
+				for rf in (grf_fd as PackedFloat32Array):
+					rfa.append(snappedf(rf, 0.0005))
+				d["grf"] = rfa
+			var gcf_fd: Variant = fd.get("gcf", null)
+			if gcf_fd is PackedFloat32Array and not (gcf_fd as PackedFloat32Array).is_empty():
+				var cfa := []
+				for cf in (gcf_fd as PackedFloat32Array):
+					cfa.append(snappedf(cf, 0.0005))
+				d["gcf"] = cfa
+			var gls_fd: Variant = fd.get("gls", null)
+			if gls_fd is Dictionary and not (gls_fd as Dictionary).is_empty():
+				d["gls"] = (gls_fd as Dictionary).duplicate(true)
+	var gid_fd := str(fd.get("gid", ""))
+	if not gid_fd.is_empty():
+		d["gid"] = gid_fd
 	return d
 
 
@@ -2159,6 +2587,12 @@ static func from_dict(d: Dictionary) -> Stroke:
 			s.shape_control_points.resize(cp_cnt)
 			for i in cp_cnt:
 				s.shape_control_points[i] = Vector2(float(scp[i * 2]), float(scp[i * 2 + 1]))
+		if s.shape_type == "curve":
+			s.curve_closed = bool(d.get("cc", false))
+			var ccf = d.get("ccf", null)
+			if typeof(ccf) == TYPE_ARRAY:
+				for b in ccf:
+					s.curve_corner_flags.append(1 if int(b) != 0 else 0)
 		if s.shape_type == "coords":
 			s.coord_axes_mode = clampi(int(d.get("cam", 0)), 0, 3)
 			s.coord_arrows = clampi(int(d.get("car", 1)), 0, 2)
@@ -2168,6 +2602,24 @@ static func from_dict(d: Dictionary) -> Stroke:
 			var cof = d.get("cof", [0.0, 0.0])
 			if typeof(cof) == TYPE_ARRAY and cof.size() >= 2:
 				s.coord_origin_frac = Vector2(float(cof[0]), float(cof[1]))
+		elif s.shape_type == "grid":
+			s.grid_rows = clampi(int(d.get("gr", 4)), 1, 24)
+			s.grid_cols = clampi(int(d.get("gc", 4)), 1, 24)
+			var grf = d.get("grf", null)
+			if typeof(grf) == TYPE_ARRAY:
+				for v in grf:
+					s.grid_row_fracs.append(clampf(float(v), 0.01, 0.99))
+			var gcf = d.get("gcf", null)
+			if typeof(gcf) == TYPE_ARRAY:
+				for v in gcf:
+					s.grid_col_fracs.append(clampf(float(v), 0.01, 0.99))
+			var gls = d.get("gls", null)
+			if typeof(gls) == TYPE_DICTIONARY:
+				for k_var in (gls as Dictionary).keys():
+					var sv: Variant = (gls as Dictionary)[k_var]
+					if sv is Dictionary:
+						s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate()
+	s.group_id = str(d.get("gid", ""))
 	var flat: Array = d["pts"]
 	var n := int(flat.size() / 3.0)
 	if n == 0:

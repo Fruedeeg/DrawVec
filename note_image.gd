@@ -10,6 +10,7 @@ var rel_path: String = ""           # Relative path to asset file inside note as
 var is_pdf_page: bool = false
 var pdf_page_index: int = 0
 var pdf_doc_id: String = ""
+var group_id: String = ""
 var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
 var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
@@ -177,6 +178,8 @@ func to_dict() -> Dictionary:
 	if pdf_doc_id != "":
 		d["pdf_doc"] = pdf_doc_id
 		d["page"] = pdf_page_index
+	if not group_id.is_empty():
+		d["gid"] = group_id
 	return d
 
 
@@ -188,6 +191,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.is_pdf_page = d.get("is_pdf", false)
 	item.pdf_page_index = int(d.get("page", 0))
 	item.pdf_doc_id = str(d.get("pdf_doc", ""))
+	item.group_id = str(d.get("gid", ""))
 
 	# 1. Load by file reference
 	if item.rel_path != "":

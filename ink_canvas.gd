@@ -58,11 +58,15 @@ var _last_reported_outline_sel: bool = false
 
 @export_range(0.0, 1.0) var smoothing := 0.2
 @export var smoothing_algorithm: int = StrokeSmoother.Algorithm.ONE_EURO
+@export var stroke_end_catchup: bool = true
 @export var use_pressure := true
 @export var min_pressure_scale := 0.3
+@export var pressure_curve_mode: int = PenDynamics.PressureCurve.BALANCED
 @export var width_dynamics_mode: int = PenDynamics.Mode.PRESSURE_LINEAR
 @export_range(0.0, 1.0) var width_dynamics_strength: float = 1.0
 @export_range(0.0, 180.0) var nib_angle_deg: float = 45.0
+@export var stroke_taper_mode: int = PenDynamics.TaperMode.NONE
+@export_range(0.0, 1.0) var stroke_taper_strength: float = 0.5
 @export_range(1, 4) var supersample := 2
 @export_range(0.5, 1.0) var canvas_render_scale: float = 1.0
 @export_enum("Disabled:0", "2x:1", "4x:2", "8x:3") var msaa_level: int = Viewport.MSAA_4X
@@ -111,7 +115,9 @@ var _hl_active_slots: int = 0
 @export var pen_inverted_uses_whole_stroke := true
 @export var auto_select_inserted := true
 @export var touch_multitap_undo_redo := true
-@export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords"
+@export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords", "grid"
+@export var grid_shape_rows: int = 4
+@export var grid_shape_cols: int = 4
 @export var coord_axes_mode: int = 0
 @export var coord_arrows: int = 1
 @export var coord_ticks: bool = true
@@ -142,6 +148,10 @@ var _hl_active_slots: int = 0
 			_touch_hold_timer.wait_time = touch_hold_menu_delay
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
+@export var pdf_margin_left: float = 0.0
+@export var pdf_margin_right: float = 0.0
+@export var pdf_margin_bottom: float = 0.0
+@export var page_guide_mode: int = 0  # 0=Off, 1=A4, 2=Letter
 @export var pdf_locked := false
 @export var images_locked := false
 @export var pdf_page_width := 850.0
@@ -186,9 +196,12 @@ var current_notebook := "General"
 var current_note := "Quick Note"
 
 signal tool_changed
+signal tool_shortcut_requested(tool_type: int)
 signal pdf_view_changed
 signal popup_toolbar_edit_requested(kind: String)
 signal popup_toolbar_items_changed(kind: String, items: Array)
+signal save_stamp_requested(strokes: Array, images: Array)
+signal send_to_formula_sheet_requested(bundle: Dictionary)
 @export var show_internal_toolbar: bool = true
 # To this:
 
@@ -206,9 +219,14 @@ var start_screen := Vector2.ZERO
 var pen_stroke := false
 var pressure := 1.0
 var _stroke_speed_px := 0.0
+var _stroke_accel_px: float = 0.0
 var _stroke_angle := 0.0
 var _stroke_has_angle := false
+var _stroke_curvature: float = 0.0
+var _stroke_distance_px: float = 0.0
 var _stroke_tilt := Vector2.ZERO
+var _stroke_roll: float = 0.0
+var _stroke_has_roll: bool = false
 var _last_motion_screen := Vector2.ZERO
 var _last_motion_usec := 0
 var filter := StrokeSmoother.new()
@@ -321,6 +339,7 @@ var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_arrange_grid: Button
+var btn_sel_group: Button
 var btn_sel_add_outline: Button
 var btn_sel_color: Button
 var _sel_color_swatch_style: StyleBoxFlat
@@ -379,7 +398,7 @@ var _outline_jump_flash_until_msec: int = 0
 const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b", "#22c55e", "#a855f7", "#ec4899"]
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
-	"bring_front", "send_back", "drag_duplicate", "delete", "copy",
+	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group",
 	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
@@ -417,7 +436,10 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
 	{"id": "lock_img", "label": "Lock Image", "icon": "lock", "scopes": ["image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
-	{"id": "add_outline", "label": "Add Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]}
+	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "add_outline", "label": "Add Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "save_stamp", "label": "Save Stamp", "icon": "star", "scopes": ["stroke", "image"]},
+	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
 const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike"]
 const TEXT_POPUP_CATALOG: Array[Dictionary] = [
@@ -465,6 +487,11 @@ var _last_select_text_tap_screen := Vector2.ZERO
 var _last_curve_pt_tap_msec: int = -10000
 var _last_curve_pt_tap_stroke: Stroke = null
 var _last_curve_pt_tap_idx := -1
+var _curve_corner_hold_timer: Timer
+var _curve_corner_hold_stroke: Stroke = null
+var _curve_corner_hold_idx := -1
+var _curve_corner_hold_press_scr := Vector2.ZERO
+var _curve_close_snap_pending := false
 
 # Selection state
 var selected_strokes: Array[Stroke] = []
@@ -476,6 +503,8 @@ var selected_texts_map: Dictionary = {}
 const MIN_SELECTION_BOX_SCREEN_PX := 60.0
 var selection_rect := Rect2()
 var selection_drag_mode := 0
+var _selected_grid_line_axis: String = ""
+var _selected_grid_line_idx: int = -1
 var selection_drag_handle := -1
 var selection_drag_start := Vector2.ZERO
 var selection_initial_rect := Rect2()
@@ -613,6 +642,11 @@ var lbl_sel_coord_step: Label
 var _last_coords_undo_msec := -10000
 const COORD_MODE_ICONS := ["coord_cross", "coord_quad1", "coord_right", "coord_3d"]
 const COORD_MODE_TOOLTIPS := ["4-Quadrant Cross Axes", "1st-Quadrant L Axes", "Right-Half (⊢) Axes", "3D XYZ Axes"]
+var selection_grid_box: VBoxContainer
+var slider_sel_grid_rows: HSlider
+var lbl_sel_grid_rows: Label
+var slider_sel_grid_cols: HSlider
+var lbl_sel_grid_cols: Label
 var screenshot_drag_active := false
 var screenshot_start_screen := Vector2.ZERO
 var screenshot_cur_screen := Vector2.ZERO
@@ -758,6 +792,12 @@ func _ready() -> void:
 	_popup_hold_timer.wait_time = 0.45
 	_popup_hold_timer.timeout.connect(_on_popup_hold_timeout)
 	add_child(_popup_hold_timer)
+
+	_curve_corner_hold_timer = Timer.new()
+	_curve_corner_hold_timer.one_shot = true
+	_curve_corner_hold_timer.wait_time = 0.42
+	_curve_corner_hold_timer.timeout.connect(_on_curve_corner_hold_timeout)
+	add_child(_curve_corner_hold_timer)
 
 	clip_contents = true
 	
@@ -2330,6 +2370,10 @@ func set_live_stroke_aa(level: int) -> void:
 func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	var need_live := _uses_live_ink_viewport() and live != null and not live.is_highlighter
 	var need_sel := _has_sel_live_aa_ink()
+	if live_ink_layer != null:
+		if live_ink_layer.visible and not need_live:
+			live_ink_layer.queue_redraw()
+		live_ink_layer.visible = need_live
 	if not need_live and not need_sel:
 		if live_ink_shown != null:
 			live_ink_shown.visible = false
@@ -2472,6 +2516,8 @@ func _refresh_erase_mask(mask: int) -> void:
 	if (mask & 4) != 0 and ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		ink_layer.queue_redraw()
+	if live == null and not _has_sel_live_aa_ink() and live_ink_shown != null and live_ink_shown.visible:
+		_sync_live_ink_viewport()
 	overlay.queue_redraw()
 
 
@@ -4219,7 +4265,12 @@ func _target_width() -> float:
 		_stroke_speed_px,
 		_stroke_angle,
 		_stroke_tilt,
-		nib_angle_deg
+		nib_angle_deg,
+		_stroke_curvature,
+		_stroke_accel_px,
+		_stroke_distance_px,
+		_stroke_roll,
+		_stroke_has_roll
 	)
 
 
@@ -4229,27 +4280,41 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 	_last_motion_usec = now
 	var dvec := raw_screen - _last_motion_screen
 	var dist := dvec.length()
+	var prev_speed := _stroke_speed_px
 	var inst_speed := dist / dt
 	_stroke_speed_px = lerpf(_stroke_speed_px, inst_speed, 0.32)
+	var inst_accel := clampf((_stroke_speed_px - prev_speed) / dt, -12000.0, 12000.0)
+	_stroke_accel_px = lerpf(_stroke_accel_px, inst_accel, 0.28)
+	_stroke_distance_px += dist
 	if dist > 1.5:
 		var ang := dvec.angle()
 		if not _stroke_has_angle:
 			_stroke_angle = ang
 			_stroke_has_angle = true
+			_stroke_curvature = lerpf(_stroke_curvature, 0.0, 0.15)
 		else:
+			var d_ang := absf(angle_difference(_stroke_angle, ang))
+			var inst_curv := clampf(d_ang / maxf(dist, 1.5), 0.0, 0.25)
+			_stroke_curvature = lerpf(_stroke_curvature, inst_curv, 0.30)
 			_stroke_angle = lerp_angle(_stroke_angle, ang, 0.35)
 		_last_motion_screen = raw_screen
-	if tilt_vec != Vector2.ZERO:
-		_stroke_tilt = _stroke_tilt.lerp(tilt_vec, 0.4) if _stroke_tilt != Vector2.ZERO else tilt_vec
+	else:
+		_stroke_curvature = lerpf(_stroke_curvature, 0.0, 0.15)
+	var eff_tilt := tilt_vec
+	if eff_tilt == Vector2.ZERO and IOSBridge.pencil_active and IOSBridge.pencil_tilt != Vector2.ZERO:
+		eff_tilt = IOSBridge.pencil_tilt
+	if eff_tilt != Vector2.ZERO:
+		_stroke_tilt = _stroke_tilt.lerp(eff_tilt, 0.4) if _stroke_tilt != Vector2.ZERO else eff_tilt
+	if IOSBridge.pencil_active and IOSBridge.pencil_has_roll:
+		_stroke_roll = lerp_angle(_stroke_roll, IOSBridge.pencil_roll, 0.45) if _stroke_has_roll else IOSBridge.pencil_roll
+		_stroke_has_roll = true
 
 func _is_standard_erasing() -> bool:
 	return current_tool == Tool.ERASER or pen_inverted
 
 
 func _normalize_stylus_pressure(raw_p: float) -> float:
-	if raw_p <= 0.0:
-		return 0.5
-	return pow(clampf(raw_p, 0.0, 1.0), 0.75)
+	return PenDynamics.map_pressure(raw_p, pressure_curve_mode)
 
 
 func _is_pen_pressure(p: float) -> bool:
@@ -4434,6 +4499,10 @@ func _capture_state_sig() -> Dictionary:
 		"gls": grid_line_scale,
 		"pc": paper_color,
 		"pdp": pdf_dual_page,
+		"pml": pdf_margin_left,
+		"pmr": pdf_margin_right,
+		"pmb": pdf_margin_bottom,
+		"pgm": page_guide_mode,
 		"pca": pdf_cover_alone,
 		"plk": pdf_locked,
 		"ilk": images_locked,
@@ -4490,6 +4559,10 @@ func _build_fast_snapshot() -> Dictionary:
 		"grid_line_scale": grid_line_scale,
 		"paper_color": paper_color,
 		"pdf_dual_page": pdf_dual_page,
+		"pdf_margin_left": pdf_margin_left,
+		"pdf_margin_right": pdf_margin_right,
+		"pdf_margin_bottom": pdf_margin_bottom,
+		"page_guide_mode": page_guide_mode,
 		"pdf_cover_alone": pdf_cover_alone,
 		"pdf_locked": pdf_locked,
 		"images_locked": images_locked,
@@ -4630,6 +4703,10 @@ func load_notes() -> void:
 		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
 		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
+		pdf_margin_left = clampf(float(cached_snap.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
+		pdf_margin_right = clampf(float(cached_snap.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
+		pdf_margin_bottom = clampf(float(cached_snap.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
+		page_guide_mode = clampi(int(cached_snap.get("page_guide_mode", page_guide_mode)), 0, 2)
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		images_locked = bool(cached_snap.get("images_locked", false))
@@ -4746,6 +4823,10 @@ func load_notes() -> void:
 		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
 		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
+		pdf_margin_left = clampf(float(cached_snap.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
+		pdf_margin_right = clampf(float(cached_snap.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
+		pdf_margin_bottom = clampf(float(cached_snap.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
+		page_guide_mode = clampi(int(cached_snap.get("page_guide_mode", page_guide_mode)), 0, 2)
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		images_locked = bool(cached_snap.get("images_locked", false))
@@ -4786,6 +4867,10 @@ func load_notes() -> void:
 		if parsed.has("paper_color"):
 			paper_color = Color.html(str(parsed.get("paper_color")))
 		pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
+		pdf_margin_left = clampf(float(parsed.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
+		pdf_margin_right = clampf(float(parsed.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
+		pdf_margin_bottom = clampf(float(parsed.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
+		page_guide_mode = clampi(int(parsed.get("page_guide_mode", page_guide_mode)), 0, 2)
 		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(parsed.get("pdf_locked", false))
 		images_locked = bool(parsed.get("images_locked", false))
@@ -5264,6 +5349,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				if sh != null:
 					var sh_idx := _hit_shape_handle(sh, e.position)
 					if sh_idx != -1:
+						_selected_grid_line_axis = ""
+						_selected_grid_line_idx = -1
 						touch_drag_handle = sh_idx
 						selection_drag_mode = 4
 						selection_drag_handle = sh_idx
@@ -5272,8 +5359,27 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						_cache_selection_original_data()
 						_handle_curve_insert_handle_press(sh, sh_idx)
 						touch_drag_handle = selection_drag_handle
+						if sh.shape_type == "curve" and sh_idx < sh.shape_control_points.size():
+							_start_curve_corner_hold(sh, sh_idx, e.position)
 						_update_selection_menu()
+					elif sh.shape_type == "grid" and not _hit_grid_interior_line(sh, e.position).is_empty():
+						var ghit := _hit_grid_interior_line(sh, e.position)
+						_selected_grid_line_axis = str(ghit["axis"])
+						_selected_grid_line_idx = int(ghit["index"])
+						sh.ensure_explicit_grid_fracs()
+						var gh_id := (1000 if _selected_grid_line_axis == "row" else 2000) + _selected_grid_line_idx
+						touch_drag_handle = gh_id
+						selection_drag_mode = 4
+						selection_drag_handle = gh_id
+						selection_drag_start = wp
+						selection_initial_rect = selection_rect
+						_cache_selection_original_data()
+						_update_selection_menu()
+						_sync_popup_color_swatches()
+						overlay.queue_redraw()
 					elif _is_point_on_editable_shape(sh, wp):
+						_selected_grid_line_axis = ""
+						_selected_grid_line_idx = -1
 						touch_drag_selection = true
 						selection_drag_mode = 1
 						selection_drag_start = wp
@@ -5386,6 +5492,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				_recalculate_selection_bounds()
 				_record_transform_undo()
 			elif selection_drag_mode == 4:
+				_cancel_curve_corner_hold()
+				_commit_curve_close_snap_if_pending()
 				_recalculate_selection_bounds()
 				_record_transform_undo()
 			elif selection_transform != Transform2D.IDENTITY:
@@ -5855,7 +5963,12 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 					_stroke_speed_px,
 					_stroke_angle,
 					_stroke_tilt,
-					nib_angle_deg
+					nib_angle_deg,
+					_stroke_curvature,
+					_stroke_accel_px,
+					_stroke_distance_px,
+					_stroke_roll,
+					_stroke_has_roll
 				)
 			else:
 				w0 = _target_width()
@@ -6094,12 +6207,13 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 		if live_tip.distance_to(sampler.last_control()) > 0.0001:
 			out_p.append(live_tip)
 			out_w.append(tip_w)
-		var tail_scr := _build_curved_tail_screen(p, raw)
-		for tp in tail_scr:
-			var tw := to_world(tp)
-			if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
-				out_p.append(tw)
-				out_w.append(tip_w)
+		if stroke_end_catchup and smoothing > 0.01 and filter.uses_end_catchup():
+			var tail_scr := _build_curved_tail_screen(p, raw)
+			for tp in tail_scr:
+				var tw := to_world(tp)
+				if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
+					out_p.append(tw)
+					out_w.append(tip_w)
 	live.set_preview(out_p, out_w)
 
 
@@ -6336,12 +6450,16 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 		if sh != null:
 			var sh_idx := _hit_shape_handle(sh, e.position)
 			if sh_idx != -1:
-				if ((sh.shape_type == "rect" or sh.shape_type == "coords") and sh_idx == 8) or (sh.shape_type == "circle" and sh_idx == 5):
+				if ((sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid") and sh_idx == 8) or (sh.shape_type == "circle" and sh_idx == 5):
 					_hover_select_cursor = "rotate"
 					mouse_default_cursor_shape = Control.CURSOR_CROSS
 				else:
 					_hover_select_cursor = "handle"
 					mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			elif sh.shape_type == "grid" and not _hit_grid_interior_line(sh, e.position).is_empty():
+				var ghit := _hit_grid_interior_line(sh, e.position)
+				_hover_select_cursor = "handle"
+				mouse_default_cursor_shape = Control.CURSOR_VSIZE if str(ghit["axis"]) == "row" else Control.CURSOR_HSIZE
 			elif _is_point_on_editable_shape(sh, to_world(e.position)):
 				_hover_select_cursor = "move"
 				mouse_default_cursor_shape = Control.CURSOR_MOVE
@@ -6522,32 +6640,32 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 	match k.keycode:
 		KEY_G:
-			_set_tool(Tool.HULL_HIGHLIGHTER)
+			_request_tool_shortcut(Tool.HULL_HIGHLIGHTER)
 		KEY_H:
-			_set_tool(Tool.HIGHLIGHTER)
+			_request_tool_shortcut(Tool.HIGHLIGHTER)
 		KEY_B:
-			_set_tool(Tool.PEN)
+			_request_tool_shortcut(Tool.PEN)
 		KEY_L:
-			_set_tool(Tool.LINE)
+			_request_tool_shortcut(Tool.LINE)
 		KEY_T:
-			_set_tool(Tool.TEXT)
+			_request_tool_shortcut(Tool.TEXT)
 		KEY_K:
-			_set_tool(Tool.SCREENSHOT)
+			_request_tool_shortcut(Tool.SCREENSHOT)
 		KEY_V:
-			_set_tool(Tool.VERTICAL_SPACE)
+			_request_tool_shortcut(Tool.VERTICAL_SPACE)
 		KEY_ESCAPE:
 			if screenshot_drag_active:
 				_cancel_live_drawing()
 				overlay.queue_redraw()
 		KEY_E:
 			if current_tool == Tool.ERASER:
-				_set_tool(Tool.PEN)
+				_request_tool_shortcut(Tool.PEN)
 			else:
-				_set_tool(Tool.ERASER)
+				_request_tool_shortcut(Tool.ERASER)
 		KEY_F:
-			_set_tool(Tool.LASSO_ERASER)
+			_request_tool_shortcut(Tool.LASSO_ERASER)
 		KEY_S:
-			_set_tool(Tool.LASSO_SELECT)
+			_request_tool_shortcut(Tool.LASSO_SELECT)
 		KEY_DELETE, KEY_BACKSPACE:
 			if _has_selection():
 				_delete_selection()
@@ -6612,9 +6730,14 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	_recent_raw_screen.append(screen_p)
 	pressure = 1.0
 	_stroke_speed_px = 0.0
+	_stroke_accel_px = 0.0
 	_stroke_angle = 0.0
 	_stroke_has_angle = false
+	_stroke_curvature = 0.0
+	_stroke_distance_px = 0.0
 	_stroke_tilt = Vector2.ZERO
+	_stroke_roll = 0.0
+	_stroke_has_roll = false
 	_last_motion_screen = screen_p
 	_last_motion_usec = Time.get_ticks_usec()
 	_shape_snapped = false
@@ -6650,7 +6773,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		if _is_pen_pressure(e.pressure) or e.pen_inverted or finger_draw_mode:
 			pen_stroke = true
 			_stylus_has_pressure = _is_pen_pressure(e.pressure)
-			pressure = e.pressure if e.pressure > 0.0 else 0.75
+			pressure = PenDynamics.map_pressure(e.pressure, pressure_curve_mode) if e.pressure > 0.0 else 0.75
 			_add_control(to_world(start_screen), _target_width())
 			_hold_anchor_screen = raw
 			if hold_shape_enabled and _hold_shape_timer != null:
@@ -6666,7 +6789,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		if e.pressure > 0.0:
 			if _is_pen_pressure(e.pressure):
 				_stylus_has_pressure = true
-			pressure = lerpf(pressure, e.pressure, PRESSURE_SMOOTH)
+			pressure = lerpf(pressure, PenDynamics.map_pressure(e.pressure, pressure_curve_mode), PRESSURE_SMOOTH)
 		if hold_shape_enabled and _hold_shape_timer != null:
 			if raw.distance_to(_hold_anchor_screen) > HOLD_MOVE_TOLERANCE_PX:
 				_hold_anchor_screen = raw
@@ -6693,12 +6816,13 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if live_tip.distance_to(sampler.last_control()) > 0.0001:
 		out_p.append(live_tip)
 		out_w.append(tip_w)
-	var tail_scr := _build_curved_tail_screen(p, raw)
-	for tp in tail_scr:
-		var tw := to_world(tp)
-		if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
-			out_p.append(tw)
-			out_w.append(tip_w)
+	if stroke_end_catchup and smoothing > 0.01 and filter.uses_end_catchup():
+		var tail_scr := _build_curved_tail_screen(p, raw)
+		for tp in tail_scr:
+			var tw := to_world(tp)
+			if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
+				out_p.append(tw)
+				out_w.append(tip_w)
 	live.set_preview(out_p, out_w)
 
 
@@ -6710,6 +6834,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 		_shape_snapped = false
 		_shape_kind = ""
 		live = null
+		_sync_live_ink_viewport()
 		return 0
 
 	if _shape_snapped:
@@ -6724,7 +6849,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 		else:
 			if to_screen(sampler.last_control()).distance_to(to_screen(live_tip)) >= 0.5:
 				_add_control(live_tip, sampler.last_width())
-			if smoothing > 0.01 and filter.uses_end_catchup():
+			if stroke_end_catchup and smoothing > 0.01 and filter.uses_end_catchup():
 				var tail_scr := _build_curved_tail_screen(to_screen(live_tip), screen_p)
 				var end_w := sampler.last_width()
 				for tp in tail_scr:
@@ -6741,6 +6866,9 @@ func _end_stroke(screen_p: Vector2) -> int:
 				live.points = smoothed["points"]
 				live.widths = smoothed["widths"]
 				live._dirty = true
+			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01:
+				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01))
+				live._dirty = true
 		live.finalize()
 	var committed := live
 	strokes.append(committed)
@@ -6751,6 +6879,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 	undo_stack.append({"type": "add_stroke", "stroke": committed})
 	redo_stack.clear()
 	live = null
+	_sync_live_ink_viewport()
 	return _append_stroke_to_batches(committed)
 
 
@@ -7075,12 +7204,18 @@ func _recognize_and_snap_shape() -> void:
 		_refresh()
 		return
 
-	# 2. Closed shape test (Circle/Ellipse vs Square/Rectangle vs Triangle)
+	# 2. Closed shape test (Circle/Ellipse vs Square/Rectangle vs Triangle vs Polygon/Mixed)
 	var close_gap := p0.distance_to(p1)
 	if close_gap > maxf(diag * 0.45, 42.0 / zoom) or path_len < diag * 1.7:
+		var open_mixed := _detect_polygon_or_mixed_shape(raw_pts, diag, path_len, false)
+		if not open_mixed.is_empty():
+			var mcps: PackedVector2Array = open_mixed["cps"]
+			var mcf: PackedByteArray = open_mixed["corners"]
+			_snap_live_to_curve(mcps, avg_w, mcps[mcps.size() - 1], false, mcf)
+			return
 		var fitted_cps := _fit_adaptive_curve_control_points(raw_pts, avg_w, diag, path_len, chord)
 		if fitted_cps.size() >= 3:
-			_snap_live_to_curve(fitted_cps, avg_w, fitted_cps[fitted_cps.size() - 1])
+			_snap_live_to_curve(fitted_cps, avg_w, fitted_cps[fitted_cps.size() - 1], false)
 		return
 
 	var c := Vector2.ZERO
@@ -7246,9 +7381,17 @@ func _recognize_and_snap_shape() -> void:
 	var rect_ok := best_rect_err <= 0.14
 	var tri_ok := err_tri <= 0.14
 	if not oval_ok and not rect_ok and not tri_ok:
+		var poly_det := _detect_polygon_or_mixed_shape(raw_pts, diag, path_len, true)
+		if not poly_det.is_empty():
+			var pcps: PackedVector2Array = poly_det["cps"]
+			var pcf: PackedByteArray = poly_det["corners"]
+			_snap_live_to_curve(pcps, avg_w, pcps[pcps.size() - 1], true, pcf)
+			return
 		var fitted_closed := _fit_adaptive_curve_control_points(raw_pts, avg_w, diag, path_len, chord)
 		if fitted_closed.size() >= 3:
-			_snap_live_to_curve(fitted_closed, avg_w, fitted_closed[fitted_closed.size() - 1])
+			if fitted_closed.size() >= 4 and fitted_closed[0].distance_to(fitted_closed[fitted_closed.size() - 1]) <= maxf(diag * 0.18, 22.0 / zoom):
+				fitted_closed.remove_at(fitted_closed.size() - 1)
+			_snap_live_to_curve(fitted_closed, avg_w, fitted_closed[fitted_closed.size() - 1], true)
 		return
 
 	if tri_ok and (not oval_ok or err_tri < err_oval) and (not rect_ok or err_tri < best_rect_err * 0.94):
@@ -7575,7 +7718,219 @@ func _fit_adaptive_curve_control_points(raw_pts: PackedVector2Array, avg_w: floa
 	return cps
 
 
-func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2) -> void:
+func _rdp_simplify_indices(pts: PackedVector2Array, eps: float) -> PackedInt32Array:
+	var n := pts.size()
+	if n <= 2:
+		var triv := PackedInt32Array()
+		for i in range(n):
+			triv.append(i)
+		return triv
+	var keep := PackedByteArray()
+	keep.resize(n)
+	keep.fill(0)
+	keep[0] = 1
+	keep[n - 1] = 1
+	var stack: Array[Vector2i] = [Vector2i(0, n - 1)]
+	var eps_sq := eps * eps
+	while not stack.is_empty():
+		var seg: Vector2i = stack.pop_back()
+		var a := seg.x
+		var b := seg.y
+		if b - a <= 1:
+			continue
+		var pa := pts[a]
+		var pb := pts[b]
+		var best_d_sq := -1.0
+		var best_i := -1
+		for i in range(a + 1, b):
+			var cp := Geometry2D.get_closest_point_to_segment(pts[i], pa, pb)
+			var d_sq := pts[i].distance_squared_to(cp)
+			if d_sq > best_d_sq:
+				best_d_sq = d_sq
+				best_i = i
+		if best_i != -1 and best_d_sq > eps_sq:
+			keep[best_i] = 1
+			stack.append(Vector2i(a, best_i))
+			stack.append(Vector2i(best_i, b))
+	var out := PackedInt32Array()
+	for i in range(n):
+		if keep[i] != 0:
+			out.append(i)
+	return out
+
+
+func _local_corner_angle(pts: PackedVector2Array, pt_idx: int, n_len: int, closed: bool, win: int = 2) -> float:
+	if n_len < 5:
+		return 0.0
+	var i_prev := (pt_idx - win + n_len) % n_len if closed else maxi(0, pt_idx - win)
+	var i_next := (pt_idx + win) % n_len if closed else mini(n_len - 1, pt_idx + win)
+	var p_cur := pts[pt_idx]
+	var v1 := p_cur - pts[i_prev]
+	var v2 := pts[i_next] - p_cur
+	if v1.length_squared() < 1e-4 or v2.length_squared() < 1e-4:
+		return 0.0
+	return acos(clampf(v1.normalized().dot(v2.normalized()), -1.0, 1.0))
+
+
+func _polyline_rms(rpts: PackedVector2Array, sampled: PackedVector2Array) -> float:
+	if rpts.is_empty() or sampled.size() < 2:
+		return INF
+	var sum_sq := 0.0
+	for p in rpts:
+		var md_sq := INF
+		for s_i in range(sampled.size() - 1):
+			var cp := Geometry2D.get_closest_point_to_segment(p, sampled[s_i], sampled[s_i + 1])
+			md_sq = minf(md_sq, p.distance_squared_to(cp))
+		sum_sq += md_sq
+	return sqrt(sum_sq / float(rpts.size()))
+
+
+func _detect_polygon_or_mixed_shape(raw_pts: PackedVector2Array, diag: float, path_len: float, is_closed: bool) -> Dictionary:
+	if raw_pts.size() < 4 or diag < 14.0 / maxf(0.1, zoom):
+		return {}
+	var rpts := _resample_path(raw_pts, 64)
+	var n_r := rpts.size()
+	if n_r < 6:
+		return {}
+	var inv_z := 1.0 / maxf(0.1, zoom)
+	var eps := clampf(diag * 0.042, 3.5 * inv_z, 22.0 * inv_z)
+	var min_straight_len := maxf(diag * 0.14, 18.0 * inv_z)
+	if is_closed:
+		var ctr := Vector2.ZERO
+		for p in rpts:
+			ctr += p
+		ctr /= float(n_r)
+		var far_i := 0
+		var far_d := -1.0
+		for i in range(n_r):
+			var d := rpts[i].distance_squared_to(ctr)
+			if d > far_d:
+				far_d = d
+				far_i = i
+		var loop_pts := PackedVector2Array()
+		loop_pts.resize(n_r + 1)
+		for i in range(n_r):
+			loop_pts[i] = rpts[(far_i + i) % n_r]
+		loop_pts[n_r] = loop_pts[0]
+		var idx := _rdp_simplify_indices(loop_pts, eps)
+		if idx.size() >= 2 and idx[idx.size() - 1] == n_r:
+			idx.remove_at(idx.size() - 1)
+		var min_v_dist := maxf(diag * 0.08, 12.0 * inv_z)
+		var changed := true
+		while changed and idx.size() > 3:
+			changed = false
+			for i in range(idx.size()):
+				var j := (i + 1) % idx.size()
+				if loop_pts[idx[i]].distance_to(loop_pts[idx[j]]) < min_v_dist:
+					idx.remove_at(j)
+					changed = true
+					break
+		changed = true
+		while changed and idx.size() > 3:
+			changed = false
+			var m := idx.size()
+			for i in range(m):
+				var p_prev := loop_pts[idx[(i + m - 1) % m]]
+				var p_cur := loop_pts[idx[i]]
+				var p_next := loop_pts[idx[(i + 1) % m]]
+				var d1 := (p_cur - p_prev).normalized()
+				var d2 := (p_next - p_cur).normalized()
+				if d1.length_squared() > 0.001 and d2.length_squared() > 0.001:
+					var turn := acos(clampf(d1.dot(d2), -1.0, 1.0))
+					if turn < deg_to_rad(16.0):
+						idx.remove_at(i)
+						changed = true
+						break
+		var vc := idx.size()
+		if vc < 3 or vc > 14:
+			return {}
+		var verts := PackedVector2Array()
+		verts.resize(vc)
+		for i in range(vc):
+			verts[i] = loop_pts[idx[i]]
+		var edge_straight: Array[bool] = []
+		edge_straight.resize(vc)
+		for i in range(vc):
+			var ia := idx[i]
+			var ib := idx[(i + 1) % vc]
+			var pa := verts[i]
+			var pb := verts[(i + 1) % vc]
+			var elen := pa.distance_to(pb)
+			var max_edev := 0.0
+			var k := ia
+			while k != ib:
+				var cp := Geometry2D.get_closest_point_to_segment(loop_pts[k], pa, pb)
+				max_edev = maxf(max_edev, loop_pts[k].distance_to(cp))
+				k = (k + 1) % n_r
+			edge_straight[i] = (elen >= min_straight_len and max_edev <= minf(elen * 0.06, maxf(elen * 0.045, 3.5 * inv_z)))
+		var corners := PackedByteArray()
+		corners.resize(vc)
+		for i in range(vc):
+			var local_turn := _local_corner_angle(loop_pts, idx[i], n_r, true, 2)
+			var prev_e := edge_straight[(i + vc - 1) % vc]
+			var next_e := edge_straight[i]
+			corners[i] = 1 if ((prev_e and next_e and local_turn >= deg_to_rad(32.0)) or ((prev_e or next_e) and local_turn >= deg_to_rad(52.0))) else 0
+		var sampled := Stroke.sample_curve_control_points(verts, true, corners)
+		if sampled.size() < 4:
+			return {}
+		var rms := _polyline_rms(rpts, sampled)
+		if rms > maxf(diag * 0.075, 11.0 * inv_z):
+			return {}
+		return {"cps": verts, "closed": true, "corners": corners}
+	else:
+		var idx := _rdp_simplify_indices(rpts, eps)
+		var vc := idx.size()
+		if vc < 3 or vc > 12:
+			return {}
+		var verts := PackedVector2Array()
+		verts.resize(vc)
+		for i in range(vc):
+			verts[i] = rpts[idx[i]]
+		verts[0] = raw_pts[0]
+		verts[vc - 1] = raw_pts[raw_pts.size() - 1]
+		var edge_straight: Array[bool] = []
+		edge_straight.resize(vc - 1)
+		for i in range(vc - 1):
+			var ia := idx[i]
+			var ib := idx[i + 1]
+			var pa := verts[i]
+			var pb := verts[i + 1]
+			var elen := pa.distance_to(pb)
+			var max_edev := 0.0
+			for k in range(ia + 1, ib):
+				var cp := Geometry2D.get_closest_point_to_segment(rpts[k], pa, pb)
+				max_edev = maxf(max_edev, rpts[k].distance_to(cp))
+			edge_straight[i] = (elen >= min_straight_len and max_edev <= minf(elen * 0.055, maxf(elen * 0.04, 3.2 * inv_z)))
+		var corners := PackedByteArray()
+		corners.resize(vc)
+		corners.fill(0)
+		var sharp_count := 0
+		for i in range(1, vc - 1):
+			var local_turn := _local_corner_angle(rpts, idx[i], n_r, false, 2)
+			var macro_d1 := (verts[i] - verts[i - 1]).normalized()
+			var macro_d2 := (verts[i + 1] - verts[i]).normalized()
+			var macro_turn := acos(clampf(macro_d1.dot(macro_d2), -1.0, 1.0))
+			if local_turn >= deg_to_rad(52.0) and macro_turn >= deg_to_rad(45.0) and (edge_straight[i - 1] or edge_straight[i]):
+				corners[i] = 1
+				sharp_count += 1
+		if sharp_count == 0:
+			return {}
+		if edge_straight[0] and corners[1] != 0:
+			corners[0] = 1
+		if edge_straight[vc - 2] and corners[vc - 2] != 0:
+			corners[vc - 1] = 1
+		var sampled := Stroke.sample_curve_control_points(verts, false, corners)
+		var smooth_sampled := Stroke.sample_curve_control_points(verts, false)
+		if sampled.size() < 3:
+			return {}
+		var rms := _polyline_rms(rpts, sampled)
+		var smooth_rms := _polyline_rms(rpts, smooth_sampled)
+		if rms > maxf(diag * 0.05, 8.5 * inv_z) or rms >= smooth_rms * 0.88:
+			return {}
+		return {"cps": verts, "closed": false, "corners": corners}
+
+
+func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2, closed: bool = false, corner_flags: PackedByteArray = PackedByteArray()) -> void:
 	_shape_snapped = true
 	_shape_kind = "curve"
 	_shape_width = w
@@ -7585,7 +7940,7 @@ func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2) ->
 	for cp in cps:
 		sum_c += cp
 	live.shape_center = sum_c / float(cps.size())
-	if cps[0].distance_to(ref_end) < maxf(12.0 / zoom, 20.0):
+	if closed or cps[0].distance_to(ref_end) < maxf(12.0 / zoom, 20.0):
 		_shape_origin = live.shape_center
 		_shape_ref_vec = live_tip - _shape_origin
 	else:
@@ -7596,9 +7951,11 @@ func _snap_live_to_curve(cps: PackedVector2Array, w: float, ref_end: Vector2) ->
 	live.gap_scale = dash_gap_scale
 	live.shape_type = "curve"
 	live.shape_control_points = cps.duplicate()
+	live.curve_closed = closed
+	live.curve_corner_flags = corner_flags.duplicate()
 	live.shape_half_size = Vector2.ZERO
 	live.shape_rotation = 0.0
-	var sampled := Stroke.sample_curve_control_points(cps)
+	var sampled := Stroke.sample_curve_control_points(cps, closed, corner_flags)
 	_shape_base_pts.resize(sampled.size())
 	for i in range(sampled.size()):
 		_shape_base_pts[i] = sampled[i] - _shape_origin
@@ -7750,6 +8107,20 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 		target.coord_tick_step = clampf(coord_tick_step, 8.0, 200.0)
 		target.coord_origin_frac = Stroke.default_coord_origin_frac(target.coord_axes_mode)
 		target.rebuild_shape_geometry(w, false)
+	elif mode == "grid":
+		var span := p1 - p0
+		if snap_on:
+			var side := maxf(absf(span.x), absf(span.y))
+			span = Vector2((1.0 if span.x >= 0.0 else -1.0) * side, (1.0 if span.y >= 0.0 else -1.0) * side)
+		var end_pt := p0 + span
+		var mn := p0.min(end_pt)
+		var mx := p0.max(end_pt)
+		target.shape_center = (mn + mx) * 0.5
+		target.shape_half_size = (mx - mn) * 0.5
+		target.shape_rotation = 0.0
+		target.grid_rows = clampi(grid_shape_rows, 1, 24)
+		target.grid_cols = clampi(grid_shape_cols, 1, 24)
+		target.rebuild_shape_geometry(w, false)
 	else:
 		target.points = PackedVector2Array([p0, p1])
 		target.widths = PackedFloat32Array([w, w])
@@ -7814,6 +8185,7 @@ func _end_line(screen_p: Vector2) -> int:
 	line_active = false
 	if to_screen(line_start).distance_to(to_screen(line_end)) < 1.5:
 		live = null
+		_sync_live_ink_viewport()
 		if is_rect_hl:
 			_refresh_highlighters()
 		return 0
@@ -7828,6 +8200,7 @@ func _end_line(screen_p: Vector2) -> int:
 	undo_stack.append({"type": "add_stroke", "stroke": committed})
 	redo_stack.clear()
 	live = null
+	_sync_live_ink_viewport()
 	var mask := _append_stroke_to_batches(committed)
 	if not committed.is_highlighter and committed.shape_type == "curve":
 		selected_strokes = [committed]
@@ -8652,7 +9025,14 @@ func _cache_selection_original_data() -> void:
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
 			"shape_control_points": s.shape_control_points.duplicate(),
-			"coord_origin_frac": s.coord_origin_frac
+			"curve_closed": s.curve_closed,
+			"curve_corner_flags": s.curve_corner_flags.duplicate(),
+			"coord_origin_frac": s.coord_origin_frac,
+			"grid_rows": s.grid_rows,
+			"grid_cols": s.grid_cols,
+			"grid_row_fracs": s.grid_row_fracs.duplicate(),
+			"grid_col_fracs": s.grid_col_fracs.duplicate(),
+			"grid_line_styles": s.duplicate_grid_line_styles()
 		})
 	selection_orig_images_data.clear()
 	for img in selected_images:
@@ -8710,7 +9090,7 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		var ap1 := s.shape_control_points[1] if s.shape_control_points.size() >= 2 else s.points[1]
 		handles.append(to_screen(xform * ap0))
 		handles.append(to_screen(xform * ap1))
-	elif s.shape_type == "rect" or s.shape_type == "coords":
+	elif s.shape_type == "rect" or s.shape_type == "coords" or s.shape_type == "grid":
 		var c := s.shape_center
 		var hw := s.shape_half_size.x
 		var hh := s.shape_half_size.y
@@ -8761,7 +9141,7 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		handles.append(v0_scr + arm_dir * 25.0)
 	elif s.shape_type == "curve" and s.shape_control_points.size() >= 3:
 		var n := s.shape_control_points.size()
-		if n == 3:
+		if n == 3 and not s.curve_closed and not s.has_any_curve_corner():
 			var p0 := s.shape_control_points[0]
 			var p1 := s.shape_control_points[1]
 			var p2 := s.shape_control_points[2]
@@ -8771,11 +9151,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 			handles.append(to_screen(xform * Stroke.eval_quad_bezier(p0, p1, p2, 0.25)))
 			handles.append(to_screen(xform * Stroke.eval_quad_bezier(p0, p1, p2, 0.75)))
 		else:
-			var sp := Stroke.solve_natural_spline(s.shape_control_points)
 			for i in range(n):
 				handles.append(to_screen(xform * s.shape_control_points[i]))
-			for s_i in range(n - 1):
-				handles.append(to_screen(xform * Stroke.eval_natural_spline_span(s.shape_control_points, sp, s_i, 0.5)))
+			var seg_cnt := n if s.curve_closed else (n - 1)
+			for s_i in range(seg_cnt):
+				handles.append(to_screen(xform * Stroke.eval_curve_midpoint(s.shape_control_points, s.curve_closed, s.curve_corner_flags, s_i)))
 	return handles
 
 
@@ -8791,11 +9171,42 @@ func _hit_shape_handle(s: Stroke, screen_p: Vector2) -> int:
 	return best_idx
 
 
+func _hit_grid_interior_line(s: Stroke, screen_p: Vector2) -> Dictionary:
+	if s == null or s.shape_type != "grid":
+		return {}
+	var wp := to_world(screen_p)
+	var lp := (wp - s.shape_center).rotated(-s.shape_rotation)
+	var hw := maxf(8.0, s.shape_half_size.x)
+	var hh := maxf(8.0, s.shape_half_size.y)
+	var edge_margin := 8.0 / maxf(0.1, zoom)
+	# Must be strictly inside the outer rectangle so outer border drags the whole grid
+	if absf(lp.x) > hw - edge_margin or absf(lp.y) > hh - edge_margin:
+		return {}
+	var tol_w := 8.0 / maxf(0.1, zoom)
+	var best_d := tol_w
+	var best := {}
+	var rfs := s.get_grid_row_fracs()
+	for i in range(rfs.size()):
+		var y := lerpf(-hh, hh, clampf(rfs[i], 0.01, 0.99))
+		var d := absf(lp.y - y)
+		if d <= best_d:
+			best_d = d
+			best = {"axis": "row", "index": i}
+	var cfs := s.get_grid_col_fracs()
+	for i in range(cfs.size()):
+		var x := lerpf(-hw, hw, clampf(cfs[i], 0.01, 0.99))
+		var d := absf(lp.x - x)
+		if d <= best_d:
+			best_d = d
+			best = {"axis": "col", "index": i}
+	return best
+
+
 func _is_point_on_editable_shape(s: Stroke, wp: Vector2) -> bool:
 	var pad := 10.0 / zoom
 	if s.shape_type == "line" or s.shape_type == "arrow" or s.shape_type == "coords":
 		return s.hit_select_click(wp, pad)
-	elif s.shape_type == "rect":
+	elif s.shape_type == "rect" or s.shape_type == "grid":
 		var lp := (wp - s.shape_center).rotated(-s.shape_rotation)
 		return Rect2(-s.shape_half_size, s.shape_half_size * 2.0).grow(pad).has_point(lp)
 	elif s.shape_type == "circle":
@@ -8809,7 +9220,11 @@ func _is_point_on_editable_shape(s: Stroke, wp: Vector2) -> bool:
 		if s.shape_control_points.size() >= 3:
 			return Geometry2D.is_point_in_polygon(wp, s.shape_control_points)
 	elif s.shape_type == "curve":
-		return s.hit_select_click(wp, pad)
+		if s.hit_select_click(wp, pad):
+			return true
+		if s.curve_closed and s.points.size() >= 3:
+			return Geometry2D.is_point_in_polygon(wp, s.points)
+		return false
 	return false
 
 
@@ -8823,7 +9238,7 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 	if sh != null:
 		if _hit_shape_handle(sh, screen_p) != -1 or _is_point_on_editable_shape(sh, wp):
 			return false
-		if sh.shape_type == "rect" or sh.shape_type == "coords":
+		if sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid":
 			var lp := (wp - sh.shape_center).rotated(-sh.shape_rotation)
 			var dx := maxf(0.0, absf(lp.x) - sh.shape_half_size.x)
 			var dy := maxf(0.0, absf(lp.y) - sh.shape_half_size.y)
@@ -8851,11 +9266,86 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 	return dist_px > 0.0 and dist_px <= zone
 
 
+func _start_curve_corner_hold(sh: Stroke, idx: int, screen_p: Vector2) -> void:
+	if _curve_corner_hold_timer == null:
+		return
+	_curve_corner_hold_stroke = sh
+	_curve_corner_hold_idx = idx
+	_curve_corner_hold_press_scr = screen_p
+	_curve_corner_hold_timer.start()
+
+
+func _cancel_curve_corner_hold() -> void:
+	if _curve_corner_hold_timer != null:
+		_curve_corner_hold_timer.stop()
+	_curve_corner_hold_stroke = null
+	_curve_corner_hold_idx = -1
+
+
+func _on_curve_corner_hold_timeout() -> void:
+	var sh := _curve_corner_hold_stroke
+	var idx := _curve_corner_hold_idx
+	_curve_corner_hold_stroke = null
+	_curve_corner_hold_idx = -1
+	if sh == null or sh.shape_type != "curve" or idx < 0 or idx >= sh.shape_control_points.size():
+		return
+	if selection_drag_mode != 4 or _get_selected_editable_shape() != sh:
+		return
+	_detach_selected_strokes_for_edit()
+	if selection_orig_strokes_data.is_empty():
+		_cache_selection_original_data()
+	if sh.shape_control_points.size() == 3 and not sh.curve_closed and not sh.has_any_curve_corner():
+		var p0 := sh.shape_control_points[0]
+		var p1 := sh.shape_control_points[1]
+		var p2 := sh.shape_control_points[2]
+		sh.shape_control_points[1] = Stroke.eval_quad_bezier(p0, p1, p2, 0.5)
+	sh.toggle_curve_corner(idx)
+	sh.rebuild_shape_geometry(-1.0, true)
+	_recalculate_selection_bounds()
+	_record_transform_undo()
+	selection_drag_mode = 0
+	selection_drag_handle = -1
+	touch_drag_handle = -1
+	_curve_close_snap_pending = false
+	selection_orig_strokes_data.clear()
+	selection_orig_images_data.clear()
+	selection_orig_texts_data.clear()
+	_end_selection_live_proxy()
+	_invalidate_render_batches()
+	mark_content_dirty()
+	_update_selection_menu()
+	_refresh_selection_edit()
+
+
+func _commit_curve_close_snap_if_pending() -> void:
+	if not _curve_close_snap_pending:
+		return
+	_curve_close_snap_pending = false
+	var sh := _get_selected_editable_shape()
+	if sh == null or sh.shape_type != "curve" or sh.curve_closed:
+		return
+	var n := sh.shape_control_points.size()
+	if n < 3:
+		return
+	if n == 3 and not sh.has_any_curve_corner():
+		var p0 := sh.shape_control_points[0]
+		var p1 := sh.shape_control_points[1]
+		var p2 := sh.shape_control_points[2]
+		sh.shape_control_points[1] = Stroke.eval_quad_bezier(p0, p1, p2, 0.5)
+	sh.curve_closed = true
+	if n >= 4 and (selection_drag_handle == 0 or selection_drag_handle == n - 1):
+		sh.shape_control_points.remove_at(selection_drag_handle)
+		if selection_drag_handle < sh.curve_corner_flags.size():
+			sh.curve_corner_flags.remove_at(selection_drag_handle)
+	sh.ensure_curve_corner_flags()
+	sh.rebuild_shape_geometry(-1.0, true)
+
+
 func _handle_curve_insert_handle_press(sh: Stroke, sh_idx: int) -> void:
 	if sh.shape_type != "curve" or sh_idx < sh.shape_control_points.size():
 		return
 	var n := sh.shape_control_points.size()
-	if n == 3:
+	if n == 3 and not sh.curve_closed and not sh.has_any_curve_corner():
 		var p0 := sh.shape_control_points[0]
 		var p1 := sh.shape_control_points[1]
 		var p2 := sh.shape_control_points[2]
@@ -8869,11 +9359,18 @@ func _handle_curve_insert_handle_press(sh: Stroke, sh_idx: int) -> void:
 			sh.shape_control_points = PackedVector2Array([p0, q50, q75, p2])
 			selection_drag_handle = 2
 	else:
-		var seg := clampi(sh_idx - n, 0, n - 2)
-		var sp := Stroke.solve_natural_spline(sh.shape_control_points)
-		var mid_pt := Stroke.eval_natural_spline_span(sh.shape_control_points, sp, seg, 0.5)
-		sh.shape_control_points.insert(seg + 1, mid_pt)
-		selection_drag_handle = seg + 1
+		var max_seg := (n - 1) if sh.curve_closed else (n - 2)
+		var seg := clampi(sh_idx - n, 0, max_seg)
+		var mid_pt := Stroke.eval_curve_midpoint(sh.shape_control_points, sh.curve_closed, sh.curve_corner_flags, seg)
+		var next_i := (seg + 1) % n if sh.curve_closed else (seg + 1)
+		var new_corner: int = 1 if (sh.is_curve_corner(seg) and sh.is_curve_corner(next_i)) else 0
+		var ins_idx := seg + 1
+		sh.shape_control_points.insert(ins_idx, mid_pt)
+		if sh.has_any_curve_corner() or new_corner != 0:
+			sh.ensure_curve_corner_flags()
+			sh.curve_corner_flags.remove_at(sh.curve_corner_flags.size() - 1)
+			sh.curve_corner_flags.insert(ins_idx, new_corner)
+		selection_drag_handle = ins_idx
 	sh.rebuild_shape_geometry(-1.0, false)
 
 
@@ -8894,7 +9391,9 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 						_detach_selected_strokes_for_edit()
 						_cache_selection_original_data()
 						sh.shape_control_points.remove_at(sh_idx)
-						if sh.shape_control_points.size() == 3:
+						if sh_idx < sh.curve_corner_flags.size():
+							sh.curve_corner_flags.remove_at(sh_idx)
+						if sh.shape_control_points.size() == 3 and not sh.curve_closed and not sh.has_any_curve_corner():
 							var p0 := sh.shape_control_points[0]
 							var pm := sh.shape_control_points[1]
 							var p2 := sh.shape_control_points[2]
@@ -8924,15 +9423,36 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 				selection_initial_rect = selection_rect
 				_cache_selection_original_data()
 				_handle_curve_insert_handle_press(sh, sh_idx)
+				if sh.shape_type == "curve" and sh_idx < sh.shape_control_points.size():
+					_start_curve_corner_hold(sh, sh_idx, screen_p)
 				_update_selection_menu()
 				return
+			if sh.shape_type == "grid":
+				var ghit := _hit_grid_interior_line(sh, screen_p)
+				if not ghit.is_empty():
+					_selected_grid_line_axis = str(ghit["axis"])
+					_selected_grid_line_idx = int(ghit["index"])
+					sh.ensure_explicit_grid_fracs()
+					selection_drag_mode = 4
+					selection_drag_handle = (1000 if _selected_grid_line_axis == "row" else 2000) + _selected_grid_line_idx
+					selection_drag_start = wp
+					selection_initial_rect = selection_rect
+					_cache_selection_original_data()
+					_update_selection_menu()
+					_sync_popup_color_swatches()
+					overlay.queue_redraw()
+					return
 			if _is_point_on_editable_shape(sh, wp):
+				_selected_grid_line_axis = ""
+				_selected_grid_line_idx = -1
 				selection_drag_mode = 1
 				selection_drag_start = wp
 				selection_initial_rect = selection_rect
 				selection_move_offset = Vector2.ZERO
 				_cache_selection_original_data()
 				_update_selection_menu()
+				_sync_popup_color_swatches()
+				overlay.queue_redraw()
 				return
 			if _is_in_selection_rotate_zone(screen_p):
 				selection_drag_mode = 3
@@ -9002,6 +9522,8 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		_detach_selected_strokes_for_edit()
 
 	if selection_drag_mode == 4:
+		if _curve_corner_hold_stroke != null and screen_p.distance_to(_curve_corner_hold_press_scr) > 6.0:
+			_cancel_curve_corner_hold()
 		if wp.distance_to(selection_drag_start) * zoom > 4.0:
 			_last_curve_pt_tap_stroke = null
 			_last_curve_pt_tap_idx = -1
@@ -9028,12 +9550,25 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
 				sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
 			sh.rebuild_shape_geometry(-1.0, false)
-		elif sh.shape_type == "rect" or sh.shape_type == "coords":
+		elif sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid":
 			var c0: Vector2 = orig["shape_center"]
 			var hs0: Vector2 = orig["shape_half_size"]
 			var rot: float = float(orig["shape_rotation"])
 			var snap_on := _is_shape_snap_active()
-			if sh.shape_type == "coords" and selection_drag_handle == 9:
+			if sh.shape_type == "grid" and selection_drag_handle >= 1000:
+				var lp_g := (wp - c0).rotated(-rot)
+				var hw_g := maxf(8.0, hs0.x)
+				var hh_g := maxf(8.0, hs0.y)
+				sh.ensure_explicit_grid_fracs()
+				if selection_drag_handle >= 2000:
+					var cidx := selection_drag_handle - 2000
+					if cidx >= 0 and cidx < sh.grid_col_fracs.size():
+						sh.grid_col_fracs[cidx] = clampf((lp_g.x + hw_g) / (hw_g * 2.0), 0.03, 0.97)
+				else:
+					var ridx := selection_drag_handle - 1000
+					if ridx >= 0 and ridx < sh.grid_row_fracs.size():
+						sh.grid_row_fracs[ridx] = clampf((lp_g.y + hh_g) / (hh_g * 2.0), 0.03, 0.97)
+			elif sh.shape_type == "coords" and selection_drag_handle == 9:
 				var lp := (wp - c0).rotated(-rot)
 				var hw := maxf(8.0, hs0.x)
 				var hh := maxf(8.0, hs0.y)
@@ -9172,10 +9707,18 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			sh.rebuild_shape_geometry(-1.0, false)
 		elif sh.shape_type == "curve":
 			var n_cp := sh.shape_control_points.size()
-			if n_cp == 3 and selection_drag_handle == 1:
+			_curve_close_snap_pending = false
+			if n_cp == 3 and not sh.curve_closed and not sh.has_any_curve_corner() and selection_drag_handle == 1:
 				sh.shape_control_points[1] = 2.0 * wp - 0.5 * (sh.shape_control_points[0] + sh.shape_control_points[2])
 			elif selection_drag_handle >= 0 and selection_drag_handle < n_cp:
-				sh.shape_control_points[selection_drag_handle] = wp
+				var target_wp := wp
+				if not sh.curve_closed and n_cp >= 3 and (selection_drag_handle == 0 or selection_drag_handle == n_cp - 1):
+					var opp_i := (n_cp - 1) if selection_drag_handle == 0 else 0
+					var opp_pt := sh.shape_control_points[opp_i]
+					if to_screen(wp).distance_to(to_screen(opp_pt)) <= 16.0:
+						target_wp = opp_pt
+						_curve_close_snap_pending = true
+				sh.shape_control_points[selection_drag_handle] = target_wp
 			sh.rebuild_shape_geometry(-1.0, false)
 		selection_rect = sh.bounds.grow(1.0 / zoom)
 		_refresh_selection_edit()
@@ -9568,7 +10111,14 @@ func _record_transform_undo() -> void:
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
 			"shape_control_points": s.shape_control_points.duplicate(),
-			"coord_origin_frac": s.coord_origin_frac
+			"curve_closed": s.curve_closed,
+			"curve_corner_flags": s.curve_corner_flags.duplicate(),
+			"coord_origin_frac": s.coord_origin_frac,
+			"grid_rows": s.grid_rows,
+			"grid_cols": s.grid_cols,
+			"grid_row_fracs": s.grid_row_fracs.duplicate(),
+			"grid_col_fracs": s.grid_col_fracs.duplicate(),
+			"grid_line_styles": s.duplicate_grid_line_styles()
 		})
 	var cur_images_data: Array = []
 	for img in selected_images:
@@ -9621,6 +10171,8 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 			_recalculate_selection_bounds()
 			_record_transform_undo()
 		elif selection_drag_mode == 4:
+			_cancel_curve_corner_hold()
+			_commit_curve_close_snap_if_pending()
 			_recalculate_selection_bounds()
 			_record_transform_undo()
 		elif selection_transform != Transform2D.IDENTITY:
@@ -9978,7 +10530,129 @@ func _recompute_selection_rect_only() -> void:
 	selection_rect = r.grow(1.0 / zoom)
 
 
+func _expand_selection_for_groups() -> void:
+	var gids := {}
+	for s in selected_strokes:
+		if not s.group_id.is_empty():
+			gids[s.group_id] = true
+	for img in selected_images:
+		if not img.group_id.is_empty():
+			gids[img.group_id] = true
+	for txt in selected_texts:
+		if not txt.group_id.is_empty():
+			gids[txt.group_id] = true
+	if gids.is_empty():
+		return
+	var s_set := {}
+	for s in selected_strokes:
+		s_set[s] = true
+	for s in strokes:
+		if not s.group_id.is_empty() and gids.has(s.group_id) and not s_set.has(s):
+			selected_strokes.append(s)
+			s_set[s] = true
+	var i_set := {}
+	for img in selected_images:
+		i_set[img] = true
+	for img in images:
+		if not img.group_id.is_empty() and gids.has(img.group_id) and not i_set.has(img):
+			selected_images.append(img)
+			i_set[img] = true
+	var t_set := {}
+	for txt in selected_texts:
+		t_set[txt] = true
+	for txt in texts:
+		if not txt.group_id.is_empty() and gids.has(txt.group_id) and not t_set.has(txt):
+			selected_texts.append(txt)
+			t_set[txt] = true
+
+
+func _get_selection_group_state() -> Dictionary:
+	var total := selected_strokes.size() + selected_images.size() + selected_texts.size()
+	var any_grouped := false
+	var single_gid := ""
+	var all_same_group := (total > 0)
+	var first := true
+	for s in selected_strokes:
+		if not s.group_id.is_empty():
+			any_grouped = true
+		if first:
+			single_gid = s.group_id
+			first = false
+		elif s.group_id != single_gid:
+			all_same_group = false
+	for img in selected_images:
+		if not img.group_id.is_empty():
+			any_grouped = true
+		if first:
+			single_gid = img.group_id
+			first = false
+		elif img.group_id != single_gid:
+			all_same_group = false
+	for txt in selected_texts:
+		if not txt.group_id.is_empty():
+			any_grouped = true
+		if first:
+			single_gid = txt.group_id
+			first = false
+		elif txt.group_id != single_gid:
+			all_same_group = false
+	if single_gid.is_empty():
+		all_same_group = false
+	return {"total": total, "any_grouped": any_grouped, "all_same_group": all_same_group, "gid": single_gid}
+
+
+func group_or_ungroup_selection() -> void:
+	var st := _get_selection_group_state()
+	var total: int = int(st["total"])
+	if total == 0:
+		return
+	var do_ungroup: bool = bool(st["all_same_group"]) or (total == 1 and bool(st["any_grouped"]))
+	if not do_ungroup and total < 2:
+		return
+	var new_gid := "" if do_ungroup else ("g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000])
+	var changes: Array = []
+	for s in selected_strokes:
+		if s.group_id != new_gid:
+			changes.append({"obj": s, "old": s.group_id, "new": new_gid})
+			s.group_id = new_gid
+	for img in selected_images:
+		if img.group_id != new_gid:
+			changes.append({"obj": img, "old": img.group_id, "new": new_gid})
+			img.group_id = new_gid
+	for txt in selected_texts:
+		if txt.group_id != new_gid:
+			changes.append({"obj": txt, "old": txt.group_id, "new": new_gid})
+			txt.group_id = new_gid
+	if changes.is_empty():
+		return
+	undo_stack.append({"type": "group_objects", "changes": changes})
+	redo_stack.clear()
+	mark_content_dirty()
+	_update_selection_menu()
+	_refresh()
+
+
+func _remap_cloned_group_ids(new_strokes: Array[Stroke], new_images: Array[NoteImage], new_texts: Array[NoteText]) -> void:
+	var remap := {}
+	for s in new_strokes:
+		if not s.group_id.is_empty():
+			if not remap.has(s.group_id):
+				remap[s.group_id] = "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+			s.group_id = str(remap[s.group_id])
+	for img in new_images:
+		if not img.group_id.is_empty():
+			if not remap.has(img.group_id):
+				remap[img.group_id] = "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+			img.group_id = str(remap[img.group_id])
+	for txt in new_texts:
+		if not txt.group_id.is_empty():
+			if not remap.has(txt.group_id):
+				remap[txt.group_id] = "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+			txt.group_id = str(remap[txt.group_id])
+
+
 func _recalculate_selection_bounds() -> void:
+	_expand_selection_for_groups()
 	_update_selection_maps()
 	if not _has_selection():
 		selection_rect = Rect2()
@@ -9999,6 +10673,8 @@ func _clear_selection() -> void:
 	_text_live_reflow_active = false
 	selection_live_box_world = Rect2()
 	var re_mask := _reattach_detached_selected_strokes()
+	_selected_grid_line_axis = ""
+	_selected_grid_line_idx = -1
 	selected_strokes.clear()
 	selected_images.clear()
 	selected_texts.clear()
@@ -10013,6 +10689,30 @@ func _clear_selection() -> void:
 
 
 func _delete_selection() -> void:
+	var gs_del := _get_selected_grid()
+	if gs_del != null and not _selected_grid_line_axis.is_empty() and _selected_grid_line_idx >= 0:
+		_cache_selection_original_data()
+		gs_del.ensure_explicit_grid_fracs()
+		if _selected_grid_line_axis == "row" and _selected_grid_line_idx < gs_del.grid_row_fracs.size():
+			gs_del.remove_grid_line_style_and_shift("row", _selected_grid_line_idx)
+			gs_del.grid_row_fracs.remove_at(_selected_grid_line_idx)
+			gs_del.grid_rows = maxi(1, gs_del.grid_row_fracs.size() + 1)
+		elif _selected_grid_line_axis == "col" and _selected_grid_line_idx < gs_del.grid_col_fracs.size():
+			gs_del.remove_grid_line_style_and_shift("col", _selected_grid_line_idx)
+			gs_del.grid_col_fracs.remove_at(_selected_grid_line_idx)
+			gs_del.grid_cols = maxi(1, gs_del.grid_col_fracs.size() + 1)
+		gs_del.rebuild_shape_geometry(-1.0, true)
+		_record_transform_undo()
+		selection_orig_strokes_data.clear()
+		selection_orig_images_data.clear()
+		selection_orig_texts_data.clear()
+		_selected_grid_line_axis = ""
+		_selected_grid_line_idx = -1
+		_invalidate_render_batches()
+		mark_content_dirty()
+		_update_selection_menu()
+		_refresh()
+		return
 	var erased_strokes: Array = []
 	for s in selected_strokes:
 		draw_order.erase(s)
@@ -10133,7 +10833,34 @@ func send_selection_to_bottom() -> void:
 	_refresh()
 
 
+func _has_selected_grid_line() -> bool:
+	return _get_selected_grid() != null and not _selected_grid_line_axis.is_empty() and _selected_grid_line_idx >= 0
+
+
 func _change_selected_strokes_color(new_col: Color, coalesce: bool = false) -> void:
+	if _has_selected_grid_line():
+		var gs := _get_selected_grid()
+		_detach_selected_strokes_for_edit()
+		var now_g := Time.get_ticks_msec()
+		var can_coal_g: bool = (coalesce and not undo_stack.is_empty() and undo_stack[-1]["type"] == "transform" and now_g - _last_color_undo_msec < 800)
+		if not can_coal_g:
+			_cache_selection_original_data()
+		gs.set_grid_line_color(_selected_grid_line_axis, _selected_grid_line_idx, new_col)
+		gs.rebuild_shape_geometry(-1.0, true)
+		if can_coal_g and undo_stack[-1].has("new_strokes") and (undo_stack[-1]["new_strokes"] as Array).size() == 1 and undo_stack[-1]["new_strokes"][0]["stroke"] == gs:
+			undo_stack[-1]["new_strokes"][0]["grid_line_styles"] = gs.duplicate_grid_line_styles()
+			mark_content_dirty()
+		else:
+			_record_transform_undo()
+			selection_orig_strokes_data.clear()
+			selection_orig_images_data.clear()
+			selection_orig_texts_data.clear()
+		_last_color_undo_msec = now_g
+		redo_stack.clear()
+		_sync_popup_color_swatches()
+		_invalidate_render_batches()
+		_refresh_selection_edit()
+		return
 	if selected_strokes.is_empty() and selected_texts.is_empty():
 		return
 	_detach_selected_strokes_for_edit()
@@ -10250,6 +10977,8 @@ func _get_selected_highlight_opacity() -> float:
 
 
 func _get_selected_stroke_size() -> float:
+	if _has_selected_grid_line():
+		return _get_selected_grid().get_grid_line_width(_selected_grid_line_axis, _selected_grid_line_idx)
 	var skip_hl := _has_non_highlight_strokes_selected()
 	for s in selected_strokes:
 		if not s.is_hull and (not skip_hl or not s.is_highlighter):
@@ -10262,6 +10991,29 @@ func _get_selected_stroke_size() -> float:
 
 
 func _change_selected_strokes_size(new_size: float) -> void:
+	if _has_selected_grid_line():
+		var gs := _get_selected_grid()
+		_detach_selected_strokes_for_edit()
+		var clamped_g := maxf(0.2, new_size)
+		var now_gs := Time.get_ticks_msec()
+		var can_coal_gs: bool = (not undo_stack.is_empty() and undo_stack[-1]["type"] == "transform" and now_gs - _last_size_undo_msec < 600 and undo_stack[-1].has("new_strokes") and (undo_stack[-1]["new_strokes"] as Array).size() == 1 and undo_stack[-1]["new_strokes"][0]["stroke"] == gs)
+		if not can_coal_gs:
+			_cache_selection_original_data()
+		gs.set_grid_line_width(_selected_grid_line_axis, _selected_grid_line_idx, clamped_g)
+		gs.rebuild_shape_geometry(-1.0, true)
+		if can_coal_gs:
+			undo_stack[-1]["new_strokes"][0]["grid_line_styles"] = gs.duplicate_grid_line_styles()
+			mark_content_dirty()
+		else:
+			_record_transform_undo()
+			selection_orig_strokes_data.clear()
+			selection_orig_images_data.clear()
+			selection_orig_texts_data.clear()
+		_last_size_undo_msec = now_gs
+		redo_stack.clear()
+		_invalidate_render_batches()
+		_refresh_selection_edit()
+		return
 	if not _has_resizable_strokes_selected():
 		return
 	_detach_selected_strokes_for_edit()
@@ -10367,6 +11119,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		_ink_batches.append({"kind": "text", "text": cloned})
 		new_texts.append(cloned)
 
+	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -10561,6 +11314,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 		_ink_batches.append({"kind": "text", "text": txt})
 		new_texts.append(txt)
 
+	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -10635,12 +11389,20 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.arrow_head_scale = s.arrow_head_scale
 	cloned.arrow_head_style = s.arrow_head_style
 	cloned.shape_control_points = s.shape_control_points.duplicate()
+	cloned.curve_closed = s.curve_closed
+	cloned.curve_corner_flags = s.curve_corner_flags.duplicate()
 	cloned.coord_axes_mode = s.coord_axes_mode
 	cloned.coord_arrows = s.coord_arrows
 	cloned.coord_ticks = s.coord_ticks
 	cloned.coord_grid = s.coord_grid
 	cloned.coord_tick_step = s.coord_tick_step
 	cloned.coord_origin_frac = s.coord_origin_frac
+	cloned.grid_rows = s.grid_rows
+	cloned.grid_cols = s.grid_cols
+	cloned.grid_row_fracs = s.grid_row_fracs.duplicate()
+	cloned.grid_col_fracs = s.grid_col_fracs.duplicate()
+	cloned.grid_line_styles = s.duplicate_grid_line_styles()
+	cloned.group_id = s.group_id
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
 	cloned.finalize()
@@ -11000,6 +11762,7 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.pdf_tex_scale = img.pdf_tex_scale
 	cloned.rect = img.rect
 	cloned.rotation = img.rotation
+	cloned.group_id = img.group_id
 	return cloned
 
 func _clone_text(txt: NoteText) -> NoteText:
@@ -11010,6 +11773,7 @@ func _clone_text(txt: NoteText) -> NoteText:
 	cloned.font_id = txt.font_id
 	cloned.rotation = txt.rotation
 	cloned.max_width = txt.max_width
+	cloned.group_id = txt.group_id
 	cloned.set_runs(txt.clone_runs())
 	return cloned
 
@@ -11188,6 +11952,7 @@ func paste_selection(override_world_center: Variant = null) -> void:
 		draw_order.append(cloned)
 		new_texts.append(cloned)
 
+	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -11234,6 +11999,7 @@ func duplicate_selection() -> void:
 		draw_order.append(cloned)
 		new_texts.append(cloned)
 
+	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -12373,6 +13139,14 @@ func _layout_pdf_group(pages: Array[NoteImage], start_y: float, center_x: float)
 			i += 1
 
 
+func set_pdf_margins(left_f: float, right_f: float, bottom_f: float, _reflow_existing: bool = false) -> void:
+	pdf_margin_left = clampf(left_f, 0.0, 1.5)
+	pdf_margin_right = clampf(right_f, 0.0, 1.5)
+	pdf_margin_bottom = clampf(bottom_f, 0.0, 1.5)
+	mark_content_dirty()
+	_refresh()
+
+
 func has_pdf_pages() -> bool:
 	for img in images:
 		if img.is_pdf_document_page():
@@ -13180,8 +13954,26 @@ func undo() -> void:
 					s.shape_rotation = item["shape_rotation"]
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
+					if item.has("curve_closed"):
+						s.curve_closed = bool(item["curve_closed"])
+					if item.has("curve_corner_flags"):
+						s.curve_corner_flags = (item["curve_corner_flags"] as PackedByteArray).duplicate()
 					if item.has("coord_origin_frac"):
 						s.coord_origin_frac = item["coord_origin_frac"]
+					if item.has("grid_rows"):
+						s.grid_rows = int(item["grid_rows"])
+					if item.has("grid_cols"):
+						s.grid_cols = int(item["grid_cols"])
+					if item.has("grid_row_fracs"):
+						s.grid_row_fracs = (item["grid_row_fracs"] as PackedFloat32Array).duplicate()
+					if item.has("grid_col_fracs"):
+						s.grid_col_fracs = (item["grid_col_fracs"] as PackedFloat32Array).duplicate()
+					if item.has("grid_line_styles"):
+						var gls_u: Dictionary = item["grid_line_styles"]
+						s.grid_line_styles = {}
+						for k_u in gls_u.keys():
+							var v_u: Variant = gls_u[k_u]
+							s.grid_line_styles[str(k_u)] = (v_u as Dictionary).duplicate() if v_u is Dictionary else v_u
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["old_images"]
@@ -13205,6 +13997,10 @@ func undo() -> void:
 			if not t_data.is_empty():
 				mask |= 4
 			_recalculate_selection_bounds()
+		"group_objects":
+			for ch in a["changes"]:
+				ch["obj"].group_id = str(ch["old"])
+			_update_selection_menu()
 		"paste_selection":
 			var st_arr: Array = a["strokes"]
 			var im_arr: Array = a["images"]
@@ -13442,8 +14238,26 @@ func redo() -> void:
 					s.shape_rotation = item["shape_rotation"]
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
+					if item.has("curve_closed"):
+						s.curve_closed = bool(item["curve_closed"])
+					if item.has("curve_corner_flags"):
+						s.curve_corner_flags = (item["curve_corner_flags"] as PackedByteArray).duplicate()
 					if item.has("coord_origin_frac"):
 						s.coord_origin_frac = item["coord_origin_frac"]
+					if item.has("grid_rows"):
+						s.grid_rows = int(item["grid_rows"])
+					if item.has("grid_cols"):
+						s.grid_cols = int(item["grid_cols"])
+					if item.has("grid_row_fracs"):
+						s.grid_row_fracs = (item["grid_row_fracs"] as PackedFloat32Array).duplicate()
+					if item.has("grid_col_fracs"):
+						s.grid_col_fracs = (item["grid_col_fracs"] as PackedFloat32Array).duplicate()
+					if item.has("grid_line_styles"):
+						var gls_u: Dictionary = item["grid_line_styles"]
+						s.grid_line_styles = {}
+						for k_u in gls_u.keys():
+							var v_u: Variant = gls_u[k_u]
+							s.grid_line_styles[str(k_u)] = (v_u as Dictionary).duplicate() if v_u is Dictionary else v_u
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["new_images"]
@@ -13467,6 +14281,10 @@ func redo() -> void:
 			if not t_data.is_empty():
 				mask |= 4
 			_recalculate_selection_bounds()
+		"group_objects":
+			for ch in a["changes"]:
+				ch["obj"].group_id = str(ch["new"])
+			_update_selection_menu()
 		"paste_selection":
 			for s in a["strokes"]:
 				strokes.append(s)
@@ -13747,6 +14565,15 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 		col_buf.resize(add_sz)
 		col_buf.fill(col)
 		cols.append_array(col_buf)
+		if not use_op and not s.cached_extra_color_tris.is_empty():
+			for extra_e in s.cached_extra_color_tris:
+				var etris: PackedVector2Array = extra_e["tris"]
+				if etris.is_empty():
+					continue
+				verts.append_array(etris)
+				col_buf.resize(etris.size())
+				col_buf.fill(extra_e["color"] as Color)
+				cols.append_array(col_buf)
 		_stroke_to_chunk[s] = chunk
 		if not has_b:
 			u_bounds = s.bounds
@@ -13914,6 +14741,20 @@ func _draw_pdf_pages() -> void:
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
+				if pdf_margin_left > 0.001 or pdf_margin_right > 0.001 or pdf_margin_bottom > 0.001:
+					var ml_w := img.rect.size.x * pdf_margin_left
+					var mr_w := img.rect.size.x * pdf_margin_right
+					var mb_h := img.rect.size.y * pdf_margin_bottom
+					var full_m := Rect2(img.rect.position.x - ml_w, img.rect.position.y, img.rect.size.x + ml_w + mr_w, img.rect.size.y + mb_h)
+					var m_bg := Color(0.99, 0.99, 0.985, 1.0)
+					var m_div := Color(0.75, 0.78, 0.82, 0.6)
+					pdf_layer.draw_rect(full_m, m_bg, true)
+					if mr_w > 1.0:
+						pdf_layer.draw_line(Vector2(img.rect.end.x, img.rect.position.y), Vector2(img.rect.end.x, full_m.end.y), m_div, maxf(1.0, 1.0 / zoom))
+					if ml_w > 1.0:
+						pdf_layer.draw_line(Vector2(img.rect.position.x, img.rect.position.y), Vector2(img.rect.position.x, full_m.end.y), m_div, maxf(1.0, 1.0 / zoom))
+					if mb_h > 1.0:
+						pdf_layer.draw_line(Vector2(full_m.position.x, img.rect.end.y), Vector2(full_m.end.x, img.rect.end.y), m_div, maxf(1.0, 1.0 / zoom))
 				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 				_draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale)
 				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
@@ -14032,6 +14873,14 @@ func _draw_sel_live_img() -> void:
 			_sel_live_img_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 
 
+func _draw_stroke_extra_colors(ci: CanvasItem, s: Stroke, xform: Transform2D, adapt_dark: bool = false) -> void:
+	if s.extra_color_meshes.is_empty():
+		return
+	for em in s.extra_color_meshes:
+		var ec: Color = _display_color(em["color"]) if adapt_dark else (em["color"] as Color)
+		ci.draw_mesh(em["mesh"], null, xform, ec)
+
+
 func _draw_sel_live_ink() -> void:
 	if not _sel_live_active or _sel_live_ink_node == null or _has_sel_live_aa_ink():
 		return
@@ -14044,6 +14893,7 @@ func _draw_sel_live_ink() -> void:
 				if s.has_fill_geometry():
 					_sel_live_ink_node.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 				_sel_live_ink_node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+				_draw_stroke_extra_colors(_sel_live_ink_node, s, Transform2D.IDENTITY, false)
 	for txt: NoteText in selected_texts:
 		if _is_editing_text() and txt == editing_text:
 			continue
@@ -14063,6 +14913,7 @@ func _draw_sel_live_aa_ink() -> void:
 				if s.has_fill_geometry():
 					_sel_live_aa_ink_node.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, s.fill_alpha))
 				_sel_live_aa_ink_node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, disp_col)
+				_draw_stroke_extra_colors(_sel_live_aa_ink_node, s, Transform2D.IDENTITY, true)
 	for txt: NoteText in selected_texts:
 		if _is_editing_text() and txt == editing_text:
 			continue
@@ -14100,6 +14951,7 @@ func _draw_ink() -> void:
 					if s.has_fill_geometry():
 						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
+					_draw_stroke_extra_colors(ink_layer, s, xform, false)
 		else:
 			var txt: NoteText = entry["text"]
 			if _is_editing_text() and txt == editing_text:
@@ -14123,6 +14975,7 @@ func _draw_ink() -> void:
 					if s.has_fill_geometry():
 						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
+					_draw_stroke_extra_colors(ink_layer, s, xform, false)
 
 	for s: Stroke in _erase_dynamic_ink:
 		if view.intersects(s.bounds):
@@ -14131,6 +14984,7 @@ func _draw_ink() -> void:
 				if s.has_fill_geometry():
 					ink_layer.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 				ink_layer.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+				_draw_stroke_extra_colors(ink_layer, s, Transform2D.IDENTITY, false)
 
 	# 2. Highlights explicitly brought to Top (in front of ink)
 	for s: Stroke in _top_hl_strokes:
@@ -14479,6 +15333,47 @@ func _draw_overlay() -> void:
 	var f_badge: Font = get_theme_default_font()
 	if f_badge == null:
 		f_badge = ThemeDB.fallback_font
+	# A4 / Letter page-break guides on infinite canvases (world-locked position & dash phase)
+	if page_guide_mode > 0 and _cached_pdf_pages.is_empty():
+		var ro_pg := _render_origin()
+		var pg_w := 595.28 if page_guide_mode == 1 else 612.0
+		var pg_h := 841.89 if page_guide_mode == 1 else 792.0
+		var c0 := int(floor(view_ov.position.x / pg_w))
+		var c1 := int(ceil(view_ov.end.x / pg_w))
+		var r0 := int(floor(view_ov.position.y / pg_h))
+		var r1 := int(ceil(view_ov.end.y / pg_h))
+		if (c1 - c0) * (r1 - r0) <= 64:
+			var guide_col := Color(0.55, 0.65, 0.85, 0.38) if dark_mode else Color(0.28, 0.38, 0.58, 0.32)
+			var dash_period := 18.0
+			var dash_len := 10.0
+			var start_dx := fposmod(-ro_pg.x * zoom, dash_period) - dash_period
+			var start_dy := fposmod(-ro_pg.y * zoom, dash_period) - dash_period
+			for r_i in range(r0, r1 + 1):
+				var sy := (float(r_i) * pg_h - ro_pg.y) * zoom
+				var dx := start_dx
+				while dx < size.x:
+					var x0 := maxf(0.0, dx)
+					var x1 := minf(size.x, dx + dash_len)
+					if x1 > x0:
+						overlay.draw_line(Vector2(x0, sy), Vector2(x1, sy), guide_col, 1.0, true)
+					dx += dash_period
+			for c_i in range(c0, c1 + 1):
+				var sx := (float(c_i) * pg_w - ro_pg.x) * zoom
+				var dy := start_dy
+				while dy < size.y:
+					var y0 := maxf(0.0, dy)
+					var y1 := minf(size.y, dy + dash_len)
+					if y1 > y0:
+						overlay.draw_line(Vector2(sx, y0), Vector2(sx, y1), guide_col, 1.0, true)
+					dy += dash_period
+			if f_badge != null and pg_w * zoom > 90.0:
+				var pg_tag := "A4" if page_guide_mode == 1 else "Letter"
+				for r_i in range(r0, r1):
+					for c_i in range(c0, c1):
+						if r_i >= 0 and c_i >= 0:
+							var p_tl := (Vector2(float(c_i) * pg_w, float(r_i) * pg_h) - ro_pg) * zoom
+							var lbl_p := "%s %d" % [pg_tag, r_i + 1] if c_i == 0 else "%s %d.%d" % [pg_tag, r_i + 1, c_i + 1]
+							overlay.draw_string(f_badge, p_tl + Vector2(8, 16), lbl_p, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, guide_col)
 	if f_badge != null:
 		if _pdf_badge_style_light == null:
 			_pdf_badge_style_light = StyleBoxFlat.new()
@@ -14552,7 +15447,7 @@ func _draw_overlay() -> void:
 				overlay.draw_mesh(live.preview_mesh, null, Transform2D.IDENTITY, disp_col)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-	if live != null and not _shape_snapped and smoothing > 0.01 and smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING:
+	if live != null and not _shape_snapped and smoothing > 0.01 and (smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING or smoothing_algorithm == StrokeSmoother.Algorithm.ADAPTIVE_STRING):
 		var tip_s := to_screen(live_tip)
 		if tip_s.distance_to(cursor_pos) > 1.5:
 			overlay.draw_line(tip_s, cursor_pos, _get_sel_accent(0.55), 1.2, true)
@@ -14685,7 +15580,7 @@ func _draw_overlay() -> void:
 					if f != null:
 						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
 						overlay.draw_string(f, handles[selection_drag_handle] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, acc)
-			elif (sh.shape_type == "rect" or sh.shape_type == "coords") and handles.size() >= 9:
+			elif (sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid") and handles.size() >= 9:
 				var poly_scr := PackedVector2Array([handles[0], handles[1], handles[2], handles[3], handles[0]])
 				overlay.draw_polyline(poly_scr, _get_sel_accent(0.75), 1.5, true)
 				overlay.draw_line(handles[5], handles[8], _get_sel_accent(0.80), 1.5, true)
@@ -14697,6 +15592,29 @@ func _draw_overlay() -> void:
 				if sh.shape_type == "coords" and handles.size() >= 10:
 					overlay.draw_circle(handles[9], 4.5, Color(0.96, 0.56, 0.14))
 					overlay.draw_arc(handles[9], 4.5, 0.0, TAU, 16, Color.WHITE, 1.5, true)
+				if sh.shape_type == "grid" and not _selected_grid_line_axis.is_empty() and _selected_grid_line_idx >= 0:
+					var hw_o := maxf(8.0, sh.shape_half_size.x)
+					var hh_o := maxf(8.0, sh.shape_half_size.y)
+					var gl_a := Vector2.ZERO
+					var gl_b := Vector2.ZERO
+					var gl_ok := false
+					if _selected_grid_line_axis == "row":
+						var rfs_o := sh.get_grid_row_fracs()
+						if _selected_grid_line_idx < rfs_o.size():
+							var y_o := lerpf(-hh_o, hh_o, clampf(rfs_o[_selected_grid_line_idx], 0.01, 0.99))
+							gl_a = to_screen(sh_xform * (sh.shape_center + Vector2(-hw_o, y_o).rotated(sh.shape_rotation)))
+							gl_b = to_screen(sh_xform * (sh.shape_center + Vector2(hw_o, y_o).rotated(sh.shape_rotation)))
+							gl_ok = true
+					elif _selected_grid_line_axis == "col":
+						var cfs_o := sh.get_grid_col_fracs()
+						if _selected_grid_line_idx < cfs_o.size():
+							var x_o := lerpf(-hw_o, hw_o, clampf(cfs_o[_selected_grid_line_idx], 0.01, 0.99))
+							gl_a = to_screen(sh_xform * (sh.shape_center + Vector2(x_o, -hh_o).rotated(sh.shape_rotation)))
+							gl_b = to_screen(sh_xform * (sh.shape_center + Vector2(x_o, hh_o).rotated(sh.shape_rotation)))
+							gl_ok = true
+					if gl_ok:
+						overlay.draw_line(gl_a, gl_b, acc, 2.5, true)
+						_draw_sel_handle_dot(gl_a.lerp(gl_b, 0.5), 4.0, 1.5, 1.0)
 				if ((selection_drag_mode == 4 and selection_drag_handle == 8) or selection_drag_mode == 3) and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
@@ -14738,7 +15656,22 @@ func _draw_overlay() -> void:
 				if poly_scr.size() >= 2:
 					overlay.draw_polyline(poly_scr, _get_sel_accent(0.45), 1.4, true)
 				for i in range(n_cp):
-					_draw_sel_handle_dot(handles[i], 4.2, 1.8, 0.95)
+					if sh.is_curve_corner(i):
+						var hp_c := handles[i]
+						var d_rad := 5.2
+						var diam := PackedVector2Array([
+							hp_c + Vector2(0.0, -d_rad), hp_c + Vector2(d_rad, 0.0),
+							hp_c + Vector2(0.0, d_rad), hp_c + Vector2(-d_rad, 0.0)
+						])
+						overlay.draw_colored_polygon(diam, _get_sel_handle_fill())
+						diam.append(diam[0])
+						overlay.draw_polyline(diam, _get_sel_accent(0.98), 1.8, true)
+					else:
+						_draw_sel_handle_dot(handles[i], 4.2, 1.8, 0.95)
+				if _curve_close_snap_pending and selection_drag_mode == 4 and not sh.curve_closed and n_cp >= 3:
+					var snap_i := (n_cp - 1) if selection_drag_handle == 0 else 0
+					if snap_i >= 0 and snap_i < handles.size():
+						overlay.draw_arc(handles[snap_i], 10.5, 0.0, TAU, 24, _get_sel_accent(0.95), 2.0, true)
 				for i in range(n_cp, handles.size()):
 					var hp := handles[i]
 					var plus_fill := _get_sel_handle_fill()
@@ -14869,6 +15802,13 @@ func _draw_rotate_cursor_icon(pos: Vector2) -> void:
 
 
 # ---------------------------------------------------------------- GUI Toolbar & Options Menu
+
+func _request_tool_shortcut(t: Tool) -> void:
+	if tool_shortcut_requested.get_connections().is_empty():
+		_set_tool(t)
+	else:
+		tool_shortcut_requested.emit(int(t))
+
 
 func _set_tool(t: Tool) -> void:
 	if _is_editing_text():
@@ -15111,6 +16051,17 @@ func _update_selection_menu() -> void:
 		btn_sel_arrange_grid.visible = active_items.has("arrange_grid") and (selected_images.size() >= 2)
 	if btn_sel_add_outline != null:
 		btn_sel_add_outline.visible = active_items.has("add_outline") and has_outline_addable_selection()
+	if btn_sel_group != null:
+		var gst := _get_selection_group_state()
+		var g_tot: int = int(gst["total"])
+		var g_any: bool = bool(gst["any_grouped"])
+		var g_all: bool = bool(gst["all_same_group"])
+		btn_sel_group.visible = active_items.has("group") and (g_tot >= 2 or g_any)
+		if btn_sel_group.visible:
+			var show_ungroup := g_all or (g_tot == 1 and g_any)
+			UiIcons.apply_button_icon(btn_sel_group, "ungroup" if show_ungroup else "group", 18.0)
+			btn_sel_group.tooltip_text = "Ungroup Selected Objects" if show_ungroup else "Group Selected Objects"
+			btn_sel_group.modulate = Color(1.35, 1.35, 1.35) if show_ungroup else Color(1, 1, 1, 0.9)
 
 	var has_size := _has_resizable_strokes_selected()
 	var only_hl := _is_only_highlights_selected()
@@ -15206,6 +16157,18 @@ func _update_selection_menu() -> void:
 		selection_corner_radius_row.visible = has_cr
 	if selection_coords_box != null:
 		selection_coords_box.visible = has_coords
+	var sel_grid := _get_selected_grid()
+	if selection_grid_box != null:
+		selection_grid_box.visible = (sel_grid != null)
+		if sel_grid != null:
+			if slider_sel_grid_rows != null:
+				slider_sel_grid_rows.set_value_no_signal(sel_grid.grid_rows)
+			if lbl_sel_grid_rows != null:
+				lbl_sel_grid_rows.text = str(sel_grid.grid_rows)
+			if slider_sel_grid_cols != null:
+				slider_sel_grid_cols.set_value_no_signal(sel_grid.grid_cols)
+			if lbl_sel_grid_cols != null:
+				lbl_sel_grid_cols.text = str(sel_grid.grid_cols)
 	if top_size_row != null:
 		top_size_row.visible = show_size_top
 	if top_opacity_row != null:
@@ -15229,19 +16192,54 @@ func _update_selection_menu() -> void:
 	selection_menu.reset_size()
 	
 	var sr := _get_selection_screen_rect()
+	var handle_pts: Array[Vector2] = []
+	var sh_m := _get_selected_editable_shape()
+	if sh_m != null:
+		var sh_handles := _get_shape_handles_screen(sh_m)
+		for hp in sh_handles:
+			handle_pts.append(hp)
+			sr = sr.expand(hp)
+	else:
+		var rot_pt := Vector2(sr.position.x + sr.size.x + 28.0, sr.position.y + sr.size.y * 0.5)
+		handle_pts.append(rot_pt)
+		sr = sr.expand(rot_pt)
+	var avoid_sr := sr.grow(10.0)
+
 	var menu_size := selection_menu.size
 	if menu_size.x <= 1.0:
 		menu_size = selection_menu.get_combined_minimum_size()
 
-	var px := sr.position.x + (sr.size.x - menu_size.x) * 0.5
-	var py := sr.position.y + sr.size.y + 12.0
+	var max_x := maxf(10.0, size.x - menu_size.x - 10.0)
+	var max_y := maxf(10.0, size.y - menu_size.y - 10.0)
+	var gap := 12.0
+	var cx := clampf(avoid_sr.position.x + (avoid_sr.size.x - menu_size.x) * 0.5, 10.0, max_x)
+	var cy := clampf(avoid_sr.position.y + (avoid_sr.size.y - menu_size.y) * 0.5, 10.0, max_y)
+	var candidates: Array[Vector2] = [
+		Vector2(cx, avoid_sr.end.y + gap),
+		Vector2(cx, avoid_sr.position.y - menu_size.y - gap),
+		Vector2(avoid_sr.end.x + gap, cy),
+		Vector2(avoid_sr.position.x - menu_size.x - gap, cy)
+	]
+	var chosen := Vector2(cx, clampf(avoid_sr.end.y + gap, 10.0, max_y))
+	var best_score := INF
+	for cand in candidates:
+		var clamped := Vector2(clampf(cand.x, 10.0, max_x), clampf(cand.y, 10.0, max_y))
+		var r_cand := Rect2(clamped, menu_size)
+		var handle_hits := 0
+		for hp in handle_pts:
+			if r_cand.grow(8.0).has_point(hp):
+				handle_hits += 1
+		var inter := r_cand.intersection(avoid_sr)
+		var overlap_area := (inter.size.x * inter.size.y) if (inter.size.x > 0.0 and inter.size.y > 0.0) else 0.0
+		var oob_pen := absf(cand.x - clamped.x) + absf(cand.y - clamped.y)
+		var score := float(handle_hits) * 1000000.0 + overlap_area + oob_pen * 40.0
+		if score < best_score:
+			best_score = score
+			chosen = clamped
+			if handle_hits == 0 and overlap_area <= 0.1 and oob_pen <= 0.1:
+				break
 
-	px = clampf(px, 10.0, maxf(10.0, size.x - menu_size.x - 10.0))
-	if py + menu_size.y > size.y - 10.0:
-		py = sr.position.y - menu_size.y - 12.0
-	py = clampf(py, 10.0, maxf(10.0, size.y - menu_size.y - 10.0))
-
-	selection_menu.position = Vector2(px, py)
+	selection_menu.position = chosen
 	if _sel_color_popup != null and _sel_color_popup.visible and _sel_color_popup_mode == "selection" and _sel_color_anchor != null and is_instance_valid(_sel_color_anchor):
 		_position_sel_color_popup("selection", _sel_color_anchor)
 
@@ -15719,6 +16717,71 @@ func _setup_gui() -> void:
 		cm_row.add_child(cb)
 		selection_coord_mode_buttons.append(cb)
 
+	selection_grid_box = VBoxContainer.new()
+	selection_grid_box.add_theme_constant_override("separation", 4)
+	selection_grid_box.visible = false
+	m_vbox.add_child(selection_grid_box)
+
+	var gr_row := HBoxContainer.new()
+	gr_row.add_theme_constant_override("separation", 6)
+	selection_grid_box.add_child(gr_row)
+	var l_gr := Label.new()
+	l_gr.text = "Rows"
+	l_gr.custom_minimum_size = Vector2(44, 0)
+	gr_row.add_child(l_gr)
+	slider_sel_grid_rows = HSlider.new()
+	slider_sel_grid_rows.min_value = 1
+	slider_sel_grid_rows.max_value = 24
+	slider_sel_grid_rows.step = 1
+	slider_sel_grid_rows.value = 4
+	slider_sel_grid_rows.custom_minimum_size = Vector2(110, 0)
+	slider_sel_grid_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider_sel_grid_rows.focus_mode = Control.FOCUS_NONE
+	slider_sel_grid_rows.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		var rv := clampi(roundi(v), 1, 24)
+		lbl_sel_grid_rows.text = str(rv)
+		_change_selected_grid(rv, -1)
+	)
+	gr_row.add_child(UiIcons.make_slider_step_button(slider_sel_grid_rows, -1.0))
+	gr_row.add_child(slider_sel_grid_rows)
+	gr_row.add_child(UiIcons.make_slider_step_button(slider_sel_grid_rows, 1.0))
+	lbl_sel_grid_rows = Label.new()
+	lbl_sel_grid_rows.text = "4"
+	lbl_sel_grid_rows.custom_minimum_size = Vector2(26, 0)
+	gr_row.add_child(lbl_sel_grid_rows)
+
+	var gc_row := HBoxContainer.new()
+	gc_row.add_theme_constant_override("separation", 6)
+	selection_grid_box.add_child(gc_row)
+	var l_gc := Label.new()
+	l_gc.text = "Cols"
+	l_gc.custom_minimum_size = Vector2(44, 0)
+	gc_row.add_child(l_gc)
+	slider_sel_grid_cols = HSlider.new()
+	slider_sel_grid_cols.min_value = 1
+	slider_sel_grid_cols.max_value = 24
+	slider_sel_grid_cols.step = 1
+	slider_sel_grid_cols.value = 4
+	slider_sel_grid_cols.custom_minimum_size = Vector2(110, 0)
+	slider_sel_grid_cols.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider_sel_grid_cols.focus_mode = Control.FOCUS_NONE
+	slider_sel_grid_cols.value_changed.connect(func(v: float):
+		if _syncing_sel_sliders:
+			return
+		var cv := clampi(roundi(v), 1, 24)
+		lbl_sel_grid_cols.text = str(cv)
+		_change_selected_grid(-1, cv)
+	)
+	gc_row.add_child(UiIcons.make_slider_step_button(slider_sel_grid_cols, -1.0))
+	gc_row.add_child(slider_sel_grid_cols)
+	gc_row.add_child(UiIcons.make_slider_step_button(slider_sel_grid_cols, 1.0))
+	lbl_sel_grid_cols = Label.new()
+	lbl_sel_grid_cols.text = "4"
+	lbl_sel_grid_cols.custom_minimum_size = Vector2(26, 0)
+	gc_row.add_child(lbl_sel_grid_cols)
+
 	var ca_row := HBoxContainer.new()
 	ca_row.add_theme_constant_override("separation", 4)
 	selection_coords_box.add_child(ca_row)
@@ -16017,6 +17080,35 @@ func _setup_gui() -> void:
 	btn_sel_reset_rot.tooltip_text = "Straighten (Reset Rotation)"
 	btn_sel_reset_rot.pressed.connect(reset_selection_rotation)
 
+	var btn_sel_save_stamp := Button.new()
+	btn_sel_save_stamp.custom_minimum_size = Vector2(32, 30)
+	UiIcons.apply_button_icon(btn_sel_save_stamp, "star", 18.0)
+	btn_sel_save_stamp.focus_mode = Control.FOCUS_NONE
+	btn_sel_save_stamp.tooltip_text = "Save Selection as Stamp"
+	btn_sel_save_stamp.pressed.connect(func():
+		if not selected_strokes.is_empty() or not selected_images.is_empty():
+			save_stamp_requested.emit(selected_strokes.duplicate(), selected_images.duplicate())
+	)
+
+	btn_sel_group = Button.new()
+	btn_sel_group.custom_minimum_size = Vector2(32, 30)
+	UiIcons.apply_button_icon(btn_sel_group, "group", 18.0)
+	btn_sel_group.focus_mode = Control.FOCUS_NONE
+	btn_sel_group.tooltip_text = "Group Selected Objects"
+	btn_sel_group.visible = false
+	btn_sel_group.pressed.connect(group_or_ungroup_selection)
+
+	var btn_sel_to_formula := Button.new()
+	btn_sel_to_formula.custom_minimum_size = Vector2(32, 30)
+	UiIcons.apply_button_icon(btn_sel_to_formula, "file_text", 18.0)
+	btn_sel_to_formula.focus_mode = Control.FOCUS_NONE
+	btn_sel_to_formula.tooltip_text = "Send Selection to Formula Sheet"
+	btn_sel_to_formula.pressed.connect(func():
+		var bundle := export_selection_bundle()
+		if not bundle.is_empty():
+			send_to_formula_sheet_requested.emit(bundle)
+	)
+
 	_sel_action_hbox = m_hbox
 	_sel_btn_map = {
 		"bring_front": b_top,
@@ -16045,7 +17137,10 @@ func _setup_gui() -> void:
 		"lock_pdf": btn_sel_lock_pdf,
 		"lock_img": btn_sel_lock_img,
 		"arrange_grid": btn_sel_arrange_grid,
-		"add_outline": btn_sel_add_outline
+		"group": btn_sel_group,
+		"add_outline": btn_sel_add_outline,
+		"save_stamp": btn_sel_save_stamp,
+		"to_formula": btn_sel_to_formula
 	}
 
 	# Inline WYSIWYG rich text editor for Text Tool
@@ -17242,6 +18337,8 @@ func _get_active_popup_color(mode: String) -> Color:
 		var tc: Color = st.get("color", editing_text.color)
 		return _display_color(tc)
 	if not selected_strokes.is_empty():
+		if _has_selected_grid_line():
+			return _display_color(_get_selected_grid().get_grid_line_color(_selected_grid_line_axis, _selected_grid_line_idx))
 		var s := selected_strokes[0]
 		return s.color if s.is_highlighter else _display_color(s.color)
 	if not selected_texts.is_empty():
@@ -17518,3 +18615,135 @@ func _toggle_tf_font_popup(anchor_btn: Control) -> void:
 	_tf_font_anchor = anchor_btn
 	_rebuild_tf_font_popup_list()
 	_position_tf_font_popup(anchor_btn)
+
+
+# ---------------------------------------------------------------- Stamps, Grid Shape & Formula Sheet Helpers
+
+func _get_selected_grid() -> Stroke:
+	if selected_strokes.size() == 1 and selected_images.is_empty() and selected_texts.is_empty() and selected_strokes[0].shape_type == "grid":
+		return selected_strokes[0]
+	return null
+
+
+func _change_selected_grid(new_rows: int, new_cols: int) -> void:
+	var gs := _get_selected_grid()
+	if gs == null:
+		return
+	if new_rows >= 1:
+		gs.grid_rows = clampi(new_rows, 1, 24)
+		gs.grid_row_fracs.clear()
+		gs.clear_grid_line_styles_for_axis("row")
+	if new_cols >= 1:
+		gs.grid_cols = clampi(new_cols, 1, 24)
+		gs.grid_col_fracs.clear()
+		gs.clear_grid_line_styles_for_axis("col")
+	_selected_grid_line_axis = ""
+	_selected_grid_line_idx = -1
+	gs.rebuild_shape_geometry(-1.0, true)
+	_invalidate_render_batches()
+	mark_content_dirty()
+	_refresh()
+
+
+func get_viewport_center_world() -> Vector2:
+	return origin + (size * 0.5) / maxf(0.05, zoom)
+
+
+func insert_strokes_group(new_strokes: Array[Stroke], select_new: bool = true) -> void:
+	if new_strokes.is_empty():
+		return
+	for s in new_strokes:
+		if s == null:
+			continue
+		strokes.append(s)
+		if s.is_highlighter:
+			_insert_highlight_in_draw_order(s)
+		else:
+			draw_order.append(s)
+		undo_stack.append({"type": "add_stroke", "stroke": s})
+	redo_stack.clear()
+	if select_new:
+		_clear_selection()
+		selected_strokes = new_strokes.duplicate()
+		current_tool = Tool.LASSO_SELECT
+		_recalculate_selection_bounds()
+		tool_changed.emit()
+	_invalidate_render_batches()
+	mark_content_dirty()
+	_refresh()
+
+
+func insert_image_stamp(img: Image) -> void:
+	if img == null or img.is_empty():
+		return
+	var item := NoteImage.create_from_image(img, get_viewport_center_world(), 220.0)
+	images.append(item)
+	draw_order.append(item)
+	undo_stack.append({"type": "add_image", "image": item})
+	redo_stack.clear()
+	_clear_selection()
+	selected_images = [item]
+	current_tool = Tool.LASSO_SELECT
+	_recalculate_selection_bounds()
+	tool_changed.emit()
+	_invalidate_render_batches()
+	mark_content_dirty()
+	_refresh()
+
+
+func export_selection_bundle() -> Dictionary:
+	if selected_strokes.is_empty() and selected_texts.is_empty():
+		return {}
+	var has_b := false
+	var b := Rect2()
+	for s in selected_strokes:
+		b = s.bounds if not has_b else b.merge(s.bounds)
+		has_b = true
+	for t in selected_texts:
+		b = t.get_bounds() if not has_b else b.merge(t.get_bounds())
+		has_b = true
+	if not has_b:
+		return {}
+	var s_arr: Array = []
+	for s in selected_strokes:
+		s_arr.append(s.to_dict())
+	var t_arr: Array = []
+	for t in selected_texts:
+		t_arr.append(t.to_dict())
+	return {
+		"origin_x": b.position.x,
+		"origin_y": b.position.y,
+		"w": b.size.x,
+		"h": b.size.y,
+		"strokes": s_arr,
+		"texts": t_arr
+	}
+
+
+func append_bundle_below(bundle: Dictionary) -> void:
+	if bundle.is_empty():
+		return
+	var max_y := 40.0
+	for s in strokes:
+		max_y = maxf(max_y, s.bounds.end.y + 32.0)
+	for t in texts:
+		max_y = maxf(max_y, t.get_bounds().end.y + 32.0)
+	var delta := Vector2(40.0 - float(bundle.get("origin_x", 0.0)), max_y - float(bundle.get("origin_y", 0.0)))
+	for sd in bundle.get("strokes", []):
+		if sd is Dictionary:
+			var st := Stroke.from_dict(sd)
+			st.translate(delta)
+			strokes.append(st)
+			if st.is_highlighter:
+				_insert_highlight_in_draw_order(st)
+			else:
+				draw_order.append(st)
+	for td in bundle.get("texts", []):
+		if td is Dictionary:
+			var nt := NoteText.from_dict(td)
+			nt.translate(delta)
+			texts.append(nt)
+			draw_order.append(nt)
+	_invalidate_render_batches()
+	mark_content_dirty()
+	_refresh()

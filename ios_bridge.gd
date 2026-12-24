@@ -10,6 +10,11 @@ static var _udp_port: int = 0
 static var pencil_active: bool = false
 static var pencil_pressure: float = 0.0
 static var pencil_norm_pos: Vector2 = Vector2.ZERO
+static var pencil_tilt: Vector2 = Vector2.ZERO
+static var pencil_altitude: float = PI * 0.5
+static var pencil_azimuth: float = 0.0
+static var pencil_roll: float = 0.0
+static var pencil_has_roll: bool = false
 static var pencil_last_msec: int = -100000
 
 static var hover_active: bool = false
@@ -93,6 +98,11 @@ static func reset_for_test() -> void:
 	pencil_active = false
 	pencil_pressure = 0.0
 	pencil_norm_pos = Vector2.ZERO
+	pencil_tilt = Vector2.ZERO
+	pencil_altitude = PI * 0.5
+	pencil_azimuth = 0.0
+	pencil_roll = 0.0
+	pencil_has_roll = false
 	pencil_last_msec = -100000
 	hover_active = false
 	hover_norm_pos = Vector2.ZERO
@@ -130,6 +140,11 @@ static func _ingest_event(d: Dictionary) -> void:
 		pencil_active = bool(d.get("active", false))
 		pencil_pressure = clampf(float(d.get("pressure", 0.0)), 0.0, 1.0)
 		pencil_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
+		pencil_tilt = Vector2(float(d.get("tx", 0.0)), float(d.get("ty", 0.0)))
+		pencil_altitude = float(d.get("altitude", PI * 0.5))
+		pencil_azimuth = float(d.get("azimuth", 0.0))
+		pencil_roll = float(d.get("roll", 0.0))
+		pencil_has_roll = bool(d.get("has_roll", false))
 		pencil_last_msec = Time.get_ticks_msec()
 		if pencil_active:
 			hover_active = false

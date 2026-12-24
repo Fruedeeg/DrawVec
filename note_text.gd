@@ -19,7 +19,8 @@ var font_size: float = 20.0            # Base font height in world units
 var color: Color = Color.BLACK         # Base color
 var font_id: String = ""               # Base font preset ID ("" = Default Sans)
 var rotation: float = 0.0              # Angle in radians
-var max_width: float = 0.0             # 0.0 = auto width; > 0.0 = wrap width in world units
+var max_width: float = 0.0
+var group_id: String = ""             # 0.0 = auto width; > 0.0 = wrap width in world units
 var size: Vector2 = Vector2(20.0, 24.0)
 
 ## Normalized rich-text runs:
@@ -974,6 +975,8 @@ func to_dict() -> Dictionary:
 		d["rot"] = snappedf(rotation, 0.0001)
 	if max_width > 0.0:
 		d["max_w"] = snappedf(max_width, 0.01)
+	if not group_id.is_empty():
+		d["gid"] = group_id
 	return d
 
 
@@ -989,6 +992,7 @@ static func from_dict(d: Dictionary) -> NoteText:
 	item.font_id = str(d.get("font", ""))
 	item.rotation = float(d.get("rot", 0.0))
 	item.max_width = maxf(0.0, float(d.get("max_w", 0.0)))
+	item.group_id = str(d.get("gid", ""))
 
 	if typeof(raw_runs) == TYPE_ARRAY and not raw_runs.is_empty():
 		var loaded_runs: Array[Dictionary] = []

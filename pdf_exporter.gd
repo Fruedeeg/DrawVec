@@ -31,9 +31,19 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var mode := str(options.get("mode", "auto"))
 	var include_bg := bool(options.get("include_background", true))
 	var margin_pt := clampf(float(options.get("margin", 28.0)), 0.0, 120.0)
+	var force_light := bool(options.get("force_light_mode", true))
 
 	var bounds := _compute_content_bounds(canvas)
 	var pages := _build_page_specs(canvas, bounds, mode, margin_pt, options)
+	var page_range_str := str(options.get("page_range", "")).strip_edges()
+	if not page_range_str.is_empty():
+		var wanted := _parse_page_range(page_range_str, pages.size())
+		if not wanted.is_empty():
+			var filtered: Array[Dictionary] = []
+			for idx in wanted:
+				if idx >= 0 and idx < pages.size():
+					filtered.append(pages[idx])
+			pages = filtered
 	if pages.is_empty():
 		return {"ok": false, "pages": 0, "bytes": 0, "error": "No pages generated."}
 
@@ -78,7 +88,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		parts.append("%.5f 0 0 %.5f %.3f %.3f cm\n" % [scale, -scale, m_e, m_f])
 
 		if include_bg:
-			_emit_background(parts, canvas, world_rect, scale)
+			_emit_background(parts, canvas, world_rect, scale, force_light)
 
 		# 1. Background highlighters (hl_layer < 0)
 		for item in canvas.draw_order:
@@ -235,7 +245,8 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 				return a.rect.position.x < b.rect.position.x
 			)
 			var item_boxes: Array[Rect2] = []
-			if eff_mode == "pdf_pages_expanded":
+			var annotated_only := bool(options.get("annotated_only", false))
+			if eff_mode == "pdf_pages_expanded" or annotated_only:
 				for item in canvas.draw_order:
 					if item is Stroke:
 						var s: Stroke = item
@@ -251,10 +262,27 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 						if not nt.text.is_empty():
 							item_boxes.append(nt.get_bounds())
 
+			var ml_f := clampf(canvas.pdf_margin_left, 0.0, 1.5)
+			var mr_f := clampf(canvas.pdf_margin_right, 0.0, 1.5)
+			var mb_f := clampf(canvas.pdf_margin_bottom, 0.0, 1.5)
+
 			var orig_pdf_rects: Array[Rect2] = []
 			for p_img in pdf_imgs:
 				var pr := p_img.rect
-				var w_rect := pr
+				var w_rect := Rect2(
+					pr.position.x - pr.size.x * ml_f,
+					pr.position.y,
+					pr.size.x * (1.0 + ml_f + mr_f),
+					pr.size.y * (1.0 + mb_f)
+				)
+				if annotated_only:
+					var has_ann := false
+					for ib in item_boxes:
+						if ib.intersects(w_rect.grow(6.0)):
+							has_ann = true
+							break
+					if not has_ann:
+						continue
 				if eff_mode == "pdf_pages_expanded":
 					var left_limit := -INF
 					var right_limit := INF
@@ -361,8 +389,36 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 	return pages
 
 
-static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: Rect2, scale: float) -> void:
+static func _parse_page_range(range_str: String, total_pages: int) -> Array[int]:
+	var out: Array[int] = []
+	var seen := {}
+	for part in range_str.split(",", false):
+		var tok := part.strip_edges()
+		if tok.is_empty():
+			continue
+		if tok.contains("-"):
+			var ab := tok.split("-", false)
+			if ab.size() == 2 and ab[0].strip_edges().is_valid_int() and ab[1].strip_edges().is_valid_int():
+				var a := clampi(int(ab[0].strip_edges()), 1, total_pages)
+				var b := clampi(int(ab[1].strip_edges()), 1, total_pages)
+				for p in range(mini(a, b), maxi(a, b) + 1):
+					var idx := p - 1
+					if not seen.has(idx):
+						seen[idx] = true
+						out.append(idx)
+		elif tok.is_valid_int():
+			var p := clampi(int(tok), 1, total_pages)
+			var idx := p - 1
+			if not seen.has(idx):
+				seen[idx] = true
+				out.append(idx)
+	return out
+
+
+static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: Rect2, scale: float, force_light: bool = true) -> void:
 	var pc := canvas.paper_color
+	if force_light and pc.get_luminance() < 0.35:
+		pc = Color(0.98, 0.97, 0.94)
 	parts.append("%.3f %.3f %.3f rg %.3f %.3f %.3f %.3f re f\n" % [
 		pc.r, pc.g, pc.b, view.position.x, view.position.y, view.size.x, view.size.y
 	])
@@ -373,6 +429,8 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 	while (step * scale) < 8.0:
 		step *= 2.0
 	var gc := canvas.grid_color
+	if force_light and canvas.paper_color.get_luminance() < 0.35:
+		gc = Color(0.62, 0.62, 0.66, 0.45)
 	var blended := Color(
 		lerpf(pc.r, gc.r, gc.a),
 		lerpf(pc.g, gc.g, gc.a),

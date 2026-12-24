@@ -31,6 +31,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var syncBgTaskId: UIBackgroundTaskIdentifier = .invalid
 	private var attachedViews = NSHashTable<UIView>.weakObjects()
 	private weak var observedWindow: UIWindow?
+	private var hasSeenPencilRoll: Bool = false
 
 	private static var didSwizzleSendEvent = false
 	fileprivate static var statusBarHidden: Bool = true
@@ -130,7 +131,13 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			"phase": "cancelled",
 			"pressure": Float(0.0),
 			"nx": Float(0.0),
-			"ny": Float(0.0)
+			"ny": Float(0.0),
+			"tx": Float(0.0),
+			"ty": Float(0.0),
+			"altitude": Float.pi * 0.5,
+			"azimuth": Float(0.0),
+			"roll": Float(0.0),
+			"has_roll": hasSeenPencilRoll
 		], queueFallback: false)
 	}
 
@@ -748,6 +755,18 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		} else {
 			pressure = 0.5
 		}
+		let altitude = Float(pencilTouch.altitudeAngle)
+		let azimuth = Float(pencilTouch.azimuthAngle(in: targetView))
+		let tiltMag = cos(altitude)
+		let tx = cos(azimuth) * tiltMag
+		let ty = sin(azimuth) * tiltMag
+		var roll: Float = 0.0
+		if #available(iOS 17.5, *) {
+			roll = Float(pencilTouch.rollAngle)
+			if abs(roll) > 0.0001 {
+				hasSeenPencilRoll = true
+			}
+		}
 
 		let phaseStr: String
 		let isActive: Bool
@@ -775,7 +794,13 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			"phase": phaseStr,
 			"pressure": pressure,
 			"nx": nx,
-			"ny": ny
+			"ny": ny,
+			"tx": tx,
+			"ty": ty,
+			"altitude": altitude,
+			"azimuth": azimuth,
+			"roll": roll,
+			"has_roll": hasSeenPencilRoll
 		], queueFallback: false)
 	}
 
