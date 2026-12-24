@@ -348,7 +348,7 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	var key := "%s_%d_%s_%s%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px]
 	if _cache.has(key):
 		return _cache[key]
-	if _cache.size() > 256:
+	if _cache.size() > 1024:
 		_cache.clear()
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
@@ -392,8 +392,12 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	return tr
 
 
-static func refresh_tree_icons(root_node: Node) -> void:
+static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> void:
 	if root_node == null or root_node is SubViewport:
+		return
+	if skip_hidden and root_node is Control and not (root_node as Control).visible:
+		return
+	if root_node is NotesManager and not (root_node as Control).visible:
 		return
 	if root_node is Button and root_node.has_meta("_ui_icon_name"):
 		var b := root_node as Button
@@ -402,7 +406,7 @@ static func refresh_tree_icons(root_node: Node) -> void:
 		var tr := root_node as TextureRect
 		tr.texture = get_icon(str(tr.get_meta("_ui_icon_name")), float(tr.get_meta("_ui_icon_size", 16.0)))
 	for ch in root_node.get_children():
-		refresh_tree_icons(ch)
+		refresh_tree_icons(ch, skip_hidden)
 
 
 static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepped: Callable = Callable()) -> Button:
@@ -632,10 +636,8 @@ static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float
 				smooth_stylebox(sb as StyleBoxFlat, detail, aa_size)
 
 
-static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 1.2) -> void:
-	if ctrl == null:
-		return
-	var t: Theme = ctrl.theme.duplicate() if ctrl.theme != null else Theme.new()
+static func create_smooth_theme(detail: int = 8, aa_size: float = 1.2) -> Theme:
+	var t := Theme.new()
 	var def_t := ThemeDB.get_default_theme()
 	if def_t != null:
 		var types := ["Button", "CheckButton", "CheckBox", "OptionButton", "MenuButton", "LineEdit", "TextEdit", "Panel", "PanelContainer", "PopupMenu", "PopupPanel", "HSlider", "VSlider", "TabContainer", "TabBar", "ScrollContainer", "ProgressBar"]
@@ -646,7 +648,13 @@ static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 
 					var dup := sb.duplicate() as StyleBoxFlat
 					smooth_stylebox(dup, detail, aa_size)
 					t.set_stylebox(sn, tn, dup)
-	ctrl.theme = t
+	return t
+
+
+static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 1.2) -> void:
+	if ctrl == null:
+		return
+	ctrl.theme = create_smooth_theme(detail, aa_size)
 
 
 static func _is_visible_under(node: Control, stop_ancestor: Control) -> bool:

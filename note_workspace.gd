@@ -247,6 +247,12 @@ var _outline_drag_start_y := 0.0
 var _outline_drag_start_scroll := 0
 var _outline_drag_touch_idx := -1
 var _outline_suppress_click_until_msec := 0
+var _pal_drag_active := false
+var _pal_drag_scrolled := false
+var _pal_drag_start_y := 0.0
+var _pal_drag_start_scroll := 0
+var _pal_drag_touch_idx := -1
+var _pal_suppress_click_until_msec := 0
 var _syncing_pdf_page_edit := false
 var btn_settings: Button
 var stamp_popup: PanelContainer
@@ -1775,6 +1781,45 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					return
 
+	if color_palette_popup != null and color_palette_popup.visible and _color_palette_scroll != null:
+		if not _pal_drag_active:
+			var is_mouse_press_p: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION)
+			var is_touch_press_p: bool = (event is InputEventScreenTouch and event.pressed and not event.is_canceled())
+			if is_mouse_press_p or is_touch_press_p:
+				var gpos_p: Vector2 = (event as InputEventScreenTouch).position if is_touch_press_p else ((event as InputEventMouseButton).global_position if (event as InputEventMouseButton).global_position != Vector2.ZERO else get_global_mouse_position())
+				if _color_palette_scroll.get_global_rect().has_point(gpos_p):
+					var vbar_p := _color_palette_scroll.get_v_scroll_bar()
+					var on_vbar_p := (vbar_p != null and vbar_p.visible and vbar_p.get_global_rect().has_point(gpos_p))
+					if not on_vbar_p:
+						_pal_drag_active = true
+						_pal_drag_scrolled = false
+						_pal_drag_start_y = gpos_p.y
+						_pal_drag_start_scroll = _color_palette_scroll.scroll_vertical
+						_pal_drag_touch_idx = (event as InputEventScreenTouch).index if is_touch_press_p else -1
+		else:
+			var is_mouse_move_p: bool = (event is InputEventMouseMotion and event.device != InputEvent.DEVICE_ID_EMULATION and _pal_drag_touch_idx == -1)
+			var is_touch_move_p: bool = (event is InputEventScreenDrag and event.index == _pal_drag_touch_idx)
+			var is_mouse_rel_p: bool = (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed and event.device != InputEvent.DEVICE_ID_EMULATION and _pal_drag_touch_idx == -1)
+			var is_touch_rel_p: bool = (event is InputEventScreenTouch and (not event.pressed or event.is_canceled()) and event.index == _pal_drag_touch_idx)
+			if is_mouse_move_p or is_touch_move_p:
+				var gpos_pm: Vector2 = (event as InputEventScreenDrag).position if is_touch_move_p else ((event as InputEventMouseMotion).global_position if (event as InputEventMouseMotion).global_position != Vector2.ZERO else get_global_mouse_position())
+				var dy_p := gpos_pm.y - _pal_drag_start_y
+				if not _pal_drag_scrolled and absf(dy_p) > 7.0:
+					_pal_drag_scrolled = true
+				if _pal_drag_scrolled:
+					_color_palette_scroll.scroll_vertical = maxi(0, _pal_drag_start_scroll - roundi(dy_p))
+					get_viewport().set_input_as_handled()
+					return
+			elif is_mouse_rel_p or is_touch_rel_p:
+				var did_scroll_p := _pal_drag_scrolled
+				_pal_drag_active = false
+				_pal_drag_scrolled = false
+				_pal_drag_touch_idx = -1
+				if did_scroll_p:
+					_pal_suppress_click_until_msec = Time.get_ticks_msec() + 180
+					get_viewport().set_input_as_handled()
+					return
+
 	if _grip_pending_drag:
 		if event is InputEventMouseMotion:
 			if get_global_mouse_position().distance_to(_grip_press_pos) > 8.0:
@@ -1913,7 +1958,11 @@ func _update_safe_area_top_padding() -> void:
 	call_deferred("_layout_floating_hud")
 
 
+var _is_initializing := false
+
+
 func _ready() -> void:
+	_is_initializing = true
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	IOSBridge.initialize()
 	set_process(IOSBridge.is_available())
@@ -1922,9 +1971,15 @@ func _ready() -> void:
 	UiIcons.apply_smooth_theme(self)
 	_setup_ui()
 	_load_workspace()
+	_is_initializing = false
 	_apply_ui_scale(float(workspace_settings.get("ui_scale", 1.0)))
-	_apply_toolbar_scale(float(workspace_settings.get("toolbar_scale", 1.0)))
-	_setup_webdav_sync()
+	var tb_sc := clampf(snappedf(float(workspace_settings.get("toolbar_scale", 1.0)), 0.05), 0.50, 2.00)
+	workspace_settings["toolbar_scale"] = tb_sc
+	_apply_toolbar_sizing()
+	_rebuild_toolbox_layout()
+	_apply_ui_theme_and_icons()
+	_sync_toolbar()
+	call_deferred("_setup_webdav_sync")
 	_power_timer = Timer.new()
 	_power_timer.wait_time = 0.5
 	_power_timer.one_shot = false
@@ -2092,7 +2147,7 @@ func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Varian
 
 
 func _exit_tree() -> void:
-	_save_workspace()
+	_save_workspace(true)
 	if notes_manager != null:
 		notes_manager.wait_pending_writes()
 	InkCanvas.wait_all_detached_tasks()
@@ -2225,7 +2280,7 @@ func _update_power_state() -> void:
 func _notification(what: int) -> void:
 	var is_ios := (OS.get_name() == "iOS")
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		_save_workspace()
+		_save_workspace(true)
 		if notes_manager != null:
 			notes_manager.wait_pending_writes()
 		if what == NOTIFICATION_APPLICATION_PAUSED:
@@ -2437,16 +2492,6 @@ func _setup_ui() -> void:
 	_setup_top_left_menu()
 	_setup_top_right_menu()
 	_setup_floating_toolbox()
-	_setup_tool_popup()
-	_setup_insert_popup()
-	_setup_color_popup()
-	_setup_color_palette_popup()
-	_setup_settings_popup()
-	_setup_export_pdf_popup()
-	_setup_toolbar_settings_popup()
-	_setup_outline_settings_popup()
-	_setup_tabbar_settings_popup()
-	_setup_toolbar_edit_panel()
 
 	# Drop-zone & Split-collapse overlay
 	split_drop_overlay = Control.new()
@@ -2469,12 +2514,6 @@ func _setup_ui() -> void:
 	_theme_canvas_badge.add_child(_theme_canvas_badge_box)
 	_theme_canvas_badge.visible = false
 	canvas_area.add_child(_theme_canvas_badge)
-
-	# Initial tabs (replaced if workspace.json exists)
-	_create_canvas_tab(default_notebook, "Quick Note 1", false)
-	_create_canvas_tab(default_notebook, "Quick Note 2", false)
-	_activate_tab(0)
-	_update_view_mode_layout()
 	call_deferred("_layout_floating_hud")
 
 
@@ -2617,8 +2656,6 @@ func _setup_top_right_menu() -> void:
 	btn_settings.tooltip_text = "Settings"
 	btn_settings.pressed.connect(_toggle_settings_popup)
 	h.add_child(btn_settings)
-
-	_setup_pdf_outline_popup()
 
 
 func _setup_pdf_outline_popup() -> void:
@@ -4076,6 +4113,9 @@ func _scroll_outline_to_current() -> void:
 
 func _toggle_pdf_outline_popup() -> void:
 	if pdf_outline_popup == null:
+		_setup_pdf_outline_popup()
+		_style_lazy_popup(pdf_outline_popup)
+	if pdf_outline_popup == null:
 		return
 	if pdf_outline_popup.visible:
 		_hide_all_popups(true)
@@ -4830,6 +4870,8 @@ func _apply_toolbox_style() -> void:
 
 
 func _rebuild_toolbox_layout() -> void:
+	if _is_initializing:
+		return
 	_ensure_shape_slot_buttons()
 	_ensure_toolbar_group_buttons()
 	_ensure_tool_preset_buttons()
@@ -6489,6 +6531,9 @@ func _move_tool_in_group(gid: String, idx: int, delta: int) -> void:
 
 
 func _set_toolbar_edit_mode(on: bool) -> void:
+	if on and _tb_drop_indicator == null:
+		_setup_toolbar_edit_panel()
+		_apply_ui_theme_and_icons()
 	if _toolbar_edit_mode == on:
 		if on:
 			_sync_popup_toolbar_edit_target()
@@ -9399,7 +9444,11 @@ func _make_palette_row(pal_name: String, hex_arr: Array, custom_idx: int) -> Con
 		le.call_deferred("select_all")
 		return outer
 
-	row_btn.pressed.connect(func(): _apply_color_palette(cols_cap))
+	row_btn.pressed.connect(func():
+		if Time.get_ticks_msec() <= _pal_suppress_click_until_msec:
+			return
+		_apply_color_palette(cols_cap)
+	)
 	outer.add_child(row_btn)
 
 	if custom_idx >= 0:
@@ -9411,6 +9460,8 @@ func _make_palette_row(pal_name: String, hex_arr: Array, custom_idx: int) -> Con
 		b_ren.custom_minimum_size = Vector2(22, 24)
 		b_ren.tooltip_text = "Rename custom palette"
 		b_ren.pressed.connect(func():
+			if Time.get_ticks_msec() <= _pal_suppress_click_until_msec:
+				return
 			_pal_renaming_idx = ci
 			_rebuild_color_palette_list()
 		)
@@ -9424,6 +9475,8 @@ func _make_palette_row(pal_name: String, hex_arr: Array, custom_idx: int) -> Con
 		b_del.custom_minimum_size = Vector2(22, 24)
 		b_del.tooltip_text = "Delete custom palette"
 		b_del.pressed.connect(func():
+			if Time.get_ticks_msec() <= _pal_suppress_click_until_msec:
+				return
 			if _pal_renaming_idx == ci:
 				_pal_renaming_idx = -1
 			_delete_custom_color_palette(ci)
@@ -9466,6 +9519,9 @@ func _fit_color_palette_popup() -> void:
 
 func _open_color_palette_popup(anchor: Control = null) -> void:
 	if color_palette_popup == null:
+		_setup_color_palette_popup()
+		_style_lazy_popup(color_palette_popup)
+	if color_palette_popup == null:
 		return
 	_hide_all_popups()
 	var use_anchor: Control = anchor
@@ -9492,6 +9548,9 @@ func _on_color_button_pressed(idx: int) -> void:
 		return
 	var already_selected := _is_color_ring_visible(active_c) and active_c.get_active_color_index() == idx
 	if already_selected:
+		if color_popup == null:
+			_setup_color_popup()
+			_style_lazy_popup(color_popup)
 		if color_popup.visible and _color_popup_mode == "edit" and _color_popup_idx == idx:
 			_hide_all_popups()
 			return
@@ -9520,6 +9579,9 @@ func _on_color_button_pressed(idx: int) -> void:
 
 
 func _on_add_color_pressed() -> void:
+	if color_popup == null:
+		_setup_color_popup()
+		_style_lazy_popup(color_popup)
 	if color_popup.visible and _color_popup_mode == "add":
 		_hide_all_popups()
 		return
@@ -11232,6 +11294,20 @@ func _setup_settings_popup() -> void:
 		fps_limit_buttons.append(fb)
 	_add_setting_hint(sec_perf, "Caps active frame rate. 60 saves substantial mobile battery.")
 
+	chk_vsync = CheckButton.new()
+	chk_vsync.text = "VSync"
+	chk_vsync.focus_mode = Control.FOCUS_NONE
+	chk_vsync.toggled.connect(func(on: bool):
+		if _syncing_toolbar:
+			return
+		workspace_settings["vsync_enabled"] = on
+		_apply_vsync_setting()
+		_apply_active_fps_and_sleep()
+		_sync_toolbar()
+	)
+	sec_perf.add_child(chk_vsync)
+	_add_setting_hint(sec_perf, "Syncs frames to display refresh rate (desktop). Turn off if input feels delayed.")
+
 	chk_fast_nav_low_res = CheckButton.new()
 	chk_fast_nav_low_res.text = "Fast Pan/Zoom"
 	chk_fast_nav_low_res.focus_mode = Control.FOCUS_NONE
@@ -11873,10 +11949,7 @@ func _load_ui_font(font_id: String) -> Font:
 
 
 func _apply_ui_font_only() -> void:
-	if theme == null:
-		return
-	var font_id := str(workspace_settings.get("ui_font", "default"))
-	theme.default_font = _load_ui_font(font_id)
+	_apply_ui_theme_and_icons()
 
 
 func _apply_icon_set_only() -> void:
@@ -12017,7 +12090,72 @@ func _update_settings_decorations(whimsy: String) -> void:
 			_settings_charm_box.visible = false
 
 
+var _theme_boxes_initialized := false
+var _th_sl_track: StyleBoxFlat
+var _th_sl_fill: StyleBoxFlat
+var _th_le_n: StyleBoxFlat
+var _th_le_f: StyleBoxFlat
+var _th_sc_bg: StyleBoxFlat
+var _th_sc_grab: StyleBoxFlat
+var _th_sc_grab_h: StyleBoxFlat
+var _th_sc_grab_p: StyleBoxFlat
+var _th_split_bg: StyleBoxFlat
+var _th_pe_n: StyleBoxFlat
+var _th_pe_f: StyleBoxFlat
+var _th_last_txt_col := Color(-1, -1, -1, -1)
+var _th_last_accent_col := Color(-1, -1, -1, -1)
+var _th_last_subtext_col := Color(-1, -1, -1, -1)
+var _th_last_detail := -1
+var _th_last_aa := -1.0
+var _th_last_font_id := "__unset__"
+var _th_last_grab_key := ""
+var _th_last_tgl_key := ""
+var _th_last_split_key := ""
+var _ui_icon_epoch := 0
+
+
+func _style_lazy_popup(popup_node: PanelContainer) -> void:
+	if popup_node == null:
+		return
+	var pal := _get_active_theme_def()
+	var is_light := bool(pal.get("is_light", false))
+	var hud_rad := int(pal.get("hud_radius", 10))
+	var btn_rad := int(pal.get("btn_radius", 6))
+	var bw := int(pal.get("border_w", 1))
+	var sh_sz := int(pal.get("shadow_size", 0))
+	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
+	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
+	var hud_bg: Color = pal["hud_bg"]
+	var border_col: Color = pal["border"]
+	for sb in _hud_styles:
+		if sb != null:
+			sb.bg_color = hud_bg
+			sb.border_color = border_col
+			sb.set_border_width_all(bw)
+			sb.set_corner_radius_all(hud_rad)
+			sb.shadow_size = sh_sz
+			sb.shadow_offset = sh_off
+			sb.shadow_color = sh_col
+	for sec_entry in _dropdown_sections:
+		if sec_entry.has("header_style"):
+			var hs: StyleBoxFlat = sec_entry["header_style"]
+			hs.bg_color = Color(0, 0, 0, 0.055) if is_light else Color(1, 1, 1, 0.08)
+			hs.set_corner_radius_all(btn_rad)
+	var show_decor := bool(workspace_settings.get("theme_decorations", true))
+	var whimsy := str(pal.get("whimsy", "")) if show_decor else ""
+	if popup_node == settings_popup:
+		_update_settings_decorations(whimsy)
+	elif popup_node == color_popup:
+		_apply_color_popup_quick_styles()
+	elif popup_node == pdf_outline_popup:
+		_update_pdf_outline_pin_style()
+	UiIcons.refresh_tree_icons(popup_node)
+	popup_node.set_meta("_icon_epoch", _ui_icon_epoch)
+
+
 func _apply_ui_theme_and_icons() -> void:
+	if _is_initializing:
+		return
 	var pal := _get_active_theme_def()
 	var is_light := bool(pal.get("is_light", false))
 	var icon_hex := str(pal.get("icon_hex", ""))
@@ -12038,40 +12176,52 @@ func _apply_ui_theme_and_icons() -> void:
 	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
 	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
 	var detail := (10 if smooth_ui else 5) if btn_rad > 0 else 1
+	var aa_sz := 1.2 if (smooth_ui and btn_rad > 0) else 0.0
+	var font_id := str(workspace_settings.get("ui_font", "default"))
 	if theme == null:
-		UiIcons.apply_smooth_theme(self, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
-	else:
-		UiIcons.update_theme_corner_detail(theme, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+		UiIcons.apply_smooth_theme(self, detail, aa_sz)
+		_theme_boxes_initialized = false
+		_th_last_detail = detail
+		_th_last_aa = aa_sz
+	elif _th_last_detail != detail or not is_equal_approx(_th_last_aa, aa_sz):
+		UiIcons.update_theme_corner_detail(theme, detail, aa_sz)
+		_th_last_detail = detail
+		_th_last_aa = aa_sz
 
 	if theme != null:
-		var font_id := str(workspace_settings.get("ui_font", "default"))
-		var ui_font := _load_ui_font(font_id)
-		theme.default_font = ui_font
+		if _th_last_font_id != font_id:
+			_th_last_font_id = font_id
+			theme.default_font = _load_ui_font(font_id)
 		var txt_col: Color = pal["text"]
 		var btn_bg: Color = pal["btn_bg"]
 		var btn_hover: Color = pal["btn_hover"]
 		var border_col_t: Color = pal["border"]
 		var accent_col: Color = pal["accent"]
-		for tn in ["Label", "Button", "CheckButton", "CheckBox", "OptionButton", "MenuButton", "LineEdit", "PopupMenu"]:
-			theme.set_color("font_color", tn, txt_col)
-			theme.set_color("font_hover_color", tn, txt_col)
-			theme.set_color("font_pressed_color", tn, txt_col)
-			theme.set_color("font_focus_color", tn, txt_col)
-			theme.set_color("font_hover_pressed_color", tn, txt_col)
+		var subtext_col: Color = pal.get("subtext", border_col_t)
+		if _th_last_txt_col != txt_col:
+			_th_last_txt_col = txt_col
+			for tn in ["Label", "Button", "CheckButton", "CheckBox", "OptionButton", "MenuButton", "LineEdit", "PopupMenu"]:
+				theme.set_color("font_color", tn, txt_col)
+				theme.set_color("font_hover_color", tn, txt_col)
+				theme.set_color("font_pressed_color", tn, txt_col)
+				theme.set_color("font_focus_color", tn, txt_col)
+				theme.set_color("font_hover_pressed_color", tn, txt_col)
+		var btn_bw := bw if (bw > 1 or is_light or hud_rad == 0) else 0
+		var btn_press := btn_hover.darkened(0.06) if is_light else btn_hover.lightened(0.08)
 		for tn in ["Button", "CheckButton", "OptionButton", "MenuButton"]:
 			for state_name in ["normal", "hover", "pressed", "focus"]:
 				var sb := theme.get_stylebox(state_name, tn)
 				if sb is StyleBoxFlat:
 					var sf := sb as StyleBoxFlat
 					sf.set_corner_radius_all(btn_rad)
-					sf.set_border_width_all(bw if (bw > 1 or is_light or hud_rad == 0) else 0)
+					sf.set_border_width_all(btn_bw)
 					sf.border_color = accent_col if (state_name == "hover" or state_name == "pressed") else border_col_t
 					if state_name == "normal":
 						sf.bg_color = btn_bg
 					elif state_name == "hover":
 						sf.bg_color = btn_hover
 					elif state_name == "pressed":
-						sf.bg_color = btn_hover.darkened(0.06) if is_light else btn_hover.lightened(0.08)
+						sf.bg_color = btn_press
 		var sb_pop := theme.get_stylebox("panel", "PopupMenu")
 		if sb_pop is StyleBoxFlat:
 			var sp := sb_pop as StyleBoxFlat
@@ -12088,112 +12238,167 @@ func _apply_ui_theme_and_icons() -> void:
 			sph.bg_color = btn_hover
 			sph.set_corner_radius_all(btn_rad)
 
-		# Theme-matched HSlider tracks and custom SVG grabber knobs
 		var sharp_widgets := (btn_rad <= 2)
-		var sl_track := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 1.0 if not sharp_widgets else 0.0)
-		sl_track.bg_color = pal["tab_inactive_bg"]
-		sl_track.border_color = border_col_t
-		sl_track.set_border_width_all(1)
-		sl_track.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
-		sl_track.content_margin_top = 3
-		sl_track.content_margin_bottom = 3
-		theme.set_stylebox("slider", "HSlider", sl_track)
+		var w_aa := 1.0 if not sharp_widgets else 0.0
+		var sb_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 5)
+		var sc_aa := 0.8 if sb_rad > 0 else 0.0
 
-		var sl_fill := sl_track.duplicate() as StyleBoxFlat
-		sl_fill.bg_color = accent_col
-		sl_fill.border_color = accent_col
-		theme.set_stylebox("grabber_area", "HSlider", sl_fill)
-		theme.set_stylebox("grabber_area_highlight", "HSlider", sl_fill)
+		if not _theme_boxes_initialized:
+			_theme_boxes_initialized = true
+			_th_sl_track = StyleBoxFlat.new()
+			_th_sl_track.content_margin_top = 3
+			_th_sl_track.content_margin_bottom = 3
+			_th_sl_fill = StyleBoxFlat.new()
+			_th_sl_fill.content_margin_top = 3
+			_th_sl_fill.content_margin_bottom = 3
+			theme.set_stylebox("slider", "HSlider", _th_sl_track)
+			theme.set_stylebox("grabber_area", "HSlider", _th_sl_fill)
+			theme.set_stylebox("grabber_area_highlight", "HSlider", _th_sl_fill)
+
+			_th_le_n = StyleBoxFlat.new()
+			_th_le_n.content_margin_left = 8
+			_th_le_n.content_margin_right = 8
+			_th_le_n.content_margin_top = 4
+			_th_le_n.content_margin_bottom = 4
+			_th_le_f = StyleBoxFlat.new()
+			_th_le_f.content_margin_left = 8
+			_th_le_f.content_margin_right = 8
+			_th_le_f.content_margin_top = 4
+			_th_le_f.content_margin_bottom = 4
+			theme.set_stylebox("normal", "LineEdit", _th_le_n)
+			theme.set_stylebox("focus", "LineEdit", _th_le_f)
+
+			_th_sc_bg = StyleBoxFlat.new()
+			_th_sc_bg.content_margin_left = 3
+			_th_sc_bg.content_margin_right = 3
+			_th_sc_bg.content_margin_top = 3
+			_th_sc_bg.content_margin_bottom = 3
+			_th_sc_grab = StyleBoxFlat.new()
+			_th_sc_grab_h = StyleBoxFlat.new()
+			_th_sc_grab_p = StyleBoxFlat.new()
+			for sbn in ["VScrollBar", "HScrollBar"]:
+				theme.set_stylebox("scroll", sbn, _th_sc_bg)
+				theme.set_stylebox("grabber", sbn, _th_sc_grab)
+				theme.set_stylebox("grabber_highlight", sbn, _th_sc_grab_h)
+				theme.set_stylebox("grabber_pressed", sbn, _th_sc_grab_p)
+
+			_th_split_bg = StyleBoxFlat.new()
+			_th_split_bg.border_width_top = 0
+			_th_split_bg.border_width_bottom = 0
+			for spt in ["HSplitContainer", "SplitContainer"]:
+				theme.set_stylebox("split_bar_background", spt, _th_split_bg)
+				theme.set_constant("separation", spt, 10)
+				theme.set_constant("minimum_grab_thickness", spt, 14)
+				theme.set_constant("autohide", spt, 0)
+
+		# Update persistent StyleBoxFlats in-place (avoids theme-cache invalidation storms)
+		UiIcons.smooth_stylebox(_th_sl_track, detail, w_aa)
+		_th_sl_track.bg_color = pal["tab_inactive_bg"]
+		_th_sl_track.border_color = border_col_t
+		_th_sl_track.set_border_width_all(1)
+		_th_sl_track.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
+
+		UiIcons.smooth_stylebox(_th_sl_fill, detail, w_aa)
+		_th_sl_fill.bg_color = accent_col
+		_th_sl_fill.border_color = accent_col
+		_th_sl_fill.set_border_width_all(1)
+		_th_sl_fill.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
 
 		var grab_fill: Color = pal["tab_active_bg"] if is_light else txt_col
 		var grab_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 7)
-		theme.set_icon("grabber", "HSlider", UiIcons.make_slider_grabber(grab_fill, accent_col, grab_rad, false))
-		theme.set_icon("grabber_highlight", "HSlider", UiIcons.make_slider_grabber(accent_col, txt_col, grab_rad, true))
+		var grab_key := "%s|%s|%s|%d" % [grab_fill.to_html(false), accent_col.to_html(false), txt_col.to_html(false), grab_rad]
+		if _th_last_grab_key != grab_key:
+			_th_last_grab_key = grab_key
+			theme.set_icon("grabber", "HSlider", UiIcons.make_slider_grabber(grab_fill, accent_col, grab_rad, false))
+			theme.set_icon("grabber_highlight", "HSlider", UiIcons.make_slider_grabber(accent_col, txt_col, grab_rad, true))
 
-		# Theme-matched CheckButton toggle switches
 		var knob_on: Color = Color.WHITE if (0.299 * accent_col.r + 0.587 * accent_col.g + 0.114 * accent_col.b) < 0.68 else Color(0.10, 0.12, 0.16)
 		var knob_off: Color = txt_col
-		var tgl_on := UiIcons.make_toggle_icon(true, accent_col, knob_on, accent_col, sharp_widgets)
-		var tgl_off := UiIcons.make_toggle_icon(false, pal["tab_inactive_bg"], knob_off, border_col_t, sharp_widgets)
-		theme.set_icon("checked", "CheckButton", tgl_on)
-		theme.set_icon("unchecked", "CheckButton", tgl_off)
-		theme.set_icon("checked_disabled", "CheckButton", tgl_on)
-		theme.set_icon("unchecked_disabled", "CheckButton", tgl_off)
+		var tgl_key := "%s|%s|%s|%s|%d" % [accent_col.to_html(false), pal["tab_inactive_bg"].to_html(false), knob_off.to_html(false), border_col_t.to_html(false), 1 if sharp_widgets else 0]
+		if _th_last_tgl_key != tgl_key:
+			_th_last_tgl_key = tgl_key
+			var tgl_on := UiIcons.make_toggle_icon(true, accent_col, knob_on, accent_col, sharp_widgets)
+			var tgl_off := UiIcons.make_toggle_icon(false, pal["tab_inactive_bg"], knob_off, border_col_t, sharp_widgets)
+			theme.set_icon("checked", "CheckButton", tgl_on)
+			theme.set_icon("unchecked", "CheckButton", tgl_off)
+			theme.set_icon("checked_disabled", "CheckButton", tgl_on)
+			theme.set_icon("unchecked_disabled", "CheckButton", tgl_off)
 
-		# Theme-matched LineEdit (rename dialogs & inline tab rename)
-		var le_n := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 1.0 if not sharp_widgets else 0.0)
-		le_n.bg_color = pal["tab_active_bg"]
-		le_n.border_color = border_col_t
-		le_n.set_border_width_all(bw)
-		le_n.set_corner_radius_all(btn_rad)
-		le_n.content_margin_left = 8
-		le_n.content_margin_right = 8
-		le_n.content_margin_top = 4
-		le_n.content_margin_bottom = 4
-		var le_f := le_n.duplicate() as StyleBoxFlat
-		le_f.border_color = accent_col
-		le_f.set_border_width_all(maxi(2, bw))
-		theme.set_stylebox("normal", "LineEdit", le_n)
-		theme.set_stylebox("focus", "LineEdit", le_f)
-		theme.set_color("caret_color", "LineEdit", accent_col)
-		theme.set_color("selection_color", "LineEdit", Color(accent_col.r, accent_col.g, accent_col.b, 0.35))
-		theme.set_color("caret_color", "TextEdit", accent_col)
-		theme.set_color("selection_color", "TextEdit", Color(accent_col.r, accent_col.g, accent_col.b, 0.35))
+		UiIcons.smooth_stylebox(_th_le_n, detail, w_aa)
+		_th_le_n.bg_color = pal["tab_active_bg"]
+		_th_le_n.border_color = border_col_t
+		_th_le_n.set_border_width_all(bw)
+		_th_le_n.set_corner_radius_all(btn_rad)
+		UiIcons.smooth_stylebox(_th_le_f, detail, w_aa)
+		_th_le_f.bg_color = pal["tab_active_bg"]
+		_th_le_f.border_color = accent_col
+		_th_le_f.set_border_width_all(maxi(2, bw))
+		_th_le_f.set_corner_radius_all(btn_rad)
+
+		if _th_last_accent_col != accent_col:
+			_th_last_accent_col = accent_col
+			var sel_acc := Color(accent_col.r, accent_col.g, accent_col.b, 0.35)
+			theme.set_color("caret_color", "LineEdit", accent_col)
+			theme.set_color("selection_color", "LineEdit", sel_acc)
+			theme.set_color("caret_color", "TextEdit", accent_col)
+			theme.set_color("selection_color", "TextEdit", sel_acc)
+			for spt in ["HSplitContainer", "SplitContainer"]:
+				theme.set_color("touch_dragger_hover_color", spt, accent_col)
+				theme.set_color("touch_dragger_pressed_color", spt, accent_col)
+		if _th_last_subtext_col != subtext_col:
+			_th_last_subtext_col = subtext_col
+			for spt in ["HSplitContainer", "SplitContainer"]:
+				theme.set_color("touch_dragger_color", spt, subtext_col)
+
+		UiIcons.smooth_stylebox(_th_sc_bg, detail, sc_aa)
+		_th_sc_bg.bg_color = Color(pal["tab_inactive_bg"].r, pal["tab_inactive_bg"].g, pal["tab_inactive_bg"].b, 0.45)
+		_th_sc_bg.set_corner_radius_all(sb_rad)
+		UiIcons.smooth_stylebox(_th_sc_grab, detail, sc_aa)
+		_th_sc_grab.bg_color = Color(txt_col.r, txt_col.g, txt_col.b, 0.30)
+		_th_sc_grab.set_corner_radius_all(sb_rad)
+		UiIcons.smooth_stylebox(_th_sc_grab_h, detail, sc_aa)
+		_th_sc_grab_h.bg_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.72)
+		_th_sc_grab_h.set_corner_radius_all(sb_rad)
+		UiIcons.smooth_stylebox(_th_sc_grab_p, detail, sc_aa)
+		_th_sc_grab_p.bg_color = accent_col
+		_th_sc_grab_p.set_corner_radius_all(sb_rad)
+
+		_th_split_bg.bg_color = pal["docked_bg"]
+		_th_split_bg.border_color = border_col_t
+		_th_split_bg.border_width_left = maxi(1, bw)
+		_th_split_bg.border_width_right = maxi(1, bw)
+		var split_key := "%s|%s|%s|%d" % [btn_bg.to_html(false), border_col_t.to_html(false), accent_col.to_html(false), 1 if sharp_widgets else 0]
+		if _th_last_split_key != split_key:
+			_th_last_split_key = split_key
+			var split_grab := UiIcons.make_split_grabber(btn_bg, border_col_t, accent_col, sharp_widgets)
+			for spt in ["HSplitContainer", "SplitContainer"]:
+				theme.set_icon("grabber", spt, split_grab)
+				theme.set_icon("h_grabber", spt, split_grab)
+
 		if edit_pdf_page != null:
-			var pe_n := le_n.duplicate() as StyleBoxFlat
-			pe_n.content_margin_left = 4
-			pe_n.content_margin_right = 4
-			pe_n.content_margin_top = 2
-			pe_n.content_margin_bottom = 2
-			var pe_f := le_f.duplicate() as StyleBoxFlat
-			pe_f.content_margin_left = 4
-			pe_f.content_margin_right = 4
-			pe_f.content_margin_top = 2
-			pe_f.content_margin_bottom = 2
-			edit_pdf_page.add_theme_stylebox_override("normal", pe_n)
-			edit_pdf_page.add_theme_stylebox_override("focus", pe_f)
-
-		# Theme-matched VScrollBar & HScrollBar
-		var sb_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 5)
-		var sc_bg := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 0.8 if sb_rad > 0 else 0.0)
-		sc_bg.bg_color = Color(pal["tab_inactive_bg"].r, pal["tab_inactive_bg"].g, pal["tab_inactive_bg"].b, 0.45)
-		sc_bg.set_corner_radius_all(sb_rad)
-		sc_bg.content_margin_left = 3
-		sc_bg.content_margin_right = 3
-		sc_bg.content_margin_top = 3
-		sc_bg.content_margin_bottom = 3
-		var sc_grab := UiIcons.smooth_stylebox(StyleBoxFlat.new(), detail, 0.8 if sb_rad > 0 else 0.0)
-		sc_grab.bg_color = Color(txt_col.r, txt_col.g, txt_col.b, 0.30)
-		sc_grab.set_corner_radius_all(sb_rad)
-		var sc_grab_h := sc_grab.duplicate() as StyleBoxFlat
-		sc_grab_h.bg_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.72)
-		var sc_grab_p := sc_grab.duplicate() as StyleBoxFlat
-		sc_grab_p.bg_color = accent_col
-		for sbn in ["VScrollBar", "HScrollBar"]:
-			theme.set_stylebox("scroll", sbn, sc_bg)
-			theme.set_stylebox("grabber", sbn, sc_grab)
-			theme.set_stylebox("grabber_highlight", sbn, sc_grab_h)
-			theme.set_stylebox("grabber_pressed", sbn, sc_grab_p)
-
-		# Theme-matched Split View barrier & grabber
-		var split_bg := StyleBoxFlat.new()
-		split_bg.bg_color = pal["docked_bg"]
-		split_bg.border_color = border_col_t
-		split_bg.border_width_left = maxi(1, bw)
-		split_bg.border_width_right = maxi(1, bw)
-		split_bg.border_width_top = 0
-		split_bg.border_width_bottom = 0
-		var split_grab := UiIcons.make_split_grabber(btn_bg, border_col_t, accent_col, sharp_widgets)
-		for spt in ["HSplitContainer", "SplitContainer"]:
-			theme.set_stylebox("split_bar_background", spt, split_bg)
-			theme.set_icon("grabber", spt, split_grab)
-			theme.set_icon("h_grabber", spt, split_grab)
-			theme.set_constant("separation", spt, 10)
-			theme.set_constant("minimum_grab_thickness", spt, 14)
-			theme.set_constant("autohide", spt, 0)
-			theme.set_color("touch_dragger_color", spt, pal.get("subtext", border_col_t))
-			theme.set_color("touch_dragger_hover_color", spt, accent_col)
-			theme.set_color("touch_dragger_pressed_color", spt, accent_col)
+			if _th_pe_n == null:
+				_th_pe_n = StyleBoxFlat.new()
+				_th_pe_n.content_margin_left = 4
+				_th_pe_n.content_margin_right = 4
+				_th_pe_n.content_margin_top = 2
+				_th_pe_n.content_margin_bottom = 2
+				_th_pe_f = StyleBoxFlat.new()
+				_th_pe_f.content_margin_left = 4
+				_th_pe_f.content_margin_right = 4
+				_th_pe_f.content_margin_top = 2
+				_th_pe_f.content_margin_bottom = 2
+				edit_pdf_page.add_theme_stylebox_override("normal", _th_pe_n)
+				edit_pdf_page.add_theme_stylebox_override("focus", _th_pe_f)
+			UiIcons.smooth_stylebox(_th_pe_n, detail, w_aa)
+			_th_pe_n.bg_color = pal["tab_active_bg"]
+			_th_pe_n.border_color = border_col_t
+			_th_pe_n.set_border_width_all(bw)
+			_th_pe_n.set_corner_radius_all(btn_rad)
+			UiIcons.smooth_stylebox(_th_pe_f, detail, w_aa)
+			_th_pe_f.bg_color = pal["tab_active_bg"]
+			_th_pe_f.border_color = accent_col
+			_th_pe_f.set_border_width_all(maxi(2, bw))
+			_th_pe_f.set_corner_radius_all(btn_rad)
 
 	if _tab_drop_indicator != null:
 		_tab_drop_indicator.color = pal["accent"]
@@ -12238,14 +12443,15 @@ func _apply_ui_theme_and_icons() -> void:
 		notes_manager.apply_ui_theme(pal, show_decor)
 	for c in canvases:
 		if is_instance_valid(c):
-			c.apply_ui_theme(pal, icons_changed)
+			c.apply_ui_theme(pal, false)
 	if not canvases.is_empty():
 		_rebuild_tabs_ui()
 	for prev in size_preset_previews:
 		if prev != null:
 			prev.queue_redraw()
 	if icons_changed:
-		UiIcons.refresh_tree_icons(self)
+		_ui_icon_epoch += 1
+		UiIcons.refresh_tree_icons(self, true)
 	if _pdf_outline_grip_bl != null:
 		_pdf_outline_grip_bl.queue_redraw()
 	if _pdf_outline_grip_br != null:
@@ -12549,7 +12755,7 @@ func _apply_ui_scale(scale_val: float) -> void:
 
 func _on_ui_scale_applied() -> void:
 	for c in canvases:
-		if is_instance_valid(c):
+		if is_instance_valid(c) and c.visible:
 			c._update_viewport_size()
 			if not c.images.is_empty():
 				c._update_pdf_pages()
@@ -12618,6 +12824,9 @@ func _hide_all_popups(force_outline: bool = false) -> void:
 		color_popup.visible = false
 	if color_palette_popup != null:
 		color_palette_popup.visible = false
+	_pal_drag_active = false
+	_pal_drag_scrolled = false
+	_pal_drag_touch_idx = -1
 	if settings_popup != null:
 		settings_popup.visible = false
 	if export_pdf_popup != null:
@@ -12763,6 +12972,9 @@ func _setup_toolbar_settings_popup() -> void:
 
 
 func _open_toolbar_settings_popup() -> void:
+	if toolbar_settings_popup == null:
+		_setup_toolbar_settings_popup()
+		_style_lazy_popup(toolbar_settings_popup)
 	if toolbar_settings_popup == null or btn_drag_grip == null:
 		return
 	_hide_all_popups()
@@ -12845,6 +13057,9 @@ func _setup_outline_settings_popup() -> void:
 
 
 func _open_outline_settings_popup() -> void:
+	if outline_settings_popup == null:
+		_setup_outline_settings_popup()
+		_style_lazy_popup(outline_settings_popup)
 	if outline_settings_popup == null or pdf_outline_popup == null:
 		return
 	var was_open := pdf_outline_popup.visible
@@ -13006,6 +13221,9 @@ func _on_tabbar_empty_gui_input(ev: InputEvent, allow_scroll: bool) -> void:
 
 
 func _open_tabbar_settings_popup(gpos: Vector2) -> void:
+	if tabbar_settings_popup == null:
+		_setup_tabbar_settings_popup()
+		_style_lazy_popup(tabbar_settings_popup)
 	if tabbar_settings_popup == null or canvas_area == null:
 		return
 	_hide_all_popups()
@@ -13199,6 +13417,9 @@ func _get_export_pdf_options() -> Dictionary:
 
 
 func _open_export_pdf_popup() -> void:
+	if export_pdf_popup == null:
+		_setup_export_pdf_popup()
+		_style_lazy_popup(export_pdf_popup)
 	_hide_all_popups()
 	if lbl_export_pdf_status != null:
 		lbl_export_pdf_status.text = ""
@@ -13269,6 +13490,9 @@ func _open_export_pdf_file_dialog() -> void:
 
 
 func _position_popup_near(popup: Control, anchor_ctrl: Control) -> void:
+	if popup != null and int(popup.get_meta("_icon_epoch", -1)) != _ui_icon_epoch:
+		UiIcons.refresh_tree_icons(popup)
+		popup.set_meta("_icon_epoch", _ui_icon_epoch)
 	popup.visible = true
 	popup.reset_size()
 	var cw := canvas_area.size.x
@@ -13301,6 +13525,9 @@ func _position_popup_near(popup: Control, anchor_ctrl: Control) -> void:
 
 
 func _toggle_insert_popup() -> void:
+	if insert_popup == null:
+		_setup_insert_popup()
+		_style_lazy_popup(insert_popup)
 	if insert_popup.visible:
 		_hide_all_popups()
 		return
@@ -13309,6 +13536,10 @@ func _toggle_insert_popup() -> void:
 
 
 func _toggle_settings_popup() -> void:
+	if settings_popup == null:
+		_setup_settings_popup()
+		_style_lazy_popup(settings_popup)
+		_populate_sync_ui_from_config()
 	if settings_popup.visible:
 		_hide_all_popups()
 		return
@@ -13440,7 +13671,15 @@ func _on_toolbar_group_pressed(gid: String) -> void:
 		_sync_toolbar()
 
 
+func _ensure_tool_popup() -> void:
+	if tool_popup != null:
+		return
+	_setup_tool_popup()
+	_style_lazy_popup(tool_popup)
+
+
 func _open_toolbar_group_popup(gid: String, anchor_btn: Button, force_open: bool = false) -> void:
+	_ensure_tool_popup()
 	if not force_open and tool_popup.visible and _popup_mode == "group" and _popup_group_id == gid:
 		_hide_all_popups()
 		return
@@ -13700,6 +13939,7 @@ func _sync_popup_save_preset_visibility() -> void:
 
 
 func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
+	_ensure_tool_popup()
 	if tool_popup.visible and _popup_mode == "tool" and _popup_tool == tool_type and _popup_anchor_btn == anchor_btn:
 		_hide_all_popups()
 		return
@@ -13856,6 +14096,7 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 
 
 func _toggle_preset_popup(idx: int, anchor_btn: Button, override_pos: Variant = null) -> void:
+	_ensure_tool_popup()
 	if override_pos == null and tool_popup.visible and _popup_mode == "preset" and _popup_preset_idx == idx:
 		_hide_all_popups()
 		return
@@ -14888,7 +15129,7 @@ func _sync_toolbar() -> void:
 
 # ---------------------------------------------------------------- Multi-Tab Management
 
-func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) -> int:
+func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, defer_disk_load: bool = false, rebuild_tabs: bool = true) -> int:
 	var c := InkCanvas.new()
 	c.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	c.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -14923,13 +15164,17 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true) 
 	c.visible = false
 	split_container.add_child(c)
 	c.apply_ui_theme(_get_active_theme_def())
-	if load_from_disk:
+	if load_from_disk and defer_disk_load:
+		c._deferred_disk_load = true
+		c._update_title_label()
+	elif load_from_disk:
 		c.load_notes()
 		_apply_note_pen_preset(c)
 	else:
 		c._update_title_label()
 
-	_rebuild_tabs_ui()
+	if rebuild_tabs:
+		_rebuild_tabs_ui()
 	return canvases.size() - 1
 
 
@@ -15621,6 +15866,8 @@ func _update_view_mode_layout() -> void:
 			c.visible = (i == active_tab_idx)
 			c.is_active_canvas = (i == active_tab_idx)
 			c.set_tab_hibernated(not c.visible)
+			if c.visible and c.ensure_loaded_from_disk():
+				_apply_note_pen_preset(c)
 	else:
 		var left_c := canvases[split_left_idx]
 		var right_c := canvases[split_right_idx]
@@ -15628,6 +15875,10 @@ func _update_view_mode_layout() -> void:
 		right_c.visible = true
 		left_c.set_tab_hibernated(false)
 		right_c.set_tab_hibernated(false)
+		if left_c.ensure_loaded_from_disk():
+			_apply_note_pen_preset(left_c)
+		if right_c.ensure_loaded_from_disk():
+			_apply_note_pen_preset(right_c)
 		if split_container != null:
 			if left_c.get_index() != 0:
 				split_container.move_child(left_c, 0)
@@ -16175,11 +16426,14 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 	_update_sync_browser_btn(false)
 
 
-func _save_workspace() -> void:
+var _ws_save_mutex := Mutex.new()
+
+
+func _save_workspace(save_all_notes: bool = false) -> void:
 	var tabs_out: Array = []
 	for c in canvases:
 		if c != null and is_instance_valid(c):
-			if not c._is_disposed and c.is_inside_tree():
+			if save_all_notes and not c._is_disposed and c.is_inside_tree():
 				c.save_notes()
 			tabs_out.append({"nb": c.current_notebook, "note": c.current_note})
 
@@ -16208,7 +16462,19 @@ func _save_workspace() -> void:
 			"eraser": eraser_presets
 		}
 	}
-	NotesManager.atomic_write_text(WORKSPACE_SAVE_PATH, JSON.stringify(data))
+	var json_str := JSON.stringify(data)
+	if save_all_notes:
+		_ws_save_mutex.lock()
+		NotesManager.atomic_write_text(WORKSPACE_SAVE_PATH, json_str)
+		_ws_save_mutex.unlock()
+	else:
+		var mtx := _ws_save_mutex
+		var p := WORKSPACE_SAVE_PATH
+		WorkerThreadPool.add_task(func():
+			mtx.lock()
+			NotesManager.atomic_write_text(p, json_str)
+			mtx.unlock()
+		)
 
 
 func _load_preset_array(src: Array, target: Array[float]) -> void:
@@ -16225,6 +16491,10 @@ func _load_preset_array(src: Array, target: Array[float]) -> void:
 
 func _load_workspace() -> void:
 	if not FileAccess.file_exists(WORKSPACE_SAVE_PATH):
+		if canvases.is_empty():
+			_create_canvas_tab(default_notebook, "Quick Note 1", false, false, false)
+			_create_canvas_tab(default_notebook, "Quick Note 2", false, false, false)
+			active_tab_idx = 0
 		_update_view_mode_layout()
 		return
 
@@ -16313,18 +16583,39 @@ func _load_workspace() -> void:
 		c.queue_free()
 	canvases.clear()
 
+	# Determine which tab(s) will be immediately visible so hidden tabs lazy-load on first switch
+	var pending_tabs: Array = []
 	if parsed.has("tabs") and typeof(parsed["tabs"]) == TYPE_ARRAY:
 		for item in parsed["tabs"]:
 			if typeof(item) == TYPE_DICTIONARY:
-				var nb := str(item.get("nb", default_notebook))
-				var nt := str(item.get("note", "Quick Note"))
-				_create_canvas_tab(nb, nt, true)
+				pending_tabs.append({
+					"nb": str(item.get("nb", default_notebook)),
+					"note": str(item.get("note", "Quick Note"))
+				})
 	else:
-		# Backward compatibility with legacy 2-slot saves
 		if parsed.has("slot_0"):
-			_create_canvas_tab(str(parsed["slot_0"].get("nb", default_notebook)), str(parsed["slot_0"].get("note", "Quick Note 1")), true)
+			pending_tabs.append({"nb": str(parsed["slot_0"].get("nb", default_notebook)), "note": str(parsed["slot_0"].get("note", "Quick Note 1"))})
 		if parsed.has("slot_1"):
-			_create_canvas_tab(str(parsed["slot_1"].get("nb", default_notebook)), str(parsed["slot_1"].get("note", "Quick Note 2")), true)
+			pending_tabs.append({"nb": str(parsed["slot_1"].get("nb", default_notebook)), "note": str(parsed["slot_1"].get("note", "Quick Note 2"))})
+
+	var vis_indices := {}
+	if not pending_tabs.is_empty():
+		var n_tabs := pending_tabs.size()
+		var est_active := clampi(int(parsed.get("active_tab_idx" if parsed.has("tabs") else "active_slot", 0)), 0, n_tabs - 1)
+		vis_indices[est_active] = true
+		if parsed.get("mode") == "split":
+			var est_l := int(parsed.get("split_left_idx", -1))
+			var est_r := int(parsed.get("split_right_idx", -1))
+			if not parsed.has("tabs"):
+				var sw := bool(parsed.get("split_swapped", false))
+				est_l = 1 if sw and n_tabs > 1 else 0
+				est_r = 0 if sw and n_tabs > 1 else (1 if n_tabs > 1 else -1)
+			if est_l >= 0 and est_l < n_tabs and est_r >= 0 and est_r < n_tabs and est_l != est_r:
+				vis_indices[est_l] = true
+				vis_indices[est_r] = true
+		for ti in range(n_tabs):
+			var pt: Dictionary = pending_tabs[ti]
+			_create_canvas_tab(str(pt["nb"]), str(pt["note"]), true, not vis_indices.has(ti), false)
 
 	if canvases.is_empty():
 		if parsed.has("tabs"):

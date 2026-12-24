@@ -292,6 +292,11 @@ const MAX_IMG_WORKERS := 2
 static var _detached_asset_tids: Array[int] = []
 static var _detached_tids_mutex: Mutex = Mutex.new()
 var _skip_ready_load := false
+var _deferred_disk_load := false
+var _gui_built := false
+var _cached_ui_theme_pal: Dictionary = {}
+var _cached_ui_theme_refresh_icons := true
+var _theme_dirty := false
 var _is_disposed := false
 var _note_initialized := false
 
@@ -548,6 +553,9 @@ var _sel_live_hl_slots: Array[int] = []
 var _sel_live_active := false
 var _sel_live_ro := Vector2.ZERO
 var _sel_live_zoom := 1.0
+var _sel_live_aa_translated_fast := false
+var _sel_live_aa_rendered_once := false
+var _last_lasso_erase_flush_msec := 0
 
 var vspace_active := false
 var vspace_start_y := 0.0
@@ -1359,12 +1367,15 @@ void fragment() {
 		notes_manager.note_opened.connect(_on_note_opened)
 		notes_manager.new_note_created.connect(_on_new_note_created)
 
-	_setup_gui()
-
 	if show_internal_toolbar:
+		_ensure_gui_built()
 		get_tree().root.files_dropped.connect(_on_files_dropped)
 	resized.connect(_on_canvas_resized)
-	_commit_viewport_resize()
+	if visible:
+		_commit_viewport_resize()
+	else:
+		viewport.size = Vector2i(2, 2)
+		ink_viewport.size = Vector2i(2, 2)
 	if get_viewport() != null:
 		get_viewport().msaa_2d = Viewport.MSAA_DISABLED
 	if not _skip_ready_load:
@@ -2076,10 +2087,37 @@ func _update_sel_live_transform() -> void:
 	if _sel_live_base_node != null:
 		_sel_live_base_node.transform = screen_xform
 	_sel_live_node.transform = screen_xform
-	if _sel_live_aa_ink_node != null:
-		_sel_live_aa_ink_node.transform = screen_xform
 	if _has_sel_live_aa_ink():
-		_sync_live_ink_viewport(false)
+		var is_translate_drag := (selection_drag_mode == 1 or drag_duplicate_active or vspace_active)
+		var can_fast_shift := (
+			_sel_live_aa_translated_fast
+			and is_translate_drag
+			and not _text_live_reflow_active
+			and live == null
+			and is_equal_approx(_sel_live_zoom, zoom)
+			and _sel_live_ro == _render_origin()
+			and is_equal_approx(screen_xform.x.x, 1.0)
+			and is_equal_approx(screen_xform.y.y, 1.0)
+			and is_zero_approx(screen_xform.x.y)
+			and is_zero_approx(screen_xform.y.x)
+		)
+		if can_fast_shift:
+			if _sel_live_aa_ink_node != null:
+				_sel_live_aa_ink_node.transform = Transform2D.IDENTITY
+			if not _sel_live_aa_rendered_once:
+				_sel_live_aa_rendered_once = true
+				_sync_live_ink_viewport(false)
+			if live_ink_shown != null:
+				live_ink_shown.position = screen_xform.origin
+		else:
+			if live_ink_shown != null and live_ink_shown.position != Vector2.ZERO:
+				live_ink_shown.position = Vector2.ZERO
+			if _sel_live_aa_ink_node != null:
+				_sel_live_aa_ink_node.transform = screen_xform
+			_sync_live_ink_viewport(false)
+	else:
+		if _sel_live_aa_ink_node != null:
+			_sel_live_aa_ink_node.transform = screen_xform
 	for slot in _sel_live_hl_slots:
 		if slot >= 0 and slot < _hl_pool.size():
 			var entry: Dictionary = _hl_pool[slot]
@@ -2124,6 +2162,12 @@ func _begin_selection_live_proxy() -> void:
 	_sel_live_active = true
 	_sel_live_ro = _render_origin()
 	_sel_live_zoom = zoom
+	_sel_live_aa_rendered_once = false
+	var vis_w := _visible_world_rect()
+	var chk_r := selection_initial_rect if selection_drag_mode == 1 else selection_rect
+	_sel_live_aa_translated_fast = ((selection_drag_mode == 1 or drag_duplicate_active or vspace_active) and not _text_live_reflow_active and live == null and chk_r.size.x > 0.0 and vis_w.encloses(chk_r))
+	if live_ink_shown != null:
+		live_ink_shown.position = Vector2.ZERO
 	_sync_sel_live_materials()
 	if _sel_live_base_node != null:
 		_sel_live_base_node.visible = true
@@ -2138,6 +2182,10 @@ func _end_selection_live_proxy() -> void:
 	if not _sel_live_active:
 		return
 	_sel_live_active = false
+	_sel_live_aa_translated_fast = false
+	_sel_live_aa_rendered_once = false
+	if live_ink_shown != null:
+		live_ink_shown.position = Vector2.ZERO
 	_clear_sel_live_hl_groups()
 	for slot in _sel_live_hl_slots:
 		if slot >= 0 and slot < _hl_pool.size():
@@ -2970,6 +3018,9 @@ func set_tab_hibernated(hibernated: bool) -> void:
 				hvp.size = Vector2i(2, 2)
 	else:
 		set_background_throttled(false)
+		if _theme_dirty and not _cached_ui_theme_pal.is_empty():
+			_theme_dirty = false
+			apply_ui_theme(_cached_ui_theme_pal, true)
 		_commit_viewport_resize()
 
 
@@ -4589,7 +4640,7 @@ func _update_title_label() -> void:
 
 
 func save_notes(async_write: bool = false) -> void:
-	if _is_disposed:
+	if _is_disposed or _deferred_disk_load:
 		return
 	if _is_editing_text():
 		_commit_text_edit()
@@ -4645,7 +4696,16 @@ func open_note(nb_name: String, note_title: String) -> void:
 	current_notebook = nb_name
 	current_note = note_title
 	load_notes()
+func ensure_loaded_from_disk() -> bool:
+	if not _deferred_disk_load:
+		return false
+	_deferred_disk_load = false
+	load_notes()
+	return true
+
+
 func load_notes() -> void:
+	_deferred_disk_load = false
 	if notes_manager == null:
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
@@ -6046,7 +6106,7 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 		_finish_lasso_erase()
 	elif current_tool == Tool.HULL_HIGHLIGHTER and lasso_active:
 		_finish_hull_highlight()
-		_refresh()
+		_refresh_erase_mask(2)
 	elif _stylus_erase_pending:
 		_stylus_erase_pending = false
 		var mask := _begin_erase(screen_p)
@@ -6095,7 +6155,7 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 		_finish_lasso_erase()
 	elif current_tool == Tool.HULL_HIGHLIGHTER and lasso_active:
 		_finish_hull_highlight()
-		_refresh()
+		_refresh_erase_mask(2)
 	elif _finger_erase_pending:
 		_finger_erase_pending = false
 		var mask := _begin_erase(screen_p)
@@ -6247,6 +6307,7 @@ func _has_pasteable_clipboard() -> bool:
 
 
 func _show_touch_context_menu(screen_p: Vector2) -> void:
+	_ensure_gui_built()
 	if touch_context_menu == null:
 		return
 	var has_sel := _has_selection()
@@ -8625,8 +8686,13 @@ func _build_lasso_erase_grid() -> void:
 func _flush_lasso_erase_visuals() -> void:
 	_lasso_erase_flush_pending = false
 	var m := _lasso_pending_erase_mask
-	_lasso_pending_erase_mask = 0
 	if m != 0:
+		var now_ms := Time.get_ticks_msec()
+		if lasso_active and (now_ms - _last_lasso_erase_flush_msec) < 32:
+			overlay.queue_redraw()
+			return
+		_lasso_pending_erase_mask = 0
+		_last_lasso_erase_flush_msec = now_ms
 		_refresh_erase_mask(m)
 	else:
 		overlay.queue_redraw()
@@ -8754,7 +8820,7 @@ func _update_lasso_point(screen_p: Vector2) -> void:
 		lasso_points = [lasso_press_world_pos, wp]
 		overlay.queue_redraw()
 		return
-	if lasso_points.is_empty() or lasso_points[lasso_points.size() - 1].distance_squared_to(wp) * zoom * zoom >= 9.0:
+	if lasso_points.is_empty() or lasso_points[lasso_points.size() - 1].distance_squared_to(wp) * zoom * zoom >= 20.25:
 		var has_prev := not lasso_points.is_empty()
 		var prev_wp := lasso_points[lasso_points.size() - 1] if has_prev else wp
 		lasso_points.append(wp)
@@ -8879,7 +8945,7 @@ func _finish_lasso_erase() -> void:
 				lasso_bounds = r
 				test_poly = PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)])
 	elif lasso_points.size() >= 3:
-		test_poly = _simplify_lasso_polygon(lasso_points, 2.5 / zoom)
+		test_poly = _simplify_lasso_polygon(lasso_points, 4.0 / maxf(0.1, zoom))
 		var l_min := test_poly[0]
 		var l_max := test_poly[0]
 		for p in test_poly:
@@ -8888,6 +8954,7 @@ func _finish_lasso_erase() -> void:
 		lasso_bounds = Rect2(l_min, l_max - l_min)
 
 	if lasso_eraser_partial:
+		var partial_mask := 0
 		if test_poly.size() >= 3:
 			if not _detached_selected_strokes.is_empty():
 				_reattach_detached_selected_strokes()
@@ -8909,6 +8976,7 @@ func _finish_lasso_erase() -> void:
 				var res := s.erase_polygon(test_poly, lasso_bounds)
 				if bool(res["changed"]):
 					modified = true
+					partial_mask |= _stroke_layer_mask(s)
 					var pieces: Array = res["pieces"]
 					strokes.remove_at(si)
 					var ord_idx := draw_order.find(s)
@@ -8928,6 +8996,7 @@ func _finish_lasso_erase() -> void:
 				var img := images[ii]
 				if not img.is_pdf_document_page() and img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
 					modified = true
+					partial_mask |= 1
 					images.remove_at(ii)
 					draw_order.erase(img)
 					_ordered_images.erase(img)
@@ -8943,6 +9012,7 @@ func _finish_lasso_erase() -> void:
 						and Geometry2D.is_point_in_polygon(tb.end, test_poly) \
 						and Geometry2D.is_point_in_polygon(Vector2(tb.position.x, tb.end.y), test_poly):
 					modified = true
+					partial_mask |= 4
 					texts.remove_at(ti)
 					draw_order.erase(txt)
 				ti -= 1
@@ -8968,7 +9038,10 @@ func _finish_lasso_erase() -> void:
 		_lasso_erased_set.clear()
 		_lasso_erased_strokes.clear()
 		_lasso_erased_texts.clear()
-		_refresh()
+		if partial_mask != 0:
+			_refresh_erase_mask(partial_mask)
+		else:
+			overlay.queue_redraw()
 		return
 
 	var extra_strokes: Array[Stroke] = []
@@ -10427,9 +10500,10 @@ func _finish_hull_highlight() -> void:
 		_refresh()
 		return
 
-	var l_min := lasso_points[0]
-	var l_max := lasso_points[0]
-	for p in lasso_points:
+	var hull_poly := _simplify_lasso_polygon(lasso_points, 2.5 / maxf(0.1, zoom))
+	var l_min := hull_poly[0]
+	var l_max := hull_poly[0]
+	for p in hull_poly:
 		l_min = l_min.min(p)
 		l_max = l_max.max(p)
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
@@ -10439,12 +10513,12 @@ func _finish_hull_highlight() -> void:
 	for s in strokes:
 		if s.is_highlighter:
 			continue
-		if s.bounds.intersects(lasso_bounds) and s.touches_polygon(lasso_points, lasso_bounds):
+		if s.bounds.intersects(lasso_bounds) and s.touches_polygon(hull_poly, lasso_bounds):
 			cand_strokes.append(s)
 
 	var cand_texts: Array[NoteText] = []
 	for txt in texts:
-		if txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(lasso_points):
+		if txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(hull_poly):
 			cand_texts.append(txt)
 
 	# 2. Find images interacting with the lasso (same inside-image rule as lasso select)
@@ -12414,6 +12488,12 @@ func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, 
 
 
 func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
+	_cached_ui_theme_pal = pal
+	_cached_ui_theme_refresh_icons = refresh_icons
+	if not visible:
+		_theme_dirty = true
+		return
+	_theme_dirty = false
 	var hud_bg: Color = pal.get("hud_bg", Color(0.12, 0.14, 0.18, 0.95))
 	var border_col: Color = pal.get("border", Color(1, 1, 1, 0.14))
 	var rad := int(pal.get("hud_radius", 8))
@@ -12944,7 +13024,7 @@ static func _prepare_decoded_image(bytes: PackedByteArray, path_hint: String, mi
 	return {"img": img, "resized": resized}
 
 
-func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: bool, seq_idx: int = 0) -> String:
+func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: bool, seq_idx: int = 0, is_opaque: bool = false) -> String:
 	var assets_dir := _get_note_assets_dir()
 	if not DirAccess.dir_exists_absolute(assets_dir):
 		DirAccess.make_dir_recursive_absolute(assets_dir)
@@ -12955,7 +13035,7 @@ func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: boo
 		var full_path := assets_dir + "/" + fname
 		if DirAccess.copy_absolute(source_path, full_path) == OK:
 			return _get_note_assets_rel_dir() + "/" + fname
-	var has_alpha := img.detect_alpha() != Image.ALPHA_NONE
+	var has_alpha := false if is_opaque else (img.detect_alpha() != Image.ALPHA_NONE)
 	var fname := "img_%s.%s" % [stamp, "webp" if has_alpha else "jpg"]
 	var full_path := assets_dir + "/" + fname
 	var img_copy: Image = img.duplicate()
@@ -12969,11 +13049,11 @@ func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: boo
 	return _get_note_assets_rel_dir() + "/" + fname
 
 
-func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, seq_idx: int = 0, world_size: Vector2 = Vector2.ZERO) -> NoteImage:
+func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, seq_idx: int = 0, world_size: Vector2 = Vector2.ZERO, is_opaque: bool = false) -> NoteImage:
 	var item := NoteImage.create_from_image(img, world_pos, 400.0 / zoom)
 	if world_size.x > 0.0 and world_size.y > 0.0:
 		item.rect = Rect2(world_pos - world_size * 0.5, world_size)
-	item.rel_path = _save_or_copy_image_asset(img, source_path, was_resized, seq_idx)
+	item.rel_path = _save_or_copy_image_asset(img, source_path, was_resized, seq_idx, is_opaque)
 	images.append(item)
 
 	var first_stroke_idx := -1
@@ -13450,11 +13530,11 @@ func import_pdf_pages(pages: Array[Image]) -> void:
 	_invalidate_render_batches()
 	_refresh()
 	
-func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, world_size: Vector2 = Vector2.ZERO, force_select: bool = false) -> void:
+func _add_image(img: Image, world_pos: Vector2, source_path: String = "", was_resized: bool = false, world_size: Vector2 = Vector2.ZERO, force_select: bool = false, skip_mipmap: bool = false, is_opaque: bool = false) -> void:
 	var prep_resized := was_resized
-	if not was_resized and img != null and not img.is_empty():
+	if not was_resized and not skip_mipmap and img != null and not img.is_empty():
 		prep_resized = _resize_and_mipmap_image(img)
-	var item := _create_note_image_item(img, world_pos, source_path, prep_resized, 0, world_size)
+	var item := _create_note_image_item(img, world_pos, source_path, prep_resized, 0, world_size, is_opaque)
 
 	if auto_select_inserted or force_select:
 		selected_strokes.clear()
@@ -13638,8 +13718,9 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 	var sy := float(viewport.size.y) / maxf(1.0, size.y)
 	var raw_w := maxf(2.0, sel_r.size.x * sx)
 	var raw_h := maxf(2.0, sel_r.size.y * sy)
+	var max_cap_side := 1536.0 if (OS.get_name() == "iOS" or OS.get_name() == "Android") else 2048.0
 	var max_side := maxf(raw_w, raw_h)
-	var k := (2048.0 / max_side) if max_side > 2048.0 else 1.0
+	var k := (max_cap_side / max_side) if max_side > max_cap_side else 1.0
 	var out_w := maxi(2, roundi(raw_w * k))
 	var out_h := maxi(2, roundi(raw_h * k))
 	var world_rect := Rect2(to_world(sel_r.position), sel_r.size / zoom)
@@ -13704,6 +13785,8 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 		cap_vp.add_child(cap_ink)
 
 	add_child(cap_vp)
+	if overlay != null:
+		overlay.queue_redraw()
 	if DisplayServer.get_name() == "headless":
 		await get_tree().process_frame
 	else:
@@ -13714,7 +13797,7 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 		if tex != null:
 			var raw_img := tex.get_image()
 			if raw_img != null and not raw_img.is_empty():
-				img = raw_img.duplicate()
+				img = raw_img
 		cap_vp.queue_free()
 	if (img == null or img.is_empty()) and DisplayServer.get_name() == "headless":
 		img = Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
@@ -13723,7 +13806,7 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 	if img == null or img.is_empty() or not is_inside_tree():
 		return
 	var offset := Vector2(14.0, 14.0) / zoom
-	_add_image(img, world_rect.get_center() + offset, "", false, world_rect.size, true)
+	_add_image(img, world_rect.get_center() + offset, "", false, world_rect.size, true, true, true)
 
 
 func arrange_selected_images_in_grid() -> void:
@@ -15653,7 +15736,7 @@ func _draw_overlay() -> void:
 			overlay.draw_rect(sel_r, col, false, 2.0)
 		else:
 			overlay.draw_set_transform(-origin * zoom, 0.0, Vector2(zoom, zoom))
-			overlay.draw_polyline(lasso_points, col, 2.0 / zoom, true)
+			overlay.draw_polyline(lasso_points, col, 2.0 / zoom, lasso_points.size() <= 96)
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if vspace_active:
@@ -16008,6 +16091,11 @@ func _draw_sel_rot_handle(pos: Vector2, r: float) -> void:
 
 func _update_text_format_menu() -> void:
 	_notify_outline_selection_if_changed()
+	if not _gui_built:
+		if _popup_edit_kind == "text" or _is_editing_text():
+			_ensure_gui_built()
+		else:
+			return
 	if text_format_menu == null:
 		return
 	if _popup_edit_kind == "text":
@@ -16102,6 +16190,12 @@ func _on_selection_opacity_slider_changed(v: float) -> void:
 
 func _update_selection_menu() -> void:
 	_notify_outline_selection_if_changed()
+	if not _gui_built:
+		var need_sel_gui := (_popup_edit_kind == "selection") or (_has_selection() and selection_drag_mode == 0 and not lasso_active and not drag_duplicate_active and not vspace_active and not _is_editing_text())
+		if need_sel_gui:
+			_ensure_gui_built()
+		else:
+			return
 	if selection_menu == null:
 		return
 	if _popup_edit_kind == "selection":
@@ -16412,168 +16506,16 @@ func _on_del_button_input(event: InputEvent) -> void:
 		_delete_selection()
 
 
+func _ensure_gui_built() -> void:
+	if _gui_built:
+		return
+	_gui_built = true
+	_setup_gui()
+	if not _cached_ui_theme_pal.is_empty():
+		apply_ui_theme(_cached_ui_theme_pal, _cached_ui_theme_refresh_icons)
+
+
 func _setup_gui() -> void:
-	toolbar_panel = PanelContainer.new()
-	toolbar_panel.mouse_filter = Control.MOUSE_FILTER_STOP
-	toolbar_panel.position = Vector2(16, 16)
-
-	var style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	style.bg_color = Color(0.12, 0.14, 0.17, 0.92)
-	style.corner_radius_bottom_left = 8
-	style.corner_radius_bottom_right = 8
-	style.corner_radius_top_left = 8
-	style.corner_radius_top_right = 8
-	style.content_margin_left = 8
-	style.content_margin_right = 8
-	style.content_margin_top = 6
-	style.content_margin_bottom = 6
-	toolbar_panel.add_theme_stylebox_override("panel", style)
-
-	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 8)
-	toolbar_panel.add_child(hbox)
-
-	# Notebooks & Note title
-	#var b_notes_mgr := Button.new()
-	#b_notes_mgr.text = "📚 Notes"
-	#b_notes_mgr.tooltip_text = "Manage Notebooks & Notes (Ctrl+O)"
-	#b_notes_mgr.pressed.connect(func():
-		#canvas_activated.emit()
-		#if notes_manager != null:
-			#notes_manager.set_current_active(current_notebook, current_note)
-			#notes_manager.open_manager()
-	#)
-	#hbox.add_child(b_notes_mgr)
-
-	#lbl_current_note_title = Label.new()
-	#lbl_current_note_title.text = "📁 %s / %s" % [current_notebook, current_note]
-	#lbl_current_note_title.modulate = Color(1, 1, 1, 0.85)
-	#hbox.add_child(lbl_current_note_title)
-#
-	#hbox.add_child(VSeparator.new())
-
-	# Tool buttons
-	var b_pen := Button.new()
-	UiIcons.apply_button_icon(b_pen, "pen", 18.0)
-	b_pen.tooltip_text = "Pen (B)"
-	b_pen.pressed.connect(func(): _set_tool(Tool.PEN))
-	hbox.add_child(b_pen)
-
-	var b_line := Button.new()
-	UiIcons.apply_button_icon(b_line, "shape_line", 18.0)
-	b_line.tooltip_text = "Line (L) - Hold Shift to snap angle"
-	b_line.pressed.connect(func(): _set_tool(Tool.LINE))
-	hbox.add_child(b_line)
-
-	var b_text := Button.new()
-	UiIcons.apply_button_icon(b_text, "text", 18.0)
-	b_text.tooltip_text = "Text (T) - Click or drag to type"
-	b_text.pressed.connect(func(): _set_tool(Tool.TEXT))
-	hbox.add_child(b_text)
-
-	var b_eraser := Button.new()
-	UiIcons.apply_button_icon(b_eraser, "eraser", 18.0)
-	b_eraser.pressed.connect(func(): _set_tool(Tool.ERASER))
-	hbox.add_child(b_eraser)
-
-	var b_lasso_eraser := Button.new()
-	UiIcons.apply_button_icon(b_lasso_eraser, "lasso_eraser", 18.0)
-	b_lasso_eraser.pressed.connect(func(): _set_tool(Tool.LASSO_ERASER))
-	hbox.add_child(b_lasso_eraser)
-
-	var b_select := Button.new()
-	UiIcons.apply_button_icon(b_select, "lasso", 18.0)
-	b_select.pressed.connect(func(): _set_tool(Tool.LASSO_SELECT))
-	hbox.add_child(b_select)
-
-	hbox.add_child(VSeparator.new())
-
-	var b_copy := Button.new()
-	UiIcons.apply_button_icon(b_copy, "copy", 18.0)
-	b_copy.tooltip_text = "Copy Selection (Ctrl+C)"
-	b_copy.pressed.connect(copy_selection)
-	hbox.add_child(b_copy)
-
-	var b_paste := Button.new()
-	UiIcons.apply_button_icon(b_paste, "paste", 18.0)
-	b_paste.tooltip_text = "Paste (Ctrl+V, Shift to paste OS Image)"
-	b_paste.pressed.connect(paste)
-	hbox.add_child(b_paste)
-
-	var b_dup := Button.new()
-	UiIcons.apply_button_icon(b_dup, "drag_duplicate", 18.0)
-	b_dup.tooltip_text = "Duplicate Selection (Ctrl+D)"
-	b_dup.pressed.connect(duplicate_selection)
-	hbox.add_child(b_dup)
-
-	#var b_rot := Button.new()
-	#b_rot.tooltip_text = "Rotate 90° (Ctrl+R)"
-	#b_rot.pressed.connect(func(): rotate_selection_90(true))
-	#hbox.add_child(b_rot)
-
-	var b_undo := Button.new()
-	UiIcons.apply_button_icon(b_undo, "undo", 18.0)
-	b_undo.tooltip_text = "Undo (Ctrl+Z)"
-	b_undo.pressed.connect(undo)
-	hbox.add_child(b_undo)
-
-	var b_redo := Button.new()
-	UiIcons.apply_button_icon(b_redo, "redo", 18.0)
-	b_redo.tooltip_text = "Redo (Ctrl+Y)"
-	b_redo.pressed.connect(redo)
-	hbox.add_child(b_redo)
-
-	hbox.add_child(VSeparator.new())
-
-	# Palette
-	for i in range(colors.size()):
-		var cb := Button.new()
-		cb.custom_minimum_size = Vector2(24, 24)
-		var c_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		c_style.bg_color = colors[i]
-		c_style.corner_radius_bottom_left = 12
-		c_style.corner_radius_bottom_right = 12
-		c_style.corner_radius_top_left = 12
-		c_style.corner_radius_top_right = 12
-		cb.add_theme_stylebox_override("normal", c_style)
-		cb.add_theme_stylebox_override("hover", c_style)
-		cb.add_theme_stylebox_override("pressed", c_style)
-		var idx := i
-		cb.pressed.connect(func():
-			set_active_color_index(idx)
-		)
-		hbox.add_child(cb)
-
-	hbox.add_child(VSeparator.new())
-
-	var l_size := Label.new()
-	l_size.text = "Size"
-	hbox.add_child(l_size)
-
-	var s_size := HSlider.new()
-	s_size.min_value = 0.5
-	s_size.max_value = 25.0
-	s_size.step = 0.5
-	s_size.value = brush_size
-	s_size.custom_minimum_size = Vector2(200, 0)
-	s_size.value_changed.connect(func(v): brush_size = v)
-	hbox.add_child(s_size)
-
-	var l_smooth := Label.new()
-	l_smooth.text = "Smooth"
-	hbox.add_child(l_smooth)
-
-	var s_smooth := HSlider.new()
-	s_smooth.min_value = 0.0
-	s_smooth.max_value = 1.0
-	s_smooth.step = 0.01
-	s_smooth.value = smoothing
-	s_smooth.custom_minimum_size = Vector2(200, 0)
-	s_smooth.value_changed.connect(func(v): smoothing = v)
-	hbox.add_child(s_smooth)
-
-	#add_child(toolbar_panel)
-
 	# Floating selection menu
 	selection_menu = PanelContainer.new()
 	selection_menu.mouse_filter = Control.MOUSE_FILTER_STOP
@@ -17825,10 +17767,6 @@ func _setup_gui() -> void:
 	add_child(_popup_drag_ghost)
 
 	add_child(touch_context_menu)
-	
-	add_child(toolbar_panel)
-	if not show_internal_toolbar:
-		toolbar_panel.visible = false
 
 
 static func _sanitize_popup_items(raw: Variant, catalog: Array[Dictionary], defaults: Array[String]) -> Array[String]:
@@ -17985,6 +17923,8 @@ func _get_popup_items_for_kind(kind: String) -> Array[String]:
 
 
 func get_popup_edit_panel(kind: String) -> PanelContainer:
+	if not kind.is_empty():
+		_ensure_gui_built()
 	if kind == "selection":
 		return selection_menu
 	if kind == "text":
@@ -18121,6 +18061,7 @@ func _handle_popup_toolbar_input(event: InputEvent) -> bool:
 
 func set_popup_toolbar_edit_mode(kind: String, sel_scope: String = "all") -> void:
 	if not kind.is_empty():
+		_ensure_gui_built()
 		_hide_sel_color_popup()
 		_hide_tf_font_popup()
 	var norm_scope := sel_scope if (kind == "selection" and SELECTION_POPUP_SCOPES.has(sel_scope)) else "all"
@@ -18437,6 +18378,8 @@ func _sync_selection_popup_slider_alignment() -> void:
 
 
 func _rebuild_popup_toolbar_layouts() -> void:
+	if not _gui_built:
+		return
 	var sel_layout_items := get_selection_popup_items_for_scope(_popup_edit_sel_scope if _popup_edit_kind == "selection" else get_active_selection_popup_scope())
 	_rebuild_single_popup_row(_sel_action_hbox, _sel_btn_map, sel_layout_items, "selection")
 	_last_sel_popup_layout_key = ""

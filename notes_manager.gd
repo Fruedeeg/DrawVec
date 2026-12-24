@@ -148,10 +148,27 @@ var _drag_ghost_label: Label
 var _drag_hover_target: Control = null
 const DRAG_THRESHOLD_PX := 10.0
 const NOTE_DRAG_HOLD_SEC := 0.28
+var _ui_built: bool = false
+var _cached_theme_pal: Dictionary = {}
+var _cached_theme_deco: bool = true
+var _theme_dirty: bool = false
+
+
+func _ensure_ui_built() -> void:
+	if _ui_built:
+		if _theme_dirty and not _cached_theme_pal.is_empty():
+			_theme_dirty = false
+			apply_ui_theme(_cached_theme_pal, _cached_theme_deco, true)
+			UiIcons.refresh_tree_icons(self)
+		return
+	_ui_built = true
+	_build_ui()
+	if not _cached_theme_pal.is_empty():
+		_theme_dirty = false
+		apply_ui_theme(_cached_theme_pal, _cached_theme_deco, true)
 
 
 func _ready() -> void:
-	_build_ui()
 	ensure_notebooks_structure()
 	_load_meta()
 	visible = false
@@ -236,6 +253,7 @@ func _set_selected_folder(folder_path: String, persist: bool = true) -> void:
 
 
 func open_manager() -> void:
+	_ensure_ui_built()
 	_load_meta()
 	ensure_notebooks_structure()
 	var chosen := ""
@@ -4157,6 +4175,8 @@ func _build_context_menus() -> void:
 
 
 func refresh_context_menu_icons() -> void:
+	if not _ui_built:
+		return
 	if note_context_menu != null:
 		var note_icons := {0: "book_open", 1: "pin", 2: "pen", 3: "copy", 4: "drag_duplicate", 5: "trash"}
 		for id_k in note_icons.keys():
@@ -4177,7 +4197,13 @@ func refresh_context_menu_icons() -> void:
 				grid_context_menu.set_item_icon(idx, UiIcons.get_icon(str(grid_icons[id_k]), 16.0))
 
 
-func apply_ui_theme(pal: Dictionary, show_decorations: bool = true) -> void:
+func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply: bool = false) -> void:
+	_cached_theme_pal = pal
+	_cached_theme_deco = show_decorations
+	if not _ui_built or (not visible and not force_apply):
+		_theme_dirty = true
+		return
+	_theme_dirty = false
 	if _modal_card_style != null and pal.has("browser_bg"):
 		_modal_card_style.bg_color = pal["browser_bg"]
 	if _left_panel_style != null and pal.has("sidebar_bg"):
@@ -4775,6 +4801,7 @@ func _update_prompt_popup_position() -> void:
 
 
 func prompt_user(dialog_title: String, default_text: String, on_confirm: Callable) -> void:
+	_ensure_ui_built()
 	if lbl_prompt_title != null:
 		lbl_prompt_title.text = dialog_title
 	if prompt_line_edit != null:
