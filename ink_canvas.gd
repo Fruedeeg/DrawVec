@@ -2088,37 +2088,12 @@ func _update_sel_live_transform() -> void:
 	if _sel_live_base_node != null:
 		_sel_live_base_node.transform = screen_xform
 	_sel_live_node.transform = screen_xform
+	if live_ink_shown != null and live_ink_shown.position != Vector2.ZERO:
+		live_ink_shown.position = Vector2.ZERO
+	if _sel_live_aa_ink_node != null:
+		_sel_live_aa_ink_node.transform = screen_xform
 	if _has_sel_live_aa_ink():
-		var is_translate_drag := (selection_drag_mode == 1 or drag_duplicate_active or vspace_active)
-		var can_fast_shift := (
-			_sel_live_aa_translated_fast
-			and is_translate_drag
-			and not _text_live_reflow_active
-			and live == null
-			and is_equal_approx(_sel_live_zoom, zoom)
-			and _sel_live_ro == _render_origin()
-			and is_equal_approx(screen_xform.x.x, 1.0)
-			and is_equal_approx(screen_xform.y.y, 1.0)
-			and is_zero_approx(screen_xform.x.y)
-			and is_zero_approx(screen_xform.y.x)
-		)
-		if can_fast_shift:
-			if _sel_live_aa_ink_node != null:
-				_sel_live_aa_ink_node.transform = Transform2D.IDENTITY
-			if not _sel_live_aa_rendered_once:
-				_sel_live_aa_rendered_once = true
-				_sync_live_ink_viewport(false)
-			if live_ink_shown != null:
-				live_ink_shown.position = screen_xform.origin
-		else:
-			if live_ink_shown != null and live_ink_shown.position != Vector2.ZERO:
-				live_ink_shown.position = Vector2.ZERO
-			if _sel_live_aa_ink_node != null:
-				_sel_live_aa_ink_node.transform = screen_xform
-			_sync_live_ink_viewport(false)
-	else:
-		if _sel_live_aa_ink_node != null:
-			_sel_live_aa_ink_node.transform = screen_xform
+		_sync_live_ink_viewport(false)
 	for slot in _sel_live_hl_slots:
 		if slot >= 0 and slot < _hl_pool.size():
 			var entry: Dictionary = _hl_pool[slot]
@@ -2163,10 +2138,6 @@ func _begin_selection_live_proxy() -> void:
 	_sel_live_active = true
 	_sel_live_ro = _render_origin()
 	_sel_live_zoom = zoom
-	_sel_live_aa_rendered_once = false
-	var vis_w := _visible_world_rect()
-	var chk_r := selection_initial_rect if selection_drag_mode == 1 else selection_rect
-	_sel_live_aa_translated_fast = ((selection_drag_mode == 1 or drag_duplicate_active or vspace_active) and not _text_live_reflow_active and live == null and chk_r.size.x > 0.0 and vis_w.encloses(chk_r))
 	if live_ink_shown != null:
 		live_ink_shown.position = Vector2.ZERO
 	_sync_sel_live_materials()
@@ -8791,6 +8762,9 @@ func _commit_lasso_erased_to_undo(extra_strokes: Array[Stroke] = [], extra_image
 		if not rm_set.has(item):
 			kept_order.append(item)
 	draw_order = kept_order
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 
 	if not erased_strokes_list.is_empty() or not erased_images_list.is_empty() or not erased_texts_list.is_empty():
 		undo_stack.append({
@@ -8949,6 +8923,45 @@ func _simplify_lasso_polygon(pts: PackedVector2Array, eps: float) -> PackedVecto
 		if keep[i] != 0:
 			out.append(pts[i])
 	return out if out.size() >= 3 else pts
+
+
+func _collect_candidate_strokes_in_rect(query_rect: Rect2, include_regular: bool, include_highlights: bool) -> Array[Stroke]:
+	var out: Array[Stroke] = []
+	if not _batches_dirty and strokes.size() >= 128:
+		if include_regular:
+			for entry in _ink_batches:
+				var kind: String = entry["kind"]
+				if kind == "mesh":
+					if not (entry["bounds"] as Rect2).intersects(query_rect):
+						continue
+					for s: Stroke in entry["strokes"]:
+						if s.bounds.intersects(query_rect):
+							out.append(s)
+				elif kind == "dynamic_stroke":
+					var s: Stroke = entry["stroke"]
+					if s.bounds.intersects(query_rect):
+						out.append(s)
+			for s: Stroke in _detached_selected_ink:
+				if s.bounds.intersects(query_rect):
+					out.append(s)
+			for s: Stroke in _erase_dynamic_ink:
+				if s.bounds.intersects(query_rect):
+					out.append(s)
+		if include_highlights:
+			for hl_arr in [_bg_hl_strokes, _mid_hl_strokes, _top_hl_strokes, _detached_selected_mid_hl, _erase_dynamic_mid_hl]:
+				for s: Stroke in hl_arr:
+					if s.bounds.intersects(query_rect):
+						out.append(s)
+		return out
+	for s in strokes:
+		if s.is_highlighter:
+			if not include_highlights:
+				continue
+		elif not include_regular:
+			continue
+		if s.bounds.intersects(query_rect):
+			out.append(s)
+	return out
 
 
 func _strokes_touching_polygon(cands: Array[Stroke], poly: PackedVector2Array, pb: Rect2) -> Array[Stroke]:
@@ -9111,27 +9124,23 @@ func _finish_lasso_erase() -> void:
 	var extra_texts: Array[NoteText] = []
 
 	if test_poly.size() >= 3:
+		var cand_rect := _collect_candidate_strokes_in_rect(lasso_bounds, true, eraser_affects_highlighters)
 		if not lasso_eraser_rect_mode and lasso_points.size() >= 3:
 			# Sweep the closing edge live so no remaining unerased stroke crosses test_poly;
 			# then any remaining stroke intersecting lasso_bounds is either 100% inside or 100% outside.
 			mask |= _lasso_erase_live_segment(lasso_points[lasso_points.size() - 1], lasso_points[0])
-			for s in strokes:
+			for s in cand_rect:
 				if _lasso_erased_set.has(s) or s.points.is_empty():
 					continue
-				if s.is_highlighter and not eraser_affects_highlighters:
-					continue
-				if s.bounds.intersects(lasso_bounds) and Geometry2D.is_point_in_polygon(s.points[0], test_poly):
+				if Geometry2D.is_point_in_polygon(s.points[0], test_poly):
 					extra_strokes.append(s)
 					mask |= _remove_stroke_from_batches(s)
 		else:
 			var erase_pre: Array[Stroke] = []
-			for s in strokes:
+			for s in cand_rect:
 				if _lasso_erased_set.has(s):
 					continue
-				if s.is_highlighter and not eraser_affects_highlighters:
-					continue
-				if s.bounds.intersects(lasso_bounds):
-					erase_pre.append(s)
+				erase_pre.append(s)
 			for s in _strokes_touching_polygon(erase_pre, test_poly, lasso_bounds):
 				extra_strokes.append(s)
 				mask |= _remove_stroke_from_batches(s)
@@ -10487,15 +10496,7 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 		l_max = l_max.max(p)
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
 
-	var sel_pre: Array[Stroke] = []
-	for s in strokes:
-		if s.is_highlighter:
-			if not select_highlights:
-				continue
-		elif not select_strokes:
-			continue
-		if s.bounds.intersects(lasso_bounds):
-			sel_pre.append(s)
+	var sel_pre: Array[Stroke] = _collect_candidate_strokes_in_rect(lasso_bounds, select_strokes, select_highlights)
 	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(sel_pre, sel_poly, lasso_bounds)
 
 	var cand_texts: Array[NoteText] = []
@@ -10588,12 +10589,7 @@ func _finish_hull_highlight() -> void:
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
 
 	# 1. Find regular (non-highlighter) strokes & texts touched by the lasso
-	var hull_pre: Array[Stroke] = []
-	for s in strokes:
-		if s.is_highlighter:
-			continue
-		if s.bounds.intersects(lasso_bounds):
-			hull_pre.append(s)
+	var hull_pre: Array[Stroke] = _collect_candidate_strokes_in_rect(lasso_bounds, true, false)
 	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(hull_pre, hull_poly, lasso_bounds)
 
 	var cand_texts: Array[NoteText] = []
@@ -11356,7 +11352,9 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		return
 
 	_ensure_render_batches()
-	_reattach_detached_selected_strokes()
+	var re_mask := _reattach_detached_selected_strokes()
+	if re_mask != 0:
+		_refresh_erase_mask(re_mask)
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		var cloned := _clone_stroke(s)
@@ -11390,6 +11388,9 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		new_texts.append(cloned)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -11585,6 +11586,9 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 		new_texts.append(txt)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -12230,6 +12234,9 @@ func paste_selection(override_world_center: Variant = null) -> void:
 		new_texts.append(cloned)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -12285,6 +12292,9 @@ func duplicate_selection() -> void:
 		new_texts.append(cloned)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 	selected_strokes = new_strokes
 	selected_images = new_images
 	selected_texts = new_texts
@@ -14162,6 +14172,9 @@ func _filter_remove_set(rm_set: Dictionary, do_strokes: bool, do_images: bool, d
 		if not rm_set.has(item):
 			kept_order.append(item)
 	draw_order = kept_order
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
 
 
 func undo() -> void:
@@ -15243,11 +15256,12 @@ func _draw_ink() -> void:
 	for entry in _ink_batches:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
-			if entry.get("dirty", false):
-				_rebuild_single_chunk(entry)
 			var b: Rect2 = entry["bounds"]
-			if entry["mesh"] != null and view.intersects(b):
-				ink_layer.draw_mesh(entry["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
+			if view.intersects(b):
+				if entry.get("dirty", false):
+					_rebuild_single_chunk(entry)
+				if entry["mesh"] != null:
+					ink_layer.draw_mesh(entry["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
 		elif kind == "dynamic_stroke":
 			var s: Stroke = entry["stroke"]
 			if _sel_live_active and selected_strokes_map.has(s):
