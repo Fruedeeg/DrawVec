@@ -62,6 +62,8 @@ var _pdf_outline_vbox: VBoxContainer
 var _pdf_outline_rows: Array = []
 var _pdf_outline_hl_idx := -1
 var _pdf_outline_ancestor_hl_idx := -1
+var _pdf_outline_built_sig: String = ""
+var _pdf_outline_cached_vis_rows: int = 0
 var _outline_btn_styles_key: String = ""
 var _outline_btn_styles_cache: Dictionary = {}
 var _pdf_outline_collapsed_by_key: Dictionary = {}
@@ -3459,7 +3461,9 @@ func _sync_pdf_nav_ui() -> void:
 	if _add_sel_outline_slot != null:
 		_add_sel_outline_slot.visible = slot_want
 	if btn_add_sel_to_outline != null:
-		btn_add_sel_to_outline.visible = can_add_sel
+		btn_add_sel_to_outline.visible = slot_want
+		btn_add_sel_to_outline.disabled = not can_add_sel
+		btn_add_sel_to_outline.modulate = Color(1.0, 1.0, 1.0, 1.0) if can_add_sel else Color(1.0, 1.0, 1.0, 0.35)
 		if can_add_sel:
 			var sk := c.get_outline_selection_kind()
 			if sk == "text":
@@ -3468,6 +3472,8 @@ func _sync_pdf_nav_ui() -> void:
 				btn_add_sel_to_outline.tooltip_text = "Add handwritten title to Outline"
 			else:
 				btn_add_sel_to_outline.tooltip_text = "Add selection to Outline"
+		else:
+			btn_add_sel_to_outline.tooltip_text = "Select text or handwriting to add to Outline"
 	if _top_right_sep != null:
 		_top_right_sep.visible = (has_pdf or has_outline)
 	if has_pdf:
@@ -3492,7 +3498,34 @@ func _sync_pdf_nav_ui() -> void:
 		call_deferred("_layout_floating_hud")
 
 
-func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
+func _populate_pdf_outline_for_canvas(c: InkCanvas, force_rebuild: bool = true) -> int:
+	var raw_pdf_items := c.get_pdf_outline()
+	var has_pdf_ol := not raw_pdf_items.is_empty()
+	var use_custom := (not has_pdf_ol) or (_outline_active_tab == "custom")
+	var ol_fs_sig := int(workspace_settings.get("outline_font_size", 11))
+	var cur_theme_id := str(workspace_settings.get("ui_theme", "midnight"))
+	var cur_dark := 1 if bool(workspace_settings.get("ui_dark_mode", true)) else 0
+	var build_sig := "%d|%d|%d|%s|%d|%d|%s|%d|%d" % [
+		c.get_instance_id(),
+		1 if use_custom else 0,
+		raw_pdf_items.size(),
+		_custom_outline_filter_color if use_custom else "",
+		1 if (use_custom and _custom_outline_editing) else 0,
+		ol_fs_sig,
+		cur_theme_id,
+		cur_dark,
+		_ui_icon_epoch
+	]
+	if use_custom:
+		var co_sig_arr := c.get_custom_outline()
+		build_sig += "|c" + str(co_sig_arr.size())
+		for co_s in co_sig_arr:
+			build_sig += ";" + str(co_s.get("title", "")) + ":" + str(co_s.get("color", "")) + ":" + str(co_s.get("depth", 0))
+	if not force_rebuild and _pdf_outline_owner_canvas == c and _pdf_outline_built_sig == build_sig and not _pdf_outline_rows.is_empty():
+		_outline_showing_custom = use_custom
+		_update_pdf_outline_current(true)
+		return _pdf_outline_cached_vis_rows
+	_pdf_outline_built_sig = build_sig
 	_pdf_outline_owner_canvas = c
 	_pdf_outline_rows.clear()
 	for ch in _pdf_outline_vbox.get_children():
@@ -3503,9 +3536,6 @@ func _populate_pdf_outline_for_canvas(c: InkCanvas) -> int:
 	var txt_col: Color = pal.get("text", Color(0.94, 0.96, 0.98, 1.0))
 	var sub_col: Color = pal.get("subtext", Color(0.5, 0.55, 0.65))
 	var acc_col: Color = pal.get("accent", Color(0.42, 0.68, 1.0))
-	var raw_pdf_items := c.get_pdf_outline()
-	var has_pdf_ol := not raw_pdf_items.is_empty()
-	var use_custom := (not has_pdf_ol) or (_outline_active_tab == "custom")
 	_outline_showing_custom = use_custom
 	if _outline_tab_bar != null:
 		_outline_tab_bar.visible = has_pdf_ol
@@ -4118,13 +4148,19 @@ func _toggle_pdf_outline_popup() -> void:
 	if pdf_outline_popup == null:
 		return
 	if pdf_outline_popup.visible:
-		_hide_all_popups(true)
+		pdf_outline_popup.visible = false
+		_pdf_outline_resizing = false
+		_outline_drag_active = false
+		_outline_drag_scrolled = false
+		_outline_drag_touch_idx = -1
 		return
 	_hide_all_popups()
 	var c := get_active_canvas()
 	if c == null:
 		return
-	var vis_rows := _populate_pdf_outline_for_canvas(c)
+	var vis_rows := _populate_pdf_outline_for_canvas(c, false)
+	_pdf_outline_cached_vis_rows = vis_rows
+	pdf_outline_popup.set_meta("_icon_epoch", _ui_icon_epoch)
 	var want_sz := _pdf_outline_custom_size
 	if want_sz.x < 220.0 or want_sz.y < 150.0:
 		want_sz = Vector2(300.0, clampf(float(vis_rows) * 25.0 + 82.0, 170.0, 400.0))
@@ -12449,6 +12485,7 @@ func _apply_ui_theme_and_icons() -> void:
 	for prev in size_preset_previews:
 		if prev != null:
 			prev.queue_redraw()
+	_pdf_outline_built_sig = ""
 	if icons_changed:
 		_ui_icon_epoch += 1
 		UiIcons.refresh_tree_icons(self, true)
