@@ -831,6 +831,8 @@ var btn_eraser_partial: Button
 var btn_eraser_whole: Button
 var chk_popup_eraser_hl: CheckButton
 var popup_select_box: VBoxContainer
+var popup_sel_mode_row: HBoxContainer
+var popup_sel_tb_row: HBoxContainer
 var btn_sel_mode_lasso: Button
 var btn_sel_mode_rect: Button
 var btn_sel_mode_vspace: Button
@@ -1180,20 +1182,33 @@ var btn_highlighter: Button
 var btn_hull_highlighter: Button
 
 const PRESET_COLOR_PALETTES: Array[Dictionary] = [
+	# Dedicated theme palettes (one for every UI theme)
+	{"id": "theme_midnight", "name": "Midnight Slate", "colors": ["111827", "3b82f6", "0ea5e9", "8b5cf6", "f59e0b"]},
+	{"id": "theme_light", "name": "Clean Light", "colors": ["0f172a", "2563eb", "ef4444", "10b981"]},
+	{"id": "theme_brutalist", "name": "Swiss Brutalist", "colors": ["09090b", "e63946", "1d4ed8"]},
+	{"id": "theme_cassette", "name": "Cassette Futurism", "colors": ["1c1917", "ea580c", "f59e0b", "0d9488", "dc2626", "57534e"]},
+	{"id": "theme_8bitdo", "name": "8BitDo NES", "colors": ["18181b", "d92626", "52525b", "2563eb", "eab308"]},
+	{"id": "theme_pixel_forest", "name": "Pixel Forest", "colors": ["1e291e", "2f6f3e", "d9911f", "9a4e2a", "4d9078", "c85a53"]},
+	{"id": "theme_terminal", "name": "Retro CRT", "colors": ["0a1f12", "16a34a", "059669", "ca8a04"]},
+	{"id": "theme_cyberpunk", "name": "Neon Cyber", "colors": ["121024", "ec4899", "06b6d4", "a855f7", "facc15", "22c55e"]},
+	{"id": "theme_matcha", "name": "Warm Matcha", "colors": ["2c2620", "4d8f5e", "b06f44", "d49a3a", "8c4a4a"]},
+	{"id": "nordic_frost", "name": "Nord Frost", "colors": ["2e3440", "5e81ac", "88c0d0", "a3be8c", "ebcb8b", "bf616a"]},
+	# Stylish & study palettes (varied counts: 3 to 9 colors)
 	{"id": "minimal_trio", "name": "Minimal Trio", "colors": ["111827", "dc2626", "2563eb"]},
-	{"id": "classic", "name": "Classic", "colors": ["111827", "1e40af", "dc2626", "15803d", "d97706"]},
+	{"id": "bauhaus", "name": "Bauhaus Primary", "colors": ["111827", "dc2626", "eab308", "1d4ed8"]},
 	{"id": "blueprint", "name": "Blueprint", "colors": ["0f172a", "0284c7", "e11d48", "f97316"]},
-	{"id": "circuit_signals", "name": "Circuit & Signals", "colors": ["111827", "dc2626", "2563eb", "16a34a", "d97706", "7c3aed"]},
-	{"id": "nordic_frost", "name": "Nordic Frost", "colors": ["1e293b", "3b82f6", "06b6d4", "10b981", "eab308", "be123c"]},
-	{"id": "pastel_study", "name": "Pastel Study", "colors": ["334155", "818cf8", "f472b6", "34d399", "fbbf24", "c084fc"]},
-	{"id": "solarized", "name": "Solarized", "colors": ["073642", "268bd2", "2aa198", "859900", "b58900", "cb4b16", "d33682"]},
-	{"id": "tokyo_neon", "name": "Tokyo Night", "colors": ["1a1b26", "7aa2f7", "f7768e", "73daca", "e0af68", "bb9af7"]},
+	{"id": "espresso_gold", "name": "Espresso & Gold", "colors": ["1c1410", "7c2d12", "ca8a04", "475569"]},
+	{"id": "classic", "name": "Classic", "colors": ["111827", "1e40af", "dc2626", "15803d", "d97706"]},
+	{"id": "kyoto_sakura", "name": "Kyoto Sakura", "colors": ["27232c", "e11d74", "fb7185", "4f46e5", "0f766e"]},
 	{"id": "botanical", "name": "Botanical", "colors": ["292524", "166534", "c2410c", "a16207", "4d7c0f"]},
-	{"id": "ocean_forest", "name": "Ocean & Forest", "colors": ["0f172a", "0284c7", "059669", "0d9488", "7c3aed"]},
-	{"id": "warm_editorial", "name": "Warm Editorial", "colors": ["1c1917", "b91c1c", "ea580c", "ca8a04", "4f46e5"]},
-	{"id": "chalkboard", "name": "Chalkboard", "colors": ["18181b", "facc15", "38bdf8", "fb7185"]},
-	{"id": "minimal_mono", "name": "Ink Wash", "colors": ["111827", "4b5563", "9ca3af", "dc2626"]},
-	{"id": "full_spectrum", "name": "Full Spectrum", "colors": ["111827", "dc2626", "f97316", "eab308", "16a34a", "06b6d4", "2563eb", "9333ea"]}
+	{"id": "sunset_vapor", "name": "Sunset Vapor", "colors": ["1e1b4b", "f43f5e", "fb923c", "facc15", "a855f7", "06b6d4"]},
+	{"id": "circuit_signals", "name": "Circuit & Signals", "colors": ["111827", "dc2626", "2563eb", "16a34a", "d97706", "7c3aed"]},
+	{"id": "pastel_study", "name": "Pastel Study", "colors": ["334155", "818cf8", "f472b6", "34d399", "fbbf24", "c084fc"]},
+	{"id": "tokyo_neon", "name": "Tokyo Night", "colors": ["1a1b26", "7aa2f7", "f7768e", "73daca", "e0af68", "bb9af7"]},
+	{"id": "solarized", "name": "Solarized", "colors": ["073642", "268bd2", "2aa198", "859900", "b58900", "cb4b16", "d33682"]},
+	{"id": "catppuccin", "name": "Catppuccin Mocha", "colors": ["1e1e2e", "89b4fa", "f38ba8", "a6e3a1", "f9e2af", "fab387", "cba6f7"]},
+	{"id": "full_spectrum", "name": "Full Spectrum", "colors": ["111827", "dc2626", "f97316", "eab308", "16a34a", "06b6d4", "2563eb", "9333ea"]},
+	{"id": "artist_gouache", "name": "Artist Gouache", "colors": ["1c1917", "b91c1c", "ea580c", "ca8a04", "15803d", "0f766e", "1d4ed8", "6d28d9", "be185d"]}
 ]
 
 var palette_colors: Array[Color] = [
@@ -1406,6 +1421,7 @@ func _get_default_settings() -> Dictionary:
 		"toolbar_groups": {},
 		"popup_toolbars": {
 			"selection": InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS.duplicate(),
+			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
@@ -4960,9 +4976,15 @@ func _get_popup_toolbar_config() -> Dictionary:
 			if sc_key == "all" or not InkCanvas.SELECTION_POPUP_SCOPES.has(sc_key):
 				continue
 			sc_out[sc_key] = InkCanvas._sanitize_popup_items((raw_sc as Dictionary)[sc_key_var], InkCanvas.get_selection_catalog_for_scope(sc_key), InkCanvas.get_default_selection_items_for_scope(sc_key))
+	var sl_out := {}
+	var raw_sl: Variant = d.get("selection_sliders", null)
+	if raw_sl is Dictionary:
+		for sl_k in (raw_sl as Dictionary).keys():
+			sl_out[str(sl_k)] = bool((raw_sl as Dictionary)[sl_k])
 	var cfg := {
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
+		"selection_sliders": sl_out,
 		"text": InkCanvas._sanitize_popup_items(d.get("text", null), InkCanvas.TEXT_POPUP_CATALOG, InkCanvas.DEFAULT_TEXT_POPUP_ITEMS),
 		"text_show_size": bool(d.get("text_show_size", true)),
 		"touch": InkCanvas._sanitize_popup_items(d.get("touch", null), InkCanvas.TOUCH_MENU_CATALOG, InkCanvas.DEFAULT_TOUCH_MENU_ITEMS)
@@ -5005,6 +5027,19 @@ func _set_popup_toolbar_items(kind: String, items: Array[String], save_now: bool
 		_save_workspace()
 
 
+func _set_selection_popup_slider_visible(slider_id: String, on: bool) -> void:
+	_push_tb_edit_undo()
+	var cfg := _get_popup_toolbar_config()
+	var sl_dict: Dictionary = (cfg.get("selection_sliders", {}) as Dictionary).duplicate()
+	sl_dict[slider_id] = on
+	cfg["selection_sliders"] = sl_dict
+	workspace_settings["popup_toolbars"] = cfg
+	_apply_popup_toolbars_to_all_canvases()
+	if _toolbar_edit_mode:
+		_rebuild_toolbar_edit_panel()
+	_save_workspace()
+
+
 func _set_text_popup_show_size(on: bool) -> void:
 	_push_tb_edit_undo()
 	var cfg := _get_popup_toolbar_config()
@@ -5024,6 +5059,7 @@ func _reset_popup_toolbar_to_default(kind: String) -> void:
 		if sc == "all":
 			cfg["selection"] = InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS.duplicate()
 			cfg["selection_scopes"] = {}
+			cfg["selection_sliders"] = {}
 		else:
 			var scopes: Dictionary = (cfg.get("selection_scopes", {}) as Dictionary).duplicate()
 			scopes[sc] = InkCanvas.get_default_selection_items_for_scope(sc)
@@ -5031,6 +5067,7 @@ func _reset_popup_toolbar_to_default(kind: String) -> void:
 	elif kind == "selection":
 		cfg["selection"] = InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS.duplicate()
 		cfg["selection_scopes"] = {}
+		cfg["selection_sliders"] = {}
 	elif kind == "text":
 		cfg["text"] = InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate()
 		cfg["text_show_size"] = true
@@ -5253,12 +5290,22 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 	workspace_settings["shape_slot_modes"] = ["line"]
 	var next_items: Array[String] = []
 	var new_presets: Array = []
+	var new_groups: Dictionary = {}
 	var target_pal_id := "classic"
 
 	match preset_id:
 		"minimal":
 			target_pal_id = "minimal_trio"
 			next_items = ["pen", "highlighter", "eraser", "select", "spacer", "colors", "spacer", "sizes"]
+		"compact_pro":
+			target_pal_id = "nordic_frost"
+			new_groups = {
+				"g1": {"name": "Highlights", "tools": ["highlighter", "hull_highlighter"], "active": "highlighter"},
+				"g2": {"name": "Erasers", "tools": ["eraser", "lasso_eraser"], "active": "eraser"},
+				"g3": {"name": "Select & Space", "tools": ["select", "rect_select", "vspace"], "active": "select"},
+				"g4": {"name": "Shapes", "tools": ["shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_curve"], "active": "shape_arrow"}
+			}
+			next_items = ["pen", "group:g1", "group:g2", "group:g3", "group:g4", "text", "spacer", "colors", "spacer", "sizes"]
 		"lecture":
 			target_pal_id = "classic"
 			new_presets = [
@@ -5268,7 +5315,10 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 				_make_layout_tool_preset("lp_lec_hl", "Yellow HL", "highlighter", "highlighter", "d97706", 0.45, {"highlighter_size": 22.0, "highlighter_color_index": 4, "color_hex": "d97706", "highlighter_opacity": 0.36}, 0.36),
 				_make_layout_tool_preset("lp_lec_rhl", "Box Highlight", "hull_highlighter", "rect_highlighter_rounded", "15803d", 0.0, {"hull_highlighter_rect_mode": true, "highlighter_color_index": 3, "color_hex": "15803d", "hull_highlighter_opacity": 0.28, "rect_highlight_corner_radius": 12.0}, 0.28)
 			]
-			next_items = ["preset:lp_lec_ink", "preset:lp_lec_blue", "preset:lp_lec_red", "preset:lp_lec_hl", "preset:lp_lec_rhl", "eraser", "select", "vspace", "spacer", "colors", "spacer", "sizes"]
+			new_groups = {
+				"g1": {"name": "Organize", "tools": ["select", "rect_select", "vspace"], "active": "select"}
+			}
+			next_items = ["preset:lp_lec_ink", "preset:lp_lec_blue", "preset:lp_lec_red", "preset:lp_lec_hl", "preset:lp_lec_rhl", "eraser", "group:g1", "spacer", "colors", "spacer", "sizes"]
 		"stem":
 			target_pal_id = "circuit_signals"
 			new_presets = [
@@ -5281,6 +5331,21 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 				_make_layout_tool_preset("lp_stem_er_s", "Stroke Eraser", "eraser", "eraser_stroke", "", 0.30, {"eraser_partial": false, "eraser_radius_px": 16.0, "eraser_affects_highlighters": true})
 			]
 			next_items = ["preset:lp_stem_pen", "preset:lp_stem_red", "preset:lp_stem_arr", "preset:lp_stem_coord", "preset:lp_stem_grid", "preset:lp_stem_box", "eraser", "preset:lp_stem_er_s", "select", "spacer", "colors", "spacer", "sizes"]
+		"circuit_lab":
+			target_pal_id = "theme_cassette"
+			new_presets = [
+				_make_layout_tool_preset("lp_cir_wire", "Wire Ink", "pen", "pen", "1c1917", 0.14, {"brush_size": 1.8, "color_index": 0, "color_hex": "1c1917", "smoothing": 0.25}),
+				_make_layout_tool_preset("lp_cir_vcc", "VCC Red", "pen", "pen", "dc2626", 0.22, {"brush_size": 2.2, "color_index": 4, "color_hex": "dc2626", "smoothing": 0.25}),
+				_make_layout_tool_preset("lp_cir_sig", "Signal Arrow", "shape", "shape_arrow", "0d9488", 0.20, {"line_shape_mode": "arrow", "brush_size": 2.0, "color_index": 3, "color_hex": "0d9488"}),
+				_make_layout_tool_preset("lp_cir_ic", "IC Block", "shape", "shape_rect", "ea580c", 0.18, {"line_shape_mode": "rect", "brush_size": 2.0, "color_index": 1, "color_hex": "ea580c", "shape_corner_radius": 0.0, "shape_fill_enabled": true, "fill_opacity": 0.12}),
+				_make_layout_tool_preset("lp_cir_scope", "Scope Axes", "shape", "shape_coords", "1c1917", 0.16, {"line_shape_mode": "coords", "brush_size": 1.8, "color_index": 0, "color_hex": "1c1917", "coord_axes_mode": 0, "coord_ticks": true}),
+				_make_layout_tool_preset("lp_cir_grid", "Pin Grid", "shape", "layout_grid", "57534e", 0.12, {"line_shape_mode": "grid", "brush_size": 1.4, "color_index": 5, "color_hex": "57534e", "grid_shape_rows": 6, "grid_shape_cols": 6})
+			]
+			new_groups = {
+				"g1": {"name": "Cleanup", "tools": ["eraser", "lasso_eraser", "vspace"], "active": "eraser"},
+				"g2": {"name": "Select", "tools": ["select", "rect_select", "screenshot"], "active": "rect_select"}
+			}
+			next_items = ["preset:lp_cir_wire", "preset:lp_cir_vcc", "preset:lp_cir_sig", "preset:lp_cir_ic", "preset:lp_cir_scope", "preset:lp_cir_grid", "group:g1", "group:g2", "spacer", "colors"]
 		"study":
 			target_pal_id = "pastel_study"
 			new_presets = [
@@ -5302,6 +5367,46 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 				_make_layout_tool_preset("lp_mth_ax", "Axes", "shape", "shape_coords", "073642", 0.16, {"line_shape_mode": "coords", "brush_size": 1.8, "color_index": 0, "color_hex": "073642", "coord_axes_mode": 0, "coord_ticks": true})
 			]
 			next_items = ["preset:lp_mth_pen", "preset:lp_mth_def", "preset:lp_mth_thm", "preset:lp_mth_arr", "preset:lp_mth_dash", "preset:lp_mth_ax", "vspace", "eraser", "select", "spacer", "colors", "spacer", "sizes"]
+		"swiss_poster":
+			target_pal_id = "theme_brutalist"
+			new_presets = [
+				_make_layout_tool_preset("lp_sw_bold", "Heavy Black", "pen", "pen", "09090b", 0.48, {"brush_size": 5.0, "color_index": 0, "color_hex": "09090b", "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_sw_red", "Signal Red", "pen", "pen", "e63946", 0.24, {"brush_size": 2.6, "color_index": 1, "color_hex": "e63946", "smoothing": 0.3}),
+				_make_layout_tool_preset("lp_sw_rule", "Klein Rule", "shape", "shape_line", "1d4ed8", 0.22, {"line_shape_mode": "line", "brush_size": 2.4, "color_index": 2, "color_hex": "1d4ed8"}),
+				_make_layout_tool_preset("lp_sw_box", "Poster Block", "shape", "shape_rect", "e63946", 0.20, {"line_shape_mode": "rect", "brush_size": 2.2, "color_index": 1, "color_hex": "e63946", "shape_corner_radius": 0.0, "shape_fill_enabled": true, "fill_opacity": 0.16}),
+				_make_layout_tool_preset("lp_sw_grid", "Swiss Grid", "shape", "layout_grid", "09090b", 0.14, {"line_shape_mode": "grid", "brush_size": 1.5, "color_index": 0, "color_hex": "09090b", "grid_shape_rows": 4, "grid_shape_cols": 4})
+			]
+			new_groups = {
+				"g1": {"name": "Edit", "tools": ["eraser", "select", "rect_select"], "active": "select"}
+			}
+			next_items = ["preset:lp_sw_bold", "preset:lp_sw_red", "preset:lp_sw_rule", "preset:lp_sw_box", "preset:lp_sw_grid", "text", "group:g1", "spacer", "colors"]
+		"whiteboard":
+			target_pal_id = "theme_light"
+			new_presets = [
+				_make_layout_tool_preset("lp_wb_blk", "Chisel Black", "pen", "pen", "0f172a", 0.36, {"brush_size": 3.8, "color_index": 0, "color_hex": "0f172a", "width_dynamics_mode": 5, "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_wb_blu", "Blue Marker", "pen", "pen", "2563eb", 0.34, {"brush_size": 3.5, "color_index": 1, "color_hex": "2563eb", "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_wb_red", "Red Marker", "pen", "pen", "ef4444", 0.34, {"brush_size": 3.5, "color_index": 2, "color_hex": "ef4444", "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_wb_arr", "Quick Arrow", "shape", "shape_arrow", "ef4444", 0.28, {"line_shape_mode": "arrow", "brush_size": 3.0, "color_index": 2, "color_hex": "ef4444"}),
+				_make_layout_tool_preset("lp_wb_hl", "Callout HL", "hull_highlighter", "rect_highlighter_rounded", "10b981", 0.0, {"hull_highlighter_rect_mode": true, "highlighter_color_index": 3, "color_hex": "10b981", "hull_highlighter_opacity": 0.30, "rect_highlight_corner_radius": 14.0}, 0.30)
+			]
+			new_groups = {
+				"g1": {"name": "Wipe", "tools": ["eraser", "lasso_eraser"], "active": "eraser"},
+				"g2": {"name": "Arrange", "tools": ["select", "vspace", "screenshot"], "active": "select"}
+			}
+			next_items = ["preset:lp_wb_blk", "preset:lp_wb_blu", "preset:lp_wb_red", "preset:lp_wb_arr", "preset:lp_wb_hl", "group:g1", "group:g2", "spacer", "colors"]
+		"journaling":
+			target_pal_id = "theme_matcha"
+			new_presets = [
+				_make_layout_tool_preset("lp_jrn_pen", "Fountain Pen", "pen", "pen", "2c2620", 0.16, {"brush_size": 1.9, "color_index": 0, "color_hex": "2c2620", "width_dynamics_mode": 4, "stroke_taper_mode": 1, "smoothing": 0.40}),
+				_make_layout_tool_preset("lp_jrn_hl1", "Matcha HL", "highlighter", "highlighter", "4d8f5e", 0.45, {"highlighter_size": 22.0, "highlighter_color_index": 1, "color_hex": "4d8f5e", "highlighter_opacity": 0.34}, 0.34),
+				_make_layout_tool_preset("lp_jrn_hl2", "Honey HL", "highlighter", "highlighter", "d49a3a", 0.45, {"highlighter_size": 22.0, "highlighter_color_index": 3, "color_hex": "d49a3a", "highlighter_opacity": 0.36}, 0.36),
+				_make_layout_tool_preset("lp_jrn_grid", "Habit Grid", "shape", "layout_grid", "2c2620", 0.12, {"line_shape_mode": "grid", "brush_size": 1.4, "color_index": 0, "color_hex": "2c2620", "grid_shape_rows": 5, "grid_shape_cols": 7}),
+				_make_layout_tool_preset("lp_jrn_card", "Journal Card", "shape", "shape_rect_rounded", "b06f44", 0.18, {"line_shape_mode": "rect", "brush_size": 1.8, "color_index": 2, "color_hex": "b06f44", "shape_corner_radius": 16.0, "shape_fill_enabled": true, "fill_opacity": 0.14})
+			]
+			new_groups = {
+				"g1": {"name": "Layout", "tools": ["text", "vspace", "select"], "active": "text"}
+			}
+			next_items = ["preset:lp_jrn_pen", "preset:lp_jrn_hl1", "preset:lp_jrn_hl2", "preset:lp_jrn_grid", "preset:lp_jrn_card", "group:g1", "eraser", "spacer", "colors"]
 		"sketch":
 			target_pal_id = "botanical"
 			new_presets = [
@@ -5313,16 +5418,33 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 				_make_layout_tool_preset("lp_sk_curv", "Spline", "shape", "shape_curve", "292524", 0.22, {"line_shape_mode": "curve", "brush_size": 2.2, "color_index": 0, "color_hex": "292524"})
 			]
 			next_items = ["preset:lp_sk_fine", "preset:lp_sk_bold", "preset:lp_sk_circ", "preset:lp_sk_rect", "preset:lp_sk_tri", "preset:lp_sk_curv", "eraser", "select", "spacer", "colors", "spacer", "sizes"]
-		"neon_dark":
-			target_pal_id = "tokyo_neon"
+		"comic_ink":
+			target_pal_id = "artist_gouache"
 			new_presets = [
-				_make_layout_tool_preset("lp_neo_blue", "Neon Blue", "pen", "pen", "7aa2f7", 0.18, {"brush_size": 2.0, "color_index": 1, "color_hex": "7aa2f7", "smoothing": 0.35}),
-				_make_layout_tool_preset("lp_neo_pink", "Neon Pink", "pen", "pen", "f7768e", 0.26, {"brush_size": 2.6, "color_index": 2, "color_hex": "f7768e", "smoothing": 0.35}),
-				_make_layout_tool_preset("lp_neo_hl", "Glow HL", "highlighter", "highlighter", "73daca", 0.55, {"highlighter_size": 26.0, "highlighter_color_index": 3, "color_hex": "73daca", "highlighter_opacity": 0.45}, 0.45),
-				_make_layout_tool_preset("lp_neo_box", "Card Box", "shape", "shape_rect_rounded", "bb9af7", 0.20, {"line_shape_mode": "rect", "brush_size": 2.0, "color_index": 5, "color_hex": "bb9af7", "shape_corner_radius": 16.0, "shape_fill_enabled": true, "fill_opacity": 0.16}),
-				_make_layout_tool_preset("lp_neo_arr", "Arrow", "shape", "shape_arrow", "e0af68", 0.22, {"line_shape_mode": "arrow", "brush_size": 2.2, "color_index": 4, "color_hex": "e0af68"})
+				_make_layout_tool_preset("lp_cm_gpen", "G-Pen Fine", "pen", "pen", "1c1917", 0.14, {"brush_size": 1.6, "color_index": 0, "color_hex": "1c1917", "width_dynamics_mode": 1, "stroke_taper_mode": 2, "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_cm_brush", "Brush Pen", "pen", "pen", "1c1917", 0.46, {"brush_size": 4.8, "color_index": 0, "color_hex": "1c1917", "width_dynamics_mode": 4, "stroke_taper_mode": 2, "smoothing": 0.45}),
+				_make_layout_tool_preset("lp_cm_bub", "Bubble Box", "shape", "shape_rect_rounded", "1c1917", 0.20, {"line_shape_mode": "rect", "brush_size": 2.2, "color_index": 0, "color_hex": "1c1917", "shape_corner_radius": 24.0, "shape_fill_enabled": true, "fill_opacity": 0.16}),
+				_make_layout_tool_preset("lp_cm_curv", "Spline Ink", "shape", "shape_curve", "1c1917", 0.20, {"line_shape_mode": "curve", "brush_size": 2.0, "color_index": 0, "color_hex": "1c1917"}),
+				_make_layout_tool_preset("lp_cm_wash", "Tone Wash", "hull_highlighter", "lasso_highlighter", "0f766e", 0.0, {"hull_highlighter_rect_mode": false, "highlighter_color_index": 5, "color_hex": "0f766e", "hull_highlighter_opacity": 0.26}, 0.26)
 			]
-			next_items = ["preset:lp_neo_blue", "preset:lp_neo_pink", "preset:lp_neo_hl", "preset:lp_neo_box", "preset:lp_neo_arr", "text", "eraser", "select", "spacer", "colors", "spacer", "sizes"]
+			new_groups = {
+				"g1": {"name": "Shapes", "tools": ["shape_circle", "shape_rect", "shape_triangle", "shape_arrow"], "active": "shape_circle"},
+				"g2": {"name": "Erase & Sel", "tools": ["eraser", "lasso_eraser", "select"], "active": "eraser"}
+			}
+			next_items = ["preset:lp_cm_gpen", "preset:lp_cm_brush", "preset:lp_cm_bub", "preset:lp_cm_curv", "preset:lp_cm_wash", "group:g1", "group:g2", "spacer", "colors", "spacer", "sizes"]
+		"neon_dark":
+			target_pal_id = "theme_cyberpunk"
+			new_presets = [
+				_make_layout_tool_preset("lp_neo_cyan", "Cyber Cyan", "pen", "pen", "06b6d4", 0.18, {"brush_size": 2.0, "color_index": 2, "color_hex": "06b6d4", "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_neo_pink", "Hot Magenta", "pen", "pen", "ec4899", 0.26, {"brush_size": 2.6, "color_index": 1, "color_hex": "ec4899", "smoothing": 0.35}),
+				_make_layout_tool_preset("lp_neo_hl", "Glow HL", "highlighter", "highlighter", "facc15", 0.55, {"highlighter_size": 26.0, "highlighter_color_index": 4, "color_hex": "facc15", "highlighter_opacity": 0.45}, 0.45),
+				_make_layout_tool_preset("lp_neo_box", "Holo Card", "shape", "shape_rect_rounded", "a855f7", 0.20, {"line_shape_mode": "rect", "brush_size": 2.0, "color_index": 3, "color_hex": "a855f7", "shape_corner_radius": 16.0, "shape_fill_enabled": true, "fill_opacity": 0.16}),
+				_make_layout_tool_preset("lp_neo_arr", "Laser Arrow", "shape", "shape_arrow", "22c55e", 0.22, {"line_shape_mode": "arrow", "brush_size": 2.2, "color_index": 5, "color_hex": "22c55e"})
+			]
+			new_groups = {
+				"g1": {"name": "Tools", "tools": ["text", "eraser", "select"], "active": "eraser"}
+			}
+			next_items = ["preset:lp_neo_cyan", "preset:lp_neo_pink", "preset:lp_neo_hl", "preset:lp_neo_box", "preset:lp_neo_arr", "group:g1", "spacer", "colors", "spacer", "sizes"]
 		"all":
 			target_pal_id = "full_spectrum"
 			for e in TOOLBAR_CATALOG:
@@ -5338,6 +5460,7 @@ func _apply_toolbar_preset(preset_id: String) -> void:
 			target_pal_id = "classic"
 			next_items = DEFAULT_TOOLBAR_ITEMS.duplicate()
 
+	workspace_settings["toolbar_groups"] = new_groups
 	workspace_settings["tool_presets"] = new_presets
 	var pal_cols := _get_palette_colors_by_id(target_pal_id)
 	if not pal_cols.is_empty():
@@ -5573,12 +5696,18 @@ func _setup_toolbar_edit_panel() -> void:
 	var builtin_layouts := [
 		["default", "Default", "Balanced default toolbar + Classic (5 colors)"],
 		["minimal", "Minimal", "4 core tools + Minimal Trio (3 colors)"],
-		["lecture", "Lecture", "3 ink presets, Yellow & Box HL, V-Space + Classic (5 colors)"],
+		["compact_pro", "Compact Pro", "4 smart tool groups (HL, Erasers, Select/Space, Shapes) + Nord Frost (6 colors)"],
+		["lecture", "Lecture", "3 ink presets, Yellow & Box HL, Organize group + Classic (5 colors)"],
 		["stem", "STEM & EE", "Fine/Red pens, Arrow, Coords, Grid, Formula Box, Dual Erasers + Circuit (6 colors)"],
+		["circuit_lab", "Circuit Lab", "Wire/VCC pens, Signal Arrow, IC Block, Scope, 6x6 Grid, Cleanup/Select groups + Cassette (6 colors)"],
 		["study", "PDF Study", "Study pen, 4 highlighter presets, Text, Screenshot + Pastel Study (6 colors)"],
 		["math_proof", "Math Proofs", "Proof pen, Def/Theorem boxes, Implication, Dashed, Axes + Solarized (7 colors)"],
+		["swiss_poster", "Swiss Poster", "Heavy Black, Signal Red, Klein Rule, Sharp Block, Grid, Edit group + Swiss Brutalist (3 colors)"],
+		["whiteboard", "Whiteboard", "Chisel/Blue/Red markers, Arrow, Callout HL, Wipe & Arrange groups + Clean Light (4 colors)"],
+		["journaling", "Bullet Journal", "Fountain pen, Matcha & Honey HL, 7x5 Habit Grid, Card, Layout group + Warm Matcha (5 colors)"],
 		["sketch", "Diagram", "Sketch & Bold pens, Filled shapes, Spline + Botanical (5 colors)"],
-		["neon_dark", "Neon Studio", "Neon pens, Glow HL, Card Box, Arrow + Tokyo Night (6 colors)"],
+		["comic_ink", "Ink & Comic", "G-Pen, Brush Pen, Bubble Box, Spline, Tone Wash, Shapes & Edit groups + Artist Gouache (9 colors)"],
+		["neon_dark", "Neon Studio", "Cyber Cyan/Magenta pens, Glow HL, Holo Card, Laser Arrow, Tools group + Neon Cyber (6 colors)"],
 		["all", "All Tools", "All tools + Full Spectrum (8 colors)"]
 	]
 	for pdef in builtin_layouts:
@@ -6207,6 +6336,40 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 		raw_arr = cfg.get("touch", [])
 		for v in raw_arr:
 			cur_items.append(str(v))
+
+	if kind == "selection":
+		var sl_dict: Dictionary = cfg.get("selection_sliders", {})
+		var vis_sliders: Array[Dictionary] = []
+		for sl_entry in InkCanvas.SELECTION_POPUP_SLIDERS:
+			var sl_scopes: Array = sl_entry.get("scopes", ["all"])
+			if _tb_edit_selection_scope == "all" or sl_scopes.has(_tb_edit_selection_scope):
+				vis_sliders.append(sl_entry)
+		if not vis_sliders.is_empty():
+			var sl_lbl := Label.new()
+			sl_lbl.text = "Sliders & controls (click to show/hide):"
+			sl_lbl.add_theme_font_size_override("font_size", 10)
+			sl_lbl.modulate = Color(1, 1, 1, 0.72)
+			_tb_edit_popup_box.add_child(sl_lbl)
+			var sl_flow := HFlowContainer.new()
+			sl_flow.custom_minimum_size = Vector2(330, 0)
+			sl_flow.size = Vector2(330, 0)
+			sl_flow.add_theme_constant_override("h_separation", 4)
+			sl_flow.add_theme_constant_override("v_separation", 4)
+			var pal_sl := _get_active_theme_def()
+			var acc_sl: Color = pal_sl.get("accent", Color(0.3, 0.6, 1.0))
+			for sl_entry in vis_sliders:
+				var sid := str(sl_entry["id"])
+				var sl_on := bool(sl_dict.get(sid, true))
+				var sb_btn := Button.new()
+				sb_btn.text = ("✓ " if sl_on else "✕ ") + str(sl_entry["label"])
+				sb_btn.focus_mode = Control.FOCUS_NONE
+				sb_btn.add_theme_font_size_override("font_size", 10)
+				sb_btn.modulate = Color(acc_sl.r, acc_sl.g, acc_sl.b, 1.0).lightened(0.25) if sl_on else Color(1, 1, 1, 0.45)
+				var cap_sid := sid
+				var cap_next := not sl_on
+				sb_btn.pressed.connect(func(): _set_selection_popup_slider_visible(cap_sid, cap_next))
+				sl_flow.add_child(sb_btn)
+			_tb_edit_popup_box.add_child(sl_flow)
 
 	if kind == "text":
 		var chk_sz := CheckButton.new()
@@ -7641,17 +7804,17 @@ func _setup_tool_popup() -> void:
 	popup_select_box.visible = false
 	pv.add_child(popup_select_box)
 
-	var sel_mode_row := HBoxContainer.new()
-	sel_mode_row.add_theme_constant_override("separation", 6)
-	sel_mode_row.alignment = BoxContainer.ALIGNMENT_BEGIN
-	popup_select_box.add_child(sel_mode_row)
+	popup_sel_mode_row = HBoxContainer.new()
+	popup_sel_mode_row.add_theme_constant_override("separation", 6)
+	popup_sel_mode_row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	popup_select_box.add_child(popup_sel_mode_row)
 	btn_sel_mode_lasso = Button.new()
 	UiIcons.apply_button_icon(btn_sel_mode_lasso, "lasso", 18.0)
 	btn_sel_mode_lasso.custom_minimum_size = Vector2(36, 30)
 	btn_sel_mode_lasso.tooltip_text = "Lasso Selection"
 	btn_sel_mode_lasso.focus_mode = Control.FOCUS_NONE
 	btn_sel_mode_lasso.pressed.connect(func(): _select_subtool("lasso"))
-	sel_mode_row.add_child(btn_sel_mode_lasso)
+	popup_sel_mode_row.add_child(btn_sel_mode_lasso)
 
 	btn_sel_mode_rect = Button.new()
 	UiIcons.apply_button_icon(btn_sel_mode_rect, "select_square", 18.0)
@@ -7659,7 +7822,7 @@ func _setup_tool_popup() -> void:
 	btn_sel_mode_rect.tooltip_text = "Rectangle Selection"
 	btn_sel_mode_rect.focus_mode = Control.FOCUS_NONE
 	btn_sel_mode_rect.pressed.connect(func(): _select_subtool("rect"))
-	sel_mode_row.add_child(btn_sel_mode_rect)
+	popup_sel_mode_row.add_child(btn_sel_mode_rect)
 
 	btn_sel_mode_vspace = Button.new()
 	UiIcons.apply_button_icon(btn_sel_mode_vspace, "vertical_space", 18.0)
@@ -7667,7 +7830,7 @@ func _setup_tool_popup() -> void:
 	btn_sel_mode_vspace.tooltip_text = "Insert Vertical Space (V)"
 	btn_sel_mode_vspace.focus_mode = Control.FOCUS_NONE
 	btn_sel_mode_vspace.pressed.connect(func(): _select_subtool("vspace"))
-	sel_mode_row.add_child(btn_sel_mode_vspace)
+	popup_sel_mode_row.add_child(btn_sel_mode_vspace)
 
 	var make_sel_chk := func(icon_name: String, label_txt: String, setting_key: String, def_on: bool) -> CheckButton:
 		var chk := CheckButton.new()
@@ -7689,13 +7852,13 @@ func _setup_tool_popup() -> void:
 	chk_popup_select_img = make_sel_chk.call("image", "Images", "select_images", true)
 	chk_popup_select_pdf = make_sel_chk.call("file_text", "PDFs", "select_pdfs", true)
 
-	var sel_tb_row := HBoxContainer.new()
-	sel_tb_row.add_theme_constant_override("separation", 6)
-	popup_select_box.add_child(sel_tb_row)
+	popup_sel_tb_row = HBoxContainer.new()
+	popup_sel_tb_row.add_theme_constant_override("separation", 6)
+	popup_select_box.add_child(popup_sel_tb_row)
 	var lbl_sel_tb := Label.new()
 	lbl_sel_tb.text = "Toolbar"
 	lbl_sel_tb.custom_minimum_size = Vector2(56, 0)
-	sel_tb_row.add_child(lbl_sel_tb)
+	popup_sel_tb_row.add_child(lbl_sel_tb)
 
 	btn_sel_sep_rect = Button.new()
 	UiIcons.apply_button_icon(btn_sel_sep_rect, "select_square", 15.0, "+")
@@ -7703,7 +7866,7 @@ func _setup_tool_popup() -> void:
 	btn_sel_sep_rect.focus_mode = Control.FOCUS_NONE
 	btn_sel_sep_rect.tooltip_text = "Show Rectangle Selection as a separate toolbar button"
 	btn_sel_sep_rect.pressed.connect(func(): _toggle_separate_selection_tool("rect"))
-	sel_tb_row.add_child(btn_sel_sep_rect)
+	popup_sel_tb_row.add_child(btn_sel_sep_rect)
 
 	btn_sel_sep_vspace = Button.new()
 	UiIcons.apply_button_icon(btn_sel_sep_vspace, "vertical_space", 15.0, "+")
@@ -7711,7 +7874,7 @@ func _setup_tool_popup() -> void:
 	btn_sel_sep_vspace.focus_mode = Control.FOCUS_NONE
 	btn_sel_sep_vspace.tooltip_text = "Show Vertical Space as a separate toolbar button"
 	btn_sel_sep_vspace.pressed.connect(func(): _toggle_separate_selection_tool("vspace"))
-	sel_tb_row.add_child(btn_sel_sep_vspace)
+	popup_sel_tb_row.add_child(btn_sel_sep_vspace)
 
 	# Selection Highlight mode row (Lasso vs Rectangle)
 	popup_hull_mode_row = HBoxContainer.new()
@@ -8928,7 +9091,7 @@ func _setup_color_palette_popup() -> void:
 	color_palette_popup.add_theme_stylebox_override("panel", _make_hud_style(10, 10, 10))
 
 	var root_v := VBoxContainer.new()
-	root_v.custom_minimum_size = Vector2(288, 0)
+	root_v.custom_minimum_size = Vector2(304, 0)
 	root_v.add_theme_constant_override("separation", 6)
 	color_palette_popup.add_child(root_v)
 
@@ -8950,7 +9113,7 @@ func _setup_color_palette_popup() -> void:
 
 	_color_palette_scroll = ScrollContainer.new()
 	_color_palette_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_color_palette_scroll.custom_minimum_size = Vector2(288, 0)
+	_color_palette_scroll.custom_minimum_size = Vector2(304, 0)
 	root_v.add_child(_color_palette_scroll)
 
 	_color_palette_list = VBoxContainer.new()
@@ -9182,7 +9345,7 @@ func _make_palette_row(pal_name: String, hex_arr: Array, custom_idx: int) -> Con
 	sw_row.alignment = BoxContainer.ALIGNMENT_END
 	sw_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	inner.add_child(sw_row)
-	var chip_sz := 11 if hex_arr.size() >= 7 else 13
+	var chip_sz := 10 if hex_arr.size() >= 8 else (11 if hex_arr.size() == 7 else 13)
 	for hx in hex_arr:
 		var raw_c := Color.html(str(hx))
 		var disp_c := InkCanvas.dark_adapt_color(raw_c) if adapt else raw_c
@@ -13293,6 +13456,11 @@ func _open_toolbar_group_popup(gid: String, anchor_btn: Button, force_open: bool
 		if act_tid.begins_with("shape_"):
 			popup_shape_row.visible = false
 			popup_shape_slots_row.visible = false
+		if ct == InkCanvas.Tool.LASSO_SELECT:
+			if popup_sel_mode_row != null:
+				popup_sel_mode_row.visible = false
+			if popup_sel_tb_row != null:
+				popup_sel_tb_row.visible = false
 	else:
 		lbl_popup_title.text = _get_tool_id_label(act_tid) if not act_tid.is_empty() else str(grp.get("name", "Group"))
 		popup_size_row.visible = false
@@ -13558,6 +13726,10 @@ func _toggle_tool_popup(tool_type: InkCanvas.Tool, anchor_btn: Button) -> void:
 	popup_shape_corner_row.visible = false
 	if popup_coords_box != null:
 		popup_coords_box.visible = false
+	if popup_sel_mode_row != null:
+		popup_sel_mode_row.visible = true
+	if popup_sel_tb_row != null:
+		popup_sel_tb_row.visible = true
 	if popup_grid_box != null:
 		popup_grid_box.visible = false
 	_sync_popup_save_preset_visibility()
@@ -13713,6 +13885,10 @@ func _toggle_preset_popup(idx: int, anchor_btn: Button, override_pos: Variant = 
 	popup_shape_corner_row.visible = false
 	if popup_coords_box != null:
 		popup_coords_box.visible = false
+	if popup_sel_mode_row != null:
+		popup_sel_mode_row.visible = true
+	if popup_sel_tb_row != null:
+		popup_sel_tb_row.visible = true
 	if popup_grid_box != null:
 		popup_grid_box.visible = false
 	_sync_popup_save_preset_visibility()
@@ -16323,19 +16499,6 @@ func _attach_preset_visual_badge(btn: Button, preset: Dictionary) -> void:
 				disp_col = InkCanvas.dark_adapt_color(raw_col)
 			else:
 				disp_col = raw_col
-		if has_col or size_frac > 0.01:
-			var r := lerpf(2.2, 6.0, size_frac) if size_frac > 0.01 else 4.2
-			var dc := Vector2(sz.x - r - 2.5, sz.y - r - 2.5)
-			var ring_col := Color(theme_bg.r, theme_bg.g, theme_bg.b, 0.92)
-			if absf(disp_col.get_luminance() - ring_col.get_luminance()) < 0.22:
-				ring_col = Color(theme_txt.r, theme_txt.g, theme_txt.b, 0.85)
-			ov.draw_circle(dc, r + 1.2, ring_col)
-			if has_op:
-				ov.draw_circle(dc, r, Color(theme_bg.r, theme_bg.g, theme_bg.b, 0.95))
-				ov.draw_circle(dc, r, Color(disp_col.r, disp_col.g, disp_col.b, clampf(op_val, 0.16, 1.0)))
-				ov.draw_arc(dc, r + 0.9, -PI * 0.5, -PI * 0.5 + TAU * op_val, 18, disp_col, 1.4, true)
-			else:
-				ov.draw_circle(dc, r, disp_col)
 		var st_d: Variant = pr.get("settings", {})
 		var is_dashed_pr := false
 		var is_filled_pr := false
@@ -16345,13 +16508,30 @@ func _attach_preset_visual_badge(btn: Button, preset: Dictionary) -> void:
 			is_filled_pr = bool((st_d as Dictionary).get("shape_fill_enabled", false)) or bool((st_d as Dictionary).get("pen_fill_enabled", false))
 			fill_op_pr = clampf(float((st_d as Dictionary).get("fill_opacity", 0.5)), 0.15, 1.0)
 		if is_filled_pr:
-			var fr := Rect2(3.0, 3.0, 6.5, 6.5)
-			ov.draw_rect(fr, Color(disp_col.r, disp_col.g, disp_col.b, fill_op_pr), true)
-			ov.draw_rect(fr, Color(theme_txt.r, theme_txt.g, theme_txt.b, 0.8), false, 1.0)
-		elif is_dashed_pr:
-			var dcol := Color(theme_txt.r, theme_txt.g, theme_txt.b, 0.9)
-			ov.draw_line(Vector2(3.0, 5.5), Vector2(5.2, 5.5), dcol, 1.5, true)
-			ov.draw_line(Vector2(6.8, 5.5), Vector2(9.0, 5.5), dcol, 1.5, true)
+			var btn_rad := int(pal.get("btn_radius", 6))
+			var fill_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8 if btn_rad > 0 else 1, 1.0 if btn_rad > 0 else 0.0)
+			fill_sb.bg_color = Color(disp_col.r, disp_col.g, disp_col.b, clampf(fill_op_pr * 0.42, 0.09, 0.24))
+			fill_sb.set_corner_radius_all(maxi(0, btn_rad - 2))
+			ov.draw_style_box(fill_sb, Rect2(Vector2(2.5, 2.5), sz - Vector2(5.0, 5.0)))
+		if is_dashed_pr:
+			var dcol := Color(theme_txt.r, theme_txt.g, theme_txt.b, 0.72)
+			var dy := sz.y - 4.5
+			ov.draw_line(Vector2(4.0, dy), Vector2(6.5, dy), dcol, 1.3, true)
+			ov.draw_line(Vector2(8.5, dy), Vector2(11.0, dy), dcol, 1.3, true)
+		if has_col or size_frac > 0.01:
+			var r := lerpf(2.5, 5.2, size_frac) if size_frac > 0.01 else 3.8
+			var dc := Vector2(sz.x - r - 3.5, sz.y - r - 3.5)
+			var ring_col := Color(theme_bg.r, theme_bg.g, theme_bg.b, 0.78)
+			if absf(disp_col.get_luminance() - theme_bg.get_luminance()) < 0.20:
+				ring_col = Color(theme_txt.r, theme_txt.g, theme_txt.b, 0.55)
+			if has_op:
+				ov.draw_circle(dc, r, Color(theme_bg.r, theme_bg.g, theme_bg.b, 0.9), true, -1.0, true)
+				ov.draw_circle(dc, r, Color(disp_col.r, disp_col.g, disp_col.b, clampf(op_val, 0.18, 1.0)), true, -1.0, true)
+				ov.draw_arc(dc, r + 0.5, 0.0, TAU, 24, ring_col, 0.9, true)
+				ov.draw_arc(dc, r + 0.6, -PI * 0.5, -PI * 0.5 + TAU * op_val, 24, disp_col, 1.35, true)
+			else:
+				ov.draw_circle(dc, r, disp_col, true, -1.0, true)
+				ov.draw_arc(dc, r + 0.4, 0.0, TAU, 24, ring_col, 1.0, true)
 	)
 	btn.add_child(ov)
 
@@ -16370,8 +16550,9 @@ func _ensure_tool_preset_buttons() -> void:
 			if is_instance_valid(old_b):
 				old_b.queue_free()
 			tool_preset_buttons.erase(spid)
-	var tool_icon_px := roundf(18.0 * clampf(float(workspace_settings.get("toolbar_scale", 1.0)), 0.7, 1.8))
-	var btn_side := roundf(32.0 * clampf(float(workspace_settings.get("toolbar_scale", 1.0)), 0.7, 1.8))
+	var s_tb := _get_effective_toolbar_scale()
+	var tool_icon_px := clampf(roundf(20.0 * s_tb), 10.0, 64.0)
+	var btn_side := clampf(roundf(34.0 * s_tb), 22.0, 80.0)
 	for pid in valid_ids.keys():
 		var pr: Dictionary = valid_ids[pid]
 		var pb: Button

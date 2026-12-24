@@ -472,8 +472,18 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "send_back", "label": "Send Back", "icon": "send_back"},
 	{"id": "add_outline", "label": "Add Outline", "icon": "outline"}
 ]
+const SELECTION_POPUP_SLIDERS: Array[Dictionary] = [
+	{"id": "size", "label": "Size", "scopes": ["all", "stroke", "text_box"]},
+	{"id": "opacity", "label": "Opacity", "scopes": ["all", "stroke", "image", "pdf"]},
+	{"id": "fill_opacity", "label": "Fill Opacity", "scopes": ["all", "stroke"]},
+	{"id": "corner_radius", "label": "Corner Radius", "scopes": ["all", "stroke"]},
+	{"id": "arrow_head_size", "label": "Arrow Head Size", "scopes": ["all", "stroke"]},
+	{"id": "arrow_head_style", "label": "Arrow Style", "scopes": ["all", "stroke"]},
+	{"id": "grid", "label": "Grid Rows / Cols", "scopes": ["all", "stroke"]}
+]
 var selection_popup_items: Array[String] = DEFAULT_SELECTION_POPUP_ITEMS.duplicate()
 var selection_popup_by_scope: Dictionary = {}
+var selection_popup_sliders: Dictionary = {}
 var _popup_edit_sel_scope: String = "all"
 var _last_sel_popup_layout_key: String = ""
 var text_popup_items: Array[String] = DEFAULT_TEXT_POPUP_ITEMS.duplicate()
@@ -9024,6 +9034,8 @@ func _cache_selection_original_data() -> void:
 			"shape_center": s.shape_center,
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
+			"shape_corner_radius": s.shape_corner_radius,
+			"arrow_head_scale": s.arrow_head_scale,
 			"shape_control_points": s.shape_control_points.duplicate(),
 			"curve_closed": s.curve_closed,
 			"curve_corner_flags": s.curve_corner_flags.duplicate(),
@@ -9090,6 +9102,16 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		var ap1 := s.shape_control_points[1] if s.shape_control_points.size() >= 2 else s.points[1]
 		handles.append(to_screen(xform * ap0))
 		handles.append(to_screen(xform * ap1))
+		var ad := ap1 - ap0
+		var alen := ad.length()
+		if alen * zoom >= 18.0:
+			var adir := ad / alen
+			var aperp := Vector2(-adir.y, adir.x)
+			var aw := s.widths[0] if not s.widths.is_empty() else 2.5
+			var abase := minf(maxf(6.0, aw * 5.2), maxf(10.0, alen * 0.38))
+			var ahead := minf(abase * clampf(s.arrow_head_scale, 0.35, 3.5), alen * 0.85)
+			var alw := ap1 - adir * ahead + aperp * (ahead * 0.48)
+			handles.append(to_screen(xform * alw))
 	elif s.shape_type == "rect" or s.shape_type == "coords" or s.shape_type == "grid":
 		var c := s.shape_center
 		var hw := s.shape_half_size.x
@@ -9113,6 +9135,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		handles.append(right_scr + arm_dir * 25.0)
 		if s.shape_type == "coords" and s.coord_axes_mode != 3:
 			handles.append(to_screen(xform * s.get_coord_origin_world()))
+		elif s.shape_type == "rect" and minf(hw, hh) * zoom >= 14.0:
+			var max_cr := minf(hw, hh)
+			var min_inset := minf(16.0 / maxf(0.1, zoom), max_cr * 0.45)
+			var inset := maxf(min_inset, clampf(s.shape_corner_radius, 0.0, max_cr))
+			handles.append(to_screen(xform * (c + Vector2(-hw + inset, -hh).rotated(rot))))
 	elif s.shape_type == "circle":
 		var c := s.shape_center
 		var rx := s.shape_half_size.x
@@ -9139,6 +9166,21 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 		if arm_dir.length_squared() < 0.001:
 			arm_dir = Vector2.UP
 		handles.append(v0_scr + arm_dir * 25.0)
+		var v0_t := s.shape_control_points[0]
+		var v1_t := s.shape_control_points[1]
+		var v2_t := s.shape_control_points[2]
+		var edge01 := v1_t - v0_t
+		var edge02 := v2_t - v0_t
+		var max_cr_t := s.get_max_corner_radius()
+		if edge01.length_squared() > 0.001 and edge02.length_squared() > 0.001 and max_cr_t * zoom >= 12.0:
+			var u1_t := edge01.normalized()
+			var u2_t := edge02.normalized()
+			var half_a_t := acos(clampf(u1_t.dot(u2_t), -0.9999, 0.9999)) * 0.5
+			var tan_h_t := maxf(0.05, tan(half_a_t))
+			var max_tan_t := max_cr_t / tan_h_t
+			var min_tan_t := minf(18.0 / maxf(0.1, zoom), max_tan_t * 0.45)
+			var cur_tan_t := maxf(min_tan_t, clampf(s.shape_corner_radius, 0.0, max_cr_t) / tan_h_t)
+			handles.append(to_screen(xform * (v0_t + u1_t * cur_tan_t)))
 	elif s.shape_type == "curve" and s.shape_control_points.size() >= 3:
 		var n := s.shape_control_points.size()
 		if n == 3 and not s.curve_closed and not s.has_any_curve_corner():
@@ -9532,30 +9574,61 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			return
 		var orig: Dictionary = selection_orig_strokes_data[0]
 		if sh.shape_type == "line" or sh.shape_type == "arrow":
-			var opp_idx := 1 if selection_drag_handle == 0 else 0
-			var opp_pt := (sh.shape_control_points[opp_idx] if (sh.shape_type == "arrow" and sh.shape_control_points.size() >= 2) else sh.points[opp_idx])
-			var end_pt := wp
-			var d := end_pt - opp_pt
-			var len_d := d.length()
-			var snap_on := _is_shape_snap_active()
-			if len_d > 0.001 and snap_on:
-				var ang := d.angle()
-				end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
-			if sh.shape_type == "arrow":
-				if sh.shape_control_points.size() < 2:
-					sh.shape_control_points = PackedVector2Array([sh.points[0], sh.points[1]])
-				sh.shape_control_points[selection_drag_handle] = end_pt
+			if sh.shape_type == "arrow" and selection_drag_handle == 2:
+				var orig_cp: PackedVector2Array = orig.get("shape_control_points", PackedVector2Array())
+				var ap0 := orig_cp[0] if orig_cp.size() >= 2 else (sh.shape_control_points[0] if sh.shape_control_points.size() >= 2 else sh.points[0])
+				var ap1 := orig_cp[1] if orig_cp.size() >= 2 else (sh.shape_control_points[1] if sh.shape_control_points.size() >= 2 else sh.points[1])
+				var ad := ap1 - ap0
+				var alen := ad.length()
+				if alen > 0.001:
+					var adir := ad / alen
+					var aperp := Vector2(-adir.y, adir.x)
+					var aw := sh.widths[0] if not sh.widths.is_empty() else 2.5
+					var abase := minf(maxf(6.0, aw * 5.2), maxf(10.0, alen * 0.38))
+					var wing_vec := -adir + aperp * 0.48
+					var new_hlen := (wp - ap1).dot(wing_vec) / maxf(0.001, wing_vec.length_squared())
+					sh.arrow_head_scale = clampf(new_hlen / maxf(1.0, abase), 0.35, 3.0)
+					if selection_arrow_size_slider != null:
+						selection_arrow_size_slider.set_value_no_signal(sh.arrow_head_scale)
+					if lbl_selection_arrow_size != null:
+						lbl_selection_arrow_size.text = "%.1fx" % sh.arrow_head_scale
+				sh.rebuild_shape_geometry(-1.0, false)
 			else:
-				sh.points[selection_drag_handle] = end_pt
-				sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
-				sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
-			sh.rebuild_shape_geometry(-1.0, false)
+				var opp_idx := 1 if selection_drag_handle == 0 else 0
+				var opp_pt := (sh.shape_control_points[opp_idx] if (sh.shape_type == "arrow" and sh.shape_control_points.size() >= 2) else sh.points[opp_idx])
+				var end_pt := wp
+				var d := end_pt - opp_pt
+				var len_d := d.length()
+				var snap_on := _is_shape_snap_active()
+				if len_d > 0.001 and snap_on:
+					var ang := d.angle()
+					end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
+				if sh.shape_type == "arrow":
+					if sh.shape_control_points.size() < 2:
+						sh.shape_control_points = PackedVector2Array([sh.points[0], sh.points[1]])
+					sh.shape_control_points[selection_drag_handle] = end_pt
+				else:
+					sh.points[selection_drag_handle] = end_pt
+					sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
+					sh.shape_rotation = (sh.points[1] - sh.points[0]).angle()
+				sh.rebuild_shape_geometry(-1.0, false)
 		elif sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid":
 			var c0: Vector2 = orig["shape_center"]
 			var hs0: Vector2 = orig["shape_half_size"]
 			var rot: float = float(orig["shape_rotation"])
 			var snap_on := _is_shape_snap_active()
-			if sh.shape_type == "grid" and selection_drag_handle >= 1000:
+			if sh.shape_type == "rect" and selection_drag_handle == 9:
+				var lp_cr := (wp - c0).rotated(-rot)
+				var max_cr := minf(maxf(2.0, hs0.x), maxf(2.0, hs0.y))
+				var min_inset := minf(16.0 / maxf(0.1, zoom), max_cr * 0.45)
+				var edge_dist := lp_cr.x + hs0.x
+				sh.shape_corner_radius = 0.0 if edge_dist <= min_inset + 2.0 / maxf(0.1, zoom) else clampf(edge_dist, 0.0, max_cr)
+				if selection_corner_radius_slider != null:
+					selection_corner_radius_slider.max_value = max_cr
+					selection_corner_radius_slider.set_value_no_signal(sh.shape_corner_radius)
+				if lbl_selection_corner_radius != null:
+					lbl_selection_corner_radius.text = "%d" % roundi(sh.shape_corner_radius)
+			elif sh.shape_type == "grid" and selection_drag_handle >= 1000:
 				var lp_g := (wp - c0).rotated(-rot)
 				var hw_g := maxf(8.0, hs0.x)
 				var hh_g := maxf(8.0, hs0.y)
@@ -9702,6 +9775,25 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 					diff = snappedf(diff, deg_to_rad(15.0))
 				for k in range(3):
 					sh.shape_control_points[k] = c0 + (cps0[k] - c0).rotated(diff)
+			elif selection_drag_handle == 4 and cps0.size() >= 3:
+				var v0_t := cps0[0]
+				var edge01 := cps0[1] - v0_t
+				var edge02 := cps0[2] - v0_t
+				var max_cr_t := sh.get_max_corner_radius()
+				if edge01.length_squared() > 0.001 and edge02.length_squared() > 0.001 and max_cr_t > 0.5:
+					var u1_t := edge01.normalized()
+					var u2_t := edge02.normalized()
+					var half_a_t := acos(clampf(u1_t.dot(u2_t), -0.9999, 0.9999)) * 0.5
+					var tan_h_t := maxf(0.05, tan(half_a_t))
+					var max_tan_t := max_cr_t / tan_h_t
+					var min_tan_t := minf(18.0 / maxf(0.1, zoom), max_tan_t * 0.45)
+					var proj_t := (wp - v0_t).dot(u1_t)
+					sh.shape_corner_radius = 0.0 if proj_t <= min_tan_t + 2.0 / maxf(0.1, zoom) else clampf(proj_t * tan_h_t, 0.0, max_cr_t)
+					if selection_corner_radius_slider != null:
+						selection_corner_radius_slider.max_value = max_cr_t
+						selection_corner_radius_slider.set_value_no_signal(sh.shape_corner_radius)
+					if lbl_selection_corner_radius != null:
+						lbl_selection_corner_radius.text = "%d" % roundi(sh.shape_corner_radius)
 			elif selection_drag_handle >= 0 and selection_drag_handle < 3:
 				sh.shape_control_points[selection_drag_handle] = wp
 			sh.rebuild_shape_geometry(-1.0, false)
@@ -10110,6 +10202,8 @@ func _record_transform_undo() -> void:
 			"shape_center": s.shape_center,
 			"shape_half_size": s.shape_half_size,
 			"shape_rotation": s.shape_rotation,
+			"shape_corner_radius": s.shape_corner_radius,
+			"arrow_head_scale": s.arrow_head_scale,
 			"shape_control_points": s.shape_control_points.duplicate(),
 			"curve_closed": s.curve_closed,
 			"curve_corner_flags": s.curve_corner_flags.duplicate(),
@@ -13952,6 +14046,10 @@ func undo() -> void:
 					s.shape_center = item["shape_center"]
 					s.shape_half_size = item["shape_half_size"]
 					s.shape_rotation = item["shape_rotation"]
+					if item.has("shape_corner_radius"):
+						s.shape_corner_radius = float(item["shape_corner_radius"])
+					if item.has("arrow_head_scale"):
+						s.arrow_head_scale = float(item["arrow_head_scale"])
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
 					if item.has("curve_closed"):
@@ -14236,6 +14334,10 @@ func redo() -> void:
 					s.shape_center = item["shape_center"]
 					s.shape_half_size = item["shape_half_size"]
 					s.shape_rotation = item["shape_rotation"]
+					if item.has("shape_corner_radius"):
+						s.shape_corner_radius = float(item["shape_corner_radius"])
+					if item.has("arrow_head_scale"):
+						s.arrow_head_scale = float(item["arrow_head_scale"])
 					if item.has("shape_control_points"):
 						s.shape_control_points = item["shape_control_points"].duplicate()
 					if item.has("curve_closed"):
@@ -15573,9 +15675,17 @@ func _draw_overlay() -> void:
 			var handles := _get_shape_handles_screen(sh, sh_xform)
 			if (sh.shape_type == "line" or sh.shape_type == "arrow") and handles.size() >= 2:
 				overlay.draw_line(handles[0], handles[1], _get_sel_accent(0.45), 1.5, true)
-				for h in handles:
-					_draw_sel_handle_dot(h, 4.5, 1.8, 0.95)
-				if selection_drag_mode == 4 and _is_shape_snap_active():
+				_draw_sel_handle_dot(handles[0], 4.5, 1.8, 0.95)
+				_draw_sel_handle_dot(handles[1], 4.5, 1.8, 0.95)
+				if sh.shape_type == "arrow" and handles.size() >= 3:
+					overlay.draw_circle(handles[2], 3.3, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[2], 3.3, 0.0, TAU, 18, acc, 1.4, true)
+					overlay.draw_circle(handles[2], 1.2, acc, true, -1.0, true)
+					if selection_drag_mode == 4 and selection_drag_handle == 2:
+						var f_ah := ThemeDB.fallback_font
+						if f_ah != null:
+							overlay.draw_string(f_ah, handles[2] + Vector2(10, -8), "%.1fx" % sh.arrow_head_scale, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, acc)
+				if selection_drag_mode == 4 and selection_drag_handle < 2 and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
 						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
@@ -15592,6 +15702,14 @@ func _draw_overlay() -> void:
 				if sh.shape_type == "coords" and handles.size() >= 10:
 					overlay.draw_circle(handles[9], 4.5, Color(0.96, 0.56, 0.14))
 					overlay.draw_arc(handles[9], 4.5, 0.0, TAU, 16, Color.WHITE, 1.5, true)
+				elif sh.shape_type == "rect" and handles.size() >= 10:
+					overlay.draw_circle(handles[9], 3.3, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[9], 3.3, 0.0, TAU, 18, acc, 1.4, true)
+					overlay.draw_circle(handles[9], 1.2, acc, true, -1.0, true)
+					if selection_drag_mode == 4 and selection_drag_handle == 9:
+						var f_cr := ThemeDB.fallback_font
+						if f_cr != null:
+							overlay.draw_string(f_cr, handles[9] + Vector2(10, -8), "R %d" % roundi(sh.shape_corner_radius), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, acc)
 				if sh.shape_type == "grid" and not _selected_grid_line_axis.is_empty() and _selected_grid_line_idx >= 0:
 					var hw_o := maxf(8.0, sh.shape_half_size.x)
 					var hh_o := maxf(8.0, sh.shape_half_size.y)
@@ -15647,6 +15765,14 @@ func _draw_overlay() -> void:
 				for i in range(3):
 					_draw_sel_handle_dot(handles[i], 3.8, 1.8, 0.95)
 				_draw_sel_rot_handle(handles[3], 4.0)
+				if handles.size() >= 5:
+					overlay.draw_circle(handles[4], 3.3, _get_sel_handle_fill(), true, -1.0, true)
+					overlay.draw_arc(handles[4], 3.3, 0.0, TAU, 18, acc, 1.4, true)
+					overlay.draw_circle(handles[4], 1.2, acc, true, -1.0, true)
+					if selection_drag_mode == 4 and selection_drag_handle == 4:
+						var f_tcr := ThemeDB.fallback_font
+						if f_tcr != null:
+							overlay.draw_string(f_tcr, handles[4] + Vector2(10, -8), "R %d" % roundi(sh.shape_corner_radius), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, acc)
 			elif sh.shape_type == "curve" and handles.size() >= 3:
 				var n_cp := sh.shape_control_points.size()
 				var poly_scr := PackedVector2Array()
@@ -16143,23 +16269,30 @@ func _update_selection_menu() -> void:
 				lbl_sel_coord_step.text = "%d" % roundi(cs.coord_tick_step)
 	_syncing_sel_sliders = false
 
+	var sl_size := is_selection_popup_slider_enabled("size")
+	var sl_op := is_selection_popup_slider_enabled("opacity")
+	var sl_fill := is_selection_popup_slider_enabled("fill_opacity")
+	var sl_ah := is_selection_popup_slider_enabled("arrow_head_size")
+	var sl_ast := is_selection_popup_slider_enabled("arrow_head_style")
+	var sl_cr := is_selection_popup_slider_enabled("corner_radius")
+	var sl_grid := is_selection_popup_slider_enabled("grid")
 	if selection_size_row != null:
-		selection_size_row.visible = show_size_popup
+		selection_size_row.visible = show_size_popup and sl_size
 	if selection_opacity_row != null:
-		selection_opacity_row.visible = show_op_popup
+		selection_opacity_row.visible = show_op_popup and sl_op
 	if selection_fill_opacity_row != null:
-		selection_fill_opacity_row.visible = has_fill
+		selection_fill_opacity_row.visible = has_fill and sl_fill
 	if selection_arrow_size_row != null:
-		selection_arrow_size_row.visible = has_arrow
+		selection_arrow_size_row.visible = has_arrow and sl_ah
 	if selection_arrow_style_row != null:
-		selection_arrow_style_row.visible = has_arrow
+		selection_arrow_style_row.visible = has_arrow and sl_ast
 	if selection_corner_radius_row != null:
-		selection_corner_radius_row.visible = has_cr
+		selection_corner_radius_row.visible = has_cr and sl_cr
 	if selection_coords_box != null:
 		selection_coords_box.visible = has_coords
 	var sel_grid := _get_selected_grid()
 	if selection_grid_box != null:
-		selection_grid_box.visible = (sel_grid != null)
+		selection_grid_box.visible = (sel_grid != null) and sl_grid
 		if sel_grid != null:
 			if slider_sel_grid_rows != null:
 				slider_sel_grid_rows.set_value_no_signal(sel_grid.grid_rows)
@@ -16170,11 +16303,11 @@ func _update_selection_menu() -> void:
 			if lbl_sel_grid_cols != null:
 				lbl_sel_grid_cols.text = str(sel_grid.grid_cols)
 	if top_size_row != null:
-		top_size_row.visible = show_size_top
+		top_size_row.visible = show_size_top and sl_size
 	if top_opacity_row != null:
-		top_opacity_row.visible = show_op_top
+		top_opacity_row.visible = show_op_top and sl_op
 	if selection_top_bar != null:
-		selection_top_bar.visible = (show_size_top or show_op_top)
+		selection_top_bar.visible = ((show_size_top and sl_size) or (show_op_top and sl_op))
 	_sync_selection_popup_slider_alignment()
 
 	if _sel_slider_dragging:
@@ -17793,6 +17926,10 @@ func get_selection_popup_items_for_scope(scope: String) -> Array[String]:
 	return filter_selection_items_for_scope(selection_popup_items, scope)
 
 
+func is_selection_popup_slider_enabled(slider_id: String) -> bool:
+	return bool(selection_popup_sliders.get(slider_id, true))
+
+
 func apply_popup_toolbar_config(cfg: Dictionary) -> void:
 	if cfg.has("selection"):
 		selection_popup_items = _sanitize_popup_items(cfg["selection"], SELECTION_POPUP_CATALOG, DEFAULT_SELECTION_POPUP_ITEMS)
@@ -17806,6 +17943,15 @@ func apply_popup_toolbar_config(cfg: Dictionary) -> void:
 					continue
 				next_sc[sc_key] = _sanitize_popup_items((raw_sc as Dictionary)[sc_key_var], get_selection_catalog_for_scope(sc_key), get_default_selection_items_for_scope(sc_key))
 		selection_popup_by_scope = next_sc
+	if cfg.has("selection_sliders"):
+		var raw_sl: Variant = cfg["selection_sliders"]
+		var next_sl := {}
+		if raw_sl is Dictionary:
+			for k in (raw_sl as Dictionary).keys():
+				next_sl[str(k)] = bool((raw_sl as Dictionary)[k])
+		selection_popup_sliders = next_sl
+	else:
+		selection_popup_sliders = {}
 	if cfg.has("text"):
 		text_popup_items = _sanitize_popup_items(cfg["text"], TEXT_POPUP_CATALOG, DEFAULT_TEXT_POPUP_ITEMS)
 	if cfg.has("text_show_size"):
