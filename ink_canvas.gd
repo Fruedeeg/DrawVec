@@ -555,6 +555,7 @@ var _sel_live_ro := Vector2.ZERO
 var _sel_live_zoom := 1.0
 var _sel_live_aa_translated_fast := false
 var _sel_live_aa_rendered_once := false
+var _sel_edit_flush_pending := false
 var _last_lasso_erase_flush_msec := 0
 
 var vspace_active := false
@@ -2711,7 +2712,22 @@ func _reattach_detached_selected_strokes() -> int:
 	return mask
 
 
+func _schedule_selection_edit() -> void:
+	if _sel_edit_flush_pending:
+		return
+	_sel_edit_flush_pending = true
+	_flush_selection_edit.call_deferred()
+
+
+func _flush_selection_edit() -> void:
+	if not _sel_edit_flush_pending:
+		return
+	_sel_edit_flush_pending = false
+	_refresh_selection_edit()
+
+
 func _refresh_selection_edit() -> void:
+	_sel_edit_flush_pending = false
 	if viewport == null:
 		return
 	if (selection_drag_mode != 0 or drag_duplicate_active or vspace_active) and _has_selection() and _sel_live_node != null:
@@ -5147,7 +5163,7 @@ func _input(event: InputEvent) -> void:
 			selection_move_offset = wp - selection_drag_start
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
-			_refresh_selection_edit()
+			_schedule_selection_edit()
 			get_viewport().set_input_as_handled()
 			return
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
@@ -5172,7 +5188,7 @@ func _input(event: InputEvent) -> void:
 			selection_move_offset = wp - selection_drag_start
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
-			_refresh_selection_edit()
+			_schedule_selection_edit()
 			get_viewport().set_input_as_handled()
 			return
 		elif event is InputEventScreenTouch and (not event.pressed or event.is_canceled()):
@@ -5727,7 +5743,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 			selection_move_offset = wp - selection_drag_start
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
-			_refresh_selection_edit()
+			_schedule_selection_edit()
 		elif touch_drag_handle != -1:
 			_handle_lasso_select_motion(e.position)
 		else:
@@ -6682,7 +6698,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			KEY_S:
-				save_notes()
+				save_notes(true)
 				get_viewport().set_input_as_handled()
 				return
 			KEY_C:
@@ -8977,6 +8993,8 @@ func _finish_lasso_erase() -> void:
 				if bool(res["changed"]):
 					modified = true
 					partial_mask |= _stroke_layer_mask(s)
+					if not _batches_dirty:
+						_remove_stroke_from_batches(s)
 					var pieces: Array = res["pieces"]
 					strokes.remove_at(si)
 					var ord_idx := draw_order.find(s)
@@ -8989,6 +9007,8 @@ func _finish_lasso_erase() -> void:
 							draw_order.insert(ord_idx + p_idx, piece)
 						else:
 							draw_order.append(piece)
+						if not _batches_dirty:
+							_append_stroke_to_batches(piece)
 				si -= 1
 
 			var ii := images.size() - 1
@@ -9015,6 +9035,11 @@ func _finish_lasso_erase() -> void:
 					partial_mask |= 4
 					texts.remove_at(ti)
 					draw_order.erase(txt)
+					if not _batches_dirty:
+						for bi in range(_ink_batches.size() - 1, -1, -1):
+							if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
+								_ink_batches.remove_at(bi)
+								break
 				ti -= 1
 
 			if modified:
@@ -9030,7 +9055,8 @@ func _finish_lasso_erase() -> void:
 					"new_texts": texts.duplicate()
 				})
 				redo_stack.clear()
-				_invalidate_render_batches()
+				if not _batches_dirty:
+					_cached_draw_order_size = draw_order.size()
 				mark_content_dirty()
 
 		lasso_points.clear()
@@ -9896,14 +9922,14 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				sh.shape_control_points[selection_drag_handle] = target_wp
 			sh.rebuild_shape_geometry(-1.0, false)
 		selection_rect = sh.bounds.grow(1.0 / zoom)
-		_refresh_selection_edit()
+		_schedule_selection_edit()
 		return
 
 	if selection_drag_mode == 1:
 		selection_move_offset = wp - selection_drag_start
 		selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 		selection_rect.position = selection_initial_rect.position + selection_move_offset
-		_refresh_selection_edit()
+		_schedule_selection_edit()
 
 	elif selection_drag_mode == 2:
 		var r0 := selection_initial_rect
@@ -9925,7 +9951,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				selection_live_box_world = Rect2()
 				selection_transform = Transform2D.IDENTITY
 				selection_rect = txt.get_bounds()
-				_refresh_selection_edit()
+				_schedule_selection_edit()
 				return
 
 		var w0 := maxf(1.0, b0.size.x)
@@ -9976,7 +10002,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		var b_min := pivot + (b0.position - pivot) * scale_factor
 		var b_max := pivot + (b0.position + b0.size - pivot) * scale_factor
 		selection_live_box_world = Rect2(b_min.min(b_max), (b_max - b_min).abs())
-		_refresh_selection_edit()
+		_schedule_selection_edit()
 
 	elif selection_drag_mode == 3:
 		var pivot := selection_rot_pivot
@@ -9995,7 +10021,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			selection_rot_angle = angle_diff
 			selection_transform = Transform2D.IDENTITY.translated(pivot) * Transform2D.IDENTITY.rotated(angle_diff) * Transform2D.IDENTITY.translated(-pivot)
 			selection_rect = _transform_rect(selection_initial_rect, selection_transform)
-			_refresh_selection_edit()
+			_schedule_selection_edit()
 
 func _transform_rect(r: Rect2, xform: Transform2D) -> Rect2:
 	var c0 := xform * r.position
@@ -10082,7 +10108,7 @@ func flip_selection(horizontal: bool) -> void:
 		txt.rotation = wrapf(-txt.rotation, -PI, PI)
 	_recalculate_selection_bounds()
 	_record_transform_undo()
-	_invalidate_render_batches()
+	_reattach_detached_selected_strokes()
 	_refresh_selection_edit()
 
 
@@ -10110,7 +10136,7 @@ func align_selection(horizontal: bool) -> void:
 			txt.position += delta
 	_recalculate_selection_bounds()
 	_record_transform_undo()
-	_invalidate_render_batches()
+	_reattach_detached_selected_strokes()
 	_refresh_selection_edit()
 
 
@@ -10144,7 +10170,7 @@ func reset_selection_rotation() -> void:
 			txt.rotation = 0.0
 	_recalculate_selection_bounds()
 	_record_transform_undo()
-	_invalidate_render_batches()
+	_reattach_detached_selected_strokes()
 	_refresh_selection_edit()
 
 
@@ -10891,8 +10917,13 @@ func _delete_selection() -> void:
 		_update_selection_menu()
 		_refresh()
 		return
+	var del_mask := 0
 	var erased_strokes: Array = []
 	for s in selected_strokes:
+		if not _batches_dirty:
+			del_mask |= _remove_stroke_from_batches(s)
+		else:
+			del_mask |= _stroke_layer_mask(s)
 		draw_order.erase(s)
 		var idx := strokes.find(s)
 		if idx != -1:
@@ -10900,14 +10931,22 @@ func _delete_selection() -> void:
 			strokes.remove_at(idx)
 	var erased_imgs: Array = []
 	for img in selected_images:
+		del_mask |= 1
 		draw_order.erase(img)
+		_ordered_images.erase(img)
 		var idx := images.find(img)
 		if idx != -1:
 			erased_imgs.append([idx, img])
 			images.remove_at(idx)
 	var erased_texts: Array = []
 	for txt in selected_texts:
+		del_mask |= 4
 		draw_order.erase(txt)
+		if not _batches_dirty:
+			for bi in range(_ink_batches.size() - 1, -1, -1):
+				if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
+					_ink_batches.remove_at(bi)
+					break
 		var idx := texts.find(txt)
 		if idx != -1:
 			erased_texts.append([idx, txt])
@@ -10919,12 +10958,13 @@ func _delete_selection() -> void:
 		"texts": erased_texts
 	})
 	redo_stack.clear()
-	_invalidate_render_batches()
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
 	_detached_selected_strokes.clear()
 	_detached_selected_ink.clear()
 	_detached_selected_mid_hl.clear()
 	_clear_selection()
-	_refresh()
+	_refresh_erase_mask(del_mask)
 	tool_changed.emit()
 
 
@@ -12144,8 +12184,16 @@ func paste_selection(override_world_center: Variant = null) -> void:
 		"texts": new_texts
 	})
 	redo_stack.clear()
-	_invalidate_render_batches()
-	_refresh()
+	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
+		var add_mask := 0
+		for ns in new_strokes:
+			_append_stroke_to_batches(ns)
+			add_mask |= _stroke_layer_mask(ns)
+		_cached_draw_order_size = draw_order.size()
+		_refresh_erase_mask(add_mask)
+	else:
+		_invalidate_render_batches()
+		_refresh()
 
 
 func duplicate_selection() -> void:
@@ -12191,8 +12239,16 @@ func duplicate_selection() -> void:
 		"texts": new_texts
 	})
 	redo_stack.clear()
-	_invalidate_render_batches()
-	_refresh()
+	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
+		var add_mask := 0
+		for ns in new_strokes:
+			_append_stroke_to_batches(ns)
+			add_mask |= _stroke_layer_mask(ns)
+		_cached_draw_order_size = draw_order.size()
+		_refresh_erase_mask(add_mask)
+	else:
+		_invalidate_render_batches()
+		_refresh()
 
 func _safe_color(idx: int) -> Color:
 	if colors.is_empty():
@@ -13585,7 +13641,7 @@ func _update_vspace_drag(screen_p: Vector2) -> void:
 	var dy := vspace_cur_y - vspace_start_y
 	selection_move_offset = Vector2(0.0, dy)
 	selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
-	_refresh_selection_edit()
+	_schedule_selection_edit()
 	overlay.queue_redraw()
 
 

@@ -15254,7 +15254,7 @@ func _on_new_tab_pressed() -> void:
 		var cur_pen_val: float = pen_presets[cur_p_idx]
 		canvases[new_idx].saved_pen_preset_size = cur_pen_val
 		canvases[new_idx].brush_size = cur_pen_val
-	canvases[new_idx].save_notes()
+	canvases[new_idx].save_notes(true)
 	_activate_tab(new_idx)
 
 
@@ -15945,7 +15945,7 @@ func _on_new_note_from_manager(nb: String, title: String) -> void:
 		var cur_pen_val: float = pen_presets[cur_p_idx]
 		c.saved_pen_preset_size = cur_pen_val
 		c.brush_size = cur_pen_val
-	c.save_notes()
+	c.save_notes(true)
 	_activate_tab(idx)
 
 
@@ -17426,7 +17426,7 @@ func _on_canvas_send_to_formula_sheet_requested(bundle: Dictionary) -> void:
 	for cv in canvases:
 		if cv != null and cv.current_notebook == nb and cv.current_note == target_note:
 			cv.append_bundle_below(bundle)
-			cv.save_notes()
+			cv.save_notes(true)
 			return
 	var nb_dir := notes_manager.get_folder_dir(nb) if notes_manager != null else ("user://notebooks/" + nb)
 	if not DirAccess.dir_exists_absolute(nb_dir):

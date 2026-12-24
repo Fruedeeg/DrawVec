@@ -473,9 +473,32 @@ func _load_meta() -> void:
 		_meta["notes"] = (parsed["notes"] as Dictionary).duplicate(true)
 
 
-func _save_meta() -> void:
+var _meta_write_mutex := Mutex.new()
+var _meta_write_tasks: Array[int] = []
+
+
+func _save_meta(sync_now: bool = false) -> void:
 	ensure_notebooks_structure()
-	NotesManager.atomic_write_text(_meta_path(), JSON.stringify(_meta))
+	var mpath := _meta_path()
+	var mjson := JSON.stringify(_meta)
+	if sync_now:
+		_meta_write_mutex.lock()
+		NotesManager.atomic_write_text(mpath, mjson)
+		_meta_write_mutex.unlock()
+		return
+	var mtx := _meta_write_mutex
+	var tid := WorkerThreadPool.add_task(func():
+		mtx.lock()
+		NotesManager.atomic_write_text(mpath, mjson)
+		mtx.unlock()
+	)
+	_meta_write_tasks.append(tid)
+	if _meta_write_tasks.size() > 16:
+		var kept: Array[int] = []
+		for t in _meta_write_tasks:
+			if not WorkerThreadPool.is_task_completed(t):
+				kept.append(t)
+		_meta_write_tasks = kept
 
 
 func reload_meta_from_disk() -> void:
@@ -2275,6 +2298,10 @@ func schedule_note_cache_write(note_path: String, snap: Dictionary) -> void:
 
 
 func wait_pending_writes(path_prefix: String = "") -> void:
+	if path_prefix.is_empty():
+		for mtid in _meta_write_tasks:
+			WorkerThreadPool.wait_for_task_completion(mtid)
+		_meta_write_tasks.clear()
 	var to_wait: Array[int] = []
 	var pref_norm := path_prefix.simplify_path() if path_prefix != "" else ""
 	var pref_slash := (pref_norm + "/") if pref_norm != "" else ""
