@@ -3,6 +3,14 @@ extends RefCounted
 
 # Cross-platform crisp vector icons (Lucide ISC pack + custom vector glyphs).
 const SVG_DATA: Dictionary = {
+	"blank": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"></svg>",
+	"arrow_down": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 5v14M6 13l6 6 6-6\"/></svg>",
+	"sort": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M4 6h16M4 12h10M4 18h5\"/></svg>",
+	"tag": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"8\" r=\"1.2\"/><circle cx=\"8.300\" cy=\"14\" r=\"1.2\"/><circle cx=\"15.700\" cy=\"14\" r=\"1.2\"/></svg>",
+	"grid_large": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"4\" width=\"8\" height=\"16\" rx=\"1.500\"/><rect x=\"13\" y=\"4\" width=\"8\" height=\"16\" rx=\"1.500\"/></svg>",
+	"clock": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"M12 7v5l3 2\"/></svg>",
+	"list": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01\"/></svg>",
+	"sticker": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.500Z\"/><path d=\"M15 3v4a2 2 0 0 0 2 2h4\"/><path d=\"M8 13h.01M16 13h.01M10 16s.8 1 2 1 2-1 2-1\"/></svg>",
 	"arrow_left": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m12 19-7-7 7-7\" /><path d=\"M19 12H5\" /></svg>",
 	"arrow_up": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m5 12 7-7 7 7\" /><path d=\"M12 19V5\" /></svg>",
 	"bold": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8\"/></svg>",
@@ -339,6 +347,34 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 
 static func clear_cache() -> void:
 	_cache.clear()
+	_symbol_font = null
+
+
+# Tiny embedded font with the UI symbols (check, cross, triangles, arrows, dot, plus) that
+# the bundled UI fonts lack. Without it each label using one triggers an operating-system
+# font search every time it is shaped, e.g. on every theme change.
+const SYMBOL_FONT_B64 := "AAEAAAAKAIAAAwAgT1MvMgXIa6QAAAEoAAAAYGNtYXCX9ZMOAAABrAAAAGxnbHlmk9HKugAAAiwAAAFgaGVhZDCuy0QAAACsAAAANmhoZWEFsALVAAAA5AAAACRobXR4FggC6gAAAYgAAAAkbG9jYQF0AdIAAAIYAAAAFG1heHAACwASAAABCAAAACBuYW1lELiIzQAAA4wAAAB7cG9zdAADAAAAAAQIAAAAIAABAAAAAQAAhTZMpl8PPPUAAwPoAAAAAOdTQ+gAAAAA51ND6AA3AAACuwKUAAAAAwACAAAAAAAAAAEAAAK8/5wAAAL4ADcANwK7AAEAAAAAAAAAAAAAAAAAAAAJAAEAAAAJABAAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwJzAZAABQAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACgIAAAAAAAAAAAPz8/PwAAIZEnlQK8/5wAAAK8AGQAAAAAAAAAAAAAAAAAAAAgAAAB9ABQAvgAOAKUAGQCMABuAoAAZAKUAGQCWAA3AlgANwKUAFoAAAACAAAAAwAAABQAAwABAAAAFAAEAFgAAAASABAAAwACIZEhkyW4Jb4lzycTJxUnlf//AAAhkSGTJbglviXPJxMnFSeV///edd502kvaRto22O7Y7dhzAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAOACEAOgBHAFQAcQCGAJsAsAABAFAAAAGkAlgAAwAAEyERIVABVP6sAlj9qAAAAQA4AA8CuwKHAAUAABMXARcBJ3ygAVFO/m3wAU2oAeI2/b78AAABAGQAZAIwAjAACwAANzcnNxc3FwcXBycHZKamQKamQKamQKampKamQKamQKamQKamAAEAbgBuAcwCJgACAAATBQVuAV7+ogIm3NwAAQBkAIwCHAHqAAIAABMhA2QBuNwB6v6iAAABAGQAZAIwAjAADwAAARQHBiMiJyY1NDc2MzIXFgIwQ0RfX0RDQ0RfX0RDAUpfRENDRF9fRENDRAAAAQA3AAACIQJiAAgAABMHJzcXBycRI/+HQfX1QYdaAa6MQf//QYz+UgAAAQA3ADICIQKUAAgAABMzETcXByc3F/9ah0H19UGHApT+UoxB//9BjAAAAQBaAFoCOgI6AAsAAAEjNTM1MxUzFSMVIwEEqqqMqqqMAQSMqqqMqgAAAAAEADYAAQAAAAAAAQAQAAAAAQAAAAAAAgAHABAAAwABBAkAAQAgABcAAwABBAkAAgAOADdJbmtOb3RlcyBTeW1ib2xzUmVndWxhcgBJAG4AawBOAG8AdABlAHMAIABTAHkAbQBiAG8AbABzAFIAZQBnAHUAbABhAHIAAAMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+static var _symbol_font: FontFile = null
+
+
+static func get_symbol_font() -> FontFile:
+	if _symbol_font == null:
+		_symbol_font = FontFile.new()
+		_symbol_font.data = Marshalls.base64_to_raw(SYMBOL_FONT_B64)
+		_symbol_font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+		_symbol_font.allow_system_fallback = false
+	return _symbol_font
+
+
+static func with_symbol_fallback(base: Font) -> FontVariation:
+	var fv := FontVariation.new()
+	fv.base_font = base
+	var fbs: Array[Font] = []
+	if base != null:
+		fbs.append_array(base.fallbacks)
+	fbs.append(get_symbol_font())
+	fv.fallbacks = fbs
+	return fv
 
 
 static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
@@ -392,12 +428,29 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	return tr
 
 
+# Buttons meant for fingers are bigger than those meant for a mouse.
+static func touch_ui() -> bool:
+	return OS.get_name() in ["iOS", "Android"]
+
+
+static func _refresh_icons_when_shown(c: Control) -> void:
+	if c.has_meta("_icons_stale"):
+		return
+	c.set_meta("_icons_stale", true)
+	var on_shown := func():
+		if c.visible and c.has_meta("_icons_stale"):
+			c.remove_meta("_icons_stale")
+			refresh_tree_icons(c, true)
+	if not c.has_meta("_icons_hooked"):
+		c.set_meta("_icons_hooked", true)
+		c.visibility_changed.connect(on_shown)
+
+
 static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> void:
 	if root_node == null or root_node is SubViewport:
 		return
-	if skip_hidden and root_node is Control and not (root_node as Control).visible:
-		return
-	if root_node is NotesManager and not (root_node as Control).visible:
+	if root_node is Control and not (root_node as Control).visible and (skip_hidden or root_node is NotesManager):
+		_refresh_icons_when_shown(root_node)
 		return
 	if root_node is Button and root_node.has_meta("_ui_icon_name"):
 		var b := root_node as Button
@@ -405,6 +458,8 @@ static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> vo
 	elif root_node is TextureRect and root_node.has_meta("_ui_icon_name"):
 		var tr := root_node as TextureRect
 		tr.texture = get_icon(str(tr.get_meta("_ui_icon_name")), float(tr.get_meta("_ui_icon_size", 16.0)))
+	elif root_node is LineEdit and root_node.has_meta("_ui_icon_name"):
+		(root_node as LineEdit).right_icon = get_icon(str(root_node.get_meta("_ui_icon_name")), 16.0)
 	for ch in root_node.get_children():
 		refresh_tree_icons(ch, skip_hidden)
 
@@ -413,8 +468,8 @@ static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepp
 	var b := Button.new()
 	b.text = "-" if delta_sign < 0.0 else "+"
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(18, 18)
-	b.add_theme_font_size_override("font_size", 11)
+	b.custom_minimum_size = Vector2(32, 32) if touch_ui() else Vector2(18, 18)
+	b.add_theme_font_size_override("font_size", 16 if touch_ui() else 11)
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	b.pressed.connect(func():
 		if slider == null:
@@ -616,6 +671,38 @@ static func make_pixel_moss_texture() -> Texture2D:
 	return tex
 
 
+## Icon and text together in the middle of a wide button; the button alone would push the icon
+## to its left edge.
+static func apply_centered(btn: Button, icon_name: String, size_px: float, text: String, font_size := 14) -> void:
+	btn.icon = null
+	btn.text = ""
+	var box := btn.get_node_or_null("Centered") as HBoxContainer
+	if box == null:
+		box = HBoxContainer.new()
+		box.name = "Centered"
+		box.alignment = BoxContainer.ALIGNMENT_CENTER
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_theme_constant_override("separation", 8)
+		box.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		var tr := TextureRect.new()
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(tr)
+		var l := Label.new()
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(l)
+		btn.add_child(box)
+		var fit := func(): btn.custom_minimum_size.x = maxf(btn.custom_minimum_size.x, box.get_combined_minimum_size().x + 20.0)
+		box.minimum_size_changed.connect(fit)
+		btn.ready.connect(fit)
+	var t := box.get_child(0) as TextureRect
+	t.set_meta("_ui_icon_name", icon_name)
+	t.set_meta("_ui_icon_size", size_px)
+	t.texture = get_icon(icon_name, size_px)
+	(box.get_child(1) as Label).text = text
+	(box.get_child(1) as Label).add_theme_font_size_override("font_size", font_size)
+
+
 static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 1.2) -> StyleBoxFlat:
 	if sb == null:
 		return null
@@ -629,11 +716,18 @@ static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 
 static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float = 1.2) -> void:
 	if t == null:
 		return
+	# Every stylebox setter makes the Theme emit `changed`, and every emission queues a
+	# full THEME_CHANGED pass over the whole UI tree. Batch them into a single one.
+	var was_blocked := t.is_blocking_signals()
+	t.set_block_signals(true)
 	for tn in t.get_stylebox_type_list():
 		for sn in t.get_stylebox_list(tn):
 			var sb := t.get_stylebox(sn, tn)
 			if sb is StyleBoxFlat:
 				smooth_stylebox(sb as StyleBoxFlat, detail, aa_size)
+	if not was_blocked:
+		t.set_block_signals(false)
+		t.emit_changed()
 
 
 static func create_smooth_theme(detail: int = 8, aa_size: float = 1.2) -> Theme:

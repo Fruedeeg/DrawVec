@@ -200,7 +200,7 @@ signal tool_shortcut_requested(tool_type: int)
 signal pdf_view_changed
 signal popup_toolbar_edit_requested(kind: String)
 signal popup_toolbar_items_changed(kind: String, items: Array)
-signal save_stamp_requested(strokes: Array, images: Array)
+signal save_sticker_requested
 signal send_to_formula_sheet_requested(bundle: Dictionary)
 @export var show_internal_toolbar: bool = true
 # To this:
@@ -236,12 +236,8 @@ var out_w := PackedFloat32Array()
 
 # Eraser state
 var live_erasing := false
-var erase_items: Array = []
-var erase_images: Array = []
+var _erase_ops: Array = []
 var last_erase_world := Vector2.ZERO
-var _erase_snap_strokes: Array = []
-var _erase_snap_order: Array = []
-var _erase_modified := false
 
 # Lasso state
 var lasso_active := false
@@ -403,7 +399,7 @@ var _outline_jump_flash_until_msec: int = 0
 const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b", "#22c55e", "#a855f7", "#ec4899"]
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
-	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group",
+	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp",
 	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
@@ -443,7 +439,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "save_stamp", "label": "Save Stamp", "icon": "star", "scopes": ["stroke", "image"]},
+	{"id": "save_stamp", "label": "Sticker", "icon": "sticker", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
 const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike"]
@@ -746,6 +742,30 @@ var _erase_dynamic_strokes: Dictionary = {}
 var _erase_dynamic_ink: Array[Stroke] = []
 var _erase_dynamic_mid_hl: Array[Stroke] = []
 var _batch_build_count := 0
+
+# ---- Chunk rendering. Strokes are merged into chunk meshes; a chunk that was never
+# built is triangulated on worker threads, zoomed-out views use simplified meshes, and
+# the geometry of chunks not seen recently is dropped again. Frame cost and memory thus
+# follow what is on screen, not how long the note is.
+const CHUNK_MAX_VERTS := 10000
+const CHUNK_SPLIT_VERTS := 1500      # a chunk may be closed early from here on...
+const CHUNK_SPLIT_DIST := 1600.0     # ...when the next stroke would stretch it past this
+# [use below this zoom (physical px per unit), drop points closer than this (units)]
+const LOD_LEVELS := [[1e9, 0.0], [0.5, 1.2], [0.2, 3.0], [0.08, 7.5]]
+const SYNC_BUILD_BUDGET_USEC := 5000.0
+const COLD_STROKES_SYNC_MAX := 6
+var _usec_per_vert := 0.6            # measured triangulation cost on this device
+var _chunk_draw_serial := 0
+var _chunk_draw_t0 := 0
+var _chunk_force_sync := false
+var _chunk_want: Array = []          # [[distance, chunk, level], ...] wanted by the last draws
+var _chunk_pump_pending := false
+var _chunk_jobs: Dictionary = {}     # task id -> job
+var _chunk_refresh_mask := 0
+var _chunk_refresh_pending := false
+var _last_chunk_refresh_msec := 0
+var _last_chunk_evict_msec := 0
+var _built_verts := 0
 var _nav_refresh_pending := false
 var _last_nav_msec := -10000
 var _live_resizing := false
@@ -762,6 +782,14 @@ var _bg_save_tasks: Array[int] = []
 @export var notes_manager: NotesManager
 # Active Canvas State (for multi-note workspaces)
 signal canvas_activated
+signal history_changed
+signal zoom_shown(z: float)
+signal off_content_changed(off: bool)
+signal items_deleted(count: int)
+signal shortcut_help_requested
+signal quick_menu_requested(local_pos: Vector2)
+signal tab_step_requested(dir: int)
+signal tab_close_requested
 signal drag_duplicate_moved_global(src_canvas: InkCanvas, global_pos: Vector2)
 signal drag_move_moved_global(src_canvas: InkCanvas, global_pos: Vector2, touch_index: int)
 var is_active_canvas: bool = true
@@ -1311,6 +1339,7 @@ void fragment() {
 	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
+	_setup_flat_layer()
 
 	live_ink_viewport = SubViewport.new()
 	live_ink_viewport.transparent_bg = true
@@ -1426,17 +1455,38 @@ func _find_text_at(wp: Vector2) -> NoteText:
 	return null
 
 
+# Everything whose bounds are near wp, in draw_order.
+func _items_near(wp: Vector2, r: float) -> Array:
+	var area := Rect2(wp, Vector2.ZERO).grow(r)
+	var found: Array = []
+	for s in _collect_candidate_strokes_in_rect(area, true, true):
+		found.append([_find_in_order(s), s])
+	for txt in texts:
+		if txt.get_bounds().grow(r).has_point(wp):
+			found.append([_find_in_order(txt), txt])
+	for img in images:
+		if img.get_bounds().grow(r).has_point(wp):
+			found.append([_find_in_order(img), img])
+	found.sort_custom(func(a, b): return a[0] < b[0])
+	var out: Array = []
+	for e in found:
+		if out.is_empty() or out[-1] != e[1]:
+			out.append(e[1])
+	return out
+
+
 func _select_at_click(wp: Vector2) -> void:
 	var re_mask := _reattach_detached_selected_strokes()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
 	var hit_r := 6.0 / zoom
 	var txt_pad := 4.0 / zoom
+	var near := _items_near(wp, 24.0 / zoom)
 
 	# 1. Highlights explicitly brought to Top (in front of ink)
 	if select_highlights:
-		for i in range(draw_order.size() - 1, -1, -1):
-			var item = draw_order[i]
+		for i in range(near.size() - 1, -1, -1):
+			var item = near[i]
 			if item is Stroke and item.is_highlighter and item.hl_layer > 0:
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
@@ -1447,8 +1497,8 @@ func _select_at_click(wp: Vector2) -> void:
 					return
 
 	# 2. Regular ink strokes & text items (in reverse draw_order)
-	for i in range(draw_order.size() - 1, -1, -1):
-		var item = draw_order[i]
+	for i in range(near.size() - 1, -1, -1):
+		var item = near[i]
 		if item is Stroke and not item.is_highlighter:
 			if select_strokes and item.hit_select_click(wp, hit_r):
 				_last_select_text_tap_item = null
@@ -1468,8 +1518,8 @@ func _select_at_click(wp: Vector2) -> void:
 
 	# 3. Middle highlights (Mixbox composite layer, above images)
 	if select_highlights:
-		for i in range(draw_order.size() - 1, -1, -1):
-			var item = draw_order[i]
+		for i in range(near.size() - 1, -1, -1):
+			var item = near[i]
 			if item is Stroke and item.is_highlighter and item.hl_layer == 0:
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
@@ -1480,8 +1530,8 @@ func _select_at_click(wp: Vector2) -> void:
 					return
 
 	# 4. Images / PDFs (PDF pages are only selected by lassoing their border, not clicking inside)
-	for i in range(draw_order.size() - 1, -1, -1):
-		var item = draw_order[i]
+	for i in range(near.size() - 1, -1, -1):
+		var item = near[i]
 		if item is NoteImage and item.has_point(wp):
 			if item.is_pdf_document_page():
 				continue
@@ -1496,8 +1546,8 @@ func _select_at_click(wp: Vector2) -> void:
 
 	# 5. Highlights explicitly sent to Bottom (behind images/PDFs)
 	if select_highlights:
-		for i in range(draw_order.size() - 1, -1, -1):
-			var item = draw_order[i]
+		for i in range(near.size() - 1, -1, -1):
+			var item = near[i]
 			if item is Stroke and item.is_highlighter and item.hl_layer < 0:
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
@@ -1516,10 +1566,11 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
 	var touch_hit_r := 12.0 / zoom
+	var near := _items_near(wp, 48.0 / zoom)
 
 	# 1. Shape border or filled/hull shape interior (topmost first)
-	for i in range(draw_order.size() - 1, -1, -1):
-		var item = draw_order[i]
+	for i in range(near.size() - 1, -1, -1):
+		var item = near[i]
 		if item is Stroke and item.shape_type != "":
 			var hit_border: bool = item.hit_select_click(wp, touch_hit_r)
 			var hit_filled: bool = item.shape_type != "coords" and (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
@@ -1533,8 +1584,8 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 
 	# 2. Unlocked non-PDF images (topmost first)
 	if not images_locked:
-		for i in range(draw_order.size() - 1, -1, -1):
-			var item = draw_order[i]
+		for i in range(near.size() - 1, -1, -1):
+			var item = near[i]
 			if item is NoteImage and not item.is_pdf_document_page() and item.has_point(wp):
 				_last_select_text_tap_item = null
 				selected_strokes.clear()
@@ -1544,8 +1595,8 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 				return true
 
 	# 3. Hollow shape interior (topmost first)
-	for i in range(draw_order.size() - 1, -1, -1):
-		var item = draw_order[i]
+	for i in range(near.size() - 1, -1, -1):
+		var item = near[i]
 		if item is Stroke and item.shape_type != "" and _is_point_on_editable_shape(item, wp):
 			_last_select_text_tap_item = null
 			selected_strokes = [item]
@@ -1607,6 +1658,7 @@ static func clear_static_caches() -> void:
 
 
 func _detach_and_dispose_heavy_arrays() -> void:
+	_wait_chunk_jobs()
 	_end_selection_live_proxy()
 	selected_strokes.clear()
 	selected_images.clear()
@@ -1614,6 +1666,7 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	for b in _ink_batches:
 		if b is Dictionary and b.has("mesh"):
 			b["mesh"] = null
+			b["lods"] = {}
 	var old_st := strokes
 	var old_do := draw_order
 	var old_u := undo_stack
@@ -1728,6 +1781,7 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 	if _live_resizing == active:
 		return
 	_live_resizing = active
+	_flat_invalidate()
 	var freeze_nodes: Array[Control] = []
 	if shown != null:
 		freeze_nodes.append(shown)
@@ -1804,6 +1858,8 @@ func _commit_viewport_resize() -> void:
 	var eff_ss := float(supersample)
 	if supersample <= 2 and win_scale >= 1.5:
 		eff_ss = clampf(float(supersample), 1.0, maxf(1.0, 3.0 / maxf(1.0, base_eff)))
+	if _nav_ss_limit > 0.0:
+		eff_ss = minf(eff_ss, _nav_ss_limit)
 	var max_ink_side := 4096 if (OS.get_name() in ["iOS", "Android"]) else 6144
 	var target_ink_vp := Vector2i(
 		mini(max_ink_side, maxi(1, roundi(float(phys.x) * eff_ss))),
@@ -2079,6 +2135,7 @@ func _queue_sel_live_redraw() -> void:
 			var vp: SubViewport = entry.get("vp", null)
 			if vp != null:
 				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+				_flat_invalidate()
 
 
 func _update_sel_live_transform() -> void:
@@ -2103,6 +2160,7 @@ func _update_sel_live_transform() -> void:
 			var vp: SubViewport = entry.get("vp", null)
 			if vp != null:
 				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+				_flat_invalidate()
 
 
 func _refresh_static_selection_layers() -> void:
@@ -2123,11 +2181,13 @@ func _refresh_static_selection_layers() -> void:
 			need_ink = true
 	if need_base:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		_queue_base_layers_redraw()
 	if need_hl:
 		_refresh_highlighters()
 	if need_ink and ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		ink_layer.queue_redraw()
 
 
@@ -2183,12 +2243,59 @@ func _end_selection_live_proxy() -> void:
 	_sync_live_ink_viewport()
 
 
+# Draws every light/dark material once, fully transparent, so their shaders are compiled
+# during startup rather than as a hitch on the first dark mode switch.
+func prewarm_dark_mode_shaders() -> void:
+	if viewport == null or DisplayServer.get_name() == "headless":
+		return
+	var img := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var clear_tex := ImageTexture.create_from_image(img)
+	var tmp: Array[Node] = []
+	for pair: Array in [
+		[viewport, _pdf_light_mat], [viewport, _pdf_dark_mat], [viewport, _dark_adapt_mat],
+		[self, _ink_light_mat], [self, _ink_dark_mat], [self, _hl_mat], [self, _hl_dark_mat],
+	]:
+		var tr := TextureRect.new()
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tr.texture = clear_tex
+		tr.material = pair[1]
+		tr.size = Vector2(2, 2)
+		(pair[0] as Node).add_child(tr)
+		tmp.append(tr)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_invalidate()
+	for _i in 3:
+		await get_tree().process_frame
+	for n in tmp:
+		if is_instance_valid(n):
+			n.queue_free()
+
+
+# Dark mode only swaps the materials that present the paper, PDFs and ink. The ink
+# viewport itself always holds light-mode colors, so re-rasterizing it is wasted work,
+# and hidden tabs do a full _refresh() anyway when they wake up.
+func _refresh_dark_mode_only() -> void:
+	if viewport == null or _tab_hibernated:
+		return
+	_update_grid_shader()
+	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_invalidate()
+	_queue_base_layers_redraw()
+	_refresh_highlighters()
+	_sync_live_ink_viewport()
+	if overlay != null:
+		overlay.queue_redraw()
+	_update_selection_menu()
+	_update_text_format_menu()
+
+
 func set_dark_mode(enabled: bool) -> void:
 	if dark_mode == enabled:
 		return
 	dark_mode = enabled
 	_apply_dark_mode_materials()
-	_refresh()
+	_refresh_dark_mode_only()
 
 
 func set_dark_mode_invert_images(enabled: bool) -> void:
@@ -2196,7 +2303,7 @@ func set_dark_mode_invert_images(enabled: bool) -> void:
 		return
 	dark_mode_invert_images = enabled
 	_apply_dark_mode_materials()
-	_refresh()
+	_refresh_dark_mode_only()
 
 
 func set_dark_pdf_contrast(val: float) -> void:
@@ -2207,7 +2314,32 @@ func set_dark_pdf_contrast(val: float) -> void:
 		_refresh()
 
 
+# The two lists the page is painted from, split out of _ordered_images again after images
+# were added or removed without a full rebuild.
+var _img_lists_stale := false
+
+
+func _split_ordered_images() -> void:
+	_img_lists_stale = false
+	_cached_pdf_pages.clear()
+	_cached_non_pdf_images.clear()
+	_pdf_pages_y_sorted = true
+	_pdf_max_page_h = 0.0
+	var prev_y := -INF
+	for it: NoteImage in _ordered_images:
+		if not it.is_pdf_document_page():
+			_cached_non_pdf_images.append(it)
+			continue
+		if not is_zero_approx(it.rotation) or it.rect.position.y < prev_y:
+			_pdf_pages_y_sorted = false
+		prev_y = it.rect.position.y
+		_pdf_max_page_h = maxf(_pdf_max_page_h, it.rect.size.y)
+		_cached_pdf_pages.append(it)
+
+
 func _queue_base_layers_redraw() -> void:
+	if _img_lists_stale and not _batches_dirty:
+		_split_ordered_images()
 	if bg_hl_layer != null:
 		if not _bg_hl_strokes.is_empty() or _bg_hl_had_content or _batches_dirty:
 			bg_hl_layer.queue_redraw()
@@ -2277,14 +2409,17 @@ func _has_visible_ink(view: Rect2) -> bool:
 func _refresh() -> void:
 	if viewport == null:
 		return
+	_shown_zoom = zoom
 	_update_grid_shader()
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_invalidate()
 	_queue_base_layers_redraw()
 	_refresh_highlighters()
 	if ink_viewport != null:
 		var ink_empty := not _has_visible_ink(_visible_world_rect())
 		if not ink_empty or not _ink_vp_was_empty:
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_flat_invalidate()
 			ink_layer.queue_redraw()
 			_ink_vp_was_empty = ink_empty
 	_sync_live_ink_viewport()
@@ -2309,8 +2444,13 @@ func _flush_navigation_refresh() -> void:
 	_nav_refresh_pending = false
 	if viewport == null or not is_inside_tree():
 		return
+	_track_nav_speed()
+	if not is_equal_approx(zoom, _shown_zoom):
+		_shown_zoom = zoom
+		zoom_shown.emit(zoom)
 	_update_grid_shader()
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_invalidate()
 	_queue_base_layers_redraw()
 	if _batches_dirty or not _mid_hl_strokes.is_empty() or (hl_composite != null and hl_composite.visible):
 		_refresh_highlighters()
@@ -2318,6 +2458,7 @@ func _flush_navigation_refresh() -> void:
 		var ink_empty := not _has_visible_ink(_visible_world_rect())
 		if not ink_empty or not _ink_vp_was_empty:
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_flat_invalidate()
 			ink_layer.queue_redraw()
 			_ink_vp_was_empty = ink_empty
 	_sync_live_ink_viewport()
@@ -2342,6 +2483,7 @@ func _refresh_live_stroke() -> void:
 			var lyr: Node2D = entry.get("layer", null)
 			if vp != null and lyr != null:
 				vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+				_flat_invalidate()
 				lyr.queue_redraw()
 			else:
 				_refresh_highlighters()
@@ -2442,6 +2584,8 @@ func _draw_live_ink() -> void:
 	var disp_col := _display_color(live.color)
 	if live.has_fill_geometry():
 		live_ink_layer.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+	for fm in live.get_frozen_meshes():
+		live_ink_layer.draw_mesh(fm, null, Transform2D.IDENTITY, disp_col)
 	if live.mesh != null and live.mesh.get_surface_count() > 0:
 		live_ink_layer.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
 	if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
@@ -2476,7 +2620,7 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 		_stroke_to_chunk.erase(s)
 		var ch_strokes: Array = chunk["strokes"]
 		ch_strokes.erase(s)
-		chunk["dirty"] = true
+		_touch_chunk(chunk)
 		if s.is_highlighter and s.hl_layer == 0:
 			_mid_hl_strokes.erase(s)
 		if not _batches_dirty:
@@ -2517,6 +2661,858 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 	return mask
 
 
+# ---- Flattened page. Paper, highlighters and ink are three full-screen layers (two with
+# shaders) that would be composited again for every frame, even if only the cursor or the
+# pen tip moved. Once the page has been still for a moment they are baked into one image.
+const FLAT_DELAY := 0.12
+var _flat_vp: SubViewport = null
+var _flat_shown: TextureRect = null
+var _flat_parts: Array[Control] = []
+var _flat_timer: Timer = null
+var _flat_on := false
+var _flat_dirty_frame := 0
+
+
+func _flat_invalidate() -> void:
+	if _flat_on:
+		_flat_on = false
+		_flat_shown.visible = false
+		for n: CanvasItem in [shown, hl_composite, ink_shown]:
+			n.visibility_layer = 1
+	_flat_dirty_frame = Engine.get_process_frames()
+	if not _history_check_queued:
+		_history_check_queued = true
+		_check_history.call_deferred()
+	if _flat_timer != null and is_inside_tree():
+		_flat_timer.start()
+
+
+var _history_check_queued := false
+var _history_state := -1
+var _shown_zoom := 1.0
+var _off_content := false
+
+
+# Tells the workspace when undo/redo become (un)available, and keeps the history of a long
+# session from growing without end.
+func _check_history() -> void:
+	_history_check_queued = false
+	var cap := 300 if low_ram_mode else 3000
+	while undo_stack.size() > cap:
+		undo_stack.pop_front()
+	var state := (0 if undo_stack.is_empty() else 1) | (0 if redo_stack.is_empty() else 2)
+	if state != _history_state:
+		_history_state = state
+		history_changed.emit()
+
+
+# ---- Lower ink resolution while the page moves, only on devices that cannot keep up.
+# Weak graphics chips spend most of a panning frame on the supersampled ink image; nobody
+# can see that detail in motion. Sharpness returns as soon as the page rests.
+var adaptive_nav_quality := true
+var _nav_ss_limit := 0.0          # 0 = full quality
+var _nav_last_usec := 0
+var _nav_last_frame := 0
+var _nav_slow_score := 0
+var _nav_is_slow := false
+var _nav_slow_msec := 0
+
+
+func _track_nav_speed() -> void:
+	if not adaptive_nav_quality or _live_resizing or supersample <= 1:
+		return
+	var now := Time.get_ticks_usec()
+	var frame := Engine.get_process_frames()
+	if frame == _nav_last_frame + 1:
+		var ms := float(now - _nav_last_usec) / 1000.0
+		var hz := DisplayServer.screen_get_refresh_rate()
+		var target := 1000.0 / (hz if hz > 20.0 else 60.0)
+		if Engine.max_fps > 0:
+			target = maxf(target, 1000.0 / Engine.max_fps)
+		_nav_slow_score = clampi(_nav_slow_score + (1 if ms > maxf(26.0, target * 1.7) else -1), 0, 8)
+		if _nav_slow_score >= 6 and not _nav_is_slow:
+			_nav_is_slow = true
+			_nav_slow_msec = Time.get_ticks_msec()
+	else:
+		_nav_slow_score = 0
+		if _nav_is_slow and Time.get_ticks_msec() - _nav_slow_msec > 120000:
+			_nav_is_slow = false   # try full quality again now and then
+	_nav_last_usec = now
+	_nav_last_frame = frame
+	if _nav_is_slow and _nav_ss_limit == 0.0:
+		_nav_ss_limit = 1.0
+		_commit_viewport_resize()
+
+
+func _end_nav_quality() -> void:
+	if _nav_ss_limit != 0.0:
+		_nav_ss_limit = 0.0
+		_commit_viewport_resize()
+
+
+# ---- "Is there anything on screen?", asked once each time the page comes to rest.
+func _update_off_content() -> void:
+	var off := false
+	if not draw_order.is_empty() and live == null:
+		var view := _visible_world_rect()
+		off = not _has_visible_ink(view)
+		if off:
+			for it: NoteImage in images:
+				if view.intersects(it.get_bounds()):
+					off = false
+					break
+		if off:
+			for t: NoteText in texts:
+				if view.intersects(t.get_bounds()):
+					off = false
+					break
+		if off:
+			off = _collect_candidate_strokes_in_rect(view, true, true).is_empty()
+	if off != _off_content:
+		_off_content = off
+		off_content_changed.emit(off)
+
+
+func is_off_content() -> bool:
+	return _off_content
+
+
+func go_to_nearest_content() -> void:
+	var mid := _visible_world_rect().get_center()
+	var best := INF
+	var target := mid
+	for it in draw_order:
+		var b: Rect2 = (it as Stroke).bounds if it is Stroke else it.get_bounds()
+		var q := mid.clamp(b.position, b.end)
+		var d := q.distance_squared_to(mid)
+		if d < best:
+			best = d
+			target = q
+	if best < INF:
+		_center_view_on(target)
+
+
+func _center_view_on(world_p: Vector2, z := 0.0) -> void:
+	var nz := z if z > 0.0 else zoom
+	animate_view_to(world_p - size * 0.5 / nz, nz)
+
+
+func fit_content() -> void:
+	var all := Rect2()
+	var first := true
+	for it in draw_order:
+		var b: Rect2 = (it as Stroke).bounds if it is Stroke else it.get_bounds()
+		all = b if first else all.merge(b)
+		first = false
+	if first:
+		reset_view()
+		return
+	var room := (size - Vector2(80, 160)).max(Vector2(80, 80))
+	var z := clampf(minf(room.x / maxf(all.size.x, 1.0), room.y / maxf(all.size.y, 1.0)), 0.05, 2.0)
+	_center_view_on(all.get_center(), z)
+	zoom_shown.emit(z)
+
+
+func set_zoom_centered(z: float) -> void:
+	var nz := clampf(z, 0.05, 90.0)
+	_center_view_on(origin + size * 0.5 / zoom, nz)
+	zoom_shown.emit(nz)
+
+
+func pan_by_pixels(d: Vector2) -> void:
+	_stop_pan_inertia(true)
+	origin += d / zoom
+	_refresh_navigation()
+
+
+func select_all_items() -> void:
+	if draw_order.is_empty():
+		return
+	_request_tool_shortcut(Tool.LASSO_SELECT)
+	_reattach_detached_selected_strokes()
+	selected_strokes = strokes.duplicate()
+	selected_images = images.duplicate()
+	selected_texts = texts.duplicate()
+	_recalculate_selection_bounds()
+	_refresh()
+
+
+var _nudge_msec := 0
+
+
+# Arrow keys move the selection; a run of key presses is one undo step.
+func nudge_selection(d: Vector2) -> void:
+	if not _has_selection() or selection_drag_mode != 0:
+		return
+	_end_selection_live_proxy()
+	_detach_selected_strokes_for_edit()
+	var now := Time.get_ticks_msec()
+	var join: bool = now - _nudge_msec < 800 and not undo_stack.is_empty() and undo_stack[-1].get("nudge", false)
+	if join:
+		_restore_orig_from_undo(undo_stack.pop_back())
+	else:
+		_cache_selection_original_data()
+	selection_move_offset = d
+	_apply_selection_move_offset()
+	_record_transform_undo()
+	undo_stack[-1]["nudge"] = true
+	_nudge_msec = now
+	selection_orig_strokes_data.clear()
+	selection_orig_images_data.clear()
+	selection_orig_texts_data.clear()
+	mark_content_dirty()
+	_refresh_selection_edit()
+
+
+func _restore_orig_from_undo(a: Dictionary) -> void:
+	selection_orig_strokes_data = a["old_strokes"]
+	selection_orig_images_data = a["old_images"]
+	selection_orig_texts_data = a["old_texts"]
+
+
+func _setup_flat_layer() -> void:
+	_flat_shown = TextureRect.new()
+	_flat_shown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_flat_shown.stretch_mode = TextureRect.STRETCH_SCALE
+	_flat_shown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	_flat_shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_flat_shown.visible = false
+	_flat_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_flat_shown)
+	_flat_timer = Timer.new()
+	_flat_timer.one_shot = true
+	_flat_timer.wait_time = FLAT_DELAY
+	_flat_timer.timeout.connect(_bake_flat_layer)
+	add_child(_flat_timer)
+
+
+func _bake_flat_layer() -> void:
+	if viewport == null or not visible or _tab_hibernated or _live_resizing:
+		return
+	# Count frames too: on a slow device one frame can outlast the timer mid-gesture.
+	if panning or _pan_inertia_active or live_erasing or not _chunk_jobs.is_empty() or Engine.get_process_frames() - _flat_dirty_frame < 5:
+		_flat_timer.start()
+		return
+	if _nav_ss_limit != 0.0:
+		_end_nav_quality()   # redraws sharp, and comes back here afterwards
+		return
+	_update_off_content()
+	if _sel_live_active or _sel_live_base_node.visible:
+		return
+	if _flat_vp == null:
+		_flat_vp = SubViewport.new()
+		_flat_vp.size_2d_override_stretch = true
+		_flat_vp.disable_3d = true
+		_flat_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		add_child(_flat_vp)
+		for src: Control in [shown, hl_composite, ink_shown]:
+			var n: Control = TextureRect.new() if src is TextureRect else ColorRect.new()
+			if n is TextureRect:
+				(n as TextureRect).expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+				(n as TextureRect).stretch_mode = TextureRect.STRETCH_SCALE
+			n.texture_filter = src.texture_filter
+			_flat_vp.add_child(n)
+			_flat_parts.append(n)
+		_flat_shown.texture = _flat_vp.get_texture()
+	var logical := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
+	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	if _flat_vp.size != phys:
+		_flat_vp.size = phys
+	if _flat_vp.size_2d_override != logical:
+		_flat_vp.size_2d_override = logical
+	var srcs: Array[Control] = [shown, hl_composite, ink_shown]
+	for i in 3:
+		var n := _flat_parts[i]
+		n.size = size
+		n.visible = srcs[i].visible
+		n.material = srcs[i].material
+		if n is TextureRect:
+			(n as TextureRect).texture = (srcs[i] as TextureRect).texture
+	_flat_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	get_tree().process_frame.connect(_show_flat_layer, CONNECT_ONE_SHOT)
+
+
+# One frame later the baked image exists; swap it in unless the page changed meanwhile.
+func _show_flat_layer() -> void:
+	if not is_inside_tree() or _flat_vp == null or not _flat_timer.is_stopped() or _sel_live_active or _live_resizing:
+		return
+	_flat_on = true
+	_flat_shown.visible = true
+	for n: CanvasItem in [shown, hl_composite, ink_shown]:
+		n.visibility_layer = 0
+
+
+func _touch_chunk(ch: Dictionary) -> void:
+	ch["dirty"] = true
+	ch["ver"] = int(ch["ver"]) + 1
+
+
+# Finds item in a big array, starting from where it was last seen. Native search is the
+# fallback, so this stays cheap however long the note is.
+static func _index_of(arr: Array, item: Object, hint: int) -> int:
+	var n := arr.size()
+	if hint >= 0 and hint < n and arr[hint] == item:
+		return hint
+	if hint >= 0:
+		for d in range(1, 17):
+			if hint - d >= 0 and hint - d < n and arr[hint - d] == item:
+				return hint - d
+			if hint + d < n and arr[hint + d] == item:
+				return hint + d
+	return arr.rfind(item)
+
+
+func _find_stroke(s: Stroke) -> int:
+	s.st_hint = _index_of(strokes, s, s.st_hint)
+	return s.st_hint
+
+
+func _find_in_order(item: Object) -> int:
+	if item is Stroke:
+		var s: Stroke = item
+		s.ord_hint = _index_of(draw_order, s, s.ord_hint)
+		return s.ord_hint
+	return draw_order.rfind(item)
+
+
+func _extend_chunk(ch: Dictionary, add: Array) -> bool:
+	if ch.get("kind", "") != "mesh" or ch["use_opacity_rgb"]:
+		return false
+	var total: int = ch["vert_count"]
+	var b: Rect2 = ch["bounds"]
+	for s: Stroke in add:
+		total += s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
+		b = b.merge(s.bounds) if b.size != Vector2.ZERO else s.bounds
+	if total > CHUNK_MAX_VERTS or maxf(b.size.x, b.size.y) > CHUNK_SPLIT_DIST:
+		return false
+	(ch["strokes"] as Array).append_array(add)
+	for s: Stroke in add:
+		_stroke_to_chunk[s] = ch
+	ch["bounds"] = b
+	ch["vert_count"] = total
+	_touch_chunk(ch)
+	return true
+
+
+# Puts s into the render batches at its place in draw_order. home/ci name the chunk slot
+# of a stroke it replaces, if known.
+func _insert_stroke_into_batches(s: Stroke, home: Dictionary, ci: int, oi: int) -> int:
+	var mask := _stroke_layer_mask(s)
+	if _batches_dirty:
+		return mask
+	if not home.is_empty() and home["gen"] == _batch_build_count:
+		_put_in_chunk(s, home, ci)
+		if s.is_highlighter:
+			_mid_hl_strokes.append(s)
+		return mask
+	if s.is_highlighter:
+		return _append_stroke_to_batches(s)
+	# Next to its nearest neighbour below, or failing that above.
+	for dir: int in [-1, 1]:
+		for k in range(1, 65):
+			var i := oi + dir * k
+			if i < 0 or i >= draw_order.size():
+				break
+			var nb: Object = draw_order[i]
+			if nb is Stroke:
+				if (nb as Stroke).is_highlighter:
+					continue
+				if _stroke_to_chunk.has(nb):
+					var ch: Dictionary = _stroke_to_chunk[nb]
+					_put_in_chunk(s, ch, (ch["strokes"] as Array).rfind(nb) + (1 if dir < 0 else 0))
+					return mask
+			elif not (nb is NoteText):
+				continue
+			for bi in range(_ink_batches.size() - 1, -1, -1):
+				var ent: Dictionary = _ink_batches[bi]
+				if ent.get("stroke") == nb or ent.get("text") == nb:
+					_ink_batches.insert(bi + (1 if dir < 0 else 0), {"kind": "dynamic_stroke", "stroke": s})
+					_dynamic_ink_strokes[s] = true
+					return mask
+	_invalidate_render_batches()
+	return mask
+
+
+func _put_in_chunk(s: Stroke, ch: Dictionary, ci: int) -> void:
+	var list: Array = ch["strokes"]
+	list.insert(clampi(ci, 0, list.size()), s)
+	_stroke_to_chunk[s] = ch
+	var cb: Rect2 = ch["bounds"]
+	ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
+	_touch_chunk(ch)
+
+
+# Replaces strokes sitting at index si (strokes) / oi (draw_order) by others, updating the
+# note and its render batches in place. Used for erasing and, reversed, for undoing it.
+func _swap_strokes(old_list: Array, new_list: Array, si: int, oi: int) -> int:
+	var mask := 0
+	var home := {}
+	var ci := 0
+	if not old_list.is_empty() and not _batches_dirty and _stroke_to_chunk.has(old_list[0]):
+		home = _stroke_to_chunk[old_list[0]]
+		ci = (home["strokes"] as Array).find(old_list[0])
+	for s: Stroke in old_list:
+		mask |= _remove_stroke_from_batches(s)
+		s.st_hint = si
+		s.ord_hint = oi
+		var a := _find_stroke(s)
+		if a >= 0:
+			strokes.remove_at(a)
+		var o := _find_in_order(s)
+		if o >= 0:
+			draw_order.remove_at(o)
+	si = clampi(si, 0, strokes.size())
+	oi = clampi(oi, 0, draw_order.size())
+	for k in new_list.size():
+		var s: Stroke = new_list[k]
+		strokes.insert(si + k, s)
+		draw_order.insert(oi + k, s)
+		s.st_hint = si + k
+		s.ord_hint = oi + k
+	for k in new_list.size():
+		mask |= _insert_stroke_into_batches(new_list[k], home, ci + k, oi + k)
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+	return mask
+
+
+# Removes items from the note and returns the undo steps that put each one back exactly
+# where it was, stacking order included.
+func _remove_items_as_ops(rm_strokes: Array, rm_images: Array, rm_texts: Array, from_batches: bool = true) -> Array:
+	var ops: Array = []
+	if rm_strokes.size() > 200:
+		# Many at once: one pass over the note beats many single removals.
+		var rm := {}
+		for s: Stroke in rm_strokes:
+			rm[s] = true
+			if from_batches:
+				_remove_stroke_from_batches(s)
+		var st_at: Array = []
+		var ord_at: Array = []
+		var kept: Array[Stroke] = []
+		for i in strokes.size():
+			if rm.has(strokes[i]):
+				st_at.append([i, strokes[i]])
+			else:
+				kept.append(strokes[i])
+		var kept_order: Array = []
+		for i in draw_order.size():
+			if rm.has(draw_order[i]):
+				ord_at.append([i, draw_order[i]])
+			else:
+				kept_order.append(draw_order[i])
+		strokes = kept
+		draw_order = kept_order
+		ops.append({"k": "bulk", "st": st_at, "ord": ord_at})
+	else:
+		for s: Stroke in rm_strokes:
+			var si := _find_stroke(s)
+			var oi := _find_in_order(s)
+			if si < 0 or oi < 0:
+				continue
+			if from_batches:
+				_remove_stroke_from_batches(s)
+			strokes.remove_at(si)
+			draw_order.remove_at(oi)
+			ops.append({"k": "s", "old": [s], "new": [], "i": si, "o": oi})
+	for img: NoteImage in rm_images:
+		var ii := images.find(img)
+		var oi := _find_in_order(img)
+		if ii < 0 or oi < 0:
+			continue
+		images.remove_at(ii)
+		draw_order.remove_at(oi)
+		_ordered_images.erase(img)
+		_img_lists_stale = true
+		ops.append({"k": "i", "item": img, "i": ii, "o": oi})
+	for txt: NoteText in rm_texts:
+		var ti := texts.find(txt)
+		var oi := _find_in_order(txt)
+		if ti < 0 or oi < 0:
+			continue
+		texts.remove_at(ti)
+		draw_order.remove_at(oi)
+		if from_batches:
+			_remove_text_from_batches(txt)
+		ops.append({"k": "t", "item": txt, "i": ti, "o": oi})
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
+	return ops
+
+
+static func _merge_back(arr: Array, entries: Array) -> Array:
+	var out: Array = []
+	out.resize(arr.size() + entries.size())
+	var e := 0
+	var a := 0
+	for i in out.size():
+		if e < entries.size() and entries[e][0] == i:
+			out[i] = entries[e][1]
+			e += 1
+		else:
+			out[i] = arr[a]
+			a += 1
+	return out
+
+
+func _undo_ops(ops: Array) -> int:
+	var mask := 0
+	for j in range(ops.size() - 1, -1, -1):
+		var op: Dictionary = ops[j]
+		match op["k"]:
+			"s":
+				mask |= _swap_strokes(op["new"], op["old"], op["i"], op["o"])
+			"bulk":
+				strokes.assign(_merge_back(strokes, op["st"]))
+				draw_order = _merge_back(draw_order, op["ord"])
+				_invalidate_render_batches()
+				mask |= 7
+			"i":
+				images.insert(mini(op["i"], images.size()), op["item"])
+				draw_order.insert(mini(op["o"], draw_order.size()), op["item"])
+				_rebuild_ordered_images()
+				mask |= 1
+			"t":
+				var txt: NoteText = op["item"]
+				texts.insert(mini(op["i"], texts.size()), txt)
+				draw_order.insert(mini(op["o"], draw_order.size()), txt)
+				# Text separates the ink below it from the ink above it.
+				_invalidate_render_batches()
+				mask |= 4
+	if not _batches_dirty:
+		_cached_draw_order_size = draw_order.size()
+		_cached_images_size = images.size()
+	return mask
+
+
+func _redo_ops(ops: Array) -> int:
+	var mask := 0
+	for op: Dictionary in ops:
+		match op["k"]:
+			"s":
+				mask |= _swap_strokes(op["old"], op["new"], op["i"], op["o"])
+			"bulk":
+				var rm: Array = []
+				for e in op["st"]:
+					rm.append(e[1])
+				_remove_items_as_ops(rm, [], [])
+				mask |= 7
+			"i":
+				_remove_items_as_ops([], [op["item"]], [])
+				mask |= 1
+			"t":
+				_remove_items_as_ops([], [], [op["item"]])
+				mask |= 4
+	return mask
+
+
+func _rebuild_ordered_images() -> void:
+	if _batches_dirty:
+		return
+	_ordered_images.clear()
+	_img_lists_stale = true
+	for item in draw_order:
+		if item is NoteImage:
+			_ordered_images.append(item)
+			_img_lists_stale = true
+	_cached_images_size = images.size()
+
+
+# ---- Background chunk building
+
+func _lod_level() -> int:
+	var win := get_window()
+	var px := zoom * (win.content_scale_factor if win != null else 1.0) * canvas_render_scale
+	for l in range(LOD_LEVELS.size() - 1, 0, -1):
+		if px < LOD_LEVELS[l][0]:
+			return l
+	return 0
+
+
+func _begin_chunk_draw() -> void:
+	_chunk_draw_serial += 1
+	_chunk_draw_t0 = Time.get_ticks_usec()
+
+
+func _sync_build_affordable(verts: int) -> bool:
+	return _chunk_force_sync or Time.get_ticks_usec() - _chunk_draw_t0 + verts * _usec_per_vert < SYNC_BUILD_BUDGET_USEC
+
+
+# Returns the mesh to draw for a chunk right now, or null. Anything edited is brought up
+# to date immediately; geometry that was never on screen may arrive a few frames later.
+func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
+	ch["used"] = _chunk_draw_serial
+	if level > 0:
+		var lods: Dictionary = ch["lods"]
+		var e: Variant = lods.get(level)
+		if e != null and e[1] == ch["ver"]:
+			return e[0]
+		if e != null or _sync_build_affordable(int(ch["vert_count"]) / 12):
+			lods[level] = [_mesh_from_job(_run_chunk_build(ch["strokes"], level, ch["use_opacity_rgb"])), ch["ver"]]
+			return lods[level][0]
+		_want_chunk(ch, level)
+		if not ch["dirty"]:
+			return ch["mesh"]
+		return _any_lod(ch)
+	if ch["dirty"]:
+		var cold := 0
+		for s: Stroke in ch["strokes"]:
+			if s._cold:
+				cold += 1
+				if cold > COLD_STROKES_SYNC_MAX:
+					break
+		if cold > COLD_STROKES_SYNC_MAX and not _sync_build_affordable(ch["vert_count"]):
+			_want_chunk(ch, 0)
+			return _any_lod(ch)
+		var t0 := Time.get_ticks_usec()
+		_rebuild_single_chunk(ch)
+		if cold > COLD_STROKES_SYNC_MAX:
+			_note_build_cost(Time.get_ticks_usec() - t0, ch["vert_count"])
+	return ch["mesh"]
+
+
+func _note_build_cost(usec: int, verts: int) -> void:
+	if verts > 500:
+		_usec_per_vert = lerpf(_usec_per_vert, clampf(float(usec) / verts, 0.05, 20.0), 0.3)
+
+
+static func _any_lod(ch: Dictionary) -> ArrayMesh:
+	var lods: Dictionary = ch["lods"]
+	for l in range(1, LOD_LEVELS.size()):
+		if lods.has(l) and lods[l][1] == ch["ver"]:
+			return lods[l][0]
+	return null
+
+
+func _want_chunk(ch: Dictionary, level: int) -> void:
+	var tag: int = ch["ver"] * 8 + level
+	if ch["job"] == tag or ch["want"] == tag:
+		return
+	ch["want"] = tag
+	_chunk_want.append([ch, level])
+	if not _chunk_pump_pending:
+		_chunk_pump_pending = true
+		_pump_chunk_jobs.call_deferred()
+
+
+var _last_pen_msec := -10000
+
+
+func _pump_chunk_jobs() -> void:
+	_chunk_pump_pending = false
+	if _chunk_want.is_empty() or _is_disposed or not is_inside_tree():
+		return
+	var max_jobs := 1 if low_ram_mode else clampi(OS.get_processor_count() - 1, 1, 3)
+	if _chunk_jobs.size() >= max_jobs:
+		return    # finishing jobs call this again
+	# Nearest to the middle of the view first; forget what has scrolled away since.
+	var view := _visible_world_rect()
+	# Between pen strokes, leave the processor to the pen: build only what is on screen.
+	var writing := live != null or Time.get_ticks_msec() - _last_pen_msec < 800
+	var ahead := view if writing else _chunk_lookahead_rect(view)
+	var center := view.get_center()
+	var order: Array = []
+	for w: Array in _chunk_want:
+		var ch: Dictionary = w[0]
+		ch["want"] = -1
+		var cb: Rect2 = ch["bounds"]
+		if ch["gen"] == _batch_build_count and ahead.intersects(cb):
+			order.append([center.distance_squared_to(cb.get_center()) + (0.0 if view.intersects(cb) else 1e12), order.size(), w])
+	order.sort()
+	_chunk_want = []
+	var wi := 0
+	while _chunk_jobs.size() < max_jobs and wi < order.size():
+		var entries: Array = []
+		var verts := 0
+		while wi < order.size() and verts < CHUNK_MAX_VERTS:
+			var ch: Dictionary = order[wi][2][0]
+			var level: int = order[wi][2][1]
+			wi += 1
+			var tag: int = ch["ver"] * 8 + level
+			if ch["job"] == tag:
+				continue
+			if (level == 0 and not ch["dirty"]) or (level > 0 and ch["lods"].has(level) and ch["lods"][level][1] == ch["ver"]):
+				continue
+			ch["job"] = tag
+			var clones: Array = []
+			for s: Stroke in ch["strokes"]:
+				clones.append(s.render_clone())
+			entries.append({"ch": ch, "tag": tag, "level": level, "clones": clones, "op": ch["use_opacity_rgb"], "out": {}})
+			verts += int(ch["vert_count"]) if level == 0 else int(ch["vert_count"]) / 12
+		if entries.is_empty():
+			break
+		var job := {"entries": entries, "usec": 0}
+		var tid := WorkerThreadPool.add_task(func():
+			var t0 := Time.get_ticks_usec()
+			for e: Dictionary in entries:
+				e["out"] = InkCanvas._run_chunk_build(e["clones"], e["level"], e["op"])
+			job["usec"] = Time.get_ticks_usec() - t0
+			_on_chunk_job_done.call_deferred(job)
+		, false, "ink_chunks")
+		job["tid"] = tid
+		_chunk_jobs[tid] = job
+	for i in range(wi, order.size()):
+		_want_chunk(order[i][2][0], order[i][2][1])
+
+
+func _chunk_lookahead_rect(view: Rect2) -> Rect2:
+	return view.grow_individual(view.size.x * 0.25, view.size.y * 0.75, view.size.x * 0.25, view.size.y * 0.75)
+
+
+# Merges strokes into vertex/colour arrays. Runs on worker threads with clones, or on the
+# main thread with the strokes themselves.
+static func _run_chunk_build(list: Array, level: int, use_op: bool) -> Dictionary:
+	var verts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var col_buf := PackedColorArray()
+	var bounds := Rect2()
+	var has_b := false
+	var min_step: float = LOD_LEVELS[level][1]
+	var max_w: float = 1.8 / LOD_LEVELS[level][0] if level > 0 else 0.0
+	for s: Stroke in list:
+		var from := verts.size()
+		var col := Color(s.opacity, s.opacity, s.opacity, 1.0) if use_op else s.color
+		if level > 0 and s.append_lod_tris(verts, min_step, max_w):
+			col_buf.resize(verts.size() - from)
+			col_buf.fill(col)
+			cols.append_array(col_buf)
+		else:
+			var tris := s.ensure_tris()
+			if tris.is_empty():
+				continue
+			if not use_op and s.fill_alpha > 0.001 and not s.is_hull:
+				var ftris := s.ensure_fill_tris()
+				verts.append_array(ftris)
+				col_buf.resize(ftris.size())
+				col_buf.fill(Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+				cols.append_array(col_buf)
+			verts.append_array(tris)
+			col_buf.resize(tris.size())
+			col_buf.fill(col)
+			cols.append_array(col_buf)
+			if not use_op:
+				for extra_e in s.cached_extra_color_tris:
+					var etris: PackedVector2Array = extra_e["tris"]
+					verts.append_array(etris)
+					col_buf.resize(etris.size())
+					col_buf.fill(extra_e["color"] as Color)
+					cols.append_array(col_buf)
+		bounds = bounds.merge(s.bounds) if has_b else s.bounds
+		has_b = true
+	return {"verts": verts, "cols": cols, "bounds": bounds}
+
+
+func _mesh_from_job(out: Dictionary) -> ArrayMesh:
+	return _make_colored_batch_mesh(out["verts"], out["cols"])
+
+
+func _on_chunk_job_done(job: Dictionary) -> void:
+	if not _chunk_jobs.has(job["tid"]):
+		return    # already collected by _wait_chunk_jobs()
+	WorkerThreadPool.wait_for_task_completion(job["tid"])
+	_chunk_jobs.erase(job["tid"])
+	if _is_disposed or not is_inside_tree():
+		return
+	var view := _visible_world_rect()
+	for e: Dictionary in job["entries"]:
+		var ch: Dictionary = e["ch"]
+		if ch["job"] == e["tag"]:
+			ch["job"] = -1
+		if ch["gen"] != _batch_build_count:
+			continue
+		if view.intersects(ch["bounds"]):
+			_chunk_refresh_mask |= 2 if e["op"] else 4
+		if ch["ver"] * 8 + int(e["level"]) != e["tag"]:
+			continue    # edited meanwhile; the next draw asks again
+		var out: Dictionary = e["out"]
+		if e["level"] > 0:
+			ch["lods"][e["level"]] = [_mesh_from_job(out), ch["ver"]]
+			continue
+		if not ch["dirty"]:
+			continue
+		ch["mesh"] = _mesh_from_job(out) if not (out["verts"] as PackedVector2Array).is_empty() else null
+		ch["dirty"] = false
+		ch["used"] = _chunk_draw_serial
+		_built_verts += (out["verts"] as PackedVector2Array).size()
+		ch["bounds"] = out["bounds"]
+		ch["vert_count"] = (out["verts"] as PackedVector2Array).size()
+		_note_build_cost(job["usec"], ch["vert_count"] * (job["entries"] as Array).size())
+		var clones: Array = e["clones"]
+		for i in clones.size():
+			var s: Stroke = ch["strokes"][i]
+			if s._stale:
+				s.adopt_geometry(clones[i])
+	_pump_chunk_jobs()
+	# Re-rendering the ink for every finished job would be wasteful while many are queued.
+	if _chunk_jobs.is_empty() or Time.get_ticks_msec() - _last_chunk_refresh_msec >= 60:
+		_last_chunk_refresh_msec = Time.get_ticks_msec()
+		if not _chunk_refresh_pending:
+			_chunk_refresh_pending = true
+			_flush_chunk_refresh.call_deferred()
+
+
+func _flush_chunk_refresh() -> void:
+	_chunk_refresh_pending = false
+	var m := _chunk_refresh_mask
+	_chunk_refresh_mask = 0
+	if m != 0 and not _tab_hibernated:
+		_refresh_erase_mask(m)
+	_evict_far_chunks()
+
+
+func has_pending_chunks() -> bool:
+	return not _chunk_jobs.is_empty() or not _chunk_want.is_empty() or _chunk_refresh_pending
+
+
+func _wait_chunk_jobs() -> void:
+	for tid in _chunk_jobs:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_chunk_jobs.clear()
+	_chunk_want.clear()
+
+
+func _chunk_vert_budget() -> int:
+	if low_ram_mode:
+		return 500000
+	return 1500000 if OS.get_name() in ["Android", "iOS", "Web"] else 4000000
+
+
+# Keeps geometry memory bounded: beyond the budget, the chunks not drawn for longest lose
+# their meshes and triangles (never their simplified versions, which are tiny).
+func _evict_far_chunks() -> void:
+	var now := Time.get_ticks_msec()
+	if now - _last_chunk_evict_msec < 500:
+		return
+	_last_chunk_evict_msec = now
+	var built: Array = []
+	var total := 0
+	var lists: Array = [_ink_batches]
+	for key in _hl_color_batches:
+		lists.append(_hl_color_batches[key]["chunks"])
+	for list: Array in lists:
+		for ch: Dictionary in list:
+			if ch["kind"] == "mesh" and ch["mesh"] != null:
+				total += int(ch["vert_count"])
+				built.append(ch)
+	_built_verts = total
+	var budget := _chunk_vert_budget()
+	if total <= budget:
+		return
+	built.sort_custom(func(a, b): return a["used"] < b["used"])
+	var t0 := Time.get_ticks_usec()
+	for ch: Dictionary in built:
+		if total <= budget * 0.75 or int(ch["used"]) >= _chunk_draw_serial - 8 or Time.get_ticks_usec() - t0 > 2000:
+			break
+		total -= int(ch["vert_count"])
+		_built_verts = total
+		ch["mesh"] = null
+		ch["dirty"] = true
+		for s: Stroke in ch["strokes"]:
+			if s != live and not selected_strokes_map.has(s):
+				s.evict_geometry()
+
+
 func _add_erase_dynamic_piece(piece: Stroke) -> int:
 	_erase_dynamic_strokes[piece] = true
 	if not _batches_dirty:
@@ -2540,11 +3536,13 @@ func _refresh_erase_mask(mask: int) -> void:
 		return
 	if (mask & 1) != 0:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		_queue_base_layers_redraw()
 	if (mask & 2) != 0:
 		_refresh_highlighters()
 	if (mask & 4) != 0 and ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		ink_layer.queue_redraw()
 	if live == null and not _has_sel_live_aa_ink() and live_ink_shown != null and live_ink_shown.visible:
 		_sync_live_ink_viewport()
@@ -2586,7 +3584,7 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 					if int(tail.get("vert_count", 0)) + s_verts <= 8000:
 						(tail["strokes"] as Array).append(s)
 						_stroke_to_chunk[s] = tail
-						tail["dirty"] = true
+						_touch_chunk(tail)
 						tail["vert_count"] = int(tail.get("vert_count", 0)) + s_verts
 						added = true
 				if not added:
@@ -2618,7 +3616,8 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 			_dynamic_ink_strokes.erase(ms)
 			to_merge.append(ms)
 		_ink_batches.resize(start_i)
-		_append_merged_stroke_chunks(to_merge, _ink_batches, false)
+		if not _extend_chunk(_ink_batches[-1] if start_i > 0 else {}, to_merge):
+			_append_merged_stroke_chunks(to_merge, _ink_batches, false)
 	_cached_draw_order_size = draw_order.size()
 	return mask
 
@@ -2632,7 +3631,7 @@ func _detach_selected_strokes_for_edit() -> void:
 			var ch: Dictionary = _stroke_to_chunk[s]
 			_stroke_to_chunk.erase(s)
 			(ch["strokes"] as Array).erase(s)
-			ch["dirty"] = true
+			_touch_chunk(ch)
 			_detached_selected_strokes[s] = ch
 		elif _dynamic_ink_strokes.has(s):
 			_dynamic_ink_strokes.erase(s)
@@ -2656,26 +3655,18 @@ func _reattach_detached_selected_strokes() -> int:
 		return 0
 	var mask := 0
 	var keys := _detached_selected_strokes.keys()
-	var strokes_set: Dictionary = {}
-	var use_set := keys.size() >= 8 and strokes.size() >= 64
-	if use_set:
-		for st_all in strokes:
-			strokes_set[st_all] = true
 	for s_var in keys:
 		var s: Stroke = s_var
-		if use_set:
-			if not strokes_set.has(s):
-				continue
-		elif not strokes.has(s):
+		if _index_of(strokes, s, s.st_hint) < 0:
 			continue
 		var orig_ch: Variant = _detached_selected_strokes[s]
 		if not s.is_highlighter:
 			mask |= 4
-			if orig_ch is Dictionary and _ink_batches.has(orig_ch):
+			if orig_ch is Dictionary and orig_ch["gen"] == _batch_build_count:
 				if not _stroke_to_chunk.has(s):
 					(orig_ch["strokes"] as Array).append(s)
 					_stroke_to_chunk[s] = orig_ch
-					orig_ch["dirty"] = true
+					_touch_chunk(orig_ch)
 					var cb: Rect2 = orig_ch["bounds"]
 					orig_ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
 			elif not _stroke_to_chunk.has(s) and not _dynamic_ink_strokes.has(s):
@@ -2980,6 +3971,7 @@ func unload_hires_pdf_textures() -> void:
 		item.pdf_mem_bytes = 0
 	if viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		_queue_base_layers_redraw()
 
 
@@ -2987,6 +3979,9 @@ func set_tab_hibernated(hibernated: bool) -> void:
 	if _tab_hibernated == hibernated:
 		return
 	_tab_hibernated = hibernated
+	_flat_invalidate()
+	if hibernated and _flat_vp != null:
+		_flat_vp.size = Vector2i(2, 2)
 	if hibernated:
 		set_background_throttled(true)
 		if unload_inactive_tab_pdfs:
@@ -3217,6 +4212,7 @@ func _update_pdf_pages() -> void:
 		fell_back = true
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		_queue_base_layers_redraw()
 	var target_c := c + lookahead * 0.5
 	var sort_by_dist := func(a: NoteImage, b: NoteImage) -> bool:
@@ -3370,10 +4366,8 @@ func jump_to_pdf_page(page_num_1based: int) -> bool:
 			break
 	if target == null:
 		target = pdfs[target_idx]
-	_stop_pan_inertia(true)
 	var z := maxf(0.05, zoom)
-	origin = Vector2(target.rect.get_center().x - (size.x * 0.5) / z, target.rect.position.y - 16.0 / z)
-	_refresh()
+	animate_view_to(Vector2(target.rect.get_center().x - (size.x * 0.5) / z, target.rect.position.y - 16.0 / z), zoom)
 	_check_emit_pdf_view_changed()
 	pdf_view_changed.emit()
 	return true
@@ -3641,13 +4635,68 @@ func add_selection_to_custom_outline(depth: int = 0, color_hex: String = "") -> 
 		entry["show_thumb"] = true
 	if target_rect.size != Vector2.ZERO:
 		entry["rect"] = [target_rect.position.x, target_rect.position.y, target_rect.size.x, target_rect.size.y]
-	var ins_idx := custom_outline.size()
-	custom_outline.append(entry)
+	var slot := _outline_slot_for(top_y)
+	var ins_idx: int = slot["at"]
+	entry["depth"] = clampi(maxi(depth, int(slot["depth"])), 0, 4)
+	custom_outline.insert(ins_idx, entry)
 	_custom_outline_ver += 1
 	mark_content_dirty()
 	_last_reported_custom_outline_idx = -1
 	pdf_view_changed.emit()
 	return ins_idx
+
+
+# A new entry goes where its spot is on the page, as a sibling of the one before it. Lists the
+# user ordered differently keep their order; there it is added at the end.
+func _outline_slot_for(top_y: float) -> Dictionary:
+	var at := custom_outline.size()
+	var last := -INF
+	for i in custom_outline.size():
+		var y := float(custom_outline[i].get("top_y", 0.0))
+		if y < last - 0.5:
+			return {"at": custom_outline.size(), "depth": 0}
+		last = y
+		if y > top_y + 0.5 and at == custom_outline.size():
+			at = i
+	return {"at": at, "depth": int(custom_outline[at - 1].get("depth", 0)) if at > 0 else 0}
+
+
+func add_outline_entry_here(entry_title := "") -> int:
+	var z := maxf(0.05, zoom)
+	var slot := _outline_slot_for(origin.y + (size.y * CUSTOM_OUTLINE_TOP_FRAC) / z)
+	return add_custom_outline_entry(entry_title, slot["depth"], slot["at"])
+
+
+## Moves an entry with everything below it in the hierarchy to `to` (an index in the list
+## without the moved block) and shifts the whole block to a new depth.
+func move_custom_outline_block(from: int, count: int, to: int, depth_delta: int) -> void:
+	if from < 0 or from + count > custom_outline.size():
+		return
+	var block := custom_outline.slice(from, from + count)
+	var rest := custom_outline.slice(0, from) + custom_outline.slice(from + count)
+	for e in block:
+		e["depth"] = clampi(int(e.get("depth", 0)) + depth_delta, 0, 4)
+	to = clampi(to, 0, rest.size())
+	var next: Array[Dictionary] = []
+	next.assign(rest.slice(0, to) + block + rest.slice(to))
+	_replace_custom_outline(next)
+
+
+func _replace_custom_outline(next: Array[Dictionary]) -> void:
+	custom_outline = next
+	_custom_outline_ver += 1
+	mark_content_dirty()
+	_last_reported_custom_outline_idx = -1
+	pdf_view_changed.emit()
+
+
+## For undo: the list as it is now, to be handed back to restore_custom_outline().
+func copy_custom_outline() -> Array[Dictionary]:
+	return custom_outline.duplicate(true)
+
+
+func restore_custom_outline(copy: Array[Dictionary]) -> void:
+	_replace_custom_outline(copy)
 
 
 func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = -1, color_hex: String = "") -> int:
@@ -3889,21 +4938,19 @@ func jump_to_custom_outline_entry(idx: int) -> bool:
 	if idx < 0 or idx >= custom_outline.size():
 		return false
 	var it: Dictionary = custom_outline[idx]
-	_stop_pan_inertia(true)
 	var z := maxf(0.05, zoom)
 	var vw := size.x if size.x > 1.0 else 1280.0
 	var vh := size.y if size.y > 1.0 else 800.0
 	var cx := float(it.get("cx", 0.0))
 	var top_y := float(it.get("top_y", it.get("cy", 0.0)))
-	origin = Vector2(cx - (vw * 0.5) / z, top_y - (vh * CUSTOM_OUTLINE_TOP_FRAC) / z)
 	var r_var: Variant = it.get("rect", null)
 	if r_var is Array and (r_var as Array).size() == 4:
 		_outline_jump_flash_rect = Rect2(float(r_var[0]), float(r_var[1]), float(r_var[2]), float(r_var[3]))
 	else:
 		_outline_jump_flash_rect = Rect2(cx - 80.0 / z, top_y, 160.0 / z, 40.0 / z)
-	_outline_jump_flash_until_msec = Time.get_ticks_msec() + 750
+	_outline_jump_flash_until_msec = Time.get_ticks_msec() + 1000
+	animate_view_to(Vector2(cx - (vw * 0.5) / z, top_y - (vh * CUSTOM_OUTLINE_TOP_FRAC) / z), zoom)
 	_update_process_state()
-	_refresh()
 	_last_reported_custom_outline_idx = idx
 	_check_emit_pdf_view_changed()
 	pdf_view_changed.emit()
@@ -3942,7 +4989,43 @@ func _record_pan_sample(origin_delta_screen_px: Vector2) -> void:
 		_pan_samples.remove_at(0)
 
 
+const Motion := preload("res://motion.gd")
+var _cam_tween: Tween = null
+var MENU_BTN := Vector2(42, 42) if UiIcons.touch_ui() else Vector2(32, 30)
+
+
+# Glides the view to a new place. Any touch, scroll or zoom takes over at once, and on a
+# device that already struggles with panning the view simply jumps.
+func animate_view_to(new_origin: Vector2, new_zoom: float) -> void:
+	_stop_pan_inertia(true)
+	var mid0 := origin + size * 0.5 / zoom
+	var mid1 := new_origin + size * 0.5 / new_zoom
+	var z0 := zoom
+	var far := mid0.distance_to(mid1) * minf(z0, new_zoom) > size.length() * 6.0
+	if not Motion.enabled or _nav_is_slow or far or not is_visible_in_tree() or size.x < 2.0:
+		origin = new_origin
+		zoom = new_zoom
+		_refresh()
+		return
+	_cam_tween = create_tween()
+	_cam_tween.tween_method(func(t: float):
+		zoom = z0 * pow(new_zoom / z0, t)
+		# Moves on screen at an even pace even while the zoom changes.
+		var k := t if is_equal_approx(z0, new_zoom) else (1.0 / z0 - 1.0 / zoom) / (1.0 / z0 - 1.0 / new_zoom)
+		origin = mid0.lerp(mid1, k) - size * 0.5 / zoom
+		_refresh_navigation()
+	, 0.0, 1.0, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	_cam_tween.tween_callback(func():
+		origin = new_origin
+		zoom = new_zoom
+		_refresh()
+	)
+
+
 func _stop_pan_inertia(clear_samples: bool = true) -> void:
+	if _cam_tween != null:
+		_cam_tween.kill()
+		_cam_tween = null
 	_pan_inertia_active = false
 	_pan_vel_px = Vector2.ZERO
 	if clear_samples:
@@ -4125,6 +5208,7 @@ func _process(delta: float) -> void:
 		_evict_pdf_cache_if_needed(view, ev_keep)
 		if viewport != null:
 			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_flat_invalidate()
 			_queue_base_layers_redraw()
 
 	# 3. Dispatch new PDF render tasks to WorkerThreadPool
@@ -4572,6 +5656,14 @@ func _is_content_dirty() -> bool:
 	return _content_dirty or _capture_state_sig() != _saved_state_sig
 
 
+static func _item_to_snapshot(item: Object) -> Dictionary:
+	if item is Stroke:
+		return {"t": "s", "d": (item as Stroke).to_fast_dict()}
+	if item is NoteImage:
+		return {"t": "i", "d": (item as NoteImage).to_dict()}
+	return {"t": "t", "d": (item as NoteText).to_dict()}
+
+
 func _build_fast_snapshot() -> Dictionary:
 	var n_items := draw_order.size()
 	var items_out := []
@@ -4580,27 +5672,17 @@ func _build_fast_snapshot() -> Dictionary:
 		var chunk := 512
 		var nchunks := (n_items + chunk - 1) / chunk
 		var gid := WorkerThreadPool.add_group_task(func(ci: int):
-			var a := ci * chunk
-			var b := mini(n_items, a + chunk)
-			for i in range(a, b):
-				var item = draw_order[i]
-				if item is Stroke:
-					items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
-				elif item is NoteImage:
-					items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
-				elif item is NoteText:
-					items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
+			for i in range(ci * chunk, mini(n_items, (ci + 1) * chunk)):
+				items_out[i] = _item_to_snapshot(draw_order[i])
 		, nchunks, -1, true)
 		WorkerThreadPool.wait_for_group_task_completion(gid)
 	else:
 		for i in range(n_items):
-			var item = draw_order[i]
-			if item is Stroke:
-				items_out[i] = {"t": "s", "d": (item as Stroke).to_fast_dict()}
-			elif item is NoteImage:
-				items_out[i] = {"t": "i", "d": (item as NoteImage).to_dict()}
-			elif item is NoteText:
-				items_out[i] = {"t": "t", "d": (item as NoteText).to_dict()}
+			items_out[i] = _item_to_snapshot(draw_order[i])
+	return _snapshot_from_items(items_out)
+
+
+func _snapshot_from_items(items_out: Array) -> Dictionary:
 	return {
 		"version": 4,
 		"notebook": current_notebook,
@@ -4634,9 +5716,97 @@ func _update_title_label() -> void:
 		notes_manager.set_current_active(current_notebook, current_note)
 
 
+signal autosave_state_changed(state: String)   # "saving", "saved"
+
+const AUTOSAVE_SLICE_USEC := 2500
+var _autosave_running := false
+var _autosave_job: Dictionary = {}
+var _autosave_unannounced := false
+var _last_autosave_msec := 0
+
+
+func is_interacting() -> bool:
+	return live != null or live_erasing or line_active or lasso_active or panning or _pan_inertia_active \
+			or selection_drag_mode != 0 or vspace_active or drag_duplicate_active or text_drag_active \
+			or screenshot_drag_active or not active_touches.is_empty()
+
+
+# Saves in the background without ever blocking the app: the note is collected a little
+# per frame (pausing while the pen is down) and written by a worker thread.
+func autosave() -> void:
+	if _autosave_running or _is_disposed or _deferred_disk_load or notes_manager == null or _is_editing_text():
+		return
+	if not _is_content_dirty() or is_interacting():
+		return
+	var path := notes_manager.get_note_path(current_notebook, current_note)
+	if notes_manager._has_pending_write(path) or (draw_order.is_empty() and undo_stack.is_empty()):
+		return
+	_autosave_running = true
+	autosave_state_changed.emit("saving")
+	_flush_pending_localize_images()
+	var source := draw_order.duplicate()
+	var items: Array = []
+	items.resize(source.size())
+	_autosave_job = {"path": path, "sig": _capture_state_sig(), "flagged": _content_dirty, "source": source, "items": items, "i": 0}
+	_content_dirty = false
+	_autosave_step()
+
+
+func _autosave_step() -> void:
+	if not _autosave_running or _is_disposed or not is_inside_tree():
+		return
+	var job := _autosave_job
+	var source: Array = job["source"]
+	var i: int = job["i"]
+	# Only additions may have happened since the start; anything that changed existing
+	# items could leave the snapshot half old, half new.
+	if i > 0 and (notes_manager.get_note_path(current_notebook, current_note) != job["path"] or not _only_added_since(job["sig"])):
+		_content_dirty = true
+		_autosave_running = false
+		_autosave_job = {}
+		autosave_state_changed.emit("")
+		return
+	if i == 0 or not is_interacting():
+		var items: Array = job["items"]
+		var t0 := Time.get_ticks_usec()
+		while i < source.size() and Time.get_ticks_usec() - t0 < AUTOSAVE_SLICE_USEC:
+			items[i] = _item_to_snapshot(source[i])
+			i += 1
+		job["i"] = i
+	if i < source.size():
+		get_tree().process_frame.connect(_autosave_step, CONNECT_ONE_SHOT)
+		return
+	_autosave_running = false
+	_autosave_job = {}
+	_note_initialized = true
+	_saved_state_sig = job["sig"]
+	_last_autosave_msec = Time.get_ticks_msec()
+	_autosave_unannounced = true
+	notes_manager.clear_note_view(current_notebook, current_note)
+	notes_manager.schedule_note_write_from_snapshot(job["path"], _snapshot_from_items(job["items"]), current_notebook, current_note, true)
+	autosave_state_changed.emit("saved")
+
+
+func _only_added_since(sig: Dictionary) -> bool:
+	if _content_dirty:
+		return false
+	var n0: int = sig["undo_sz"]
+	if undo_stack.size() < n0 or (n0 > 0 and undo_stack[n0 - 1] != sig["undo_top"]):
+		return false
+	for u in range(n0, undo_stack.size()):
+		if undo_stack[u]["type"] != "add_stroke":
+			return false
+	return true
+
+
 func save_notes(async_write: bool = false) -> void:
 	if _is_disposed or _deferred_disk_load:
 		return
+	if _autosave_running:
+		# A full save supersedes the half-collected one.
+		_autosave_running = false
+		_autosave_job = {}
+		_content_dirty = true
 	if _is_editing_text():
 		_commit_text_edit()
 	_flush_pending_localize_images()
@@ -4657,8 +5827,12 @@ func save_notes(async_write: bool = false) -> void:
 			notes_manager.set_note_view(current_notebook, current_note, origin, zoom, vsz)
 			_last_saved_origin = origin
 			_last_saved_zoom = zoom
+		if _autosave_unannounced:
+			_autosave_unannounced = false
+			notes_manager.local_files_changed.emit()
 		return
 
+	_autosave_unannounced = false
 	_note_initialized = true
 	var fast_snap := _build_fast_snapshot()
 	var snap_items: Array = fast_snap.get("items", [])
@@ -4680,7 +5854,9 @@ func save_notes(async_write: bool = false) -> void:
 	var ncdir := notes_manager._note_cache_dir()
 	if not DirAccess.dir_exists_absolute(ncdir):
 		DirAccess.make_dir_recursive_absolute(ncdir)
-	NotesManager.write_note_files_from_snapshot(path, notes_manager.get_note_cache_path(path), fast_snap)
+	if not NotesManager.write_note_files_from_snapshot(path, notes_manager.get_note_cache_path(path), fast_snap):
+		_content_dirty = true
+		notes_manager.note_write_failed.emit(path)
 	notes_manager.mark_preview_stale(current_notebook, current_note)
 	notes_manager.local_files_changed.emit()
 	
@@ -4701,6 +5877,7 @@ func ensure_loaded_from_disk() -> bool:
 
 func load_notes() -> void:
 	_deferred_disk_load = false
+	_autosave_running = false
 	if notes_manager == null:
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
@@ -4722,9 +5899,9 @@ func load_notes() -> void:
 			if typeof(raw_var) == TYPE_DICTIONARY:
 				var cd: Dictionary = raw_var
 				var magic := str(cd.get("magic", ""))
-				if (magic == "DVBIN2" or magic == "DVBIN1") and int(cd.get("json_mtime", -1)) == json_mtime and int(cd.get("json_size", -1)) == json_size:
+				if magic == NotesManager.NOTE_CACHE_MAGIC and int(cd.get("json_mtime", -1)) == json_mtime and int(cd.get("json_size", -1)) == json_size:
 					cached_snap = cd
-					cache_ver = 2 if magic == "DVBIN2" else 1
+					cache_ver = 2
 
 	var parsed: Dictionary = {}
 	if cache_ver == 0:
@@ -4819,8 +5996,16 @@ func load_notes() -> void:
 					s.dash_scale = float(ex.get("ds", 1.0))
 					s.gap_scale = float(ex.get("gs", 1.0))
 					s.fill_alpha = clampf(float(ex.get("fa", 0.0)), 0.0, 1.0)
+					s.group_id = str(ex.get("gid", ""))
 					s.shape_type = str(ex.get("st", ""))
 					if s.shape_type != "":
+						s.curve_closed = bool(ex.get("cc", false))
+						s.curve_corner_flags = ex.get("ccf", PackedByteArray())
+						s.grid_rows = clampi(int(ex.get("gr", 4)), 1, 24)
+						s.grid_cols = clampi(int(ex.get("gc", 4)), 1, 24)
+						s.grid_row_fracs = ex.get("grf", PackedFloat32Array())
+						s.grid_col_fracs = ex.get("gcf", PackedFloat32Array())
+						s.grid_line_styles = ex.get("gls", {})
 						s.shape_center = ex.get("sc", Vector2.ZERO)
 						s.shape_half_size = ex.get("sh", Vector2.ZERO)
 						s.shape_rotation = float(ex.get("sr", 0.0))
@@ -4838,6 +6023,7 @@ func load_notes() -> void:
 							if cof_ex is Vector2:
 								s.coord_origin_frac = cof_ex
 				s._stale = true
+				s._cold = true
 				decoded_strokes[si] = s
 		if n_st >= 1024:
 			var chunk := 512
@@ -4858,6 +6044,7 @@ func load_notes() -> void:
 				if si_cur < n_st:
 					var s_obj = decoded_strokes[si_cur]
 					if s_obj is Stroke:
+						(s_obj as Stroke).st_hint = strokes.size()
 						strokes.append(s_obj)
 						draw_order.append(s_obj)
 				si_cur += 1
@@ -4879,48 +6066,6 @@ func load_notes() -> void:
 						texts.append(txt)
 						draw_order.append(txt)
 				ti_cur += 1
-	elif cache_ver == 1:
-		grid_type = int(cached_snap.get("grid_type", GridType.NONE)) as GridType
-		grid_spacing = clampf(float(cached_snap.get("grid_spacing", 32.0)), 10.0, 120.0)
-		var gc_val = cached_snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
-		grid_color = gc_val if gc_val is Color else Color.html(str(gc_val))
-		grid_line_scale = clampf(float(cached_snap.get("grid_line_scale", 1.0)), 0.4, 4.0)
-		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
-		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
-		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
-		pdf_margin_left = clampf(float(cached_snap.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
-		pdf_margin_right = clampf(float(cached_snap.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
-		pdf_margin_bottom = clampf(float(cached_snap.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
-		page_guide_mode = clampi(int(cached_snap.get("page_guide_mode", page_guide_mode)), 0, 2)
-		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
-		pdf_locked = bool(cached_snap.get("pdf_locked", false))
-		images_locked = bool(cached_snap.get("images_locked", false))
-		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
-		_load_custom_outline(cached_snap.get("custom_outline", []))
-		origin = cached_snap.get("view_origin", Vector2.ZERO)
-		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
-
-		for it in cached_snap.get("items", []):
-			var t := str(it.get("t", ""))
-			if t == "s":
-				var s := Stroke.from_fast_dict(it["d"])
-				if s != null:
-					strokes.append(s)
-					draw_order.append(s)
-			elif t == "i":
-				var img := NoteImage.from_dict(it["d"], base_dir, true)
-				if img != null:
-					images.append(img)
-					draw_order.append(img)
-					if img.is_pdf_page:
-						pdf_pages_list.append(img)
-					elif img.texture == null and img.rel_path != "":
-						pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
-			elif t == "t":
-				var txt := NoteText.from_dict(it["d"])
-				if txt != null:
-					texts.append(txt)
-					draw_order.append(txt)
 	else:
 		grid_type = int(parsed.get("grid_type", GridType.NONE)) as GridType
 		grid_spacing = clampf(float(parsed.get("grid_spacing", 32.0)), 10.0, 120.0)
@@ -4970,6 +6115,8 @@ func load_notes() -> void:
 					var s = decoded_strokes[si_cur]
 					si_cur += 1
 					if s != null:
+						s._cold = true
+						s.st_hint = strokes.size()
 						strokes.append(s)
 						draw_order.append(s)
 				elif it["t"] == "i":
@@ -6703,8 +7850,57 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				rotate_selection_90(true)
 				get_viewport().set_input_as_handled()
 				return
+			KEY_A:
+				select_all_items()
+				get_viewport().set_input_as_handled()
+				return
+			KEY_0, KEY_KP_0:
+				set_zoom_centered(1.0)
+				get_viewport().set_input_as_handled()
+				return
+			KEY_9, KEY_KP_9:
+				fit_content()
+				get_viewport().set_input_as_handled()
+				return
+			KEY_EQUAL, KEY_PLUS, KEY_KP_ADD:
+				set_zoom_centered(zoom * 1.25)
+				get_viewport().set_input_as_handled()
+				return
+			KEY_MINUS, KEY_KP_SUBTRACT:
+				set_zoom_centered(zoom / 1.25)
+				get_viewport().set_input_as_handled()
+				return
+			KEY_TAB:
+				tab_step_requested.emit(-1 if k.shift_pressed else 1)
+				get_viewport().set_input_as_handled()
+				return
+			KEY_W:
+				tab_close_requested.emit()
+				get_viewport().set_input_as_handled()
+				return
 
 	match k.keycode:
+		KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN:
+			var dir := Vector2(int(k.keycode == KEY_RIGHT) - int(k.keycode == KEY_LEFT), int(k.keycode == KEY_DOWN) - int(k.keycode == KEY_UP))
+			if _has_selection():
+				nudge_selection(dir * (10.0 if k.shift_pressed else 1.0) / zoom)
+			else:
+				pan_by_pixels(dir * 80.0)
+			get_viewport().set_input_as_handled()
+			return
+		KEY_PAGEUP, KEY_PAGEDOWN:
+			pan_by_pixels(Vector2(0, size.y * (0.85 if k.keycode == KEY_PAGEDOWN else -0.85)))
+			get_viewport().set_input_as_handled()
+			return
+		KEY_Q:
+			if not k.echo:
+				quick_menu_requested.emit(cursor_pos)
+			get_viewport().set_input_as_handled()
+			return
+		KEY_F1:
+			shortcut_help_requested.emit()
+			get_viewport().set_input_as_handled()
+			return
 		KEY_G:
 			_request_tool_shortcut(Tool.HULL_HIGHLIGHTER)
 		KEY_H:
@@ -6723,6 +7919,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if screenshot_drag_active:
 				_cancel_live_drawing()
 				overlay.queue_redraw()
+			elif _has_selection() and selection_drag_mode == 0:
+				_clear_selection()
 		KEY_E:
 			if current_tool == Tool.ERASER:
 				_request_tool_shortcut(Tool.PEN)
@@ -6756,6 +7954,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				brush_size = minf(40.0, brush_size + 0.5)
 			tool_changed.emit()
 		KEY_HOME:
+			_stop_pan_inertia(true)
 			origin = Vector2.ZERO
 			zoom = 1.0
 		#KEY_ESCAPE:
@@ -6773,6 +7972,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- Strokes
 
 func _begin_stroke(screen_p: Vector2) -> void:
+	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(true)
 	if _has_selection():
 		_clear_selection()
@@ -6893,6 +8093,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 
 
 func _end_stroke(screen_p: Vector2) -> int:
+	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(false)
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
@@ -6942,6 +8143,8 @@ func _end_stroke(screen_p: Vector2) -> int:
 		_insert_highlight_in_draw_order(committed)
 	else:
 		draw_order.append(committed)
+		committed.ord_hint = draw_order.size() - 1
+	committed.st_hint = strokes.size() - 1
 	undo_stack.append({"type": "add_stroke", "stroke": committed})
 	redo_stack.clear()
 	live = null
@@ -7172,8 +8375,8 @@ func _recognize_and_snap_shape() -> void:
 	var raw_pts := PackedVector2Array()
 	for p in live.points:
 		raw_pts.append(p)
-	for p in live._pv:
-		raw_pts.append(p)
+	if live._lv != null:
+		raw_pts.append_array(live._lv.pv)
 	if raw_pts.size() < 3 and sampler.cp.size() >= 2:
 		raw_pts = sampler.cp.duplicate()
 	if raw_pts.size() < 3:
@@ -7188,9 +8391,10 @@ func _recognize_and_snap_shape() -> void:
 	for w in live.widths:
 		w_sum += w
 		w_cnt += 1
-	for w in live._pw:
-		w_sum += w
-		w_cnt += 1
+	if live._lv != null:
+		for w in live._lv.pw:
+			w_sum += w
+			w_cnt += 1
 	var avg_w := (w_sum / float(w_cnt)) if w_cnt > 0 else _target_width()
 	avg_w = maxf(0.5, avg_w)
 
@@ -8504,12 +9708,8 @@ func _should_partial_erase() -> bool:
 func _begin_erase(screen_p: Vector2) -> int:
 	_set_raw_input_active(true)
 	live_erasing = true
-	erase_items = []
+	_erase_ops = []
 	last_erase_world = to_world(screen_p)
-	if _should_partial_erase():
-		_erase_snap_strokes = strokes.duplicate()
-		_erase_snap_order = draw_order.duplicate()
-		_erase_modified = false
 	return _erase_at(last_erase_world)
 
 
@@ -8519,76 +9719,39 @@ func _erase_sweep(a: Vector2, b: Vector2) -> int:
 	var is_point := dist <= 1e-4
 	var steps := 1 if is_point else maxi(1, ceili(dist / maxf(0.5, r * 0.5)))
 	var sweep_rect := Rect2(a.min(b), (b - a).abs()).grow(r + 4.0)
+	var partial := _should_partial_erase()
 	var mask := 0
-
-	if _should_partial_erase():
-		var i := strokes.size() - 1
-		while i >= 0:
-			var orig_s := strokes[i]
-			if orig_s.is_highlighter and not eraser_affects_highlighters:
-				i -= 1
-				continue
-			if not orig_s.bounds.intersects(sweep_rect):
-				i -= 1
-				continue
-			var cur_pieces: Array[Stroke] = [orig_s]
-			var orig_changed := false
+	for s in _collect_candidate_strokes_in_rect(sweep_rect, true, eraser_affects_highlighters):
+		var hit := false
+		var pieces: Array = []
+		if partial:
+			pieces = [s]
 			for step_idx in range(1, steps + 1):
 				var wp := b if is_point else a.lerp(b, float(step_idx) / float(steps))
-				var next_pieces: Array[Stroke] = []
-				var step_changed := false
-				for ps in cur_pieces:
+				var next: Array = []
+				for ps: Stroke in pieces:
 					var res := ps.erase_circle(wp, r)
 					if bool(res["changed"]):
-						orig_changed = true
-						step_changed = true
-						for np in res["pieces"]:
-							next_pieces.append(np)
+						hit = true
+						next.append_array(res["pieces"])
 					else:
-						next_pieces.append(ps)
-				if step_changed:
-					cur_pieces = next_pieces
-					if cur_pieces.is_empty():
-						break
-			if orig_changed:
-				_erase_modified = true
-				strokes.remove_at(i)
-				var ord_idx := draw_order.find(orig_s)
-				if ord_idx != -1:
-					draw_order.remove_at(ord_idx)
-				for p_idx in range(cur_pieces.size()):
-					var piece: Stroke = cur_pieces[p_idx]
-					strokes.insert(i + p_idx, piece)
-					if ord_idx != -1:
-						draw_order.insert(ord_idx + p_idx, piece)
-					else:
-						draw_order.append(piece)
-					mask |= _add_erase_dynamic_piece(piece)
-				mask |= _remove_stroke_from_batches(orig_s)
-			i -= 1
-		return mask
-
-	var i := strokes.size() - 1
-	while i >= 0:
-		var s := strokes[i]
-		if s.is_highlighter and not eraser_affects_highlighters:
-			i -= 1
+						next.append(ps)
+				pieces = next
+				if pieces.is_empty():
+					break
+		else:
+			for step_idx in range(1, steps + 1):
+				if s.hit(b if is_point else a.lerp(b, float(step_idx) / float(steps)), r):
+					hit = true
+					break
+		if not hit:
 			continue
-		if not s.bounds.intersects(sweep_rect):
-			i -= 1
+		var si := _find_stroke(s)
+		var oi := _find_in_order(s)
+		if si < 0 or oi < 0:
 			continue
-		var hit_any := false
-		for step_idx in range(1, steps + 1):
-			var wp := b if is_point else a.lerp(b, float(step_idx) / float(steps))
-			if s.hit(wp, r):
-				hit_any = true
-				break
-		if hit_any:
-			erase_items.append([i, s])
-			strokes.remove_at(i)
-			draw_order.erase(s)
-			mask |= _remove_stroke_from_batches(s)
-		i -= 1
+		mask |= _swap_strokes([s], pieces, si, oi)
+		_erase_ops.append({"k": "s", "old": [s], "new": pieces, "i": si, "o": oi})
 	return mask
 
 
@@ -8599,30 +9762,10 @@ func _erase_at(world_p: Vector2) -> int:
 func _end_erase() -> void:
 	_set_raw_input_active(false)
 	live_erasing = false
-	if not _erase_dynamic_strokes.is_empty():
-		_erase_dynamic_strokes.clear()
-		_erase_dynamic_ink.clear()
-		_erase_dynamic_mid_hl.clear()
-		_invalidate_render_batches()
-	if _should_partial_erase():
-		if _erase_modified:
-			undo_stack.append({
-				"type": "partial_erase",
-				"old_strokes": _erase_snap_strokes,
-				"old_order": _erase_snap_order,
-				"new_strokes": strokes.duplicate(),
-				"new_order": draw_order.duplicate()
-			})
-			redo_stack.clear()
-		_erase_snap_strokes = []
-		_erase_snap_order = []
-		_erase_modified = false
-		return
-
-	if not erase_items.is_empty():
-		undo_stack.append({"type": "erase_strokes", "items": erase_items})
+	if not _erase_ops.is_empty():
+		undo_stack.append({"type": "ops", "ops": _erase_ops})
 		redo_stack.clear()
-	erase_items = []
+	_erase_ops = []
 
 
 func _build_lasso_erase_grid() -> void:
@@ -8715,64 +9858,15 @@ func _commit_lasso_erased_to_undo(extra_strokes: Array[Stroke] = [], extra_image
 		_lasso_erased_texts.clear()
 		return
 
-	var erased_strokes_list: Array = []
-	if not _lasso_erased_strokes.is_empty() or not extra_strokes.is_empty():
-		var kept_strokes: Array[Stroke] = []
-		var erased_fwd: Array = []
-		for si in range(strokes.size()):
-			var s := strokes[si]
-			if rm_set.has(s):
-				erased_fwd.append([si, s])
-			else:
-				kept_strokes.append(s)
-		erased_fwd.reverse()
-		erased_strokes_list = erased_fwd
-		strokes = kept_strokes
-
-	var erased_images_list: Array = []
-	if not extra_images.is_empty():
-		var kept_images: Array[NoteImage] = []
-		var erased_img_fwd: Array = []
-		for ii in range(images.size()):
-			var img := images[ii]
-			if rm_set.has(img):
-				erased_img_fwd.append([ii, img])
-			else:
-				kept_images.append(img)
-		erased_img_fwd.reverse()
-		erased_images_list = erased_img_fwd
-		images = kept_images
-
-	var erased_texts_list: Array = []
-	if not _lasso_erased_texts.is_empty() or not extra_texts.is_empty():
-		var kept_texts: Array[NoteText] = []
-		var erased_txt_fwd: Array = []
-		for ti in range(texts.size()):
-			var txt := texts[ti]
-			if rm_set.has(txt):
-				erased_txt_fwd.append([ti, txt])
-			else:
-				kept_texts.append(txt)
-		erased_txt_fwd.reverse()
-		erased_texts_list = erased_txt_fwd
-		texts = kept_texts
-
-	var kept_order: Array = []
-	for item in draw_order:
-		if not rm_set.has(item):
-			kept_order.append(item)
-	draw_order = kept_order
-	if not _batches_dirty:
-		_cached_draw_order_size = draw_order.size()
-		_cached_images_size = images.size()
-
-	if not erased_strokes_list.is_empty() or not erased_images_list.is_empty() or not erased_texts_list.is_empty():
-		undo_stack.append({
-			"type": "lasso_erase",
-			"strokes": erased_strokes_list,
-			"images": erased_images_list,
-			"texts": erased_texts_list
-		})
+	var st: Array = []
+	st.append_array(_lasso_erased_strokes)
+	st.append_array(extra_strokes)
+	var tx: Array = []
+	tx.append_array(_lasso_erased_texts)
+	tx.append_array(extra_texts)
+	var ops := _remove_items_as_ops(st, extra_images, tx, false)
+	if not ops.is_empty():
+		undo_stack.append({"type": "ops", "ops": ops})
 		redo_stack.clear()
 
 	_lasso_grid.clear()
@@ -8927,7 +10021,8 @@ func _simplify_lasso_polygon(pts: PackedVector2Array, eps: float) -> PackedVecto
 
 func _collect_candidate_strokes_in_rect(query_rect: Rect2, include_regular: bool, include_highlights: bool) -> Array[Stroke]:
 	var out: Array[Stroke] = []
-	if not _batches_dirty and strokes.size() >= 128:
+	if strokes.size() >= 128:
+		_ensure_render_batches()
 		if include_regular:
 			for entry in _ink_batches:
 				var kind: String = entry["kind"]
@@ -8948,7 +10043,13 @@ func _collect_candidate_strokes_in_rect(query_rect: Rect2, include_regular: bool
 				if s.bounds.intersects(query_rect):
 					out.append(s)
 		if include_highlights:
-			for hl_arr in [_bg_hl_strokes, _mid_hl_strokes, _top_hl_strokes, _detached_selected_mid_hl, _erase_dynamic_mid_hl]:
+			for key in _hl_color_batches:
+				for ch: Dictionary in _hl_color_batches[key]["chunks"]:
+					if (ch["bounds"] as Rect2).intersects(query_rect):
+						for s: Stroke in ch["strokes"]:
+							if s.bounds.intersects(query_rect):
+								out.append(s)
+			for hl_arr in [_bg_hl_strokes, _top_hl_strokes, _detached_selected_mid_hl, _erase_dynamic_mid_hl]:
 				for s: Stroke in hl_arr:
 					if s.bounds.intersects(query_rect):
 						out.append(s)
@@ -9023,89 +10124,36 @@ func _finish_lasso_erase() -> void:
 		if test_poly.size() >= 3:
 			if not _detached_selected_strokes.is_empty():
 				_reattach_detached_selected_strokes()
-			var old_strokes := strokes.duplicate()
-			var old_order := draw_order.duplicate()
-			var old_images := images.duplicate()
-			var old_texts := texts.duplicate()
-			var modified := false
-
-			var si := strokes.size() - 1
-			while si >= 0:
-				var s := strokes[si]
-				if s.is_highlighter and not eraser_affects_highlighters:
-					si -= 1
-					continue
-				if not s.bounds.intersects(lasso_bounds):
-					si -= 1
-					continue
+			var ops: Array = []
+			for s in _collect_candidate_strokes_in_rect(lasso_bounds, true, eraser_affects_highlighters):
 				var res := s.erase_polygon(test_poly, lasso_bounds)
-				if bool(res["changed"]):
-					modified = true
-					partial_mask |= _stroke_layer_mask(s)
-					if not _batches_dirty:
-						_remove_stroke_from_batches(s)
-					var pieces: Array = res["pieces"]
-					strokes.remove_at(si)
-					var ord_idx := draw_order.find(s)
-					if ord_idx != -1:
-						draw_order.remove_at(ord_idx)
-					for p_idx in range(pieces.size()):
-						var piece: Stroke = pieces[p_idx]
-						strokes.insert(si + p_idx, piece)
-						if ord_idx != -1:
-							draw_order.insert(ord_idx + p_idx, piece)
-						else:
-							draw_order.append(piece)
-						if not _batches_dirty:
-							_append_stroke_to_batches(piece)
-				si -= 1
-
-			var ii := images.size() - 1
-			while ii >= 0:
-				var img := images[ii]
+				if not bool(res["changed"]):
+					continue
+				var si := _find_stroke(s)
+				var oi := _find_in_order(s)
+				if si < 0 or oi < 0:
+					continue
+				partial_mask |= _swap_strokes([s], res["pieces"], si, oi)
+				ops.append({"k": "s", "old": [s], "new": res["pieces"], "i": si, "o": oi})
+			var rm_imgs: Array = []
+			for img in images:
 				if not img.is_pdf_document_page() and img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
-					modified = true
+					rm_imgs.append(img)
 					partial_mask |= 1
-					images.remove_at(ii)
-					draw_order.erase(img)
-					_ordered_images.erase(img)
-				ii -= 1
-
-			var ti := texts.size() - 1
-			while ti >= 0:
-				var txt := texts[ti]
+			var rm_txts: Array = []
+			for txt in texts:
 				var tb := txt.get_bounds()
 				if tb.intersects(lasso_bounds) \
 						and Geometry2D.is_point_in_polygon(tb.position, test_poly) \
 						and Geometry2D.is_point_in_polygon(Vector2(tb.end.x, tb.position.y), test_poly) \
 						and Geometry2D.is_point_in_polygon(tb.end, test_poly) \
 						and Geometry2D.is_point_in_polygon(Vector2(tb.position.x, tb.end.y), test_poly):
-					modified = true
+					rm_txts.append(txt)
 					partial_mask |= 4
-					texts.remove_at(ti)
-					draw_order.erase(txt)
-					if not _batches_dirty:
-						for bi in range(_ink_batches.size() - 1, -1, -1):
-							if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-								_ink_batches.remove_at(bi)
-								break
-				ti -= 1
-
-			if modified:
-				undo_stack.append({
-					"type": "partial_erase",
-					"old_strokes": old_strokes,
-					"old_order": old_order,
-					"new_strokes": strokes.duplicate(),
-					"new_order": draw_order.duplicate(),
-					"old_images": old_images,
-					"new_images": images.duplicate(),
-					"old_texts": old_texts,
-					"new_texts": texts.duplicate()
-				})
+			ops.append_array(_remove_items_as_ops([], rm_imgs, rm_txts))
+			if not ops.is_empty():
+				undo_stack.append({"type": "ops", "ops": ops})
 				redo_stack.clear()
-				if not _batches_dirty:
-					_cached_draw_order_size = draw_order.size()
 				mark_content_dirty()
 
 		lasso_points.clear()
@@ -9151,6 +10199,7 @@ func _finish_lasso_erase() -> void:
 			if img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
 				extra_images.append(img)
 				_ordered_images.erase(img)
+				_img_lists_stale = true
 				mask |= 1
 
 		for txt in texts:
@@ -10968,48 +12017,17 @@ func _delete_selection() -> void:
 		_refresh()
 		return
 	var del_mask := 0
-	var erased_strokes: Array = []
 	for s in selected_strokes:
-		if not _batches_dirty:
-			del_mask |= _remove_stroke_from_batches(s)
-		else:
-			del_mask |= _stroke_layer_mask(s)
-		draw_order.erase(s)
-		var idx := strokes.find(s)
-		if idx != -1:
-			erased_strokes.append([idx, s])
-			strokes.remove_at(idx)
-	var erased_imgs: Array = []
-	for img in selected_images:
+		del_mask |= _stroke_layer_mask(s)
+	if not selected_images.is_empty():
 		del_mask |= 1
-		draw_order.erase(img)
-		_ordered_images.erase(img)
-		var idx := images.find(img)
-		if idx != -1:
-			erased_imgs.append([idx, img])
-			images.remove_at(idx)
-	var erased_texts: Array = []
-	for txt in selected_texts:
+	if not selected_texts.is_empty():
 		del_mask |= 4
-		draw_order.erase(txt)
-		if not _batches_dirty:
-			for bi in range(_ink_batches.size() - 1, -1, -1):
-				if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-					_ink_batches.remove_at(bi)
-					break
-		var idx := texts.find(txt)
-		if idx != -1:
-			erased_texts.append([idx, txt])
-			texts.remove_at(idx)
-	undo_stack.append({
-		"type": "lasso_erase",
-		"strokes": erased_strokes,
-		"images": erased_imgs,
-		"texts": erased_texts
-	})
+	var gone := selected_strokes.size() + selected_images.size() + selected_texts.size()
+	var ops := _remove_items_as_ops(selected_strokes, selected_images, selected_texts)
+	undo_stack.append({"type": "ops", "ops": ops})
 	redo_stack.clear()
-	if not _batches_dirty:
-		_cached_draw_order_size = draw_order.size()
+	items_deleted.emit(gone)
 	_detached_selected_strokes.clear()
 	_detached_selected_ink.clear()
 	_detached_selected_mid_hl.clear()
@@ -11026,24 +12044,49 @@ func bring_selection_to_top() -> void:
 	var old_hl: Array = []
 	var new_hl: Array = []
 
+	var kept_order: Array = []
+	var moved_order: Array = []
 	for item in old_order:
 		if selected_strokes_map.has(item) or selected_images_map.has(item) or selected_texts_map.has(item):
-			draw_order.erase(item)
-			draw_order.append(item)
+			moved_order.append(item)
+		else:
+			kept_order.append(item)
+	kept_order.append_array(moved_order)
+	draw_order = kept_order
 
+	if not selected_strokes_map.is_empty():
+		var kept_s: Array[Stroke] = []
+		for s in strokes:
+			if not selected_strokes_map.has(s):
+				kept_s.append(s)
+		for s in selected_strokes:
+			kept_s.append(s)
+		strokes = kept_s
+	else:
+		for s in selected_strokes:
+			strokes.erase(s)
+			strokes.append(s)
 	for s in selected_strokes:
-		strokes.erase(s)
-		strokes.append(s)
 		if s.is_highlighter:
 			old_hl.append({"stroke": s, "layer": s.hl_layer})
 			s.hl_layer = mini(1, s.hl_layer + 1)
 			new_hl.append({"stroke": s, "layer": s.hl_layer})
-	for img in selected_images:
-		images.erase(img)
-		images.append(img)
-	for txt in selected_texts:
-		texts.erase(txt)
-		texts.append(txt)
+	if not selected_images_map.is_empty():
+		var kept_i: Array[NoteImage] = []
+		for img in images:
+			if not selected_images_map.has(img):
+				kept_i.append(img)
+		for img in selected_images:
+			kept_i.append(img)
+		images = kept_i
+	if not selected_texts_map.is_empty():
+		var kept_t: Array[NoteText] = []
+		for txt in texts:
+			if not selected_texts_map.has(txt):
+				kept_t.append(txt)
+		for txt in selected_texts:
+			kept_t.append(txt)
+		texts = kept_t
 
 	undo_stack.append({
 		"type": "reorder",
@@ -11068,26 +12111,44 @@ func send_selection_to_bottom() -> void:
 	for item in old_order:
 		if selected_strokes_map.has(item) or selected_images_map.has(item) or selected_texts_map.has(item):
 			to_move.append(item)
-
-	for item in to_move:
-		draw_order.erase(item)
-	for i in range(to_move.size() - 1, -1, -1):
-		draw_order.insert(0, to_move[i])
+	draw_order = to_move + draw_order.filter(func(it: Variant) -> bool:
+		return not (selected_strokes_map.has(it) or selected_images_map.has(it) or selected_texts_map.has(it))
+	)
 
 	var min_hl_layer := -1 if not images.is_empty() else 0
+	if not selected_strokes_map.is_empty():
+		var front_s: Array[Stroke] = []
+		for j in range(selected_strokes.size() - 1, -1, -1):
+			front_s.append(selected_strokes[j])
+		for s in strokes:
+			if not selected_strokes_map.has(s):
+				front_s.append(s)
+		strokes = front_s
+	else:
+		for s in selected_strokes:
+			strokes.erase(s)
+			strokes.insert(0, s)
 	for s in selected_strokes:
-		strokes.erase(s)
-		strokes.insert(0, s)
 		if s.is_highlighter:
 			old_hl.append({"stroke": s, "layer": s.hl_layer})
 			s.hl_layer = maxi(min_hl_layer, s.hl_layer - 1)
 			new_hl.append({"stroke": s, "layer": s.hl_layer})
-	for img in selected_images:
-		images.erase(img)
-		images.insert(0, img)
-	for txt in selected_texts:
-		texts.erase(txt)
-		texts.insert(0, txt)
+	if not selected_images_map.is_empty():
+		var front_i: Array[NoteImage] = []
+		for j in range(selected_images.size() - 1, -1, -1):
+			front_i.append(selected_images[j])
+		for img in images:
+			if not selected_images_map.has(img):
+				front_i.append(img)
+		images = front_i
+	if not selected_texts_map.is_empty():
+		var front_t: Array[NoteText] = []
+		for j in range(selected_texts.size() - 1, -1, -1):
+			front_t.append(selected_texts[j])
+		for txt in texts:
+			if not selected_texts_map.has(txt):
+				front_t.append(txt)
+		texts = front_t
 
 	undo_stack.append({
 		"type": "reorder",
@@ -11377,6 +12438,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		images.append(cloned)
 		draw_order.append(cloned)
 		_ordered_images.append(cloned)
+		_img_lists_stale = true
 		new_images.append(cloned)
 
 	var new_texts: Array[NoteText] = []
@@ -11409,43 +12471,121 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 
 
 func _extract_selection_payload(touch_idx: int) -> Dictionary:
+	# Bulk-remove selected items with set filtering. Per-item Array.erase() on huge
+	# notes/selections is O(selection * note_size) and becomes noticeably janky.
+	var sel_strokes_set: Dictionary = {}
+	for s in selected_strokes:
+		sel_strokes_set[s] = true
+	var sel_images_set: Dictionary = {}
+	for img in selected_images:
+		sel_images_set[img] = true
+	var sel_texts_set: Dictionary = {}
+	for txt in selected_texts:
+		sel_texts_set[txt] = true
+
+	var has_offset := selection_move_offset != Vector2.ZERO
 	var out_strokes: Array[Stroke] = []
 	for s in selected_strokes:
-		if selection_move_offset != Vector2.ZERO:
+		if has_offset:
 			s.translate(selection_move_offset)
-		strokes.erase(s)
-		draw_order.erase(s)
 		_detached_selected_strokes.erase(s)
-		_detached_selected_ink.erase(s)
-		_detached_selected_mid_hl.erase(s)
 		_erase_dynamic_strokes.erase(s)
-		_erase_dynamic_ink.erase(s)
-		_erase_dynamic_mid_hl.erase(s)
-		_bg_hl_strokes.erase(s)
-		_top_hl_strokes.erase(s)
 		out_strokes.append(s)
-
 	var out_images: Array[NoteImage] = []
 	for img in selected_images:
-		if selection_move_offset != Vector2.ZERO:
+		if has_offset:
 			img.translate(selection_move_offset)
-		images.erase(img)
-		draw_order.erase(img)
-		_ordered_images.erase(img)
-		_pending_localize_images.erase(img)
 		_pending_localize_src_dirs.erase(img)
 		out_images.append(img)
-
 	var out_texts: Array[NoteText] = []
 	for txt in selected_texts:
-		if selection_move_offset != Vector2.ZERO:
+		if has_offset:
 			txt.translate(selection_move_offset)
-		texts.erase(txt)
-		draw_order.erase(txt)
-		for bi in range(_ink_batches.size() - 1, -1, -1):
-			if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-				_ink_batches.remove_at(bi)
 		out_texts.append(txt)
+
+	if not sel_strokes_set.is_empty():
+		var kept_strokes: Array[Stroke] = []
+		for s in strokes:
+			if not sel_strokes_set.has(s):
+				kept_strokes.append(s)
+		strokes = kept_strokes
+		var kept_ink: Array[Stroke] = []
+		for s in _detached_selected_ink:
+			if not sel_strokes_set.has(s):
+				kept_ink.append(s)
+		_detached_selected_ink = kept_ink
+		var kept_mid: Array[Stroke] = []
+		for s in _detached_selected_mid_hl:
+			if not sel_strokes_set.has(s):
+				kept_mid.append(s)
+		_detached_selected_mid_hl = kept_mid
+		var kept_ed_ink: Array[Stroke] = []
+		for s in _erase_dynamic_ink:
+			if not sel_strokes_set.has(s):
+				kept_ed_ink.append(s)
+		_erase_dynamic_ink = kept_ed_ink
+		var kept_ed_mid: Array[Stroke] = []
+		for s in _erase_dynamic_mid_hl:
+			if not sel_strokes_set.has(s):
+				kept_ed_mid.append(s)
+		_erase_dynamic_mid_hl = kept_ed_mid
+		var kept_bg: Array[Stroke] = []
+		for s in _bg_hl_strokes:
+			if not sel_strokes_set.has(s):
+				kept_bg.append(s)
+		_bg_hl_strokes = kept_bg
+		var kept_top: Array[Stroke] = []
+		for s in _top_hl_strokes:
+			if not sel_strokes_set.has(s):
+				kept_top.append(s)
+		_top_hl_strokes = kept_top
+
+	if not sel_images_set.is_empty():
+		var kept_imgs: Array[NoteImage] = []
+		for img in images:
+			if not sel_images_set.has(img):
+				kept_imgs.append(img)
+		images = kept_imgs
+		var kept_ord_imgs: Array[NoteImage] = []
+		for img in _ordered_images:
+			if not sel_images_set.has(img):
+				kept_ord_imgs.append(img)
+		_ordered_images = kept_ord_imgs
+		_img_lists_stale = true
+		var kept_pending_imgs: Array[NoteImage] = []
+		for img in _pending_localize_images:
+			if not sel_images_set.has(img):
+				kept_pending_imgs.append(img)
+		_pending_localize_images = kept_pending_imgs
+
+	if not sel_texts_set.is_empty():
+		var kept_texts: Array[NoteText] = []
+		for txt in texts:
+			if not sel_texts_set.has(txt):
+				kept_texts.append(txt)
+		texts = kept_texts
+		var kept_batches: Array = []
+		for ent in _ink_batches:
+			if ent.get("kind", "") == "text" and sel_texts_set.has(ent.get("text", null)):
+				continue
+			kept_batches.append(ent)
+		_ink_batches = kept_batches
+
+	if not sel_strokes_set.is_empty() or not sel_images_set.is_empty() or not sel_texts_set.is_empty():
+		var kept_order: Array = []
+		for item in draw_order:
+			if item is Stroke:
+				if not sel_strokes_set.has(item):
+					kept_order.append(item)
+			elif item is NoteImage:
+				if not sel_images_set.has(item):
+					kept_order.append(item)
+			elif item is NoteText:
+				if not sel_texts_set.has(item):
+					kept_order.append(item)
+			else:
+				kept_order.append(item)
+		draw_order = kept_order
 
 	var payload_rect := selection_rect
 	drag_duplicate_active = false
@@ -11470,9 +12610,11 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	_refresh_selection_edit()
 	if viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		_queue_base_layers_redraw()
 	if ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		ink_layer.queue_redraw()
 	_refresh_highlighters()
 	overlay.queue_redraw()
@@ -11495,8 +12637,13 @@ func detach_drag_duplicate_payload() -> Dictionary:
 
 func _snapshot_erase_indices(items: Array, master: Array, clone_fn: Callable) -> Array:
 	var indexed: Array = []
+	if items.is_empty() or master.is_empty():
+		return indexed
+	var pos_map: Dictionary = {}
+	for mi in range(master.size()):
+		pos_map[master[mi]] = mi
 	for it in items:
-		var idx := master.find(it)
+		var idx: int = int(pos_map.get(it, -1))
 		if idx != -1:
 			indexed.append([idx, clone_fn.call(it)])
 	indexed.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
@@ -11572,6 +12719,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 		images.append(img)
 		draw_order.append(img)
 		_ordered_images.append(img)
+		_img_lists_stale = true
 		new_images.append(img)
 
 	var new_texts: Array[NoteText] = []
@@ -12160,6 +13308,7 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 	item.pdf_global_path = ""
 	item.pdf_base_size = Vector2.ZERO
 	item.pdf_tex_scale = 0.0
+	_img_lists_stale = true
 
 	var img_copy := image
 	var tid := WorkerThreadPool.add_task(func(): img_copy.save_webp(dst_abs, false, 0.9))
@@ -12246,9 +13395,10 @@ func paste_selection(override_world_center: Variant = null) -> void:
 
 	undo_stack.append({
 		"type": "paste_selection",
-		"strokes": new_strokes,
-		"images": new_images,
-		"texts": new_texts
+		# Copies: the live selection uses these very arrays and empties them on deselect.
+		"strokes": new_strokes.duplicate(),
+		"images": new_images.duplicate(),
+		"texts": new_texts.duplicate()
 	})
 	redo_stack.clear()
 	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
@@ -12304,9 +13454,10 @@ func duplicate_selection() -> void:
 
 	undo_stack.append({
 		"type": "paste_selection",
-		"strokes": new_strokes,
-		"images": new_images,
-		"texts": new_texts
+		# Copies: the live selection uses these very arrays and empties them on deselect.
+		"strokes": new_strokes.duplicate(),
+		"images": new_images.duplicate(),
+		"texts": new_texts.duplicate()
 	})
 	redo_stack.clear()
 	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
@@ -12320,7 +13471,36 @@ func duplicate_selection() -> void:
 		_invalidate_render_batches()
 		_refresh()
 
+# A tool preset keeps the color it was saved with, also when that color is no longer in the
+# palette. These two "indices" stand for the preset's own ink.
+const PRESET_PEN_INK := 100001
+const PRESET_HL_INK := 100002
+var preset_pen_ink := Color.BLACK
+var preset_hl_ink := Color.YELLOW
+
+
+## The palette index of a color, or one of the two above if the palette does not have it.
+func color_index_for_preset(hex: String, fallback: int, highlighter: bool) -> int:
+	if hex.is_empty() or not Color.html_is_valid(hex):
+		return clampi(fallback, 0, maxi(0, colors.size() - 1))
+	var want := Color.html(hex)
+	if fallback >= 0 and fallback < colors.size() and colors[fallback].to_html(false) == want.to_html(false):
+		return fallback
+	for i in colors.size():
+		if colors[i].to_html(false) == want.to_html(false):
+			return i
+	if highlighter:
+		preset_hl_ink = want
+		return PRESET_HL_INK
+	preset_pen_ink = want
+	return PRESET_PEN_INK
+
+
 func _safe_color(idx: int) -> Color:
+	if idx == PRESET_PEN_INK:
+		return preset_pen_ink
+	if idx == PRESET_HL_INK:
+		return preset_hl_ink
 	if colors.is_empty():
 		return Color.BLACK
 	return colors[clampi(idx, 0, colors.size() - 1)]
@@ -12330,8 +13510,10 @@ func set_palette(new_colors: Array[Color]) -> void:
 	if new_colors.is_empty():
 		return
 	colors = new_colors.duplicate()
-	color_index = clampi(color_index, 0, colors.size() - 1)
-	highlighter_color_index = clampi(highlighter_color_index, 0, colors.size() - 1)
+	if color_index != PRESET_PEN_INK:
+		color_index = clampi(color_index, 0, colors.size() - 1)
+	if highlighter_color_index != PRESET_HL_INK:
+		highlighter_color_index = clampi(highlighter_color_index, 0, colors.size() - 1)
 	_refresh()
 
 
@@ -12406,6 +13588,7 @@ func set_pdf_deep_tiles_enabled(on: bool) -> void:
 				_update_pdf_mem_bytes(item)
 		if viewport != null:
 			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_flat_invalidate()
 			_queue_base_layers_redraw()
 	if not images.is_empty():
 		_update_pdf_pages()
@@ -12501,6 +13684,7 @@ func apply_pdf_perf_settings(s: Dictionary) -> void:
 		_queue_base_layers_redraw()
 		if viewport != null:
 			viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+			_flat_invalidate()
 	if need_pdf and visible and not images.is_empty():
 		_update_pdf_pages()
 	elif need_pdf:
@@ -12711,9 +13895,7 @@ func set_msaa_level(level: int) -> void:
 
 
 func reset_view() -> void:
-	origin = Vector2.ZERO
-	zoom = 1.0
-	_refresh()
+	animate_view_to(Vector2.ZERO, 1.0)
 
 
 func rename_current_note(new_title: String) -> bool:
@@ -13166,10 +14348,11 @@ func _save_or_copy_image_asset(img: Image, source_path: String, was_resized: boo
 	var full_path := assets_dir + "/" + fname
 	var img_copy: Image = img.duplicate()
 	var tid := WorkerThreadPool.add_task(func():
-		if has_alpha:
-			img_copy.save_webp(full_path, false, 0.85)
-		else:
-			img_copy.save_jpg(full_path, 0.88)
+		# Under a temporary name first: a snapshot dragged to another note right away must
+		# not pick up a half-written file.
+		var tmp := full_path.get_basename() + ".part." + full_path.get_extension()
+		if (img_copy.save_webp(tmp, false, 0.85) if has_alpha else img_copy.save_jpg(tmp, 0.88)) == OK:
+			DirAccess.rename_absolute(tmp, full_path)
 	)
 	_bg_save_tasks.append(tid)
 	return _get_note_assets_rel_dir() + "/" + fname
@@ -13649,7 +14832,7 @@ func import_pdf_pages(pages: Array[Image]) -> void:
 	undo_stack.append({
 		"type": "paste_selection",
 		"strokes": [],
-		"images": new_page_items,
+		"images": new_page_items.duplicate(),
 		"texts": []
 	})
 	redo_stack.clear()
@@ -13837,6 +15020,11 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 
 
 func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
+	if has_pending_chunks():
+		_chunk_force_sync = true
+		_refresh()
+		await RenderingServer.frame_post_draw
+		_chunk_force_sync = false
 	if viewport == null or size.x <= 1.0 or size.y <= 1.0:
 		return
 	_screenshot_capturing = true
@@ -14106,7 +15294,7 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	else:
 		_clear_selection()
 
-	undo_stack.append({"type": "paste_selection", "strokes": [], "images": new_page_items, "texts": []})
+	undo_stack.append({"type": "paste_selection", "strokes": [], "images": new_page_items.duplicate(), "texts": []})
 	redo_stack.clear()
 	_invalidate_render_batches()
 	_refresh()
@@ -14135,7 +15323,7 @@ func _mark_stroke_chunk_dirty(s: Stroke) -> int:
 		return mask
 	if _stroke_to_chunk.has(s):
 		var ch: Dictionary = _stroke_to_chunk[s]
-		ch["dirty"] = true
+		_touch_chunk(ch)
 		var cb: Rect2 = ch["bounds"]
 		ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
 	elif _detached_selected_strokes.has(s):
@@ -14197,6 +15385,7 @@ func undo() -> void:
 			_erase_from_back(images, img)
 			_erase_from_back(draw_order, img)
 			_erase_from_back(_ordered_images, img)
+			_img_lists_stale = true
 			mask |= 1
 		"add_text":
 			var txt: NoteText = a["text"]
@@ -14218,6 +15407,9 @@ func undo() -> void:
 				txt.recalculate_size()
 			_recalculate_selection_bounds()
 			mask |= 4
+		"ops":
+			_clear_selection()
+			mask |= _undo_ops(a["ops"])
 		"erase_strokes":
 			var items: Array = a["items"]
 			for j in range(items.size() - 1, -1, -1):
@@ -14248,6 +15440,7 @@ func undo() -> void:
 				draw_order.append(img)
 				if not _batches_dirty:
 					_ordered_images.append(img)
+					_img_lists_stale = true
 				mask |= 1
 			var txt_items: Array = a.get("texts", [])
 			for j in range(txt_items.size() - 1, -1, -1):
@@ -14332,6 +15525,7 @@ func undo() -> void:
 			for img in im_arr:
 				rm_set[img] = true
 				_erase_from_back(_ordered_images, img)
+				_img_lists_stale = true
 				mask |= 1
 			for txt in tx_arr:
 				rm_set[txt] = true
@@ -14489,6 +15683,7 @@ func redo() -> void:
 			draw_order.append(img)
 			if not _batches_dirty:
 				_ordered_images.append(img)
+				_img_lists_stale = true
 			mask |= 1
 		"add_text":
 			var txt: NoteText = a["text"]
@@ -14509,6 +15704,9 @@ func redo() -> void:
 				txt.recalculate_size()
 			_recalculate_selection_bounds()
 			mask |= 4
+		"ops":
+			_clear_selection()
+			mask |= _redo_ops(a["ops"])
 		"erase_strokes":
 			var rm_set: Dictionary = {}
 			for it in a["items"]:
@@ -14538,6 +15736,7 @@ func redo() -> void:
 				var img: NoteImage = it[1]
 				rm_set[img] = true
 				_erase_from_back(_ordered_images, img)
+				_img_lists_stale = true
 				mask |= 1
 			for it in txt_items:
 				var txt: NoteText = it[1]
@@ -14619,6 +15818,7 @@ func redo() -> void:
 				draw_order.append(img)
 				if not _batches_dirty:
 					_ordered_images.append(img)
+					_img_lists_stale = true
 				mask |= 1
 			for txt in a.get("texts", []):
 				texts.append(txt)
@@ -14771,7 +15971,7 @@ func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray)
 	return m
 
 
-func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opacity_rgb: bool, max_verts: int = 24000) -> Rect2:
+func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opacity_rgb: bool, max_verts: int = CHUNK_MAX_VERTS) -> Rect2:
 	var total_bounds := Rect2()
 	var has_total := false
 	var chunk_est_verts := 0
@@ -14787,7 +15987,12 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			s._recalculate_bounds()
 		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
 
-		if not chunk_strokes.is_empty() and chunk_est_verts + est_v > max_verts:
+		var split := chunk_est_verts + est_v > max_verts
+		if not split and chunk_est_verts >= CHUNK_SPLIT_VERTS:
+			# Keep chunks spatially compact so off-screen ones can be skipped.
+			var grown := chunk_bounds.merge(s.bounds).size
+			split = maxf(grown.x, grown.y) > CHUNK_SPLIT_DIST
+		if split and not chunk_strokes.is_empty():
 			var ch := {
 				"kind": "mesh",
 				"mesh": null,
@@ -14795,7 +16000,13 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 				"strokes": chunk_strokes,
 				"dirty": true,
 				"use_opacity_rgb": use_opacity_rgb,
-				"vert_count": chunk_est_verts
+				"vert_count": chunk_est_verts,
+				"ver": 0,
+				"gen": _batch_build_count,
+				"lods": {},
+				"used": 0,
+				"job": -1,
+				"want": -1
 			}
 			for cs in chunk_strokes:
 				_stroke_to_chunk[cs] = ch
@@ -14828,7 +16039,13 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			"strokes": chunk_strokes,
 			"dirty": true,
 			"use_opacity_rgb": use_opacity_rgb,
-			"vert_count": chunk_est_verts
+			"vert_count": chunk_est_verts,
+			"ver": 0,
+			"gen": _batch_build_count,
+			"lods": {},
+			"used": 0,
+			"job": -1,
+			"want": -1
 		}
 		for cs in chunk_strokes:
 			_stroke_to_chunk[cs] = ch
@@ -14850,7 +16067,7 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 		var s: Stroke = s_var
 		if s._stale or s._dirty or (s.cached_tris.is_empty() and not s.points.is_empty()):
 			stale_strokes.append(s)
-	if stale_strokes.size() >= 6:
+	if stale_strokes.size() >= 6 and OS.get_processor_count() > 1:
 		var gid := WorkerThreadPool.add_group_task(func(ti: int):
 			stale_strokes[ti].ensure_tris()
 		, stale_strokes.size(), -1, true)
@@ -14910,13 +16127,14 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	for s_var in st_list:
 		var s: Stroke = s_var
 		if s != live and not selected_strokes_map.has(s) and not _detached_selected_strokes.has(s):
-			s.release_standalone_meshes(low_ram_mode)
+			s.release_standalone_meshes(false)
 
 
 func _ensure_render_batches() -> void:
 	if not _batches_dirty and _cached_draw_order_size == draw_order.size() and _cached_images_size == images.size():
 		return
 	_batches_dirty = false
+	_img_lists_stale = false
 	_cached_draw_order_size = draw_order.size()
 	_cached_images_size = images.size()
 	_batch_build_count += 1
@@ -14944,11 +16162,14 @@ func _ensure_render_batches() -> void:
 	var prev_pdf_y := -INF
 	var max_pdf_h := 0.0
 
+	var ord_i := -1
 	for item in draw_order:
+		ord_i += 1
 		if not _lasso_erased_set.is_empty() and _lasso_erased_set.has(item):
 			continue
 		if item is Stroke:
 			var s: Stroke = item
+			s.ord_hint = ord_i
 			if s.is_highlighter:
 				if s.hl_layer < 0:
 					_bg_hl_strokes.append(s)
@@ -15253,16 +16474,24 @@ func _draw_ink() -> void:
 	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
 	world_xform.origin = -ro * zoom
 
+	_begin_chunk_draw()
+	var level := _lod_level()
+	var ahead := _chunk_lookahead_rect(view)
+	# Reading ahead must not push out what is on screen on low-memory devices.
+	var read_ahead := level == 0 and _built_verts < _chunk_vert_budget() * 0.6
+
 	# 1. Regular ink strokes & text items (in draw_order)
 	for entry in _ink_batches:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
 			var b: Rect2 = entry["bounds"]
 			if view.intersects(b):
-				if entry.get("dirty", false):
-					_rebuild_single_chunk(entry)
-				if entry["mesh"] != null:
-					ink_layer.draw_mesh(entry["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
+				var m := _chunk_mesh(entry, level)
+				if m != null:
+					ink_layer.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
+			elif read_ahead and entry["dirty"] and ahead.intersects(b):
+				# About to scroll into view: get it ready in the background.
+				_want_chunk(entry, 0)
 		elif kind == "dynamic_stroke":
 			var s: Stroke = entry["stroke"]
 			if _sel_live_active and selected_strokes_map.has(s):
@@ -15412,20 +16641,9 @@ func _refresh_highlighters() -> void:
 	for key in _hl_color_batches:
 		var b: Dictionary = _hl_color_batches[key]
 		var chunks: Array = b["chunks"]
-		var any_dirty := false
-		for ch in chunks:
-			if ch.get("dirty", false):
-				any_dirty = true
-				_rebuild_single_chunk(ch)
-		if any_dirty:
-			var rebuilt_u := Rect2()
-			var has_u := false
-			for ch in chunks:
-				var cb: Rect2 = ch["bounds"]
-				if cb.size != Vector2.ZERO:
-					rebuilt_u = cb if not has_u else rebuilt_u.merge(cb)
-					has_u = true
-			b["bounds"] = rebuilt_u
+		# Do not eagerly rebuild every dirty chunk here: huge notes would pay for all
+		# off-screen highlights on every refresh. Chunks rebuild lazily in _draw_hl_slot
+		# only when they are actually visible.
 		var u_bounds: Rect2 = b["bounds"]
 		var matches_dyn: bool = dyn_buckets.has(key)
 		var matches_sel: bool = _sel_live_active and sel_buckets.has(key)
@@ -15456,6 +16674,7 @@ func _refresh_highlighters() -> void:
 		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		entry["layer"].queue_redraw()
 
 		var col: Color = b["color"]
@@ -15492,6 +16711,7 @@ func _refresh_highlighters() -> void:
 		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		entry["layer"].queue_redraw()
 
 		var col: Color = db["color"]
@@ -15524,6 +16744,7 @@ func _refresh_highlighters() -> void:
 		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		entry["layer"].queue_redraw()
 
 		var col: Color = sb["color"]
@@ -15546,6 +16767,7 @@ func _refresh_highlighters() -> void:
 		slyr.queue_redraw()
 		var vp: SubViewport = entry["vp"]
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_flat_invalidate()
 		entry["layer"].queue_redraw()
 		active_hl_mat.set_shader_parameter("mask_%d" % slot, vp.get_texture())
 		active_hl_mat.set_shader_parameter("col_%d" % slot, Vector3(live.color.r, live.color.g, live.color.b))
@@ -15591,18 +16813,24 @@ func _draw_hl_slot(slot: int) -> void:
 	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 
+	_begin_chunk_draw()
+	var level := _lod_level()
 	var chunks: Array = entry.get("chunks", [])
 	for c in chunks:
-		if c.get("dirty", false):
-			_rebuild_single_chunk(c)
-		var cb: Rect2 = c["bounds"]
-		if c["mesh"] != null and view.intersects(cb):
-			lyr.draw_mesh(c["mesh"], null, Transform2D.IDENTITY, Color.WHITE)
+		if not view.intersects(c["bounds"]):
+			continue
+		var m := _chunk_mesh(c, level)
+		if m != null:
+			lyr.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
 
 	for s: Stroke in entry["strokes"]:
+		if not (is_transforming and selected_strokes_map.has(s)) and not view.intersects(s.bounds):
+			continue
 		var op_col := Color(s.opacity, s.opacity, s.opacity, 1.0)
 		if s == live:
 			live.update_mesh()
+			for fm in live.get_frozen_meshes():
+				lyr.draw_mesh(fm, null, Transform2D.IDENTITY, op_col)
 			if live.mesh != null and live.mesh.get_surface_count() > 0:
 				lyr.draw_mesh(live.mesh, null, Transform2D.IDENTITY, op_col)
 			if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
@@ -15620,6 +16848,8 @@ func _draw_hl_slot(slot: int) -> void:
 		ls.update_mesh()
 		if ls.has_geometry():
 			var op_col := Color(ls.opacity, ls.opacity, ls.opacity, 1.0)
+			for fm in ls.get_frozen_meshes():
+				lyr.draw_mesh(fm, null, Transform2D.IDENTITY, op_col)
 			if ls.mesh != null and ls.mesh.get_surface_count() > 0:
 				lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
 			if ls.preview_mesh != null and ls.preview_mesh.get_surface_count() > 0:
@@ -15766,6 +16996,8 @@ func _draw_overlay() -> void:
 			var disp_col := _display_color(live.color)
 			if live.has_fill_geometry():
 				overlay.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+			for fm in live.get_frozen_meshes():
+				overlay.draw_mesh(fm, null, Transform2D.IDENTITY, disp_col)
 			if live.mesh != null and live.mesh.get_surface_count() > 0:
 				overlay.draw_mesh(live.mesh, null, Transform2D.IDENTITY, disp_col)
 			if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
@@ -16648,6 +17880,7 @@ func _ensure_gui_built() -> void:
 func _setup_gui() -> void:
 	# Floating selection menu
 	selection_menu = PanelContainer.new()
+	Motion.attach_popup.call_deferred(selection_menu)
 	selection_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	selection_menu.visible = false
 	
@@ -17086,7 +18319,7 @@ func _setup_gui() -> void:
 
 	var b_top := Button.new()
 	UiIcons.apply_button_icon(b_top, "bring_front", 18.0)
-	b_top.custom_minimum_size = Vector2(32, 30)
+	b_top.custom_minimum_size = MENU_BTN
 	b_top.focus_mode = Control.FOCUS_NONE
 	b_top.tooltip_text = "Bring to Front"
 	b_top.pressed.connect(bring_selection_to_top)
@@ -17094,7 +18327,7 @@ func _setup_gui() -> void:
 
 	var b_bottom := Button.new()
 	UiIcons.apply_button_icon(b_bottom, "send_back", 18.0)
-	b_bottom.custom_minimum_size = Vector2(32, 30)
+	b_bottom.custom_minimum_size = MENU_BTN
 	b_bottom.focus_mode = Control.FOCUS_NONE
 	b_bottom.tooltip_text = "Send to Back"
 	b_bottom.pressed.connect(send_selection_to_bottom)
@@ -17102,7 +18335,7 @@ func _setup_gui() -> void:
 
 	var b_drag_dup := Button.new()
 	UiIcons.apply_button_icon(b_drag_dup, "drag_duplicate", 18.0)
-	b_drag_dup.custom_minimum_size = Vector2(32, 30)
+	b_drag_dup.custom_minimum_size = MENU_BTN
 	b_drag_dup.focus_mode = Control.FOCUS_NONE
 	b_drag_dup.tooltip_text = "Drag to Duplicate"
 	b_drag_dup.gui_input.connect(_on_drag_dup_button_input.bind(b_drag_dup))
@@ -17110,7 +18343,7 @@ func _setup_gui() -> void:
 	
 	var b_del := Button.new()
 	UiIcons.apply_button_icon(b_del, "trash", 18.0)
-	b_del.custom_minimum_size = Vector2(32, 30)
+	b_del.custom_minimum_size = MENU_BTN
 	b_del.focus_mode = Control.FOCUS_NONE
 	b_del.tooltip_text = "Delete Selection"
 	b_del.gui_input.connect(_on_del_button_input)
@@ -17118,7 +18351,7 @@ func _setup_gui() -> void:
 	
 	var b_sel_copy := Button.new()
 	UiIcons.apply_button_icon(b_sel_copy, "copy", 18.0)
-	b_sel_copy.custom_minimum_size = Vector2(32, 30)
+	b_sel_copy.custom_minimum_size = MENU_BTN
 	b_sel_copy.focus_mode = Control.FOCUS_NONE
 	b_sel_copy.tooltip_text = "Copy (Ctrl+C)"
 	b_sel_copy.pressed.connect(copy_selection)
@@ -17126,7 +18359,7 @@ func _setup_gui() -> void:
 
 	btn_edit_text = Button.new()
 	UiIcons.apply_button_icon(btn_edit_text, "pen", 18.0)
-	btn_edit_text.custom_minimum_size = Vector2(32, 30)
+	btn_edit_text.custom_minimum_size = MENU_BTN
 	btn_edit_text.focus_mode = Control.FOCUS_NONE
 	btn_edit_text.tooltip_text = "Edit Text (Double-click)"
 	btn_edit_text.visible = false
@@ -17138,7 +18371,7 @@ func _setup_gui() -> void:
 
 	btn_sel_dashed = Button.new()
 	UiIcons.apply_button_icon(btn_sel_dashed, "dashed", 18.0)
-	btn_sel_dashed.custom_minimum_size = Vector2(32, 30)
+	btn_sel_dashed.custom_minimum_size = MENU_BTN
 	btn_sel_dashed.focus_mode = Control.FOCUS_NONE
 	btn_sel_dashed.tooltip_text = "Toggle Striped / Dashed"
 	btn_sel_dashed.visible = false
@@ -17173,7 +18406,7 @@ func _setup_gui() -> void:
 	m_hbox.add_child(btn_sel_lock_pdf)
 
 	btn_sel_lock_img = Button.new()
-	btn_sel_lock_img.custom_minimum_size = Vector2(32, 30)
+	btn_sel_lock_img.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 18.0)
 	btn_sel_lock_img.focus_mode = Control.FOCUS_NONE
 	btn_sel_lock_img.tooltip_text = "Lock Images (only selectable when alone)"
@@ -17190,7 +18423,7 @@ func _setup_gui() -> void:
 	m_hbox.add_child(btn_sel_arrange_grid)
 
 	btn_sel_add_outline = Button.new()
-	btn_sel_add_outline.custom_minimum_size = Vector2(32, 30)
+	btn_sel_add_outline.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_add_outline, "outline", 18.0)
 	btn_sel_add_outline.focus_mode = Control.FOCUS_NONE
 	btn_sel_add_outline.tooltip_text = "Add Selection to Outline"
@@ -17201,112 +18434,109 @@ func _setup_gui() -> void:
 
 	var btn_sel_cut := Button.new()
 	UiIcons.apply_button_icon(btn_sel_cut, "close", 18.0)
-	btn_sel_cut.custom_minimum_size = Vector2(32, 30)
+	btn_sel_cut.custom_minimum_size = MENU_BTN
 	btn_sel_cut.focus_mode = Control.FOCUS_NONE
 	btn_sel_cut.tooltip_text = "Cut (Ctrl+X)"
 	btn_sel_cut.pressed.connect(cut_selection)
 
 	var btn_sel_dup := Button.new()
 	UiIcons.apply_button_icon(btn_sel_dup, "copy", 18.0)
-	btn_sel_dup.custom_minimum_size = Vector2(32, 30)
+	btn_sel_dup.custom_minimum_size = MENU_BTN
 	btn_sel_dup.focus_mode = Control.FOCUS_NONE
 	btn_sel_dup.tooltip_text = "Duplicate (Ctrl+D)"
 	btn_sel_dup.pressed.connect(duplicate_selection)
 
 	var btn_sel_rot90 := Button.new()
 	UiIcons.apply_button_icon(btn_sel_rot90, "rotate_cw", 18.0)
-	btn_sel_rot90.custom_minimum_size = Vector2(32, 30)
+	btn_sel_rot90.custom_minimum_size = MENU_BTN
 	btn_sel_rot90.focus_mode = Control.FOCUS_NONE
 	btn_sel_rot90.tooltip_text = "Rotate 90° (Ctrl+R)"
 	btn_sel_rot90.pressed.connect(func(): rotate_selection_90(true))
 
 	var btn_sel_rot_ccw := Button.new()
 	UiIcons.apply_button_icon(btn_sel_rot_ccw, "rotate_ccw", 18.0)
-	btn_sel_rot_ccw.custom_minimum_size = Vector2(32, 30)
+	btn_sel_rot_ccw.custom_minimum_size = MENU_BTN
 	btn_sel_rot_ccw.focus_mode = Control.FOCUS_NONE
 	btn_sel_rot_ccw.tooltip_text = "Rotate -90°"
 	btn_sel_rot_ccw.pressed.connect(func(): rotate_selection_90(false))
 
 	var btn_sel_flip_h := Button.new()
 	UiIcons.apply_button_icon(btn_sel_flip_h, "flip_horizontal", 18.0)
-	btn_sel_flip_h.custom_minimum_size = Vector2(32, 30)
+	btn_sel_flip_h.custom_minimum_size = MENU_BTN
 	btn_sel_flip_h.focus_mode = Control.FOCUS_NONE
 	btn_sel_flip_h.tooltip_text = "Flip Horizontal"
 	btn_sel_flip_h.pressed.connect(func(): flip_selection(true))
 
 	var btn_sel_flip_v := Button.new()
 	UiIcons.apply_button_icon(btn_sel_flip_v, "flip_vertical", 18.0)
-	btn_sel_flip_v.custom_minimum_size = Vector2(32, 30)
+	btn_sel_flip_v.custom_minimum_size = MENU_BTN
 	btn_sel_flip_v.focus_mode = Control.FOCUS_NONE
 	btn_sel_flip_v.tooltip_text = "Flip Vertical"
 	btn_sel_flip_v.pressed.connect(func(): flip_selection(false))
 
 	var btn_sel_step_up := Button.new()
 	UiIcons.apply_button_icon(btn_sel_step_up, "bring_forward", 18.0)
-	btn_sel_step_up.custom_minimum_size = Vector2(32, 30)
+	btn_sel_step_up.custom_minimum_size = MENU_BTN
 	btn_sel_step_up.focus_mode = Control.FOCUS_NONE
 	btn_sel_step_up.tooltip_text = "Bring Forward One Step"
 	btn_sel_step_up.pressed.connect(func(): step_selection_order(true))
 
 	var btn_sel_step_down := Button.new()
 	UiIcons.apply_button_icon(btn_sel_step_down, "send_backward", 18.0)
-	btn_sel_step_down.custom_minimum_size = Vector2(32, 30)
+	btn_sel_step_down.custom_minimum_size = MENU_BTN
 	btn_sel_step_down.focus_mode = Control.FOCUS_NONE
 	btn_sel_step_down.tooltip_text = "Send Backward One Step"
 	btn_sel_step_down.pressed.connect(func(): step_selection_order(false))
 
-	var sel_col_info := _create_color_swatch_button(Vector2(32, 30), 18.0, "Change Color")
+	var sel_col_info := _create_color_swatch_button(MENU_BTN, 18.0, "Change Color")
 	btn_sel_color = sel_col_info["btn"]
 	_sel_color_swatch_style = sel_col_info["style"]
 	btn_sel_color.pressed.connect(func(): _toggle_sel_color_popup("selection", btn_sel_color))
 
 	btn_sel_fill = Button.new()
 	UiIcons.apply_button_icon(btn_sel_fill, "fill_bucket", 18.0)
-	btn_sel_fill.custom_minimum_size = Vector2(32, 30)
+	btn_sel_fill.custom_minimum_size = MENU_BTN
 	btn_sel_fill.focus_mode = Control.FOCUS_NONE
 	btn_sel_fill.tooltip_text = "Toggle Fill"
 	btn_sel_fill.pressed.connect(toggle_selected_fill)
 
 	btn_sel_same_color = Button.new()
 	UiIcons.apply_button_icon(btn_sel_same_color, "select_similar", 18.0)
-	btn_sel_same_color.custom_minimum_size = Vector2(32, 30)
+	btn_sel_same_color.custom_minimum_size = MENU_BTN
 	btn_sel_same_color.focus_mode = Control.FOCUS_NONE
 	btn_sel_same_color.tooltip_text = "Select Same Color"
 	btn_sel_same_color.pressed.connect(select_same_color_as_selection)
 
 	btn_sel_align_h = Button.new()
 	UiIcons.apply_button_icon(btn_sel_align_h, "align_horizontal", 18.0)
-	btn_sel_align_h.custom_minimum_size = Vector2(32, 30)
+	btn_sel_align_h.custom_minimum_size = MENU_BTN
 	btn_sel_align_h.focus_mode = Control.FOCUS_NONE
 	btn_sel_align_h.tooltip_text = "Align Centers Horizontally"
 	btn_sel_align_h.pressed.connect(func(): align_selection(true))
 
 	btn_sel_align_v = Button.new()
 	UiIcons.apply_button_icon(btn_sel_align_v, "align_vertical", 18.0)
-	btn_sel_align_v.custom_minimum_size = Vector2(32, 30)
+	btn_sel_align_v.custom_minimum_size = MENU_BTN
 	btn_sel_align_v.focus_mode = Control.FOCUS_NONE
 	btn_sel_align_v.tooltip_text = "Align Centers Vertically"
 	btn_sel_align_v.pressed.connect(func(): align_selection(false))
 
 	btn_sel_reset_rot = Button.new()
 	UiIcons.apply_button_icon(btn_sel_reset_rot, "reset_rotation", 18.0)
-	btn_sel_reset_rot.custom_minimum_size = Vector2(32, 30)
+	btn_sel_reset_rot.custom_minimum_size = MENU_BTN
 	btn_sel_reset_rot.focus_mode = Control.FOCUS_NONE
 	btn_sel_reset_rot.tooltip_text = "Straighten (Reset Rotation)"
 	btn_sel_reset_rot.pressed.connect(reset_selection_rotation)
 
 	var btn_sel_save_stamp := Button.new()
-	btn_sel_save_stamp.custom_minimum_size = Vector2(32, 30)
-	UiIcons.apply_button_icon(btn_sel_save_stamp, "star", 18.0)
+	btn_sel_save_stamp.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_save_stamp, "sticker", 18.0)
 	btn_sel_save_stamp.focus_mode = Control.FOCUS_NONE
-	btn_sel_save_stamp.tooltip_text = "Save Selection as Stamp"
-	btn_sel_save_stamp.pressed.connect(func():
-		if not selected_strokes.is_empty() or not selected_images.is_empty():
-			save_stamp_requested.emit(selected_strokes.duplicate(), selected_images.duplicate())
-	)
+	btn_sel_save_stamp.tooltip_text = "Save as sticker"
+	btn_sel_save_stamp.pressed.connect(func(): save_sticker_requested.emit())
 
 	btn_sel_group = Button.new()
-	btn_sel_group.custom_minimum_size = Vector2(32, 30)
+	btn_sel_group.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_group, "group", 18.0)
 	btn_sel_group.focus_mode = Control.FOCUS_NONE
 	btn_sel_group.tooltip_text = "Group Selected Objects"
@@ -17314,7 +18544,7 @@ func _setup_gui() -> void:
 	btn_sel_group.pressed.connect(group_or_ungroup_selection)
 
 	var btn_sel_to_formula := Button.new()
-	btn_sel_to_formula.custom_minimum_size = Vector2(32, 30)
+	btn_sel_to_formula.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_to_formula, "file_text", 18.0)
 	btn_sel_to_formula.focus_mode = Control.FOCUS_NONE
 	btn_sel_to_formula.tooltip_text = "Send Selection to Formula Sheet"
@@ -17369,6 +18599,7 @@ func _setup_gui() -> void:
 
 	# Floating formatting popup while editing text (Bold, Italic, Underline, Strike, Size)
 	text_format_menu = PanelContainer.new()
+	Motion.attach_popup.call_deferred(text_format_menu)
 	text_format_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	text_format_menu.visible = false
 	text_format_menu.add_theme_stylebox_override("panel", m_style.duplicate())
@@ -17668,6 +18899,7 @@ func _setup_gui() -> void:
 	add_child(selection_top_bar)
 
 	touch_context_menu = PanelContainer.new()
+	Motion.attach_popup.call_deferred(touch_context_menu)
 	touch_context_menu.visible = false
 	touch_context_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	var tm_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
@@ -17814,6 +19046,7 @@ func _setup_gui() -> void:
 
 	# Floating inline color picker popup (shared by Selection, Text Format, and Touch menus)
 	_sel_color_popup = PanelContainer.new()
+	Motion.attach_popup.call_deferred(_sel_color_popup)
 	_sel_color_popup.mouse_filter = Control.MOUSE_FILTER_STOP
 	_sel_color_popup.visible = false
 	_sel_color_popup.z_index = 115
@@ -17856,6 +19089,7 @@ func _setup_gui() -> void:
 
 	# Floating font family picker popup for Text Format menu
 	_tf_font_popup = PanelContainer.new()
+	Motion.attach_popup.call_deferred(_tf_font_popup)
 	_tf_font_popup.mouse_filter = Control.MOUSE_FILTER_STOP
 	_tf_font_popup.visible = false
 	_tf_font_popup.z_index = 115
@@ -18197,7 +19431,7 @@ func set_popup_toolbar_edit_mode(kind: String, sel_scope: String = "all") -> voi
 	var norm_scope := sel_scope if (kind == "selection" and SELECTION_POPUP_SCOPES.has(sel_scope)) else "all"
 	if _popup_edit_kind == kind and _popup_edit_sel_scope == norm_scope:
 		if not kind.is_empty():
-			_rebuild_popup_toolbar_layouts()
+			_rebuild_popup_toolbar_layouts([kind])
 		return
 	var prev_kind := _popup_edit_kind
 	_popup_edit_kind = kind
@@ -18215,7 +19449,11 @@ func set_popup_toolbar_edit_mode(kind: String, sel_scope: String = "all") -> voi
 		_popup_drop_indicator.visible = false
 	if _popup_drag_ghost != null:
 		_popup_drag_ghost.visible = false
-	_rebuild_popup_toolbar_layouts()
+	var affected: Array[String] = []
+	for k in [prev_kind, kind]:
+		if not k.is_empty() and not affected.has(k):
+			affected.append(k)
+	_rebuild_popup_toolbar_layouts(affected)
 	if not prev_kind.is_empty() and prev_kind != kind:
 		if prev_kind == "selection":
 			_update_selection_menu()
@@ -18507,14 +19745,19 @@ func _sync_selection_popup_slider_alignment() -> void:
 	], selection_menu, 38.0)
 
 
-func _rebuild_popup_toolbar_layouts() -> void:
+# Pass the affected kinds to rebuild only those popups; empty rebuilds all of them.
+func _rebuild_popup_toolbar_layouts(only_kinds: Array[String] = []) -> void:
 	if not _gui_built:
 		return
-	var sel_layout_items := get_selection_popup_items_for_scope(_popup_edit_sel_scope if _popup_edit_kind == "selection" else get_active_selection_popup_scope())
-	_rebuild_single_popup_row(_sel_action_hbox, _sel_btn_map, sel_layout_items, "selection")
-	_last_sel_popup_layout_key = ""
-	_rebuild_single_popup_row(_tf_btns_hbox, _tf_btn_map, text_popup_items, "text")
-	_rebuild_single_popup_row(_tm_hbox, _tm_btn_map, touch_menu_items, "touch")
+	var all := only_kinds.is_empty()
+	if all or only_kinds.has("selection"):
+		var sel_layout_items := get_selection_popup_items_for_scope(_popup_edit_sel_scope if _popup_edit_kind == "selection" else get_active_selection_popup_scope())
+		_rebuild_single_popup_row(_sel_action_hbox, _sel_btn_map, sel_layout_items, "selection")
+		_last_sel_popup_layout_key = ""
+	if all or only_kinds.has("text"):
+		_rebuild_single_popup_row(_tf_btns_hbox, _tf_btn_map, text_popup_items, "text")
+	if all or only_kinds.has("touch"):
+		_rebuild_single_popup_row(_tm_hbox, _tm_btn_map, touch_menu_items, "touch")
 	if _tf_size_row != null:
 		_tf_size_row.visible = text_popup_show_size
 
@@ -18878,46 +20121,99 @@ func get_viewport_center_world() -> Vector2:
 	return origin + (size * 0.5) / maxf(0.05, zoom)
 
 
-func insert_strokes_group(new_strokes: Array[Stroke], select_new: bool = true) -> void:
-	if new_strokes.is_empty():
-		return
-	for s in new_strokes:
-		if s == null:
-			continue
-		strokes.append(s)
-		if s.is_highlighter:
-			_insert_highlight_in_draw_order(s)
-		else:
-			draw_order.append(s)
-		undo_stack.append({"type": "add_stroke", "stroke": s})
-	redo_stack.clear()
-	if select_new:
-		_clear_selection()
-		selected_strokes = new_strokes.duplicate()
-		current_tool = Tool.LASSO_SELECT
-		_recalculate_selection_bounds()
-		tool_changed.emit()
-	_invalidate_render_batches()
-	mark_content_dirty()
-	_refresh()
+## Everything that is selected, in stacking order, as a sticker.
+func make_sticker_from_selection(sticker_name: String) -> Dictionary:
+	if not _has_selection():
+		return {}
+	_reattach_detached_selected_strokes()
+	_update_selection_maps()
+	var items: Array = []
+	var rect := Rect2()
+	for it in draw_order:
+		if selected_strokes_map.has(it) or selected_images_map.has(it) or selected_texts_map.has(it):
+			var b: Rect2 = (it as Stroke).bounds if it is Stroke else it.get_bounds()
+			rect = b if items.is_empty() else rect.merge(b)
+			items.append(it)
+	return StemTools.create_sticker(sticker_name, items, rect)
 
 
-func insert_image_stamp(img: Image) -> void:
-	if img == null or img.is_empty():
-		return
-	var item := NoteImage.create_from_image(img, get_viewport_center_world(), 220.0)
-	images.append(item)
-	draw_order.append(item)
-	undo_stack.append({"type": "add_image", "image": item})
-	redo_stack.clear()
+## Places a sticker the way paste does (one undo step, images copied into this note) and
+## leaves it selected, ready to be moved or resized. Its parts stay together as a group.
+func insert_sticker(st: Dictionary, world_center: Vector2) -> bool:
+	var c := StemTools.instantiate_sticker(st)
+	var r: Rect2 = c["rect"]
+	if c["strokes"].is_empty() and c["images"].is_empty() and c["texts"].is_empty():
+		return false
+	# Original size, unless it would be larger than the screen or too small to grab.
+	var room := size * 0.7 / zoom
+	var f := minf(1.0, minf(room.x / maxf(1.0, r.size.x), room.y / maxf(1.0, r.size.y)))
+	if maxf(r.size.x, r.size.y) * f * zoom < 48.0:
+		f = 48.0 / zoom / maxf(1.0, maxf(r.size.x, r.size.y))
+	var gid := ""
+	if c["strokes"].size() + c["images"].size() + c["texts"].size() > 1:
+		gid = "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000]
+	for arr: Array in [c["strokes"], c["images"], c["texts"]]:
+		for o in arr:
+			if not is_equal_approx(f, 1.0):
+				o.scale_around(r.get_center(), Vector2(f, f))
+			o.group_id = gid
+	var keep := selection_clipboard
+	selection_clipboard = {
+		"strokes": c["strokes"], "images": c["images"], "texts": c["texts"],
+		"rect": Rect2(r.get_center() - r.size * f * 0.5, r.size * f), "paste_count": 0, "source": "sticker"
+	}
 	_clear_selection()
-	selected_images = [item]
-	current_tool = Tool.LASSO_SELECT
-	_recalculate_selection_bounds()
-	tool_changed.emit()
-	_invalidate_render_batches()
+	paste_selection(world_center)
+	selection_clipboard = keep
 	mark_content_dirty()
-	_refresh()
+	tool_changed.emit()
+	return true
+
+
+## Draws a sticker into a small picture with the same renderer the page uses.
+func render_sticker_thumb(st: Dictionary, px := 176) -> Image:
+	var c := StemTools.instantiate_sticker(st)
+	var r: Rect2 = c["rect"]
+	if r.size.x <= 0.0 and r.size.y <= 0.0 or DisplayServer.get_name() == "headless":
+		return null
+	var z := float(px - 12) / maxf(4.0, maxf(r.size.x, r.size.y))
+	var off := Vector2(px, px) * 0.5 - r.get_center() * z
+	var vp := SubViewport.new()
+	vp.size = Vector2i(px, px)
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.msaa_2d = Viewport.MSAA_4X
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var n := Node2D.new()
+	n.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	n.draw.connect(func():
+		var xf := Transform2D(Vector2(z, 0), Vector2(0, z), off)
+		for img: NoteImage in c["images"]:
+			n.draw_set_transform_matrix(xf * Transform2D(img.rotation, img.rect.get_center()))
+			n.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+		n.draw_set_transform_matrix(xf)
+		for hl in [true, false]:
+			for s: Stroke in c["strokes"]:
+				if s.is_highlighter != hl:
+					continue
+				s.ensure_mesh()
+				if not s.has_geometry():
+					continue
+				if s.has_fill_geometry():
+					n.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color, s.fill_alpha))
+				n.draw_mesh(s.mesh, null, Transform2D.IDENTITY, Color(s.color, s.opacity if hl else 1.0))
+				_draw_stroke_extra_colors(n, s, Transform2D.IDENTITY, false)
+		for t: NoteText in c["texts"]:
+			_draw_note_text(t, xf, false, n)
+	)
+	vp.add_child(n)
+	add_child(vp)
+	await RenderingServer.frame_post_draw
+	var out: Image = null
+	if is_instance_valid(vp):
+		out = vp.get_texture().get_image()
+		vp.queue_free()
+	return out
 
 
 func export_selection_bundle() -> Dictionary:

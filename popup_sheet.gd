@@ -1,0 +1,157 @@
+extends PanelContainer
+## A small action list next to whatever was tapped, with an optional row of colors.
+## Closes on a tap elsewhere, and that tap does nothing else.
+
+signal chosen(id: String)
+signal color_chosen(hex: String)
+
+const Motion := preload("res://motion.gd")
+const SwatchRow := preload("res://swatch_row.gd")
+
+var _closing := false
+var _anchor := Rect2()
+
+
+## items: [id, icon, label] entries, or [] for a dividing line. An id starting with "!" is
+## destructive and drawn in red; one ending in "~" keeps the sheet open.
+static func open(host: Control, anchor: Rect2, pal: Dictionary, items: Array, colors: Array = [], current := "", title := "") -> PanelContainer:
+	var s: PanelContainer = load("res://popup_sheet.gd").new()
+	s._anchor = anchor
+	s._build(pal, items, colors, current, title)
+	host.add_child(s)
+	s._place()
+	Motion.set_origin(s, anchor.get_center())
+	Motion.pop_in(s)
+	return s
+
+
+func _build(pal: Dictionary, items: Array, colors: Array, current: String, title: String) -> void:
+	z_index = 120
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	var bg: Color = pal.get("hud_bg", Color(0.12, 0.14, 0.18))
+	var txt: Color = pal.get("text", Color.WHITE)
+	var acc: Color = pal.get("accent", Color(0.42, 0.68, 1.0))
+	var rad := int(pal.get("hud_radius", 10))
+	var brad := int(pal.get("btn_radius", 6))
+	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	sb.bg_color = Color(bg, 1.0)
+	sb.border_color = pal.get("border", Color(1, 1, 1, 0.14))
+	sb.set_border_width_all(maxi(1, int(pal.get("border_w", 1))))
+	sb.set_corner_radius_all(rad)
+	sb.set_content_margin_all(6)
+	sb.shadow_color = Color(0, 0, 0, 0.32 if not bool(pal.get("is_light", false)) else 0.16)
+	sb.shadow_size = 14
+	sb.shadow_offset = Vector2(0, 4)
+	add_theme_stylebox_override("panel", sb)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 0)
+	add_child(v)
+	if title != "":
+		var l := Label.new()
+		l.text = title
+		l.custom_minimum_size = Vector2(0, 30)
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		l.clip_text = true
+		l.add_theme_font_size_override("font_size", 13)
+		l.add_theme_color_override("font_color", Color(txt, 0.6))
+		var lm := MarginContainer.new()
+		lm.add_theme_constant_override("margin_left", 10)
+		lm.add_theme_constant_override("margin_right", 10)
+		lm.add_child(l)
+		v.add_child(lm)
+	if not colors.is_empty():
+		var sw := SwatchRow.new()
+		sw.custom_minimum_size.x = minf(colors.size(), 7) * 40.0
+		sw.setup(colors, current, acc, txt)
+		sw.picked.connect(func(hex: String): color_chosen.emit(hex))
+		v.add_child(sw)
+		if not items.is_empty():
+			v.add_child(_line(pal))
+	for it: Array in items:
+		if it.is_empty():
+			v.add_child(_line(pal))
+			continue
+		var id: String = it[0]
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.custom_minimum_size = Vector2(212, 42 if UiIcons.touch_ui() else 36)
+		b.add_theme_font_size_override("font_size", 15)
+		b.add_theme_constant_override("h_separation", 12)
+		UiIcons.apply_button_icon(b, it[1], 18.0, it[2])
+		var plain := StyleBoxEmpty.new()
+		plain.content_margin_left = 10
+		plain.content_margin_right = 14
+		b.add_theme_stylebox_override("normal", plain)
+		var hov := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		hov.bg_color = Color(acc, 0.2)
+		hov.set_corner_radius_all(brad)
+		hov.content_margin_left = 10
+		hov.content_margin_right = 14
+		b.add_theme_stylebox_override("hover", hov)
+		b.add_theme_stylebox_override("pressed", hov)
+		if id.begins_with("!"):
+			var red := Color(0.94, 0.33, 0.33)
+			for cn in ["font_color", "font_hover_color", "font_pressed_color"]:
+				b.add_theme_color_override(cn, red)
+			for cn in ["icon_normal_color", "icon_hover_color", "icon_pressed_color"]:
+				b.add_theme_color_override(cn, red if not UiIcons.light_ui_mode else Color(5.2, 1.6, 1.1))
+		b.pressed.connect(func():
+			if not id.ends_with("~"):
+				close()
+			chosen.emit(id.trim_prefix("!").trim_suffix("~"))
+		)
+		v.add_child(b)
+
+
+func _line(pal: Dictionary) -> Control:
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_top", 4)
+	m.add_theme_constant_override("margin_bottom", 4)
+	var r := ColorRect.new()
+	r.color = pal.get("border", Color(1, 1, 1, 0.14))
+	r.custom_minimum_size = Vector2(0, 1)
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	m.add_child(r)
+	return m
+
+
+func _place() -> void:
+	reset_size()
+	var host := get_parent_control()
+	var area := host.size
+	var a := _anchor
+	a.position -= host.global_position
+	var sz := get_combined_minimum_size()
+	var p := Vector2(a.end.x - sz.x, a.end.y + 4.0)
+	if a.size.x < 1.0:
+		p = a.position + Vector2(-16.0, 12.0)
+	if p.y + sz.y > area.y - 8.0:
+		p.y = a.position.y - sz.y - 4.0
+	position = p.clamp(Vector2(8, 8), (area - sz - Vector2(8, 8)).max(Vector2(8, 8)))
+
+
+func close() -> void:
+	if _closing:
+		return
+	_closing = true
+	visible = false
+	# The finger that closed it may still be down: keep swallowing until it is gone.
+	get_tree().create_timer(0.05).timeout.connect(queue_free)
+
+
+func _input(ev: InputEvent) -> void:
+	if ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE and not _closing:
+		close()
+		get_viewport().set_input_as_handled()
+		return
+	var down: bool = (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed
+	if down and not _closing and not get_global_rect().has_point(ev.position):
+		_closing = true
+		visible = false
+	if not _closing or not (ev is InputEventMouse or ev is InputEventScreenTouch or ev is InputEventScreenDrag):
+		return
+	get_viewport().set_input_as_handled()
+	if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and not ev.pressed:
+		get_tree().create_timer(0.05).timeout.connect(queue_free)

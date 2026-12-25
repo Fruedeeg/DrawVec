@@ -823,6 +823,18 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		pushEvent(["event": "pencil_double_tap", "action": actionStr], queueFallback: true)
 	}
 
+	// Apple Pencil Pro: the app opens its quick menu at the tip, or does what is chosen in its settings.
+	@available(iOS 17.5, *)
+	func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+		guard squeeze.phase == .ended else { return }
+		var ev: [String: Any] = ["event": "pencil_squeeze"]
+		if let loc = squeeze.hoverPose?.location, let b = interaction.view?.bounds, b.width > 0, b.height > 0 {
+			ev["nx"] = Float(loc.x / b.width)
+			ev["ny"] = Float(loc.y / b.height)
+		}
+		pushEvent(ev, queueFallback: true)
+	}
+
 	// MARK: - Pickers & Share Sheet
 
 	private func presentPhotoPicker(tag: String) {

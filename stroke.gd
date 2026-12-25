@@ -49,21 +49,28 @@ var fill_mesh: ArrayMesh = null
 var _mesh_dirty := false
 
 var _dirty := false
-var _pv := PackedVector2Array()
-var _pw := PackedFloat32Array()
 
-var _baked_tris := PackedVector2Array()
-var _baked_count := 0
-var _baked_mesh_count := -1
-var _baked_has_start := false
-var _baked_has_seg := false
-var _baked_last_p := Vector2.ZERO
-var _baked_last_r := 0.0
-var _baked_prev_dir := Vector2.ZERO
-var _baked_prev_ln := Vector2.ZERO
-var _baked_prev_rn := Vector2.ZERO
-var _baked_prev_lb := Vector2.ZERO
-var _baked_prev_rrb := Vector2.ZERO
+# State that only the stroke being drawn needs. Kept in its own object so the thousands of
+# finished strokes in a note don't each carry it around.
+class LiveState extends RefCounted:
+	var pv := PackedVector2Array()
+	var pw := PackedFloat32Array()
+	var tris := PackedVector2Array()
+	var frozen: Array[ArrayMesh] = []   # finished stretches, never uploaded again
+	var count := 0
+	var mesh_count := -1
+	var has_start := false
+	var has_seg := false
+	var last_p := Vector2.ZERO
+	var last_r := 0.0
+	var prev_dir := Vector2.ZERO
+	var prev_ln := Vector2.ZERO
+	var prev_rn := Vector2.ZERO
+	var prev_lb := Vector2.ZERO
+	var prev_rrb := Vector2.ZERO
+
+const LIVE_FREEZE_VERTS := 3000
+var _lv: LiveState = null
 
 var _stale := false
 # Near the other vars at the top of stroke.gd:
@@ -101,6 +108,12 @@ var grid_line_styles: Dictionary = {}   # "r:<idx>" or "c:<idx>" -> {"w": float,
 var cached_extra_color_tris: Array = [] # [{"color": Color, "tris": PackedVector2Array}]
 var extra_color_meshes: Array = []      # [{"color": Color, "mesh": ArrayMesh}]
 var group_id: String = ""
+# Last known positions in the canvas' draw_order / strokes arrays (hints, verified on use).
+var ord_hint := -1
+var st_hint := -1
+# True while the geometry has never been built (freshly loaded) or was evicted to save
+# memory, i.e. nothing is on screen for it and it may be built in the background.
+var _cold := false
 
 static func grid_line_key(axis: String, idx: int) -> String:
 	return ("r:%d" % idx) if axis == "row" else ("c:%d" % idx)
@@ -200,6 +213,7 @@ func ensure_explicit_grid_fracs() -> void:
 
 func ensure_tris() -> PackedVector2Array:
 	if _stale or _dirty:
+		_cold = false
 		_dirty = false
 		_stale = false
 		_reset_incremental_bake()
@@ -246,6 +260,118 @@ func release_standalone_meshes(drop_cpu_tris: bool = false) -> void:
 		_reset_incremental_bake()
 
 
+# Drops all derived geometry. It is rebuilt from the points when needed again.
+func evict_geometry() -> void:
+	release_standalone_meshes(true)
+	_cold = true
+
+
+# Independent copy with just what triangulation needs, safe to hand to a worker thread.
+func render_clone() -> Stroke:
+	var c := Stroke.new()
+	c.points = points.duplicate()
+	c.widths = widths.duplicate()
+	c.color = color
+	c.opacity = opacity
+	c.is_highlighter = is_highlighter
+	c.is_hull = is_hull
+	c.is_dashed = is_dashed
+	c.dash_scale = dash_scale
+	c.gap_scale = gap_scale
+	c.fill_alpha = fill_alpha
+	c.bounds = bounds
+	if shape_type != "":
+		c.shape_type = shape_type
+		c.shape_center = shape_center
+		c.shape_half_size = shape_half_size
+		c.shape_rotation = shape_rotation
+		c.shape_corner_radius = shape_corner_radius
+		c.arrow_head_scale = arrow_head_scale
+		c.arrow_head_style = arrow_head_style
+		c.shape_control_points = shape_control_points.duplicate()
+		c.curve_closed = curve_closed
+		c.curve_corner_flags = curve_corner_flags.duplicate()
+		c.coord_axes_mode = coord_axes_mode
+		c.coord_arrows = coord_arrows
+		c.coord_ticks = coord_ticks
+		c.coord_grid = coord_grid
+		c.coord_tick_step = coord_tick_step
+		c.coord_origin_frac = coord_origin_frac
+		c.grid_rows = grid_rows
+		c.grid_cols = grid_cols
+		c.grid_row_fracs = grid_row_fracs.duplicate()
+		c.grid_col_fracs = grid_col_fracs.duplicate()
+		c.grid_line_styles = duplicate_grid_line_styles()
+	c._stale = true
+	return c
+
+
+# Takes over geometry a worker built from render_clone().
+func adopt_geometry(c: Stroke) -> void:
+	cached_tris = c.cached_tris
+	cached_fill_tris = c.cached_fill_tris
+	cached_extra_color_tris = c.cached_extra_color_tris
+	bounds = c.bounds
+	_stale = false
+	_dirty = false
+	_cold = false
+	_mesh_dirty = true
+	_reset_incremental_bake()
+
+
+# Simplified triangles for zoomed-out views: one plain quad per segment, skipping points
+# closer than min_step. Returns false when the stroke needs its full geometry instead.
+func append_lod_tris(out: PackedVector2Array, min_step: float, max_width: float) -> bool:
+	var n := points.size()
+	if n == 0:
+		return true
+	if is_hull or is_dashed or fill_alpha > 0.001 or shape_type != "" or widths[0] > max_width or widths[n >> 1] > max_width:
+		return false
+	var wpos := out.size()
+	if n == 1:
+		var r := widths[0] * 0.5
+		var c := points[0]
+		out.resize(wpos + 6)
+		out[wpos] = c + Vector2(-r, -r)
+		out[wpos + 1] = c + Vector2(r, -r)
+		out[wpos + 2] = c + Vector2(r, r)
+		out[wpos + 3] = c + Vector2(-r, -r)
+		out[wpos + 4] = c + Vector2(r, r)
+		out[wpos + 5] = c + Vector2(-r, r)
+		return true
+	var step_sq := min_step * min_step
+	out.resize(wpos + (n - 1) * 6)
+	var a := points[0]
+	var wa := widths[0]
+	var last := n - 1
+	for i in range(1, n):
+		var b := points[i]
+		var d := b - a
+		var len_sq := d.length_squared()
+		if len_sq < step_sq and i != last:
+			continue
+		var wb := widths[i]
+		var hw := (wa + wb) * 0.25
+		# Overlap the ends by half the width; stands in for round joins and caps.
+		var t := d * (hw / sqrt(len_sq)) if len_sq > 1e-10 else Vector2(hw, 0.0)
+		var nrm := Vector2(-t.y, t.x)
+		var p0 := a - t
+		var p1 := b + t
+		var v0 := p0 + nrm
+		var v2 := p1 - nrm
+		out[wpos] = v0
+		out[wpos + 1] = p1 + nrm
+		out[wpos + 2] = v2
+		out[wpos + 3] = v0
+		out[wpos + 4] = v2
+		out[wpos + 5] = p0 - nrm
+		wpos += 6
+		a = b
+		wa = wb
+	out.resize(wpos)
+	return true
+
+
 func last_point() -> Vector2:
 	return points[points.size() - 1]
 
@@ -255,21 +381,31 @@ func last_width() -> float:
 
 
 func has_geometry() -> bool:
-	return (mesh != null and mesh.get_surface_count() > 0) or (preview_mesh != null and preview_mesh.get_surface_count() > 0)
+	return (_lv != null and not _lv.frozen.is_empty()) or (mesh != null and mesh.get_surface_count() > 0) or (preview_mesh != null and preview_mesh.get_surface_count() > 0)
 
 
 func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
-	_pv = pts.duplicate()
-	_pw = ws.duplicate()
+	if _lv == null:
+		_lv = LiveState.new()
+	_lv.pv = pts.duplicate()
+	_lv.pw = ws.duplicate()
 	_dirty = true
 
 
 func clear_preview() -> void:
-	_pv.clear()
-	_pw.clear()
+	if _lv != null:
+		_lv.pv.clear()
+		_lv.pw.clear()
 	if preview_mesh != null:
 		preview_mesh.clear_surfaces()
 	_dirty = true
+
+
+# Meshes of the stretches already finished while the stroke is still being drawn.
+func get_frozen_meshes() -> Array[ArrayMesh]:
+	if _lv == null:
+		return [] as Array[ArrayMesh]
+	return _lv.frozen
 
 
 func add_point(p: Vector2, w: float) -> void:
@@ -808,11 +944,14 @@ func get_max_corner_radius() -> float:
 
 
 func _reset_incremental_bake() -> void:
-	_baked_tris.clear()
-	_baked_count = 0
-	_baked_mesh_count = -1
-	_baked_has_start = false
-	_baked_has_seg = false
+	if _lv != null:
+		var keep_pv := _lv.pv
+		var keep_pw := _lv.pw
+		_lv = null
+		if not keep_pv.is_empty():
+			_lv = LiveState.new()
+			_lv.pv = keep_pv
+			_lv.pw = keep_pw
 	if preview_mesh != null:
 		preview_mesh.clear_surfaces()
 
@@ -886,56 +1025,68 @@ func update_mesh() -> void:
 		return
 	_dirty = false
 
-	if not is_dashed and not is_hull and shape_type == "" and points.size() >= _baked_count:
+	if not is_dashed and not is_hull and shape_type == "" and (_lv == null or points.size() >= _lv.count):
+		if _lv == null:
+			_lv = LiveState.new()
 		var bake_state := {
-			"has_seg": _baked_has_seg,
-			"prev_dir": _baked_prev_dir,
-			"prev_ln": _baked_prev_ln,
-			"prev_rn": _baked_prev_rn,
-			"prev_lb": _baked_prev_lb,
-			"prev_rrb": _baked_prev_rrb
+			"has_seg": _lv.has_seg,
+			"prev_dir": _lv.prev_dir,
+			"prev_ln": _lv.prev_ln,
+			"prev_rn": _lv.prev_rn,
+			"prev_lb": _lv.prev_lb,
+			"prev_rrb": _lv.prev_rrb
 		}
 		var n_pts := points.size()
-		while _baked_count < n_pts:
-			var p := points[_baked_count]
-			var r := maxf(widths[_baked_count], 0.01) * 0.5
-			_baked_count += 1
-			if _baked_has_start and p.distance_squared_to(_baked_last_p) < MIN_PT_DIST_SQ:
+		while _lv.count < n_pts:
+			var p := points[_lv.count]
+			var r := maxf(widths[_lv.count], 0.01) * 0.5
+			_lv.count += 1
+			if _lv.has_start and p.distance_squared_to(_lv.last_p) < MIN_PT_DIST_SQ:
 				continue
-			if not _baked_has_start:
-				_append_disc(p, r, _baked_tris)
-				_baked_last_p = p
-				_baked_last_r = r
-				_baked_has_start = true
+			if not _lv.has_start:
+				_append_disc(p, r, _lv.tris)
+				_lv.last_p = p
+				_lv.last_r = r
+				_lv.has_start = true
 			else:
-				_append_segment_and_join(_baked_last_p, p, _baked_last_r, r, _baked_tris, bake_state)
-				_baked_last_p = p
-				_baked_last_r = r
+				_append_segment_and_join(_lv.last_p, p, _lv.last_r, r, _lv.tris, bake_state)
+				_lv.last_p = p
+				_lv.last_r = r
 
-		_baked_has_seg = bake_state["has_seg"]
-		_baked_prev_dir = bake_state["prev_dir"]
-		_baked_prev_ln = bake_state["prev_ln"]
-		_baked_prev_rn = bake_state["prev_rn"]
-		_baked_prev_lb = bake_state["prev_lb"]
-		_baked_prev_rrb = bake_state["prev_rrb"]
+		_lv.has_seg = bake_state["has_seg"]
+		_lv.prev_dir = bake_state["prev_dir"]
+		_lv.prev_ln = bake_state["prev_ln"]
+		_lv.prev_rn = bake_state["prev_rn"]
+		_lv.prev_lb = bake_state["prev_lb"]
+		_lv.prev_rrb = bake_state["prev_rrb"]
 
-		if not _baked_has_start and _pv.is_empty():
+		if not _lv.has_start and _lv.pv.is_empty():
 			_build(PackedVector2Array())
 			_build_preview(PackedVector2Array())
-			_baked_mesh_count = _baked_count
+			_lv.mesh_count = _lv.count
 			return
 
-		if _baked_count != _baked_mesh_count:
-			_build(_baked_tris)
-			_baked_mesh_count = _baked_count
+		if _lv.count != _lv.mesh_count:
+			if _lv.tris.size() > LIVE_FREEZE_VERTS:
+				# Set this stretch aside; otherwise a long stroke would upload all of
+				# itself again for every new point.
+				var fm := ArrayMesh.new()
+				var farr := []
+				farr.resize(Mesh.ARRAY_MAX)
+				farr[Mesh.ARRAY_VERTEX] = _lv.tris
+				fm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
+				_lv.frozen.append(fm)
+				_lv.tris = PackedVector2Array()
+			_build(_lv.tris)
+			_lv.mesh_count = _lv.count
 
 		var pv_tris := PackedVector2Array()
-		var cur_p := _baked_last_p
-		var cur_r := _baked_last_r
-		var has_start := _baked_has_start
-		for j in range(_pv.size()):
-			var p := _pv[j]
-			var r := maxf(_pw[j], 0.01) * 0.5
+		var cur_p := _lv.last_p
+		var cur_r := _lv.last_r
+		var has_start := _lv.has_start
+		for j in range(_lv.pv.size()):
+			var p := _lv.pv[j]
+			var r := maxf(_lv.pw[j], 0.01) * 0.5
 			if has_start and p.distance_squared_to(cur_p) < MIN_PT_DIST_SQ:
 				continue
 			if not has_start:
@@ -952,8 +1103,8 @@ func update_mesh() -> void:
 		_build_preview(pv_tris)
 		if fill_alpha > 0.001 and not is_hull:
 			var fpts := points.duplicate()
-			if not _pv.is_empty():
-				fpts.append_array(_pv)
+			if not _lv.pv.is_empty():
+				fpts.append_array(_lv.pv)
 			_build_fill(_generate_fill_tris(fpts))
 		elif fill_mesh != null:
 			fill_mesh.clear_surfaces()
@@ -961,10 +1112,10 @@ func update_mesh() -> void:
 
 	var pts := points.duplicate()
 	var ws := widths.duplicate()
-	if not _pv.is_empty():
-		for i in _pv.size():
-			pts.append(_pv[i])
-			ws.append(_pw[i])
+	if not _lv.pv.is_empty():
+		for i in _lv.pv.size():
+			pts.append(_lv.pv[i])
+			ws.append(_lv.pw[i])
 
 	_build_preview(PackedVector2Array())
 	_build(_generate_continuous_mesh(pts, ws))
@@ -2331,10 +2482,12 @@ func to_dict() -> Dictionary:
 
 
 func to_fast_dict() -> Dictionary:
+	# duplicate() is copy-on-write and cheap. Without it the snapshot would alias the live
+	# arrays, and edits made while a background save runs would end up half in the file.
 	var fd := {
 		"c": color,
-		"p": points,
-		"w": widths,
+		"p": points.duplicate(),
+		"w": widths.duplicate(),
 		"b": bounds
 	}
 	if is_highlighter:
