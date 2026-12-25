@@ -19,6 +19,7 @@ var _notice: PanelContainer
 var _notice_label: Label
 var _notice_action: Button
 var _notice_call := Callable()
+var zoom_shown := false                  # the percentage while zooming
 var _notice_sticky := false
 var _zoom_timer: Timer
 var _notice_timer: Timer
@@ -88,6 +89,8 @@ func _make_pill(tip: String) -> Button:
 
 
 func show_zoom(z: float) -> void:
+	if not zoom_shown:
+		return
 	_zoom_btn.text = "%d%%" % roundi(z * 100.0)
 	if not _zoom_btn.visible:
 		_zoom_btn.visible = true
@@ -114,7 +117,7 @@ func notify_user(text: String, action := "", cb := Callable(), sticky := false, 
 	if sticky:
 		_notice_timer.stop()
 	else:
-		_notice_timer.start(secs if secs > 0.0 else (6.0 if action != "" else 2.2))
+		_notice_timer.start(secs if secs > 0.0 else (4.5 if action != "" else 1.8))
 	_place()
 
 

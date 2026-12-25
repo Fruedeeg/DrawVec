@@ -20,6 +20,18 @@ enum Mode {
 	FLAT_MARKER_3D,
 	ACCELERATION_WHIP,
 	RIBBON_WAVE,
+	# Saved by number in notes' presets: only ever add at the end.
+	BALLPOINT,
+	FOUNTAIN_REAL,
+	BRUSH_PEN,
+	PENCIL,
+	ROUGH_INK,
+	QUILL,
+	PRESSURE_INVERTED,
+	GROWING,
+	PEARLS,
+	THORNS,
+	BAMBOO,
 }
 
 const MODE_NAMES: Array[String] = [
@@ -41,6 +53,17 @@ const MODE_NAMES: Array[String] = [
 	"Chisel Marker (Tilt + Angle)",
 	"Whip / Flick (Acceleration)",
 	"Ornamental Wave (Distance)",
+	"Ballpoint",
+	"Fountain Pen (Real Ink)",
+	"Brush Pen",
+	"Pencil",
+	"Rough Ink",
+	"Quill",
+	"Inverted Pressure",
+	"Growing Line",
+	"Pearl Chain",
+	"Thorns",
+	"Bamboo",
 ]
 
 const MODE_DESCS: Array[String] = [
@@ -62,7 +85,36 @@ const MODE_DESCS: Array[String] = [
 	"Combines nib orientation with stylus lean: upright draws a crisp edge, leaning flat opens a wide wedge.",
 	"Fast acceleration snaps thin like a whip flick; braking into stops swells gently as ink pools.",
 	"Smooth rhythmic ribbon oscillation along stroke length for decorative borders and underlines.",
+	"Almost the same width everywhere, with just a hint of pressure. Made for fast, small writing.",
+	"Pressure, nib angle and speed each play a small part, like a real fountain pen.",
+	"From hairline to very wide with pressure, with a soft start where the tip touches down.",
+	"Light pressure, a fine grain, and broad shading when you lay the pen on its side.",
+	"An uneven edge as on rough paper. Pressure still controls the width.",
+	"Bold downstrokes, thin upstrokes and a slightly scratchy edge.",
+	"The lighter you press, the wider the line.",
+	"Starts fine and gets wider the longer the stroke.",
+	"A string of beads. Good for frames and dividers.",
+	"Runs from wide to thin over and over, like a thorny stem.",
+	"An even line with small knots at regular distances.",
 ]
+
+## How the modes are grouped where they are picked.
+const MODE_GROUPS := [
+	["Everyday", [0, 1, 18, 19, 2, 21, 24]],
+	["Calligraphy", [5, 9, 23, 13, 7, 8]],
+	["Brush & Ink", [20, 10, 4, 14, 3, 16, 22]],
+	["Shading & Curves", [6, 15, 11, 12, 25]],
+	["Decorative", [17, 26, 27, 28]],
+]
+
+## Short names for small tiles.
+const MODE_SHORT: Array[String] = [
+	"Pressure", "Ink S-Curve", "Speed Taper", "Speed Swell", "Brush", "Nib", "Tilt Shading", "Tilt Nib",
+	"Barrel Roll", "Copperplate", "Sumi Brush", "Pinch", "Flare", "Architect", "G-Pen", "Chisel", "Whip", "Wave",
+	"Ballpoint", "Fountain", "Brush Pen", "Pencil", "Rough Ink", "Quill", "Inverted", "Growing", "Pearls", "Thorns", "Bamboo",
+]
+const CURVE_SHORT: Array[String] = ["Balanced", "Linear", "Soft", "Firm", "Contrast", "Two-Tone", "Late", "Early", "Three Steps"]
+const TAPER_SHORT: Array[String] = ["None", "Subtle", "Exit Flick", "Spindle", "Entry", "Teardrop", "Needle", "Comet", "Leaf", "Ink Dots", "Hourglass"]
 
 enum PressureCurve {
 	BALANCED,
@@ -71,6 +123,9 @@ enum PressureCurve {
 	FIRM_HEAVY,
 	S_CURVE_SNAP,
 	STEP_INK,
+	LATE_BLOOM,
+	EARLY_FULL,
+	THREE_STEPS,
 }
 
 const PRESSURE_CURVE_NAMES: Array[String] = [
@@ -80,6 +135,9 @@ const PRESSURE_CURVE_NAMES: Array[String] = [
 	"Firm / Heavy Hand",
 	"Contrast S-Curve",
 	"Two-Tone Ink (Bold/Fine)",
+	"Late Bloom",
+	"Early Full",
+	"Three Steps",
 ]
 
 const PRESSURE_CURVE_DESCS: Array[String] = [
@@ -89,6 +147,9 @@ const PRESSURE_CURVE_DESCS: Array[String] = [
 	"Requires firmer pressure to swell wide, keeping fine hairlines steady and crisp.",
 	"Holds light touches thin and firm touches bold with a crisp transition in the middle.",
 	"Snaps smoothly between thin hairline and bold stroke tones around mid-pressure.",
+	"Stays fine for normal writing and only opens up when you really press.",
+	"Reaches full width at a little over half pressure, then stays there.",
+	"Fine, medium and bold with soft transitions, like three pens in one.",
 ]
 
 enum TaperMode {
@@ -98,6 +159,11 @@ enum TaperMode {
 	SYMMETRIC_SPINDLE,
 	FOUNTAIN_ENTRY,
 	BRUSH_TEARDROP,
+	NEEDLE,
+	COMET,
+	LEAF,
+	INK_DOTS,
+	HOURGLASS,
 }
 
 const TAPER_MODE_NAMES: Array[String] = [
@@ -107,6 +173,11 @@ const TAPER_MODE_NAMES: Array[String] = [
 	"Symmetric Spindle",
 	"Fountain Entry Swell",
 	"Brush Teardrop",
+	"Long Needle",
+	"Comet",
+	"Leaf",
+	"Ink Dots",
+	"Hourglass",
 ]
 
 const TAPER_MODE_DESCS: Array[String] = [
@@ -116,7 +187,108 @@ const TAPER_MODE_DESCS: Array[String] = [
 	"Smoothly tapers both ends toward the middle for elegant flourish strokes.",
 	"Quick tapered lead-in that swells smoothly into the full body of the stroke.",
 	"Soft rounded brush entry that tapers long and gracefully into a fine point.",
+	"Long, very sharp points at both ends.",
+	"Starts bold and thins out over the whole stroke.",
+	"Swells to the middle of the stroke and closes again, whatever its length.",
+	"The ends are a little thicker, as if ink had pooled where the pen rested.",
+	"Full ends with a slim waist in between.",
 ]
+
+
+## What the color of a stroke may follow.
+enum Ink { SOLID, PRESSURE, SPEED, ALONG, RIPPLE, RAINBOW, DIRECTION, TILT, MARBLED }
+
+const INK_NAMES: Array[String] = ["Solid", "Pressure", "Speed", "Fade", "Ripple", "Rainbow", "Direction", "Tilt", "Marbled"]
+const INK_DESCS: Array[String] = [
+	"One color for the whole stroke.",
+	"Press lightly for the second color, firmly for the pen color.",
+	"Fast strokes drift toward the second color.",
+	"Fades from the pen color to the second color along the stroke.",
+	"Goes back and forth between both colors.",
+	"Runs through the color wheel, starting at the pen color.",
+	"The color depends on which way the pen moves.",
+	"The flatter you hold the pen, the more of the second color shows.",
+	"Both colors mix irregularly, like marbled ink.",
+]
+
+## Ready-made pens, each with a job of its own. Anything not named here goes back to its default.
+## Where a ready-made pen says nothing, it means these.
+const STYLE_RESET := {"width_dynamics_mode": 0, "width_dynamics_strength": 1.0, "stroke_taper_mode": 0, "stroke_taper_strength": 0.7, "pressure_curve_mode": 0, "ink_effect": 0, "ink_strength": 1.0, "ink_length": 300.0, "ink_color2": "light", "line_dashed": false, "pen_fill_enabled": false}
+
+const STYLES := [
+	{"name": "Fineliner", "brush_size": 1.6, "width_dynamics_mode": 18, "width_dynamics_strength": 0.3, "tip": "Even and thin, for everyday notes"},
+	{"name": "Ballpoint", "brush_size": 2.0, "width_dynamics_mode": 18, "tip": "A hint of pressure, for fast writing"},
+	{"name": "Gel Pen", "brush_size": 2.6, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "tip": "Always exactly the same width"},
+	{"name": "Fountain", "brush_size": 3.0, "width_dynamics_mode": 19, "stroke_taper_mode": 1, "stroke_taper_strength": 0.6, "tip": "Lively handwriting"},
+	{"name": "Small Notes", "brush_size": 1.3, "width_dynamics_mode": 11, "width_dynamics_strength": 0.7, "tip": "Thins out in tight curves, so small letters stay open"},
+	{"name": "Pencil", "brush_size": 2.4, "width_dynamics_mode": 21, "ink_effect": 1, "ink_strength": 0.75, "ink_color2": "light", "tip": "Lighter with less pressure, and shades when you tilt it"},
+	{"name": "Felt Tip", "brush_size": 4.0, "width_dynamics_mode": 1, "width_dynamics_strength": 0.35, "stroke_taper_mode": 1, "stroke_taper_strength": 0.4, "tip": "For headings"},
+	{"name": "Marker", "brush_size": 8.0, "width_dynamics_mode": 5, "width_dynamics_strength": 0.55, "nib_angle_deg": 45.0, "tip": "A chisel tip, for titles and boards"},
+	{"name": "Steady Line", "brush_size": 2.2, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "smoothing": 0.9, "tip": "Takes the shake out, for diagrams and underlines"},
+	{"name": "Dashed", "brush_size": 2.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "line_dashed": true, "tip": "Hidden edges, cut lines and guides"},
+	{"name": "Filled Area", "brush_size": 2.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_fill_enabled": true, "fill_opacity": 0.25, "tip": "Fills what you draw around"},
+	{"name": "Brush Pen", "brush_size": 6.0, "width_dynamics_mode": 20, "stroke_taper_mode": 5, "stroke_taper_strength": 0.8, "tip": "From hairline to very bold"},
+	{"name": "Calligraphy", "brush_size": 6.0, "width_dynamics_mode": 5, "nib_angle_deg": 45.0, "tip": "A broad nib held at 45°"},
+	{"name": "Copperplate", "brush_size": 4.0, "width_dynamics_mode": 9, "pressure_curve_mode": 4, "stroke_taper_mode": 1, "tip": "Thin up, bold down"},
+	{"name": "Inking", "brush_size": 4.0, "width_dynamics_mode": 14, "stroke_taper_mode": 6, "stroke_taper_strength": 0.9, "tip": "Pointed ends, for drawings"},
+]
+
+
+## Which ready-made pen these settings are, or -1.
+static func style_of(c: Object) -> int:
+	for i in STYLES.size():
+		var st: Dictionary = STYLES[i]
+		var same := true
+		for k: String in ["width_dynamics_mode", "stroke_taper_mode", "ink_effect", "pressure_curve_mode"]:
+			same = same and int(st.get(k, 0)) == int(c.get(k))
+		for k: String in ["line_dashed", "pen_fill_enabled"]:
+			same = same and bool(st.get(k, false)) == bool(c.get(k))
+		same = same and (float(c.get("smoothing")) >= 0.8) == st.has("smoothing")
+		if same and is_equal_approx(float(st.get("width_dynamics_strength", 1.0)), float(c.get("width_dynamics_strength"))):
+			return i
+	return -1
+
+
+## Where between the pen color (0) and the second color (1) the ink is right now.
+static func ink_tone(effect: int, strength: float, p: float, speed_px: float, angle: float, tilt: Vector2, dist_px: float, length_px: float) -> float:
+	var t := 0.0
+	var len_px := maxf(20.0, length_px)
+	match effect:
+		Ink.PRESSURE:
+			t = 1.0 - smoothstep(0.08, 0.92, p)
+		Ink.SPEED:
+			t = smoothstep(0.05, 0.85, speed_px / 1400.0)
+		Ink.ALONG:
+			t = minf(1.0, dist_px / len_px)
+		Ink.RIPPLE:
+			t = 0.5 - 0.5 * cos(TAU * dist_px / len_px)
+		Ink.RAINBOW:
+			t = fposmod(dist_px / len_px, 1.0)
+			if strength < 0.99:
+				t = 1.0 - absf(t * 2.0 - 1.0)
+		Ink.DIRECTION:
+			t = 0.5 - 0.5 * cos(angle * 2.0 + PI * 0.5)
+		Ink.TILT:
+			t = smoothstep(0.1, 0.8, tilt.length())
+		Ink.MARBLED:
+			var x := TAU * dist_px / len_px
+			t = clampf(0.5 + 0.3 * sin(x * 1.0) + 0.24 * sin(x * 2.7 + 1.3) + 0.16 * sin(x * 6.1 + 4.0), 0.0, 1.0)
+	return clampf(t * clampf(strength, 0.0, 1.0), 0.0, 1.0)
+
+
+## "light" and "dark" follow the pen color; anything else is a color of its own.
+static func second_color(base: Color, spec: String) -> Color:
+	match spec:
+		"light", "":
+			return base.lerp(Color.WHITE, 0.7)
+		"dark":
+			return base.lerp(Color.BLACK, 0.7)
+	return Color.html(spec) if Color.html_is_valid(spec) else base
+
+
+# Repeatable unevenness along a stroke, about -1..1.
+static func _grain(d: float) -> float:
+	return (sin(d * 0.61) + sin(d * 1.37 + 1.7) + sin(d * 2.9 + 0.4)) * 0.38
 
 
 static func get_description(mode: int) -> String:
@@ -152,6 +324,12 @@ static func map_pressure(raw_p: float, curve: int) -> float:
 			return smoothstep(0.05, 0.95, p)
 		PressureCurve.STEP_INK:
 			return lerpf(0.22, 1.0, smoothstep(0.35, 0.65, p))
+		PressureCurve.LATE_BLOOM:
+			return lerpf(0.12 * p, 1.0, pow(p, 2.6))
+		PressureCurve.EARLY_FULL:
+			return pow(minf(1.0, p / 0.6), 0.85)
+		PressureCurve.THREE_STEPS:
+			return lerpf(0.12, 0.5, smoothstep(0.18, 0.36, p)) + 0.5 * smoothstep(0.58, 0.76, p)
 		_:
 			return pow(p, 0.75)
 
@@ -160,12 +338,73 @@ static func width_slope_for_mode(mode: int) -> float:
 	match mode:
 		Mode.CALLIGRAPHY_NIB, Mode.TILT_ROTATION_NIB, Mode.PEN_TILT_SHADE, \
 		Mode.BARREL_ROLL_NIB, Mode.COPPERPLATE_FLEX, Mode.ARCHITECT_NIB, \
-		Mode.COMIC_G_PEN, Mode.FLAT_MARKER_3D, Mode.RIBBON_WAVE:
+		Mode.COMIC_G_PEN, Mode.FLAT_MARKER_3D, Mode.RIBBON_WAVE, Mode.QUILL, Mode.BRUSH_PEN:
 			return 0.26
+		Mode.PEARLS, Mode.THORNS, Mode.BAMBOO, Mode.ROUGH_INK:
+			return 0.5
+		Mode.PENCIL, Mode.FOUNTAIN_REAL:
+			return 0.2
 		Mode.CHINESE_BRUSH, Mode.CURVATURE_THIN, Mode.CURVATURE_FLARE, Mode.ACCELERATION_WHIP:
 			return 0.16
 		_:
 			return 0.08
+
+
+## Modes with a rhythm of their own; smoothing their width would wipe it out.
+static func has_pattern(mode: int) -> bool:
+	return mode in [Mode.RIBBON_WAVE, Mode.ROUGH_INK, Mode.PEARLS, Mode.THORNS, Mode.BAMBOO]
+
+
+# One pass of a moving average whose window closes toward the ends, so they stay put.
+static func _soften(v: PackedFloat32Array, r: int) -> PackedFloat32Array:
+	var n := v.size()
+	var sum := PackedFloat64Array()
+	sum.resize(n + 1)
+	for i in n:
+		sum[i + 1] = sum[i] + v[i]
+	var out := PackedFloat32Array()
+	out.resize(n)
+	for i in n:
+		var k := mini(r, mini(i, n - 1 - i))
+		out[i] = (sum[i + k + 1] - sum[i - k]) / (2 * k + 1)
+	return out
+
+
+## Goes over a finished freehand stroke once more: widths and tones flow, and the line loses the
+## tiny corners of the pen's sampling. The line itself moves by less than a pixel.
+static func fair(s: Stroke, reach_px: float, world_px: float, with_line: bool) -> void:
+	var n := s.points.size()
+	if n < 5:
+		return
+	var step := maxf(0.05, s.points[0].distance_to(s.points[1]) / world_px)
+	for i in range(1, mini(n - 1, 6)):
+		step = maxf(step, s.points[i].distance_to(s.points[i + 1]) / world_px)
+	if reach_px > 0.0:
+		var r := clampi(roundi(reach_px * 0.6 / step), 1, 60)
+		s.widths = _soften(_soften(s.widths, r), r)
+	if s.tone_kind == Stroke.TONE_BLEND and s.tones.size() == n:
+		var t := PackedFloat32Array()
+		t.resize(n)
+		for i in n:
+			t[i] = s.tones[i]
+		var r := clampi(roundi(maxf(8.0, reach_px) / step), 1, 60)
+		t = _soften(_soften(t, r), r)
+		for i in n:
+			s.tones[i] = clampi(roundi(t[i]), 0, 255)
+	if with_line:
+		var most := 0.75 * world_px
+		var out := s.points.duplicate()
+		for k in 3:
+			var src := out.duplicate()
+			for i in range(1, n - 1):
+				if i > 1 and i < n - 2:
+					out[i] = (src[i - 2] + src[i + 2]) * 0.12 + (src[i - 1] + src[i + 1]) * 0.24 + src[i] * 0.28
+				else:
+					out[i] = (src[i - 1] + src[i + 1]) * 0.25 + src[i] * 0.5
+		for i in range(1, n - 1):
+			out[i] = s.points[i] + (out[i] - s.points[i]).limit_length(most)
+		s.points = out
+	s._dirty = true
 
 
 static func compute_width(
@@ -279,9 +518,73 @@ static func compute_width(
 			var wave := 0.5 + 0.5 * sin(distance_px * 0.14)
 			var p_w := lerpf(0.75, 1.2, p) if (use_pressure and has_pressure) else 1.0
 			mult = lerpf(maxf(0.32, eff_min * 0.8), 1.6, wave) * p_w
+		Mode.BALLPOINT:
+			mult = (lerpf(0.84, 1.08, p) if (use_pressure and has_pressure) else 1.0) * lerpf(1.02, 0.93, speed_t)
+		Mode.FOUNTAIN_REAL:
+			var p_w := lerpf(maxf(0.4, eff_min), 1.28, p) if (use_pressure and has_pressure) else 1.0
+			var edge := absf(sin(stroke_angle - deg_to_rad(nib_angle_deg)))
+			mult = p_w * lerpf(0.76, 1.16, edge) * lerpf(1.12, 0.8, smoothstep(0.0, 1.0, speed_t))
+		Mode.BRUSH_PEN:
+			var p_w := lerpf(maxf(0.1, eff_min * 0.35), 2.35, pow(p, 1.55)) if (use_pressure and has_pressure) else lerpf(1.5, 0.5, speed_t)
+			mult = p_w * lerpf(0.4, 1.0, smoothstep(0.0, 24.0, distance_px)) * lerpf(1.06, 0.82, speed_t)
+		Mode.PENCIL:
+			var p_w := lerpf(maxf(0.5, eff_min), 1.05, p) if (use_pressure and has_pressure) else 0.85
+			mult = p_w * lerpf(1.0, 3.4, pow(clampf(tilt.length(), 0.0, 1.0), 1.6)) * (1.0 + 0.09 * _grain(distance_px * 1.3))
+		Mode.ROUGH_INK:
+			var p_w := lerpf(eff_min, 1.25, p) if (use_pressure and has_pressure) else 1.0
+			mult = p_w * (1.0 + 0.26 * _grain(distance_px * 0.8))
+		Mode.QUILL:
+			var p_w := lerpf(0.65, 1.3, p) if (use_pressure and has_pressure) else 1.0
+			var down := smoothstep(-0.25, 0.9, sin(stroke_angle))
+			var edge := absf(sin(stroke_angle - deg_to_rad(nib_angle_deg)))
+			mult = p_w * lerpf(maxf(0.24, eff_min * 0.7), 1.7, down * 0.65 + edge * 0.35) * (1.0 + 0.07 * _grain(distance_px))
+		Mode.PRESSURE_INVERTED:
+			if not use_pressure or not has_pressure:
+				return base_width
+			mult = lerpf(1.6, eff_min, p)
+		Mode.GROWING:
+			var p_w := lerpf(0.8, 1.15, p) if (use_pressure and has_pressure) else 1.0
+			mult = p_w * lerpf(maxf(0.25, eff_min * 0.8), 2.2, 1.0 - exp(-distance_px / 320.0))
+		Mode.PEARLS:
+			var bead := absf(sin(distance_px * 0.11))
+			var p_w := lerpf(0.75, 1.2, p) if (use_pressure and has_pressure) else 1.0
+			mult = p_w * lerpf(0.16, 1.7, pow(bead, 0.65))
+		Mode.THORNS:
+			var p_w := lerpf(0.75, 1.2, p) if (use_pressure and has_pressure) else 1.0
+			mult = p_w * lerpf(1.75, 0.4, fposmod(distance_px / 36.0, 1.0))
+		Mode.BAMBOO:
+			var x := (fposmod(distance_px / 64.0, 1.0) - 0.5) * 13.0
+			var p_w := lerpf(0.75, 1.2, p) if (use_pressure and has_pressure) else 1.0
+			mult = p_w * (0.85 + 0.85 * exp(-x * x))
 
 	var blended := lerpf(1.0, mult, s)
-	return clampf(base_width * blended, maxf(0.25, base_width * eff_min * 0.4), base_width * 2.6)
+	return clampf(base_width * blended, maxf(0.25, base_width * minf(eff_min * 0.4, 0.12)), base_width * 2.6)
+
+
+## Start and end length (px at 100% zoom), how thin the tips get, and the shape of the slope.
+static func _taper_spec(mode: int, total_px: float) -> Array:
+	match mode:
+		TaperMode.SUBTLE_TIPS:
+			return [minf(total_px * 0.16, 26.0), minf(total_px * 0.20, 32.0), 0.35, 0.30, 1.0, 1.0]
+		TaperMode.CALLIGRAPHY_FLICK:
+			return [0.0, minf(total_px * 0.38, 72.0), 1.0, 0.10, 1.0, 1.35]
+		TaperMode.SYMMETRIC_SPINDLE:
+			return [minf(total_px * 0.34, 84.0), minf(total_px * 0.34, 84.0), 0.14, 0.14, 1.25, 1.25]
+		TaperMode.FOUNTAIN_ENTRY:
+			return [minf(total_px * 0.26, 48.0), 0.0, 0.20, 1.0, 1.0, 1.0]
+		TaperMode.BRUSH_TEARDROP:
+			return [minf(total_px * 0.12, 20.0), minf(total_px * 0.48, 105.0), 0.55, 0.08, 1.0, 1.35]
+		TaperMode.NEEDLE:
+			return [minf(total_px * 0.42, 130.0), minf(total_px * 0.42, 130.0), 0.04, 0.04, 1.7, 1.7]
+		TaperMode.COMET:
+			return [0.0, total_px, 1.0, 0.05, 1.0, 1.15]
+		TaperMode.LEAF:
+			return [total_px * 0.5, total_px * 0.5, 0.05, 0.05, 1.0, 1.0]
+		TaperMode.INK_DOTS:
+			return [minf(total_px * 0.25, 14.0), minf(total_px * 0.25, 14.0), 1.7, 1.7, 1.0, 1.0]
+		TaperMode.HOURGLASS:
+			return [total_px * 0.5, total_px * 0.5, 1.0, 1.0, 1.0, 1.0]
+	return []
 
 
 static func apply_stroke_taper(
@@ -289,7 +592,8 @@ static func apply_stroke_taper(
 	ws: PackedFloat32Array,
 	mode: int,
 	taper_strength: float,
-	world_px_size: float = 1.0
+	world_px_size: float = 1.0,
+	length_scale: float = 1.0
 ) -> PackedFloat32Array:
 	var n := pts.size()
 	var s := clampf(taper_strength, 0.0, 1.0)
@@ -299,64 +603,54 @@ static func apply_stroke_taper(
 	var px := maxf(0.01, world_px_size)
 	var cum := PackedFloat32Array()
 	cum.resize(n)
-	cum[0] = 0.0
-	var total_len := 0.0
+	var total := 0.0
 	for i in range(1, n):
-		total_len += pts[i - 1].distance_to(pts[i])
-		cum[i] = total_len
-	if total_len < 6.0 * px:
+		total += pts[i - 1].distance_to(pts[i]) / px
+		cum[i] = total
+	if total < 6.0:
 		return ws
-
-	var start_len := 0.0
-	var end_len := 0.0
-	var start_floor := 0.25
-	var end_floor := 0.25
-	match mode:
-		TaperMode.SUBTLE_TIPS:
-			start_len = minf(total_len * 0.16, 26.0 * px)
-			end_len = minf(total_len * 0.20, 32.0 * px)
-			start_floor = 0.35
-			end_floor = 0.30
-		TaperMode.CALLIGRAPHY_FLICK:
-			start_len = 0.0
-			end_len = minf(total_len * 0.38, 72.0 * px)
-			end_floor = 0.12
-		TaperMode.SYMMETRIC_SPINDLE:
-			start_len = minf(total_len * 0.34, 84.0 * px)
-			end_len = minf(total_len * 0.34, 84.0 * px)
-			start_floor = 0.14
-			end_floor = 0.14
-		TaperMode.FOUNTAIN_ENTRY:
-			start_len = minf(total_len * 0.26, 48.0 * px)
-			end_len = 0.0
-			start_floor = 0.20
-		TaperMode.BRUSH_TEARDROP:
-			start_len = minf(total_len * 0.12, 20.0 * px)
-			end_len = minf(total_len * 0.48, 105.0 * px)
-			start_floor = 0.55
-			end_floor = 0.10
-		_:
-			return ws
+	var sp := _taper_spec(mode, total)
+	if sp.is_empty():
+		return ws
+	var ls := clampf(length_scale, 0.2, 4.0)
+	var whole := mode == TaperMode.COMET or mode == TaperMode.LEAF or mode == TaperMode.HOURGLASS
+	var start_len: float = sp[0] if whole else minf(sp[0] * ls, total * (0.5 if sp[1] > 0.0 else 0.9))
+	var end_len: float = sp[1] if whole else minf(sp[1] * ls, total * (0.5 if sp[0] > 0.0 else 0.9))
+	var floor_s: float = sp[2]
+	var floor_e: float = sp[3]
+	var pow_s: float = sp[4]
+	var pow_e: float = sp[5]
+	# For shapes that span the stroke, the length setting moves where the slope happens.
+	if whole:
+		pow_s *= ls
+		pow_e *= ls
 
 	var out := PackedFloat32Array()
 	out.resize(n)
 	var min_abs_w := 0.22 * px
 	for i in range(n):
-		var d_s := cum[i]
-		var d_e := total_len - d_s
+		# cum is less exact than total, so the difference can end up just below zero, and a
+		# root of that is not a number.
+		var d_s := clampf(cum[i], 0.0, total)
+		var d_e := total - d_s
 		var env := 1.0
-		if start_len > 0.0001 and d_s < start_len:
-			var t_s := clampf(d_s / start_len, 0.0, 1.0)
-			var shape_s := sin(t_s * PI * 0.5)
-			if mode == TaperMode.SYMMETRIC_SPINDLE:
-				shape_s = pow(shape_s, 1.25)
-			env = minf(env, lerpf(start_floor, 1.0, shape_s))
-		if end_len > 0.0001 and d_e < end_len:
-			var t_e := clampf(d_e / end_len, 0.0, 1.0)
-			var shape_e := sin(t_e * PI * 0.5)
-			if mode == TaperMode.CALLIGRAPHY_FLICK or mode == TaperMode.BRUSH_TEARDROP:
-				shape_e = pow(shape_e, 1.35)
-			env = minf(env, lerpf(end_floor, 1.0, shape_e))
-		var mult := lerpf(1.0, env, s)
-		out[i] = maxf(min_abs_w, ws[i] * mult)
+		if mode == TaperMode.HOURGLASS:
+			env = lerpf(1.0, 0.22, pow(maxf(0.0, sin(PI * d_s / total)), pow_s))
+		else:
+			if start_len > 0.0001 and d_s < start_len:
+				env *= lerpf(floor_s, 1.0, pow(sin(d_s / start_len * PI * 0.5), pow_s))
+			if end_len > 0.0001 and d_e < end_len:
+				env *= lerpf(floor_e, 1.0, pow(sin(d_e / end_len * PI * 0.5), pow_e))
+		out[i] = maxf(min_abs_w, ws[i] * lerpf(1.0, env, s))
 	return out
+
+
+## The start taper while the stroke is still being drawn, when its length isn't known yet.
+static func live_start_taper(mode: int, taper_strength: float, length_scale: float, dist_px: float) -> float:
+	var sp := _taper_spec(mode, 400.0)
+	if sp.is_empty() or mode == TaperMode.COMET or mode == TaperMode.LEAF or mode == TaperMode.HOURGLASS:
+		return 1.0
+	var l: float = sp[0] * clampf(length_scale, 0.2, 4.0)
+	if l <= 0.0001 or dist_px >= l:
+		return 1.0
+	return lerpf(1.0, lerpf(sp[2], 1.0, pow(sin(dist_px / l * PI * 0.5), sp[4])), clampf(taper_strength, 0.0, 1.0))

@@ -326,7 +326,7 @@ static func import_np_note_from_zip(
 
 
 ## Imports a bulk .np archive (multiple notes and optional nested subfolders / .np files) into NotesManager.
-static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true) -> Dictionary:
+static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true, tick := Callable()) -> Dictionary:
 	var out := {
 		"ok": false,
 		"root_folder": "",
@@ -381,7 +381,11 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 	var tmp_canvas := InkCanvas.new()
 	tmp_canvas.notes_manager = notes_manager
 
+	var ncc_no := 0
 	for ncc_entry in nccs:
+		if tick.is_valid() and not await tick.call(float(ncc_no) / nccs.size(), "Note %d of %d" % [ncc_no + 1, nccs.size()]):
+			break
+		ncc_no += 1
 		var rel_dir := ncc_entry.get_base_dir()
 		var target_folder := bulk_root if rel_dir == "" else notes_manager.sanitize_folder_path(bulk_root + "/" + rel_dir)
 		var folder_abs := notes_manager.get_folder_dir(target_folder)
@@ -448,7 +452,7 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 			nf.close()
 
 			if is_bulk_np(tmp_np):
-				var sub_res := import_bulk_np(notes_manager, tmp_np, target_parent, true)
+				var sub_res: Dictionary = await import_bulk_np(notes_manager, tmp_np, target_parent, true, tick)
 				if bool(sub_res.get("ok", false)):
 					out["notes_imported"] = int(out["notes_imported"]) + int(sub_res.get("notes_imported", 0))
 					out["strokes"] = int(out["strokes"]) + int(sub_res.get("strokes", 0))

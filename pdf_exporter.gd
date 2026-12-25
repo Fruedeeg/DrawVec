@@ -65,8 +65,17 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var hl_form_counter := 0
 
 	var page_ids: Array[int] = []
+	# Called every now and then with how far it is (0..1); returning false stops the export.
+	var tick: Callable = options.get("tick", Callable())
+	var last_tick := Time.get_ticks_msec()
+	const STOPPED := {"ok": false, "pages": 0, "bytes": 0, "error": "cancelled"}
 
-	for page_spec in pages:
+	for page_no in pages.size():
+		var page_spec: Dictionary = pages[page_no]
+		if tick.is_valid():
+			if not await tick.call(float(page_no) / pages.size()):
+				return STOPPED
+			last_tick = Time.get_ticks_msec()
 		var world_rect: Rect2 = page_spec["world_rect"]
 		var page_w: float = float(page_spec["page_w"])
 		var page_h: float = float(page_spec["page_h"])
@@ -115,7 +124,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 					xinfo = image_xobj_cache[img_item]
 				else:
 					img_counter += 1
-					var xid := _build_image_xobj(writer, img_item)
+					var xid := _build_image_xobj(writer, img_item, canvas)
 					if xid == -1:
 						continue
 					xinfo = {"name": "/Im%d" % img_counter, "id": xid}
@@ -136,10 +145,23 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		gs_counter = int(hl_res["gs_counter"])
 
 		# 4. Regular ink strokes & vector rich text (in draw_order)
+		var item_no := 0
 		for item in canvas.draw_order:
+			item_no += 1
+			if tick.is_valid() and Time.get_ticks_msec() - last_tick > 60:
+				if not await tick.call((page_no + float(item_no) / canvas.draw_order.size()) / pages.size()):
+					return STOPPED
+				last_tick = Time.get_ticks_msec()
 			if item is Stroke:
 				var s: Stroke = item
 				if not s.is_highlighter and s.bounds.intersects(world_rect):
+					var ftris := s.ensure_fill_tris()
+					if not ftris.is_empty():
+						var fgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.fill_alpha, false, gs_counter)
+						gs_counter = int(fgs["next_counter"])
+						parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
+						_emit_tris(parts, ftris)
+						parts.append("Q\n")
 					_emit_solid_stroke(parts, s)
 			elif item is NoteText:
 				var txt: NoteText = item
@@ -478,14 +500,22 @@ static func _get_stroke_tris(s: Stroke) -> PackedVector2Array:
 
 
 static func _emit_tris(parts: PackedStringArray, tris: PackedVector2Array) -> void:
+	# One path for the whole stroke, all triangles turning the same way: filled one by one,
+	# viewers show faint seams between them.
 	var n := tris.size()
+	if n < 3:
+		return
 	var i := 0
 	while i + 2 < n:
 		var p0 := tris[i]
 		var p1 := tris[i + 1]
 		var p2 := tris[i + 2]
-		parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l f\n" % [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y])
+		if (p1 - p0).cross(p2 - p0) < 0.0:
+			parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l h\n" % [p0.x, p0.y, p2.x, p2.y, p1.x, p1.y])
+		else:
+			parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l h\n" % [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y])
 		i += 3
+	parts.append("f\n")
 
 
 static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
@@ -494,6 +524,10 @@ static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
 		return
 	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
 	_emit_tris(parts, tris)
+	for e: Dictionary in s.cached_extra_color_tris:
+		var ec: Color = e["color"]
+		parts.append("%.3f %.3f %.3f rg\n" % [ec.r, ec.g, ec.b])
+		_emit_tris(parts, e["tris"])
 
 
 static func _emit_middle_highlighters_mixbox(
@@ -912,7 +946,7 @@ static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Di
 	return {"name": name_s, "next_counter": next_c}
 
 
-static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
+static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage, canvas: InkCanvas) -> int:
 	var src_img: Image = null
 	if img_item.is_pdf_page and not img_item.pdf_global_path.is_empty() and PDFImporter.is_pdfium_available():
 		var base := img_item.pdf_base_size
@@ -920,6 +954,11 @@ static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
 		if base.x > 0.0 and base.y > 0.0:
 			sc = minf(2.0, float(PDFImporter.MAX_TEX_SIDE) / maxf(base.x, base.y))
 		src_img = PDFImporter.render_page(img_item.pdf_global_path, img_item.pdf_page_index, sc)
+	if (src_img == null or src_img.is_empty()) and not img_item.is_pdf_page and img_item.texture == NoteImage.get_pdf_placeholder_texture():
+		# Not on screen yet, so only the placeholder is loaded.
+		var file := canvas._get_note_base_dir().path_join(img_item.rel_path)
+		if img_item.rel_path != "" and FileAccess.file_exists(file):
+			src_img = Image.load_from_file(file)
 	if (src_img == null or src_img.is_empty()) and img_item.texture != null:
 		src_img = img_item.texture.get_image()
 	if src_img == null or src_img.is_empty():
@@ -937,12 +976,14 @@ static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
 	var pixel_count := w * h
 	var has_alpha := false
 	var alpha := PackedByteArray()
-	alpha.resize(pixel_count)
-	for i in range(pixel_count):
-		var a := raw_rgba[i * 4 + 3]
-		alpha[i] = a
-		if a < 254:
-			has_alpha = true
+	# Scans and PDF pages are opaque; going through millions of pixels is only for the rest.
+	if work.detect_alpha() != Image.ALPHA_NONE:
+		alpha.resize(pixel_count)
+		for i in range(pixel_count):
+			var a := raw_rgba[i * 4 + 3]
+			alpha[i] = a
+			if a < 254:
+				has_alpha = true
 
 	var rgb_img := work.duplicate() as Image
 	rgb_img.convert(Image.FORMAT_RGB8)

@@ -14,7 +14,12 @@ signal local_files_changed()
 signal note_write_failed(note_path: String)
 signal sync_requested()
 signal backup_requested()
+signal export_requested(folders: Array, note_keys: Array)
+signal zip_import_requested(path: String, parent_folder: String, title: String)
 
+const UiThemes := preload("res://ui_themes.gd")
+const PreviewInk := preload("res://preview_ink.gd")
+const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
 const PREVIEW_W := 360
 const PREVIEW_H := 480
 const DEFAULT_FOLDER := "General"
@@ -95,6 +100,7 @@ var lbl_bulk_count: Label
 var btn_bulk_all: Button
 var btn_bulk_copy: Button
 var btn_bulk_duplicate: Button
+var btn_bulk_export: Button
 var btn_bulk_move: Button
 var btn_bulk_delete: Button
 var bulk_move_menu: PopupMenu
@@ -389,7 +395,7 @@ func _meta_path() -> String:
 
 
 func _previews_dir() -> String:
-	return notebooks_root + "/.previews"
+	return notebooks_root + "/.previews" + PREVIEW_VER
 
 
 func _note_cache_dir() -> String:
@@ -427,6 +433,22 @@ func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoo
 	mark_preview_stale(folder, title)
 
 
+## A stored number, or the default where the file has something else, such as the null that
+## JSON makes out of an invalid number.
+static func num(v: Variant, def: float) -> float:
+	return float(v) if (v is float or v is int) and is_finite(v) else def
+
+
+# A view with a hole in it is as good as none.
+static func _whole_view(v: Variant) -> Dictionary:
+	if not (v is Dictionary):
+		return {}
+	for k in ["x", "y", "z"]:
+		if v.has(k) and is_nan(num(v[k], NAN)):
+			return {}
+	return v
+
+
 func _get_note_view_for_path(note_path: String) -> Dictionary:
 	_load_meta()
 	var pref := notebooks_root if notebooks_root.ends_with("/") else (notebooks_root + "/")
@@ -437,7 +459,7 @@ func _get_note_view_for_path(note_path: String) -> Dictionary:
 	if not notes_dict.has(key):
 		return {}
 	var v = (notes_dict[key] as Dictionary).get("view", null)
-	return (v as Dictionary).duplicate() if typeof(v) == TYPE_DICTIONARY else {}
+	return _whole_view(v).duplicate()
 
 
 func get_note_view(folder: String, title: String) -> Dictionary:
@@ -447,7 +469,7 @@ func get_note_view(folder: String, title: String) -> Dictionary:
 	if not notes_dict.has(key):
 		return {}
 	var v = (notes_dict[key] as Dictionary).get("view", null)
-	return v if typeof(v) == TYPE_DICTIONARY else {}
+	return _whole_view(v)
 
 
 func clear_note_view(folder: String, title: String) -> void:
@@ -1910,7 +1932,7 @@ func paste_clipboard(dst_folder: String) -> Dictionary:
 			msg += " (%d skipped: cannot paste into itself)" % skipped.size()
 		show_status_message(msg)
 	elif not skipped.is_empty():
-		show_status_message("Cannot paste a folder inside itself.", true)
+		show_status_message("Can't paste into itself", true)
 
 	return {"folders": pasted_folders, "notes": pasted_notes, "skipped": skipped}
 
@@ -2261,7 +2283,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			var is_da := bool(fd.get("da", false))
 			var fa := float(fd.get("fa", 0.0))
 			var gid_s := str(fd.get("gid", ""))
-			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "")
+			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or fd.has("tn")
 			var flg := (1 if bool(fd.get("hl", false)) else 0) \
 				| (2 if bool(fd.get("hu", false)) else 0) \
 				| (4 if is_da else 0) \
@@ -2280,6 +2302,10 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 					ex["fa"] = fa
 				if gid_s != "":
 					ex["gid"] = gid_s
+				if fd.has("tn"):
+					ex["tn"] = fd["tn"]
+					ex["tk"] = fd["tk"]
+					ex["c2"] = fd["c2"]
 				if st != "":
 					ex["st"] = st
 					ex["sc"] = fd.get("sc", Vector2.ZERO)
@@ -2497,6 +2523,10 @@ func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_pr
 		var pdir := _previews_dir()
 		if not DirAccess.dir_exists_absolute(pdir):
 			DirAccess.make_dir_recursive_absolute(pdir)
+			var old := notebooks_root + "/.previews"
+			for f in DirAccess.get_files_at(old):
+				DirAccess.remove_absolute(old.path_join(f))
+			DirAccess.remove_absolute(old)
 		_previews_dir_ready = true
 	if _preview_queued_set.has(note_p):
 		if force_rerender:
@@ -2543,7 +2573,7 @@ func _process(_delta: float) -> void:
 		_preview_inflight.erase(note_p)
 		var res_img = res.get("img", null)
 		if res_img is Image and not (res_img as Image).is_empty():
-			var tex := ImageTexture.create_from_image(res_img as Image)
+			var tex := _mipmapped(res_img as Image)
 			_preview_cache[note_p] = {
 				"mtime": int(res.get("mtime", 0)),
 				"tex": tex,
@@ -2734,7 +2764,7 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 		if cache_mtime >= eff_mtime:
 			var loaded := Image.load_from_file(ProjectSettings.globalize_path(disk_cache))
 			if loaded != null and not loaded.is_empty() and loaded.get_width() == PREVIEW_W and loaded.get_height() == PREVIEW_H:
-				var ctex := ImageTexture.create_from_image(loaded)
+				var ctex := _mipmapped(loaded)
 				_preview_cache[note_p] = {"mtime": eff_mtime, "tex": ctex, "stale": false, "last_used": Time.get_ticks_msec()}
 				_evict_preview_cache_if_needed()
 				return ctex
@@ -2744,10 +2774,17 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 		DirAccess.make_dir_recursive_absolute(pdir)
 	img.save_png(ProjectSettings.globalize_path(disk_cache))
 
-	var tex := ImageTexture.create_from_image(img)
+	var tex := _mipmapped(img)
 	_preview_cache[note_p] = {"mtime": eff_mtime, "tex": tex, "stale": false, "last_used": Time.get_ticks_msec()}
 	_evict_preview_cache_if_needed()
 	return tex
+
+
+# Cards are mostly smaller than the picture; without mipmaps thin lines would flicker and break.
+func _mipmapped(img: Image) -> ImageTexture:
+	if not img.has_mipmaps():
+		img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 
 func _evict_preview_cache_if_needed() -> void:
@@ -2915,6 +2952,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 				if pts.is_empty():
 					bounds_out.append(Rect2())
 					continue
+				if pts.has(null):
+					pts = pts.map(func(x: Variant) -> Variant: return 2.0 if x == null else x)
 				var min_p := Vector2(INF, INF)
 				var max_p := Vector2(-INF, -INF)
 				var max_w := 3.0
@@ -3019,8 +3058,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			has_view = true
 		elif d.has("view") and typeof(d["view"]) == TYPE_DICTIONARY:
 			var vd: Dictionary = d["view"]
-			v_origin = Vector2(float(vd.get("origin_x", 0.0)), float(vd.get("origin_y", 0.0)))
-			v_zoom = float(vd.get("zoom", 1.0))
+			v_origin = Vector2(num(vd.get("origin_x"), 0.0), num(vd.get("origin_y"), 0.0))
+			v_zoom = num(vd.get("zoom"), 1.0)
 			v_size = Vector2(float(vd.get("w", 1280.0)), float(vd.get("h", 800.0)))
 			has_view = true
 
@@ -3033,7 +3072,16 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			var vh := maxf(100.0, v_size.y) / vz
 			var view_r := Rect2(v_origin, Vector2(vw, vh))
 			scale = minf(float(w) / view_r.size.x, float(h) / view_r.size.y)
+			# Move in on what is written there and start near the top, instead of showing a wide
+			# strip in the middle of an empty page.
+			var seen := view_r.intersection(bbox) if has_bounds else Rect2()
 			var vc := view_r.get_center()
+			if seen.size.x > 1.0 and seen.size.y > 1.0:
+				var pad := 0.05 * float(w)
+				scale = clampf(minf((float(w) - pad * 2.0) / seen.size.x, (float(h) - pad * 2.0) / minf(seen.size.y, seen.size.x * 1.2)), scale, scale * 2.6)
+				vc = Vector2(seen.get_center().x, seen.position.y + (float(h) * 0.5 - pad) / scale)
+				if seen.size.x * scale > float(w) - pad:
+					vc.x = seen.position.x + (float(w) * 0.5 - pad) / scale
 			off_x = float(w) * 0.5 - vc.x * scale
 			off_y = float(h) * 0.5 - vc.y * scale
 			var vis_w := float(w) / maxf(0.0001, scale)
@@ -3087,6 +3135,9 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			var scaled := loaded_img.duplicate() as Image
 			if scaled.is_compressed():
 				scaled.decompress()
+			scaled.clear_mipmaps()
+			while scaled.get_width() >= dst_w * 2 and scaled.get_height() >= dst_h * 2:
+				scaled.shrink_x2()
 			scaled.resize(dst_w, dst_h, Image.INTERPOLATE_BILINEAR)
 			if scaled.get_format() != Image.FORMAT_RGBA8:
 				scaled.convert(Image.FORMAT_RGBA8)
@@ -3104,605 +3155,124 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					var is_b := (px == x0 or px == x1 - 1 or py == y0 or py == y1 - 1)
 					img.set_pixel(px, py, page_border if is_b else page_fill)
 
-	# 2. Draw highlighters (uniform per-color masks, no self-overlap, filled hulls) & solid ink strokes (with Xournal++ fill)
-	var hl_masks_mid := {}
-	var hl_masks_top := {}
-	if has_bin:
-		var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
-		var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
-		var s_offs: PackedInt32Array = bin_d.get("s_offs", PackedInt32Array())
-		var s_cnts: PackedInt32Array = bin_d.get("s_cnts", PackedInt32Array())
-		var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
-		var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
-		var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
-		var s_extras: Dictionary = bin_d.get("s_extras", {})
-		var s_bnds: PackedFloat32Array = bin_d.get("s_bnds", PackedFloat32Array())
-		var has_bnds := s_bnds.size() >= s_offs.size() * 4
-		var fw := float(w)
-		var fh := float(h)
-		# Cull off-screen highlighters before rasterizing their masks.
-		for si in range(s_offs.size()):
-			var flg := s_flags[si]
-			if (flg & 1) == 0:
-				continue
-			if has_bnds:
-				var bi0 := si * 4
-				var sb0 := Rect2(s_bnds[bi0], s_bnds[bi0 + 1], s_bnds[bi0 + 2], s_bnds[bi0 + 3])
-				if has_clip and not sb0.intersects(clip_rect):
+	# 2. Highlighters, then ink, then highlighters on top. One color is mixed in once, so nothing
+	# gets darker where a stroke crosses itself.
+	var ink := PreviewInk.new()
+	ink.begin(img)
+	var off := Vector2(off_x, off_y)
+	var frame := Rect2(0, 0, w, h)
+	var n_ink := (bin_d.get("s_offs", PackedInt32Array()) as PackedInt32Array).size() if has_bin else 0
+	var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
+	var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
+	var s_offs: PackedInt32Array = bin_d.get("s_offs", PackedInt32Array())
+	var s_cnts: PackedInt32Array = bin_d.get("s_cnts", PackedInt32Array())
+	var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
+	var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
+	var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
+	var s_extras: Dictionary = bin_d.get("s_extras", {})
+	var s_bnds: PackedFloat32Array = bin_d.get("s_bnds", PackedFloat32Array())
+	for pass_i in 3:
+		if has_bin:
+			var todo: Array = []
+			for si in n_ink:
+				var flg := s_flags[si]
+				var hl := (flg & 1) != 0
+				if hl != (pass_i != 1) or (hl and ((((flg >> 4) & 3) - 1 > 0) != (pass_i == 2))):
 					continue
-				if (sb0.end.x * scale + off_x) < 0.0 or (sb0.position.x * scale + off_x) > fw or (sb0.end.y * scale + off_y) < 0.0 or (sb0.position.y * scale + off_y) > fh:
+				if s_bnds.size() >= n_ink * 4:
+					var sb := Rect2(s_bnds[si * 4], s_bnds[si * 4 + 1], s_bnds[si * 4 + 2], s_bnds[si * 4 + 3])
+					if has_clip and not sb.intersects(clip_rect):
+						continue
+					if not Rect2(sb.position * scale + off, sb.size * scale).intersects(frame):
+						continue
+				todo.append(si)
+			if pass_i != 1:
+				todo.sort_custom(func(x: int, y: int) -> bool: return s_cols[x].to_rgba32() < s_cols[y].to_rgba32())
+			for si: int in todo:
+				var o := s_offs[si]
+				var cnt := s_cnts[si]
+				if cnt <= 0 or o + cnt > s_pts.size() or o + cnt > s_ws.size():
 					continue
-			var is_hull := (flg & 2) != 0
-			var hl_lyr := ((flg >> 4) & 3) - 1
-			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
-			_preview_raster_packed_hl(target_masks, w, h, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], s_ops[si], is_hull, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_mid)
-		for si in range(s_offs.size()):
-			var flg := s_flags[si]
-			if (flg & 1) != 0:
-				continue
-			if has_bnds:
-				var bi1 := si * 4
-				var sb1 := Rect2(s_bnds[bi1], s_bnds[bi1 + 1], s_bnds[bi1 + 2], s_bnds[bi1 + 3])
-				if has_clip and not sb1.intersects(clip_rect):
+				var pts := Transform2D(0.0, Vector2(scale, scale), 0.0, off) * s_pts.slice(o, o + cnt)
+				var rad := PackedFloat32Array()
+				rad.resize(cnt)
+				for k in cnt:
+					rad[k] = s_ws[o + k] * scale * 0.5
+				var flg := s_flags[si]
+				if (flg & 1) != 0:
+					_preview_highlight(ink, pts, rad, s_cols[si], s_ops[si], (flg & 2) != 0)
 					continue
-				if (sb1.end.x * scale + off_x) < 0.0 or (sb1.position.x * scale + off_x) > fw or (sb1.end.y * scale + off_y) < 0.0 or (sb1.position.y * scale + off_y) > fh:
+				var fa := 0.0
+				var tcol := s_cols[si]
+				if (flg & 8) != 0:
+					var ex: Dictionary = s_extras.get(si, {})
+					if ex.has("tn"):
+						var ts := Stroke.new()
+						ts.color = tcol
+						ts.read_tones(ex)
+						tcol = ts.mean_color()
+					fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
+				_preview_ink(ink, pts, rad, tcol, fa)
+		else:
+			var src := ink_dicts if pass_i == 1 else hl_dicts
+			var src_b := legacy_ink_bounds if pass_i == 1 else legacy_hl_bounds
+			for di in src.size():
+				var sdata: Dictionary = src[di]
+				if has_clip and di < src_b.size() and not src_b[di].intersects(clip_rect):
 					continue
-			var fa := 0.0
-			if (flg & 8) != 0:
-				var ex: Dictionary = s_extras.get(si, {})
-				fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
-			_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], fa, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_top)
-	else:
-		var fw2 := float(w)
-		var fh2 := float(h)
-		for hi in range(hl_dicts.size()):
-			var sdata: Dictionary = hl_dicts[hi]
-			if hi < legacy_hl_bounds.size():
-				var hb := legacy_hl_bounds[hi]
-				if has_clip and not hb.intersects(clip_rect):
+				if pass_i != 1 and (int(sdata.get("hl_layer", 0)) > 0) != (pass_i == 2):
 					continue
-				if (hb.end.x * scale + off_x) < 0.0 or (hb.position.x * scale + off_x) > fw2 or (hb.end.y * scale + off_y) < 0.0 or (hb.position.y * scale + off_y) > fh2:
+				var pr := PreviewInk.from_dict(sdata, scale, off)
+				if (pr[0] as PackedVector2Array).is_empty():
 					continue
-			var hl_lyr := int(sdata.get("hl_layer", 0))
-			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
-			_preview_raster_dict_hl(target_masks, w, h, sdata, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_mid)
-		for ii in range(ink_dicts.size()):
-			var sdata: Dictionary = ink_dicts[ii]
-			if ii < legacy_ink_bounds.size():
-				var ib := legacy_ink_bounds[ii]
-				if has_clip and not ib.intersects(clip_rect):
-					continue
-				if (ib.end.x * scale + off_x) < 0.0 or (ib.position.x * scale + off_x) > fw2 or (ib.end.y * scale + off_y) < 0.0 or (ib.position.y * scale + off_y) > fh2:
-					continue
-			_preview_draw_stroke(img, sdata, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_top)
+				if pass_i == 1:
+					var fa := 0.0 if str(sdata.get("shape", "")) == "coords" else float(sdata.get("fa", 0.0))
+					_preview_ink(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#111111")))), fa)
+				else:
+					_preview_highlight(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#facc15")))), float(sdata.get("op", 0.48)), bool(sdata.get("hull", false)))
+	ink.flush()
 
-	# 4. Draw text representations
+	# 3. Typed text, one soft bar per word.
 	for tdata in txt_dicts:
 		var txt_s := str(tdata.get("text", ""))
 		if txt_s.is_empty():
 			continue
-		var tcol := Color.html(str(tdata.get("color", "#1a1a1a")))
-		tcol.a = 0.9
-		var px := float(tdata.get("x", 0.0))
-		var py := float(tdata.get("y", 0.0))
+		var tpos := Vector2(float(tdata.get("x", 0.0)), float(tdata.get("y", 0.0)))
 		var fsz := maxf(10.0, float(tdata.get("size", tdata.get("font_size", 22.0))))
 		var lines := txt_s.split("\n")
-		var line_h_world := fsz * 1.25
-		var shown_lines := mini(12, lines.size())
-		var txt_top_px := py * scale + off_y
-		var txt_bot_px := (py + float(shown_lines) * line_h_world + fsz * 0.5) * scale + off_y
-		if txt_bot_px < 0.0 or txt_top_px > float(h):
+		var line_h := fsz * 1.35
+		var tr := Rect2(tpos, Vector2(80.0 * fsz, lines.size() * line_h))
+		if has_clip and not tr.intersects(clip_rect):
 			continue
-		if has_clip and not Rect2(px - 16.0, py, float(mini(80, txt_s.length())) * fsz, float(shown_lines) * line_h_world + fsz).intersects(clip_rect):
-			continue
-		var thick := maxi(0, mini(2, roundi(fsz * scale * 0.28)))
-		for li in range(shown_lines):
-			var ln := lines[li].strip_edges()
-			if ln.is_empty():
-				continue
-			var lx0 := roundi(px * scale + off_x)
-			var ly0 := roundi((py + float(li) * line_h_world + fsz * 0.5) * scale + off_y)
-			var lw := maxi(3, roundi(float(mini(48, ln.length())) * fsz * 0.55 * scale))
-			_preview_draw_segment(img, Vector2i(lx0, ly0), Vector2i(lx0 + lw, ly0), tcol, thick, false)
-
+		ink.set_ink(Color(Color.html(str(tdata.get("color", "#1a1a1a"))), 1.0), 0.62)
+		var thick := maxf(0.6, fsz * scale * 0.17)
+		for li in mini(40, lines.size()):
+			var x := tpos.x
+			var y := (tpos.y + li * line_h + fsz * 0.68) * scale + off_y
+			for word in lines[li].substr(0, 90).split(" "):
+				var ww := word.length() * fsz * 0.5
+				if ww > 0.0:
+					var x0 := x * scale + off_x + thick
+					ink.line(PackedVector2Array([Vector2(x0, y), Vector2(maxf(x0, (x + ww) * scale + off_x - thick), y)]), PackedFloat32Array([thick, thick]))
+				x += ww + fsz * 0.3
+	ink.finish(img)
 	return img
 
 
-func _preview_get_hl_mask(hl_masks: Dictionary, w: int, h: int, col: Color) -> PackedByteArray:
-	var key := col.to_html(false)
-	if not hl_masks.has(key):
-		var m := PackedByteArray()
-		m.resize(w * h)
-		m.fill(0)
-		hl_masks[key] = {"color": col, "mask": m}
-	return hl_masks[key]["mask"]
+func _preview_ink(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, fill: float) -> void:
+	if fill > 0.001 and pts.size() >= 3:
+		ink.set_ink(Color(col, 1.0), clampf(fill, 0.0, 1.0))
+		ink.polygon(pts)
+	ink.set_ink(Color(col, 1.0))
+	ink.line(pts, rad)
 
 
-func _preview_composite_hl_masks(img: Image, hl_masks: Dictionary) -> void:
-	if hl_masks.is_empty():
-		return
-	var w := img.get_width()
-	var h := img.get_height()
-	for entry_var in hl_masks.values():
-		var entry: Dictionary = entry_var
-		var col: Color = entry["color"]
-		var mask: PackedByteArray = entry["mask"]
-		for py in range(h):
-			var row_off := py * w
-			for px in range(w):
-				var mv := mask[row_off + px]
-				if mv == 0:
-					continue
-				var a := float(mv) / 255.0
-				var bg := img.get_pixel(px, py)
-				var target := Color(bg.r * col.r, bg.g * col.g, bg.b * col.b, 1.0)
-				img.set_pixel(px, py, bg.lerp(target, a))
-
-
-func _preview_mask_disc(mask: PackedByteArray, w: int, h: int, cx: int, cy: int, r: int, op_byte: int) -> void:
-	if r <= 0:
-		if cx >= 0 and cx < w and cy >= 0 and cy < h:
-			var idx := cy * w + cx
-			if op_byte > mask[idx]:
-				mask[idx] = op_byte
-		return
-	if cx + r < 0 or cx - r >= w or cy + r < 0 or cy - r >= h:
-		return
-	var r2 := r * r
-	var y0 := maxi(0, cy - r)
-	var y1 := mini(h - 1, cy + r)
-	for py in range(y0, y1 + 1):
-		var dy := py - cy
-		var max_dx := int(sqrt(float(r2 - dy * dy) + 0.0001))
-		var x0 := maxi(0, cx - max_dx)
-		var x1 := mini(w - 1, cx + max_dx)
-		var row_off := py * w
-		for px in range(x0, x1 + 1):
-			var idx := row_off + px
-			if op_byte > mask[idx]:
-				mask[idx] = op_byte
-
-
-func _preview_mask_segment(mask: PackedByteArray, w: int, h: int, p0: Vector2i, p1: Vector2i, r: int, op_byte: int) -> void:
-	if maxi(p0.x, p1.x) + r < 0 or mini(p0.x, p1.x) - r >= w or maxi(p0.y, p1.y) + r < 0 or mini(p0.y, p1.y) - r >= h:
-		return
-	if r >= 2:
-		var ddx := float(p1.x - p0.x)
-		var ddy := float(p1.y - p0.y)
-		var maxd := int(maxf(absf(ddx), absf(ddy)))
-		var steps := maxi(1, (maxd + r - 1) / r)
-		for si in range(steps + 1):
-			var t := float(si) / float(steps)
-			_preview_mask_disc(mask, w, h, roundi(float(p0.x) + ddx * t), roundi(float(p0.y) + ddy * t), r, op_byte)
-		return
-	var dx := absi(p1.x - p0.x)
-	var dy := absi(p1.y - p0.y)
-	var sx := 1 if p0.x < p1.x else -1
-	var sy := 1 if p0.y < p1.y else -1
-	var err := dx - dy
-	var x := p0.x
-	var y := p0.y
-	var guard := 0
-	while guard < 1024:
-		guard += 1
-		_preview_mask_disc(mask, w, h, x, y, r, op_byte)
-		if x == p1.x and y == p1.y:
-			break
-		var e2 := 2 * err
-		if e2 > -dy:
-			err -= dy
-			x += sx
-		if e2 < dx:
-			err += dx
-			y += sy
-
-
-func _preview_fill_polygon_mask(mask: PackedByteArray, w: int, h: int, poly: PackedVector2Array, op_byte: int) -> void:
-	var n := poly.size()
-	if n < 3:
-		return
-	var min_y := poly[0].y
-	var max_y := poly[0].y
-	for p in poly:
-		min_y = minf(min_y, p.y)
-		max_y = maxf(max_y, p.y)
-	var y0 := clampi(floori(min_y), 0, h - 1)
-	var y1 := clampi(ceili(max_y), 0, h - 1)
-	var xs: Array[float] = []
-	for py in range(y0, y1 + 1):
-		var scan_y := float(py) + 0.5
-		xs.clear()
-		var j := n - 1
-		for i in range(n):
-			var pi := poly[i]
-			var pj := poly[j]
-			if (pi.y > scan_y) != (pj.y > scan_y):
-				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
-				xs.append(ix)
-			j = i
-		if xs.size() < 2:
-			continue
-		xs.sort()
-		var row_off := py * w
-		var k := 0
-		while k + 1 < xs.size():
-			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
-			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
-			if x_start <= x_end:
-				for px in range(x_start, x_end + 1):
-					var idx := row_off + px
-					if op_byte > mask[idx]:
-						mask[idx] = op_byte
-			k += 2
-
-
-func _preview_fill_polygon_alpha(img: Image, poly: PackedVector2Array, col: Color, alpha: float) -> void:
-	var n := poly.size()
-	if n < 3 or alpha <= 0.001:
-		return
-	var w := img.get_width()
-	var h := img.get_height()
-	var min_y := poly[0].y
-	var max_y := poly[0].y
-	for p in poly:
-		min_y = minf(min_y, p.y)
-		max_y = maxf(max_y, p.y)
-	var y0 := clampi(floori(min_y), 0, h - 1)
-	var y1 := clampi(ceili(max_y), 0, h - 1)
-	var xs: Array[float] = []
-	var fill_c := Color(col.r, col.g, col.b, 1.0)
-	for py in range(y0, y1 + 1):
-		var scan_y := float(py) + 0.5
-		xs.clear()
-		var j := n - 1
-		for i in range(n):
-			var pi := poly[i]
-			var pj := poly[j]
-			if (pi.y > scan_y) != (pj.y > scan_y):
-				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
-				xs.append(ix)
-			j = i
-		if xs.size() < 2:
-			continue
-		xs.sort()
-		var k := 0
-		while k + 1 < xs.size():
-			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
-			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
-			if x_start <= x_end:
-				for px in range(x_start, x_end + 1):
-					var bg := img.get_pixel(px, py)
-					img.set_pixel(px, py, bg.lerp(fill_c, alpha))
-			k += 2
-
-
-func _preview_raster_packed_hl(hl_masks: Dictionary, w: int, h: int, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, op: float, is_hull: bool, scale: float, off_x: float, off_y: float) -> void:
-	if cnt <= 0 or off + cnt > pts.size():
-		return
-	var mask := _preview_get_hl_mask(hl_masks, w, h, base_col)
-	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
-	if is_hull and cnt >= 3:
-		var poly := PackedVector2Array()
-		var step := maxi(1, cnt / 96)
-		var idx := 0
-		while idx < cnt:
-			var p := pts[off + idx]
-			poly.append(Vector2(p.x * scale + off_x, p.y * scale + off_y))
-			if idx == cnt - 1:
-				break
-			idx = mini(cnt - 1, idx + step)
-		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
-		return
-	var step := maxi(1, cnt / 64)
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	var idx := 0
-	while idx < cnt:
-		var p := pts[off + idx]
-		var w_val := ws[off + idx] if (off + idx < ws.size()) else 12.0
-		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
-		var radius := maxi(1, roundi(w_val * scale * 0.45))
-		if prev_set:
-			_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-		else:
-			_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-			prev_set = true
-		prev_pt = sp
-		if idx == cnt - 1:
-			break
-		idx = mini(cnt - 1, idx + step)
-
-
-func _preview_raster_dict_hl(hl_masks: Dictionary, w: int, h: int, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
-	var pts: Array = sdata.get("pts", [])
-	if pts.is_empty():
-		return
-	var col := Color.html(str(sdata.get("color", sdata.get("col", "#facc15"))))
-	var op := float(sdata.get("op", 0.48))
-	var is_hull := bool(sdata.get("hull", false))
-	var mask := _preview_get_hl_mask(hl_masks, w, h, col)
-	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
-	if is_hull:
-		var poly := PackedVector2Array()
-		if pts[0] is Array:
-			var n := pts.size()
-			var step := maxi(1, n / 96)
-			var idx := 0
-			while idx < n:
-				var p = pts[idx]
-				if p is Array and p.size() >= 2:
-					poly.append(Vector2(float(p[0]) * scale + off_x, float(p[1]) * scale + off_y))
-				if idx == n - 1:
-					break
-				idx = mini(n - 1, idx + step)
-		else:
-			var pt_count := int(pts.size() / 3)
-			var step := maxi(1, pt_count / 96)
-			var idx := 0
-			while idx < pt_count:
-				var base := idx * 3
-				poly.append(Vector2(float(pts[base]) * scale + off_x, float(pts[base + 1]) * scale + off_y))
-				if idx == pt_count - 1:
-					break
-				idx = mini(pt_count - 1, idx + step)
-		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
-		return
-	var max_samples := 64
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	if pts[0] is Array:
-		var base_w := float(sdata.get("base_w", 12.0))
-		var radius := maxi(1, roundi(base_w * scale * 0.45))
-		var n := pts.size()
-		var step := maxi(1, n / max_samples)
-		var idx := 0
-		while idx < n:
-			var p = pts[idx]
-			if p is Array and p.size() >= 2:
-				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
-				if prev_set:
-					_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-				else:
-					_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-					prev_set = true
-				prev_pt = sp
-			if idx == n - 1:
-				break
-			idx = mini(n - 1, idx + step)
+func _preview_highlight(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, op: float, hull: bool) -> void:
+	ink.set_ink(Color(col, 1.0), clampf(op, 0.08, 0.95), true)
+	if hull:
+		ink.polygon(pts)
 	else:
-		var pt_count := int(pts.size() / 3)
-		var step := maxi(1, pt_count / max_samples)
-		var idx := 0
-		while idx < pt_count:
-			var base := idx * 3
-			var sp := Vector2i(roundi(float(pts[base]) * scale + off_x), roundi(float(pts[base + 1]) * scale + off_y))
-			var radius := maxi(1, roundi(float(pts[base + 2]) * scale * 0.45))
-			if prev_set:
-				_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-			else:
-				_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-				prev_set = true
-			prev_pt = sp
-			if idx == pt_count - 1:
-				break
-			idx = mini(pt_count - 1, idx + step)
-
-
-func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, fill_alpha: float, scale: float, off_x: float, off_y: float) -> void:
-	if cnt <= 0 or off + cnt > pts.size():
-		return
-	var col := Color(base_col.r, base_col.g, base_col.b, 1.0)
-	if fill_alpha > 0.001 and cnt >= 3:
-		var poly := PackedVector2Array()
-		var fstep := maxi(1, cnt / 96)
-		var fidx := 0
-		while fidx < cnt:
-			var fp := pts[off + fidx]
-			poly.append(Vector2(fp.x * scale + off_x, fp.y * scale + off_y))
-			if fidx == cnt - 1:
-				break
-			fidx = mini(cnt - 1, fidx + fstep)
-		_preview_fill_polygon_alpha(img, poly, col, clampf(fill_alpha, 0.0, 1.0))
-	var step := maxi(1, cnt / 64)
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	var idx := 0
-	while idx < cnt:
-		var p := pts[off + idx]
-		var w_val := ws[off + idx] if (off + idx < ws.size()) else 3.0
-		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
-		var radius := maxi(0, roundi(w_val * scale * 0.45))
-		if prev_set:
-			_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-		else:
-			_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-			prev_set = true
-		prev_pt = sp
-		if idx == cnt - 1:
-			break
-		idx = mini(cnt - 1, idx + step)
-
-
-func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
-	var pts: Array = sdata.get("pts", [])
-	if pts.is_empty():
-		return
-	var col := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
-	col.a = 1.0
-	var fill_alpha := 0.0 if str(sdata.get("shape", "")) == "coords" else clampf(float(sdata.get("fa", 0.0)), 0.0, 1.0)
-
-	var max_samples := 64
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	if pts[0] is Array:
-		if fill_alpha > 0.001 and pts.size() >= 3:
-			var poly := PackedVector2Array()
-			var fn := pts.size()
-			var fstep := maxi(1, fn / 96)
-			var fidx := 0
-			while fidx < fn:
-				var fp = pts[fidx]
-				if fp is Array and fp.size() >= 2:
-					poly.append(Vector2(float(fp[0]) * scale + off_x, float(fp[1]) * scale + off_y))
-				if fidx == fn - 1:
-					break
-				fidx = mini(fn - 1, fidx + fstep)
-			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
-		var base_w := float(sdata.get("base_w", 3.0))
-		var radius := maxi(0, roundi(base_w * scale * 0.45))
-		var step := maxi(1, pts.size() / max_samples)
-		var n := pts.size()
-		var idx := 0
-		while idx < n:
-			var p = pts[idx]
-			if p is Array and p.size() >= 2:
-				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
-				if prev_set:
-					_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-				else:
-					_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-					prev_set = true
-				prev_pt = sp
-			if idx == n - 1:
-				break
-			idx = mini(n - 1, idx + step)
-	else:
-		var pt_count := int(pts.size() / 3)
-		if fill_alpha > 0.001 and pt_count >= 3:
-			var poly := PackedVector2Array()
-			var fstep := maxi(1, pt_count / 96)
-			var fidx := 0
-			while fidx < pt_count:
-				var fb := fidx * 3
-				poly.append(Vector2(float(pts[fb]) * scale + off_x, float(pts[fb + 1]) * scale + off_y))
-				if fidx == pt_count - 1:
-					break
-				fidx = mini(pt_count - 1, fidx + fstep)
-			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
-		var step := maxi(1, pt_count / max_samples)
-		var idx := 0
-		while idx < pt_count:
-			var base := idx * 3
-			var sp := Vector2i(
-				roundi(float(pts[base]) * scale + off_x),
-				roundi(float(pts[base + 1]) * scale + off_y)
-			)
-			var radius := maxi(0, roundi(float(pts[base + 2]) * scale * 0.45))
-			if prev_set:
-				_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-			else:
-				_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-				prev_set = true
-			prev_pt = sp
-			if idx == pt_count - 1:
-				break
-			idx = mini(pt_count - 1, idx + step)
-
-
-func _preview_draw_disc(img: Image, cx: int, cy: int, r: int, col: Color, multiply: bool) -> void:
-	var w := img.get_width()
-	var h := img.get_height()
-	if r <= 0:
-		if cx >= 0 and cx < w and cy >= 0 and cy < h:
-			if not multiply:
-				img.set_pixel(cx, cy, col)
-			else:
-				_preview_blend_pixel(img, cx, cy, col, true)
-		return
-	if cx + r < 0 or cx - r >= w or cy + r < 0 or cy - r >= h:
-		return
-	var r2 := r * r
-	var y0 := maxi(0, cy - r)
-	var y1 := mini(h - 1, cy + r)
-	if not multiply:
-		for py in range(y0, y1 + 1):
-			var dy := py - cy
-			var max_dx := int(sqrt(float(r2 - dy * dy) + 0.0001))
-			var x0 := maxi(0, cx - max_dx)
-			var x1 := mini(w - 1, cx + max_dx)
-			for px in range(x0, x1 + 1):
-				img.set_pixel(px, py, col)
-	else:
-		for py in range(y0, y1 + 1):
-			var dy := py - cy
-			var max_dx := int(sqrt(float(r2 - dy * dy) + 0.0001))
-			var x0 := maxi(0, cx - max_dx)
-			var x1 := mini(w - 1, cx + max_dx)
-			for px in range(x0, x1 + 1):
-				_preview_blend_pixel(img, px, py, col, true)
-
-
-func _preview_draw_segment(img: Image, p0: Vector2i, p1: Vector2i, col: Color, r: int, multiply: bool) -> void:
-	var w := img.get_width()
-	var h := img.get_height()
-	if maxi(p0.x, p1.x) + r < 0 or mini(p0.x, p1.x) - r >= w or maxi(p0.y, p1.y) + r < 0 or mini(p0.y, p1.y) - r >= h:
-		return
-	if r >= 2:
-		# Thick preview strokes: stamp discs spaced along the segment instead of per-pixel.
-		var ddx := float(p1.x - p0.x)
-		var ddy := float(p1.y - p0.y)
-		var maxd := int(maxf(absf(ddx), absf(ddy)))
-		var steps := maxi(1, (maxd + r - 1) / r)
-		for si in range(steps + 1):
-			var t := float(si) / float(steps)
-			_preview_draw_disc(img, roundi(float(p0.x) + ddx * t), roundi(float(p0.y) + ddy * t), r, col, multiply)
-		return
-	if r <= 0 and not multiply:
-		var dx0 := absi(p1.x - p0.x)
-		var dy0 := absi(p1.y - p0.y)
-		var sx0 := 1 if p0.x < p1.x else -1
-		var sy0 := 1 if p0.y < p1.y else -1
-		var err0 := dx0 - dy0
-		var x0 := p0.x
-		var y0 := p0.y
-		var guard0 := 0
-		while guard0 < 1024:
-			guard0 += 1
-			if x0 >= 0 and x0 < w and y0 >= 0 and y0 < h:
-				img.set_pixel(x0, y0, col)
-			if x0 == p1.x and y0 == p1.y:
-				break
-			var e20 := 2 * err0
-			if e20 > -dy0:
-				err0 -= dy0
-				x0 += sx0
-			if e20 < dx0:
-				err0 += dx0
-				y0 += sy0
-		return
-	var dx := absi(p1.x - p0.x)
-	var dy := absi(p1.y - p0.y)
-	var sx := 1 if p0.x < p1.x else -1
-	var sy := 1 if p0.y < p1.y else -1
-	var err := dx - dy
-	var x := p0.x
-	var y := p0.y
-	var guard := 0
-	while guard < 1024:
-		guard += 1
-		_preview_draw_disc(img, x, y, r, col, multiply)
-		if x == p1.x and y == p1.y:
-			break
-		var e2 := 2 * err
-		if e2 > -dy:
-			err -= dy
-			x += sx
-		if e2 < dx:
-			err += dx
-			y += sy
-
-
-func _preview_blend_pixel(img: Image, x: int, y: int, col: Color, multiply: bool) -> void:
-	if not multiply:
-		img.set_pixel(x, y, col)
-		return
-	var bg := img.get_pixel(x, y)
-	var target := Color(bg.r * col.r, bg.g * col.g, bg.b * col.b, 1.0)
-	img.set_pixel(x, y, bg.lerp(target, col.a))
+		ink.line(pts, rad)
 
 
 # ---------------------------------------------------------------- UI Construction
@@ -3738,6 +3308,7 @@ var _crumbs: HBoxContainer
 var _btn_sort: Button
 var _btn_more: Button
 var _btn_new: Button
+var _choice_style: StyleBoxFlat
 var _btn_layout: Array[Button] = []
 var _btn_empty_trash: Button
 var _smart_box: VBoxContainer
@@ -3797,7 +3368,9 @@ func _build_ui() -> void:
 	_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_forest_moss_bg.texture = UiIcons.make_pixel_moss_texture()
 	_forest_moss_bg.visible = false
-	modal_card.add_child(_forest_moss_bg)
+	add_child(_forest_moss_bg)
+	move_child(_forest_moss_bg, modal_card.get_index())
+	_forest_moss_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	resized.connect(_update_responsive_layout)
 
 	_thumb_mat = ShaderMaterial.new()
@@ -3966,6 +3539,8 @@ func _build_bulk_bar(vbox: VBoxContainer) -> void:
 	row.add_child(btn_bulk_copy)
 	btn_bulk_duplicate = _flat_btn("drag_duplicate", "Duplicate", _on_bulk_duplicate_pressed, 16.0, "Duplicate")
 	row.add_child(btn_bulk_duplicate)
+	btn_bulk_export = _flat_btn("export_pdf", "Export as ZIP, PDF or images", func(): export_requested.emit(_selected_folders.keys(), _selected_notes.keys()), 16.0, "Export")
+	row.add_child(btn_bulk_export)
 	btn_bulk_delete = _flat_btn("trash", "Move to Recently Deleted", _on_bulk_delete_pressed, 16.0, "Delete")
 	row.add_child(btn_bulk_delete)
 	var done := Button.new()
@@ -4089,7 +3664,9 @@ func _build_content(parent: Control) -> void:
 
 	notes_scroll = ScrollContainer.new()
 	notes_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	notes_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# Not DISABLED: that would keep the area as wide as its cards, and the sidebar could only be
+	# pulled wider a few pixels at a time.
+	notes_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	notes_scroll.resized.connect(_update_grid_columns)
 	notes_scroll.gui_input.connect(_on_grid_background_input)
 	col.add_child(notes_scroll)
@@ -4488,10 +4065,10 @@ func _popup_menu_below(m: PopupMenu, b: Control) -> void:
 
 
 func _open_more_menu() -> void:
-	var items: Array = [["name", "file_text", "New Note With Name..."], ["folder", "folder", "New Folder Here..."], [], ["pdf", "import_pdf", "Import PDF or .np..."]]
+	var items: Array = [["name", "file_text", "New Note"], ["folder", "folder", "New Folder"], [], ["pdf", "import_pdf", "Import"]]
 	if has_clipboard_items():
 		items.append(["paste", "paste", "Paste"])
-	items.append_array([[], ["zip", "backup", "Back Up Everything (.zip)"]])
+	items.append_array([[], ["zip", "backup", "Back Up All Notes"]])
 	_sheet(_btn_more.get_global_rect(), items, func(id: String):
 		match id:
 			"name": _prompt_named_note()
@@ -4523,8 +4100,8 @@ func _prompt_named_note() -> void:
 
 func _open_note_context_menu(folder: String, title: String, anchor: Rect2) -> void:
 	var items := [["open", "book_open", "Open"], ["pin", "pin", "Unpin" if is_note_pinned(folder, title) else "Pin"], [],
-		["rename", "pen", "Rename..."], ["move", "folder", "Move to..."], ["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"],
-		["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
+		["rename", "pen", "Rename"], ["move", "folder", "Move"], ["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"],
+		["export", "export_pdf", "Export"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
 	_sheet(anchor, items, _on_note_action.bind(folder, title), title)
 
 
@@ -4533,12 +4110,13 @@ func _open_folder_context_menu(folder_path: String, anchor: Rect2) -> void:
 	if fp == "":
 		return
 	var fixed := fp == DEFAULT_FOLDER
-	var items: Array = [["open", "folder_open", "Open"], ["new", "plus", "New Folder Inside..."], []]
+	var items: Array = [["open", "folder_open", "Open"], ["new", "plus", "New Folder"], []]
 	if not fixed:
-		items.append(["rename", "pen", "Rename..."])
+		items.append(["rename", "pen", "Rename"])
 	items.append_array([["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"]])
 	if has_clipboard_items():
 		items.append(["paste", "paste", "Paste Here"])
+	items.append(["export", "export_pdf", "Export"])
 	items.append(["select", "check", "Deselect" if _selected_folders.has(fp) else "Select"])
 	if not fixed:
 		items.append_array([[], ["!del", "trash", "Delete"]])
@@ -4551,6 +4129,8 @@ func _open_folder_context_menu(folder_path: String, anchor: Rect2) -> void:
 
 func _on_folder_action(id: String, fp: String) -> void:
 	match id:
+		"export":
+			export_requested.emit([fp], [])
 		"open":
 			_open_folder(fp)
 			_close_portrait_sidebar()
@@ -4577,10 +4157,10 @@ func _on_folder_action(id: String, fp: String) -> void:
 func _open_grid_context_menu(at: Variant = null) -> void:
 	if _view == VIEW_TRASH:
 		return
-	var items: Array = [["note", "plus", "New Note"], ["folder", "folder", "New Folder..."]]
+	var items: Array = [["note", "plus", "New Note"], ["folder", "folder", "New Folder"]]
 	if has_clipboard_items():
 		items.append(["paste", "paste", "Paste"])
-	items.append(["pdf", "import_pdf", "Import PDF or .np..."])
+	items.append(["pdf", "import_pdf", "Import"])
 	_sheet(Rect2(at if at is Vector2 else get_global_mouse_position(), Vector2.ZERO), items, func(id: String):
 		match id:
 			"note": _create_note_now()
@@ -4598,6 +4178,8 @@ func _open_note(folder: String, title: String) -> void:
 
 func _on_note_action(id: String, f: String, t: String) -> void:
 	match id:
+		"export":
+			export_requested.emit([], [_note_key(f, t)])
 		"open":
 			_open_note(f, t)
 		"pin":
@@ -4605,7 +4187,7 @@ func _on_note_action(id: String, f: String, t: String) -> void:
 		"rename":
 			prompt_user("Rename Note", t, func(new_name: String):
 				if new_name != t and rename_note(f, t, new_name) == "":
-					show_status_message("\"%s\" already exists in this folder." % new_name, true)
+					show_status_message("Name already used", true)
 			, "Rename")
 		"copy":
 			copy_note(f, t)
@@ -4647,11 +4229,13 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	var bw := int(pal.get("border_w", 1))
 	var is_light := bool(pal.get("is_light", false))
 	modal_backdrop.color = Color(bg, 1.0)
-	_modal_card_style.bg_color = bg
+	_modal_card_style.bg_color = Color(bg, 0.0)      # the backdrop is this color, and its pattern shows through
 	_left_panel_style.bg_color = pal.get("sidebar_bg", bg)
 	_right_panel_style.bg_color = pal.get("panel_bg", bg)
 	for s in [_left_panel_style, _right_panel_style]:
 		s.set_corner_radius_all(rad)
+		s.border_color = border
+		s.set_border_width_all(bw if bw > 1 or str(pal.get("btn_style", "")) == "outline" else 0)
 	_search_style.bg_color = btn_bg
 	_search_style.border_color = border
 	_search_style.set_border_width_all(bw)
@@ -4660,11 +4244,14 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	# The one button that matters most is filled with the theme's accent color.
 	_primary_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	_primary_style.bg_color = Color(accent, 1.0)
-	_primary_style.set_corner_radius_all(btn_rad)
+	_primary_style.set_corner_radius_all(40 if str(pal.get("btn_style", "")) == "pill" else btn_rad)
 	_primary_style.border_color = border
 	_primary_style.set_border_width_all(bw if bw > 1 else 0)
 	_primary_style.content_margin_left = 14
 	_primary_style.content_margin_right = 16
+	var built := str(pal.get("btn_style", ""))
+	if built in ["pop", "chunky", "raised"]:
+		UiThemes.shape_button(_primary_style, "normal", pal, bw, btn_rad)
 	_primary_hover = _primary_style.duplicate()
 	_primary_hover.bg_color = Color(accent.lightened(0.12), 1.0)
 	var on_accent := Color(0.07, 0.09, 0.12) if accent.get_luminance() > 0.5 else Color.WHITE
@@ -4676,7 +4263,7 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 			b.add_theme_color_override(cn, on_accent)
 		for cn in ["icon_normal_color", "icon_hover_color", "icon_pressed_color"]:
 			# Icons are drawn white on dark themes and dark on light ones; tint to match the text.
-			b.add_theme_color_override(cn, on_accent if not is_light else (Color.WHITE if on_accent != Color.WHITE else Color(6, 5, 4)))
+			b.add_theme_color_override(cn, on_accent if not is_light else (Color.WHITE if on_accent != Color.WHITE else Color(1, 1, 1) / clampf(Color.html(str(pal.get("icon_hex", "#333333"))).get_luminance(), 0.05, 1.0)))
 
 	for cls in [_NoteCard, _FolderCard]:
 		cls._ensure_shared_styles()
@@ -4692,7 +4279,16 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	frame.call(_NoteCard._sb_uncheck, Color(0, 0, 0, 0.28), Color(1, 1, 1, 0.9), 2, 13)
 	_NoteCard._sb_shadow.border_color = Color(accent, 0.0)
 	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, 10))
-	_NoteCard._sb_shadow.shadow_color = Color(0, 0, 0, 0.16 if is_light else 0.34)
+	# Outlined themes draw their outline around the pages too, with the same hard shadow.
+	var hard := bw > 1 and int(pal.get("shadow_size", 0)) > 0
+	var edge := bw if bw > 1 or built == "outline" else 0
+	_NoteCard._sb_shadow.set_border_width_all(edge)
+	_NoteCard._sb_shadow.set_expand_margin_all(edge)
+	_NoteCard._sb_shadow.border_color = Color(border, 1.0 if edge > 0 else 0.0)
+	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, 10) + edge if rad > 0 else 0)
+	_NoteCard._sb_shadow.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, (0.16 if is_light else 0.34) if rad > 0 or edge == 0 else 0.0)
+	_NoteCard._sb_shadow.shadow_size = int(pal["shadow_size"]) if hard else 7
+	_NoteCard._sb_shadow.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 3)
 	_NoteCard._sb_open_ring.border_color = accent
 	_NoteCard._sb_open_ring.set_corner_radius_all(mini(rad, 10) + 2)
 	_thumb_mat.set_shader_parameter("rad", float(mini(rad, 10)))
@@ -4701,14 +4297,25 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	frame.call(_FolderCard._sb_drop, hover, accent, 2, rad)
 	_FolderRow._ensure_shared_styles()
 	frame.call(_FolderRow._sb_normal, Color(btn_bg, 0.0), border, 0, btn_rad)
-	frame.call(_FolderRow._sb_selected, sel_bg, accent, 0, btn_rad)
+	UiThemes.shape_choice(_FolderRow._sb_selected, pal, false)
+	if _choice_style == null:
+		_choice_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	UiThemes.shape_choice(_choice_style, pal)
+	for b in _btn_layout + [btn_select_mode]:
+		b.add_theme_stylebox_override("pressed", _choice_style)
+		b.add_theme_stylebox_override("hover_pressed", _choice_style)
+	if edge > 1 or built != "":
+		# The panels have edges of their own; the bar between them is just space.
+		_split.add_theme_stylebox_override("split_bar_background", StyleBoxEmpty.new())
+	else:
+		_split.remove_theme_stylebox_override("split_bar_background")
 	frame.call(_FolderRow._sb_multi_selected, sel_bg, accent, 2, btn_rad)
 	frame.call(_FolderRow._sb_hover, hover, accent, 2, btn_rad)
 	for st in [prompt_popup.get_theme_stylebox("panel"), _drag_ghost.get_theme_stylebox("panel"), _assist.panel_style]:
 		frame.call(st, pal.get("hud_bg", card_bg), border, maxi(1, bw), rad)
-		(st as StyleBoxFlat).shadow_size = 12
-		(st as StyleBoxFlat).shadow_offset = Vector2(0, 4)
-		(st as StyleBoxFlat).shadow_color = Color(0, 0, 0, 0.18 if is_light else 0.4)
+		(st as StyleBoxFlat).shadow_size = int(pal["shadow_size"]) if hard else 12
+		(st as StyleBoxFlat).shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 4)
+		(st as StyleBoxFlat).shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, 0.18 if is_light else 0.4)
 	(_drag_ghost.get_theme_stylebox("panel") as StyleBoxFlat).border_color = accent
 	_assist.panel_style.content_margin_left = 16
 	_assist.panel_style.content_margin_right = 10
@@ -4722,7 +4329,12 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> void:
 	var whimsy := str(pal.get("whimsy", "")) if show_decorations else ""
 	if _forest_moss_bg != null:
-		_forest_moss_bg.visible = (whimsy == "pixel_forest")
+		var pat := UiThemes.pattern(pal) if show_decorations else null
+		_forest_moss_bg.visible = whimsy == "pixel_forest" or pat != null
+		_forest_moss_bg.texture = pat if pat != null else UiIcons.make_pixel_moss_texture()
+		_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if pat != null else CanvasItem.TEXTURE_FILTER_NEAREST
+		_forest_moss_bg.stretch_mode = TextureRect.STRETCH_SCALE if UiThemes.pattern_fills(pal) else TextureRect.STRETCH_TILE
+		_forest_moss_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	if _theme_accent_bar != null:
 		if whimsy == "cassette":
 			_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
@@ -4967,7 +4579,7 @@ func _on_drag_hold_timeout() -> void:
 	if cur_pos.distance_to(start_pos) > DRAG_THRESHOLD_PX:
 		return
 	_drag_hold_ready = true
-	Input.vibrate_handheld(12, 0.4)
+	Motion.buzz(12)
 
 
 func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
@@ -5502,6 +5114,7 @@ func _update_bulk_action_bar() -> void:
 	var movable: bool = n > 0 or _selected_folders.keys().any(func(p): return p != DEFAULT_FOLDER)
 	btn_bulk_copy.disabled = n + f == 0
 	btn_bulk_duplicate.disabled = n + f == 0
+	btn_bulk_export.disabled = n + f == 0
 	btn_bulk_move.disabled = not movable
 	btn_bulk_delete.disabled = not movable
 
@@ -5553,15 +5166,13 @@ func _move_mixed_selection_to(dst_folder: String, folders: Array, note_keys: Arr
 	refresh_dialog(true)
 	if moved_folders + moved.size() == 0:
 		return
-	var msg := "Moved %s to %s" % [_count_text(moved_folders, moved.size()), "the top level" if dst == "" else "\"%s\"" % dst.get_file()]
+	var msg := "Moved"
 	if moved_folders == 0:
 		_assist.notify_user(msg, "Undo", func():
 			for m in moved:
 				move_note(dst, m[1], m[0])
 			refresh_dialog(true)
 		)
-	else:
-		show_status_message(msg)
 
 
 func _on_bulk_delete_pressed() -> void:
@@ -5602,8 +5213,9 @@ func _on_bulk_move_folder_id(id: int) -> void:
 # ---------------------------------------------------------------- Deleting, and getting it back
 
 func show_status_message(msg: String, is_error: bool = false) -> void:
-	if _assist != null and visible:
-		_assist.notify_user(msg, "OK" if is_error else "", Callable(), false)
+	# What worked can be seen in the list.
+	if is_error and _assist != null and visible:
+		_assist.notify_user(msg)
 
 
 func _delete_with_undo(folders: Array, note_keys: Array) -> void:
@@ -5624,7 +5236,7 @@ func _delete_with_undo(folders: Array, note_keys: Array) -> void:
 	for b in _trash_buckets():
 		if not before.has(b):
 			added.append(b)
-	_assist.notify_user("Deleted " + _count_text(nf, nn), "Undo", func():
+	_assist.notify_user("Deleted", "Undo", func():
 		for b in added:
 			_restore_bucket(b)
 		_after_restore()
@@ -5752,7 +5364,7 @@ func _rebuild_trash_list() -> void:
 		var b := _flat_btn("undo", "Put it back where it was", func():
 			var res := _restore_bucket(e["bucket"])
 			_after_restore()
-			show_status_message("Restored \"%s\"" % res if res != "" else "Could not restore this.", res == "")
+			show_status_message("Restored \"%s\"" % res if res != "" else "Can't restore", res == "")
 		, 16.0, "Restore")
 		h.add_child(b)
 		_trash_box.add_child(row)
@@ -6002,9 +5614,10 @@ func _on_import_pdf_as_note_pressed() -> void:
 		pdf_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		pdf_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		pdf_file_dialog.filters = PackedStringArray([
-			"*.pdf, *.np ; PDF Documents & Notein Notes (*.pdf, *.np)",
+			"*.pdf, *.np, *.zip ; PDF, Notein Notes and Exported Notes (*.pdf, *.np, *.zip)",
 			"*.pdf ; PDF Document",
-			"*.np ; Notein Note Archive (*.np)"
+			"*.np ; Notein Note Archive (*.np)",
+			"*.zip ; Exported Notes (*.zip)"
 		])
 		pdf_file_dialog.file_selected.connect(_on_pdf_file_selected)
 		add_child(pdf_file_dialog)
@@ -6136,6 +5749,9 @@ func _on_pdf_file_selected(path: String) -> void:
 	var resolved_file := resolve_import_filename(path)
 	var is_np := (resolved_file.get_extension().to_lower() == "np" or path.get_extension().to_lower() == "np")
 	var raw_name := resolve_import_note_title(path)
+	if resolved_file.get_extension().to_lower() == "zip" or path.get_extension().to_lower() == "zip":
+		zip_import_requested.emit(path, selected_manager_notebook, sanitize_name(raw_name))
+		return
 	if is_np:
 		var np_imp = _get_np_importer_script()
 		if bool(np_imp.is_bulk_np(path)):
@@ -6587,6 +6203,7 @@ class _NoteCard:
 		_thumb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_thumb.material = manager._thumb_mat
+		_thumb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		_thumb.texture = manager._get_preview_placeholder()
 		_holder.add_child(_thumb)
 		_ring = Panel.new()

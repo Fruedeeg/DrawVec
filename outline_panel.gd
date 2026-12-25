@@ -608,7 +608,7 @@ func _process(delta: float) -> void:
 		_autoscroll(delta)
 	if _animating:
 		_animating = false
-		var k := 1.0 - exp(-minf(delta, 0.05) * 20.0)
+		var k := 1.0 - exp(-minf(delta, 0.05) * 20.0 * Motion.speed)
 		for r in _vis:
 			var d: float = float(r["y"]) - float(r["ay"])
 			if absf(d) > 0.4 or float(r["aa"]) < 0.98:
@@ -942,7 +942,7 @@ func _block_len(i: int) -> int:
 func _on_hold() -> void:
 	if _down and _press_row >= 0 and tab == TAB_MINE and not _touch.is_scrolling():
 		_begin_drag()
-		Input.vibrate_handheld(12)
+		Motion.buzz(12)
 
 
 func _begin_drag() -> void:
@@ -1140,7 +1140,7 @@ func _open_row_menu(i: int, anchor: Rect2) -> void:
 	items.append(["here", "pin", "Point to This Spot"])
 	if str(e.get("thumb_b64", "")) != "":
 		items.append(["thumb", "text" if bool(e.get("show_thumb", true)) else "pen", "Show as Text" if bool(e.get("show_thumb", true)) else "Show Handwriting"])
-	items.append(["dup", "copy", "Duplicate"])
+	items.append(["dup", "drag_duplicate", "Duplicate"])
 	items.append([])
 	items.append(["!del", "trash", "Delete"])
 	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, InkCanvas.CUSTOM_OUTLINE_COLORS, r["color"])
@@ -1170,7 +1170,7 @@ func _on_row_action(id: String, i: int) -> void:
 			canvas.move_custom_outline_block(i, n, i, -1)
 		"here":
 			canvas.update_custom_outline_entry_pos(i)
-			_offer_undo("Now points to this spot", before)
+			_offer_undo("Moved", before)
 		"thumb":
 			canvas.toggle_custom_outline_thumb(i)
 		"dup":
@@ -1179,7 +1179,7 @@ func _on_row_action(id: String, i: int) -> void:
 			var next: Array[Dictionary] = []
 			next.assign(canvas.custom_outline.slice(0, i) + canvas.custom_outline.slice(i + n))
 			canvas.restore_custom_outline(next)
-			_offer_undo("Deleted" if n == 1 else "Deleted with %d entries below it" % (n - 1), before)
+			_offer_undo("Deleted", before)
 	refresh()
 
 
@@ -1224,12 +1224,12 @@ func _open_more() -> void:
 				var b := canvas.copy_custom_outline()
 				canvas.sort_custom_outline_by_position()
 				refresh()
-				_offer_undo("Sorted by position", b)
+				_offer_undo("Sorted", b)
 			"clear":
 				var b2 := canvas.copy_custom_outline()
 				canvas.clear_custom_outline()
 				refresh()
-				_offer_undo("Outline deleted", b2)
+				_offer_undo("Deleted", b2)
 	)
 
 
@@ -1248,7 +1248,7 @@ func _copy_pdf_outline() -> void:
 	canvas.restore_custom_outline(next)
 	set_tab(TAB_MINE)
 	refresh()
-	_offer_undo("Copied %d entries" % (next.size() - before.size()), before)
+	_offer_undo("Copied", before)
 
 
 # ---------------------------------------------------------------- Pages

@@ -8,6 +8,8 @@ const NORMAL := 0.17
 const SLOW := 0.26
 
 static var enabled := true
+static var haptics := true          # "Vibrate on Touch"
+static var speed := 1.0             # from the "Animation Speed" slider
 
 
 static func _fresh_tween(c: Node, key: String) -> Tween:
@@ -17,7 +19,7 @@ static func _fresh_tween(c: Node, key: String) -> Tween:
 		if old is Tween and (old as Tween).is_valid():
 			(old as Tween).kill()
 	var tw := c.create_tween()
-	tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT).set_speed_scale(speed)
 	c.set_meta(meta, tw)
 	return tw
 
@@ -87,3 +89,30 @@ static func slide_in_x(c: Control, from_offset: float) -> void:
 	var tw := _fresh_tween(c, "slide")
 	tw.tween_property(c, "position:x", x, NORMAL)
 	tw.parallel().tween_property(c, "modulate:a", 1.0, NORMAL)
+
+
+## Lets a control that was just moved to its new place travel there from where it was.
+static func glide_from(c: Control, old_pos: Vector2) -> void:
+	if not enabled:
+		return
+	var to := c.position
+	c.position = old_pos
+	_fresh_tween(c, "glide").tween_property(c, "position", to, SLOW)
+
+
+static func is_gliding(c: Control) -> bool:
+	var t: Variant = c.get_meta("_motion_glide") if c.has_meta("_motion_glide") else null
+	return t is Tween and is_instance_valid(t) and (t as Tween).is_running()
+
+
+static func stop_glide(c: Control) -> void:
+	if c.has_meta("_motion_glide"):
+		var t: Variant = c.get_meta("_motion_glide")
+		if t is Tween and (t as Tween).is_valid():
+			(t as Tween).kill()
+
+
+
+static func buzz(ms := 12) -> void:
+	if haptics:
+		Input.vibrate_handheld(ms)

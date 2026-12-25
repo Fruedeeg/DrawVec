@@ -13,6 +13,7 @@ const SVG_DATA: Dictionary = {
 	"sticker": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.500Z\"/><path d=\"M15 3v4a2 2 0 0 0 2 2h4\"/><path d=\"M8 13h.01M16 13h.01M10 16s.8 1 2 1 2-1 2-1\"/></svg>",
 	"arrow_left": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m12 19-7-7 7-7\" /><path d=\"M19 12H5\" /></svg>",
 	"arrow_up": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m5 12 7-7 7 7\" /><path d=\"M12 19V5\" /></svg>",
+	"scissors": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"6\" cy=\"6\" r=\"3\"/><path d=\"M8.12 8.12 12 12\"/><path d=\"M20 4 8.12 15.88\"/><circle cx=\"6\" cy=\"18\" r=\"3\"/><path d=\"M14.8 14.8 20 20\"/></svg>",
 	"bold": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8\"/></svg>",
 	"book_open": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M12 5v16\" /><path d=\"M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z\" /></svg>",
 	"bring_front": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M5 3h14\" /><path d=\"m18 13-6-6-6 6\" /><path d=\"M12 7v14\" /></svg>",
@@ -114,9 +115,11 @@ static var custom_mono_hex: String = ""  # Optional theme tint for monochrome pa
 static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
-const ICON_SET_IDS := ["lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
+const ICON_SET_IDS := ["lucide", "lucide_thin", "lucide_bold", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide (Minimal)",
+	"lucide_thin": "Lucide Thin",
+	"lucide_bold": "Lucide Bold",
 	"phosphor": "Phosphor Duotone",
 	"remix": "Remix Solid",
 	"pixel": "Pixel Art (Retro)",
@@ -321,6 +324,8 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 		return norm.replace("currentColor", mono_hex).replace("#ffffff", mono_hex)
 	if current_icon_set == "lucide":
 		return raw_svg.replace("#ffffff", mono_hex)
+	if current_icon_set in ["lucide_thin", "lucide_bold"]:
+		return raw_svg.replace("#ffffff", mono_hex).replace("stroke-width=\"2\"", "stroke-width=\"%s\"" % ("1.35" if current_icon_set == "lucide_thin" else "2.8"))
 	# colorful_lucide: dynamic tool-color-aware + tasteful (non-tool icons stay clean monochrome)
 	if icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text"]:
 		var pen_hex := _contrast_safe_hex(dynamic_pen_color, light_ui_mode)

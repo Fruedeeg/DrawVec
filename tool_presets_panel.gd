@@ -27,6 +27,10 @@ var _empty: Label
 var _hint: Label
 var _save: Button
 var _save_sample: Control
+var _save_ink: InkSample
+const InkSample := preload("res://ink_sample.gd")
+const InkSheet := preload("res://ink_sheet.gd")
+var _sheet: InkSheet
 var _save_label: Label
 var _current: Dictionary = {}
 var _hold: Timer
@@ -67,14 +71,16 @@ func _init() -> void:
 	_scroll.add_child(_grid)
 
 	_empty = Label.new()
-	_empty.text = "Set up a tool the way you like it, with its color and size, and save it here. It also gets its own button in the toolbar."
+	_empty.text = "Set up a tool the way you like it, with its color and size, and save it here. Then one tap brings it back, from the toolbar, from this window or from the quick menu."
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty.custom_minimum_size = Vector2(290, 0)
 	_empty.modulate.a = 0.65
 	_empty.add_theme_font_size_override("font_size", 14)
 	v.add_child(_empty)
 	_hint = Label.new()
-	_hint.text = "Hold and drag to reorder"
+	_hint.text = "Tap one to write with it. The pin shows it in the toolbar. Hold and drag to reorder."
+	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_hint.custom_minimum_size.x = 290
 	_hint.modulate.a = 0.5
 	_hint.add_theme_font_size_override("font_size", 12)
 	v.add_child(_hint)
@@ -99,8 +105,10 @@ func _init() -> void:
 	_save_sample.custom_minimum_size = Vector2(96, 40)
 	_save_sample.draw.connect(func():
 		_paper_box(_save_sample, Rect2(Vector2.ZERO, _save_sample.size))
-		draw_sample(_save_sample, Rect2(Vector2.ZERO, _save_sample.size).grow(-6.0), _current, dark_paper)
 	)
+	_save_ink = InkSample.new()
+	_save_ink.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 5)
+	_save_sample.add_child(_save_ink)
 	h.add_child(_save_sample)
 	_save_label = Label.new()
 	_save_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -122,12 +130,19 @@ func fill(presets: Array, current: Dictionary) -> void:
 	for c in _grid.get_children():
 		_grid.remove_child(c)
 		c.queue_free()
+	if _sheet != null:
+		_sheet.queue_free()
+	_sheet = InkSheet.new()
+	_sheet.cell = TILE - Vector2(24, 48)
+	add_child(_sheet)
 	for p: Dictionary in presets:
 		_grid.add_child(_make_tile(p))
+	if is_inside_tree():
+		_sheet.start(get_viewport())
 	var n := presets.size()
 	_scroll.visible = n > 0
 	_empty.visible = n == 0
-	_hint.visible = n > 1
+	_hint.visible = n > 0
 	var cols := COLS
 	if get_parent_control() != null:
 		cols = clampi(int((get_parent_control().size.x - 48.0) / (TILE.x + 8.0)), 1, COLS)
@@ -138,6 +153,7 @@ func fill(presets: Array, current: Dictionary) -> void:
 	_save.modulate.a = 0.5 if current.is_empty() else 1.0
 	_save_label.text = "This tool cannot be saved" if current.is_empty() else "Save Current Tool"
 	_save_sample.queue_redraw()
+	_save_ink.show_with(func(ci: Control, r: Rect2): draw_sample(ci, r, _current, dark_paper, paper))
 
 
 func _paper_box(c: Control, r: Rect2) -> void:
@@ -154,6 +170,9 @@ func _make_tile(p: Dictionary) -> Control:
 	t.tooltip_text = str(p.get("name", ""))
 	t.draw.connect(_draw_tile.bind(t))
 	t.gui_input.connect(_on_tile_input.bind(t))
+	var ink := _sheet.add(draw_sample.bind(p, dark_paper, paper), prepare.bind(_sheet.cell, p, dark_paper))
+	ink.position = Vector2(12, 11)
+	t.add_child(ink)
 	return t
 
 
@@ -165,13 +184,14 @@ func _draw_tile(t: Control) -> void:
 	var on := id == active_id
 	var box := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	box.bg_color = Color(acc, 0.22) if on else (Color(txt, 0.12) if t == _press_tile else Color(txt, 0.06))
-	box.border_color = acc
-	box.set_border_width_all(2 if on or (_drag and t == _press_tile) else 0)
+	var lined := int(pal.get("border_w", 1)) > 1
+	var ring := on or (_drag and t == _press_tile)
+	box.border_color = acc if ring or not lined else Color(pal["border"], 0.45)
+	box.set_border_width_all(2 if ring else int(lined))
 	box.set_corner_radius_all(int(pal.get("hud_radius", 10)) - 1)
 	t.draw_style_box(box, Rect2(Vector2.ZERO, t.size))
 	var pr := Rect2(6, 6, t.size.x - 12, t.size.y - 38)
 	_paper_box(t, pr)
-	draw_sample(t, pr.grow(-7.0), p, dark_paper)
 	var font := t.get_theme_font("font", "Label")
 	var y := t.size.y - 16.0 + (font.get_ascent(13) - font.get_descent(13)) * 0.5
 	var ic := UiIcons.get_icon(str(p.get("icon", "pen")), 15.0)
@@ -179,14 +199,16 @@ func _draw_tile(t: Control) -> void:
 		t.draw_texture(ic, Vector2(8, t.size.y - 23.0).round(), Color(1, 1, 1, 0.8))
 	var tl := TextLine.new()
 	tl.add_string(str(p.get("name", "Preset")), font, 13)
-	tl.width = t.size.x - 28.0 - 28.0
+	tl.width = t.size.x - 28.0 - 54.0
 	tl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tl.draw(t.get_canvas_item(), Vector2(28, t.size.y - 16.0 - tl.get_size().y * 0.5).round(), txt)
+	var pinned := in_toolbar.has("preset:" + id)
+	var pin := UiIcons.get_icon("pin", 14.0)
+	if pinned:
+		t.draw_circle(Vector2(t.size.x - 39.0, t.size.y - 16.0), 10.0, Color(acc, 0.35), true, -1.0, true)
+	t.draw_texture(pin, (Vector2(t.size.x - 39.0, t.size.y - 16.0) - pin.get_size() * 0.5).round(), Color(1, 1, 1, 1.0 if pinned else 0.4))
 	var dots := UiIcons.get_icon("more_horizontal", 16.0)
 	t.draw_texture(dots, Vector2(t.size.x - 23.0, t.size.y - 24.0).round(), Color(1, 1, 1, 0.6))
-	if not in_toolbar.has("preset:" + id):
-		# Not in the toolbar: say so quietly.
-		t.draw_string(font, Vector2(12, 19), "not in toolbar", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.0, 0.0, 0.0, 0.45) if paper.get_luminance() > 0.5 else Color(1, 1, 1, 0.5))
 
 
 # ---------------------------------------------------------------- Pointer
@@ -225,7 +247,7 @@ func _on_hold() -> void:
 	if _press_tile == null or _touch.is_scrolling():
 		return
 	_drag = true
-	Input.vibrate_handheld(12)
+	Motion.buzz(12)
 	_press_tile.z_index = 2
 	Motion.press(_press_tile, true)
 	_press_tile.queue_redraw()
@@ -272,6 +294,8 @@ func _up(t: Control, p: Vector2) -> void:
 		order_changed.emit(ids)
 	elif not Rect2(Vector2.ZERO, t.size).has_point(p):
 		return
+	elif p.x > t.size.x - 54.0 and p.x <= t.size.x - 27.0 and p.y > t.size.y - 36.0:
+		action_requested.emit(str((t.get_meta("preset") as Dictionary)["id"]), "bar", null)
 	elif p.x > t.size.x - 34.0 and p.y > t.size.y - 36.0:
 		_open_menu(t, Rect2(t.global_position + Vector2(t.size.x - 34.0, t.size.y - 30.0), Vector2(34, 30)))
 	else:
@@ -285,16 +309,16 @@ func _open_menu(t: Control, anchor: Rect2) -> void:
 
 
 ## The same menu for a tile here and for a preset's button in the toolbar.
-func open_preset_menu(host: Control, anchor: Rect2, p: Dictionary) -> void:
+func open_preset_menu(host: Control, anchor: Rect2, p: Dictionary, beside: Control = null) -> void:
 	var id := str(p["id"])
 	var shown := in_toolbar.has("preset:" + id)
 	var s := PopupSheet.open(host, anchor, pal, [
 		["rename", "pen", "Rename"],
 		["update", "check", "Update to Current Settings"],
-		["dup", "copy", "Duplicate"],
+		["dup", "drag_duplicate", "Duplicate"],
 		["bar", "minus" if shown else "plus", "Remove from Toolbar" if shown else "Add to Toolbar"],
 		[], ["!del", "trash", "Delete"]
-	], [], "", str(p.get("name", "")))
+	], [], "", str(p.get("name", "")), beside)
 	s.chosen.connect(func(a: String):
 		if a == "rename" and is_visible_in_tree():
 			start_rename(id)
@@ -354,52 +378,69 @@ static func _wave(r: Rect2, amp: float) -> PackedVector2Array:
 	return pts
 
 
-## Draws what the preset puts on the page, in its color, width and opacity.
-static func draw_sample(ci: Control, r: Rect2, p: Dictionary, dark := false) -> void:
+# Settings that belong to the app and not to a preset; the workspace keeps them current.
+static var min_pressure := 0.3
+static var pressure_on := true
+static var dash_scale := 1.0
+static var gap_scale := 1.0
+
+
+## Draws what the preset puts on the page at its real size: the same width rules, shape
+## geometry and highlight blending the page uses.
+static func draw_sample(ci: Control, r: Rect2, p: Dictionary, dark := false, paper := Color.TRANSPARENT) -> void:
 	if p.is_empty() or r.size.x < 4.0:
 		return
+	if paper.a <= 0.0:
+		paper = Color(0.12, 0.13, 0.16) if dark else Color(0.98, 0.97, 0.94)
 	var kind := str(p.get("tool_kind", "pen"))
 	var st: Dictionary = p.get("settings", {})
 	var col := ink_of(p, dark)
 	var faint := Color(0.5, 0.52, 0.56, 0.75)
 	match kind:
 		"pen":
-			var w := clampf(float(st.get("brush_size", 3.0)) * 1.15, 1.2, r.size.y * 0.5)
-			var pts := _wave(r.grow_individual(-w * 0.5, 0, -w * 0.5, 0), maxf(2.0, (r.size.y - w) * 0.42))
-			if bool(st.get("pen_fill_enabled", false)):
-				var poly := pts.duplicate()
-				ci.draw_colored_polygon(PackedVector2Array([pts[3], pts[8], pts[14], pts[17]]), Color(col, clampf(float(st.get("fill_opacity", 0.5)), 0.1, 1.0) * 0.6))
-				poly.clear()
-			_stroke(ci, pts, w, col, bool(st.get("line_dashed", false)), int(st.get("stroke_taper_mode", 0)) > 0)
+			_pen(ci, r, st, col)
 		"highlighter":
-			var w := clampf(float(st.get("highlighter_size", 16.0)) * 0.9, 5.0, r.size.y)
-			_stroke(ci, _wave(r.grow_individual(-6, 0, -6, 0), r.size.y * 0.13), 1.6, faint, false, false)
-			var y := r.get_center().y
-			ci.draw_line(Vector2(r.position.x, y), Vector2(r.end.x, y), Color(col, clampf(float(p.get("opacity", 0.5)), 0.15, 1.0)), w)
-		"hull_highlighter":
-			var rr := r.grow_individual(-r.size.x * 0.12, 0, -r.size.x * 0.12, 0)
-			_stroke(ci, _wave(rr.grow(-6.0), r.size.y * 0.13), 1.6, faint, false, false)
+			var w := clampf(float(st.get("highlighter_size", 16.0)), 2.0, r.size.y)
+			var x := r.get_center().x
+			var half := minf(r.size.x * 0.5, maxf(70.0, r.size.x * 0.42))
 			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-			sb.bg_color = Color(col, clampf(float(p.get("opacity", 0.5)), 0.15, 1.0))
-			sb.set_corner_radius_all(roundi(clampf(float(st.get("rect_highlight_corner_radius", 0.0)), 0.0, 14.0)) if bool(st.get("hull_highlighter_rect_mode", false)) else roundi(r.size.y * 0.5))
-			ci.draw_style_box(sb, rr)
+			sb.bg_color = _marker(col, float(p.get("opacity", 0.5)), dark, paper)
+			sb.set_corner_radius_all(ceili(w * 0.5))
+			sb.corner_detail = 12
+			ci.draw_style_box(sb, Rect2(x - half, r.get_center().y - w * 0.5, half * 2.0, w))
+			_stroke(ci, _wave(Rect2(x - half, r.position.y, half * 2.0, r.size.y).grow_individual(-12, 0, -12, 0), minf(7.0, r.size.y * 0.13)), 1.6, faint, false)
+		"hull_highlighter":
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			sb.bg_color = _marker(col, float(p.get("opacity", 0.5)), dark, paper)
+			sb.corner_detail = 12
+			var box := r.grow_individual(-r.size.x * 0.12, 0, -r.size.x * 0.12, 0)
+			var ink := box.grow(-6.0)
+			if bool(st.get("hull_highlighter_rect_mode", false)):
+				sb.set_corner_radius_all(roundi(clampf(float(st.get("rect_highlight_corner_radius", 0.0)), 0.0, minf(box.size.x, box.size.y) * 0.5)))
+			else:
+				# The area follows what it surrounds, at the chosen distance.
+				var pad := clampf(float(st.get("hull_highlighter_radius", 8.0)), 0.0, r.size.y * 0.5 - 7.0)
+				ink = Rect2(box.position.x + 24.0, r.get_center().y - 7.0, box.size.x - 48.0, 14.0)
+				box = ink.grow(pad)
+				sb.set_corner_radius_all(roundi(pad))
+			ci.draw_style_box(sb, box)
+			_stroke(ci, _wave(ink, 6.0), 1.6, faint, false)
 		"shape":
-			_shape(ci, r, p, st, col)
+			_shape(ci, r, st, col)
 		"text":
-			var fs := roundi(clampf(float(st.get("text_size", 20.0)), 12.0, r.size.y * 0.95))
+			var fs := roundi(clampf(float(st.get("text_size", 20.0)), 8.0, r.size.y * 0.95))
 			var f := ci.get_theme_font("font", "Label")
 			var tw := f.get_string_size("Text", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 			ci.draw_string(f, Vector2(r.get_center().x - tw * 0.5, r.get_center().y + (f.get_ascent(fs) - f.get_descent(fs)) * 0.5).round(), "Text", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 		"eraser":
-			var pts := _wave(r, r.size.y * 0.2)
-			_stroke(ci, pts, 2.4, faint, false, false)
-			var er := clampf(float(st.get("eraser_radius_px", 14.0)) * 0.6, 4.0, r.size.y * 0.5)
+			_stroke(ci, _wave(r, r.size.y * 0.2), 2.4, faint, false)
+			var er := clampf(float(st.get("eraser_radius_px", 14.0)), 2.0, r.size.y * 0.5)
 			var c := r.get_center()
 			if bool(st.get("eraser_partial", true)):
-				ci.draw_circle(c, er, Color(0.12, 0.13, 0.16) if dark else Color(0.98, 0.97, 0.94), true, -1.0, true)
+				ci.draw_circle(c, er, paper, true, -1.0, true)
 			ci.draw_arc(c, er, 0, TAU, 32, faint, 1.6, true)
 		"select":
-			_stroke(ci, _wave(r.grow(-9.0), r.size.y * 0.13), 1.8, faint, false, false)
+			_stroke(ci, _wave(r.grow(-9.0), r.size.y * 0.13), 1.8, faint, false)
 			var c2 := Color(0.24, 0.5, 0.92)
 			if bool(st.get("selection_rect_mode", false)):
 				_dashes(ci, PackedVector2Array([r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y), r.position]), 1.6, c2)
@@ -410,54 +451,213 @@ static func draw_sample(ci: Control, r: Rect2, p: Dictionary, dark := false) -> 
 				_dashes(ci, el, 1.6, c2)
 
 
-static func _shape(ci: Control, r: Rect2, p: Dictionary, st: Dictionary, col: Color) -> void:
-	var w := clampf(float(st.get("brush_size", 3.0)), 1.2, 7.0)
-	var mode := str(st.get("line_shape_mode", "line"))
-	var b := r.grow(-w * 0.5)
-	b = Rect2(Vector2(r.get_center().x - minf(b.size.x, b.size.y * 1.9) * 0.5, b.position.y), Vector2(minf(b.size.x, b.size.y * 1.9), b.size.y))
+## A highlight as it ends up on this paper: multiplied on light pages, laid over on dark ones.
+static func _marker(col: Color, op: float, dark: bool, paper: Color) -> Color:
+	op = clampf(op, 0.05, 1.0)
+	if not dark:
+		return Color(paper * Color.WHITE.lerp(col, op), 1.0)
+	var c := col.lerp(Color.WHITE, clampf((0.35 - col.get_luminance()) * 0.65, 0.0, 0.35))
+	return Color(paper.lerp(c, clampf(op * 0.58, 0.0, 0.62)), 1.0)
+
+
+## One stroke written the way a hand would: the pen presses down and lets go again, is quick
+## on the straight parts and slow in the turns, and leans over more toward the end.
+static var _geo := {}                    # what was worked out before, see _pen_geo()
+static var _geo_lock := Mutex.new()
+
+
+## Works out the stroke of a pen sample ahead of time. Safe on any thread.
+static func prepare(size: Vector2, p: Dictionary, dark: bool) -> void:
+	if str(p.get("tool_kind", "pen")) == "pen" and not p.is_empty():
+		_pen_geo(size, p.get("settings", {}), ink_of(p, dark))
+
+
+static func _pen(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
+	var g := _pen_geo(r.size, st, col)
+	ci.draw_set_transform(r.position)
+	if g["fill"].size() >= 3:
+		_tris(ci, g["fill"], Color(col, col.a * clampf(float(g["fill_a"]), 0.0, 1.0)))
+	if g["tris"].size() >= 3:
+		_soft_tris(ci, g["tris"], col, g["edges"])
+		for e: Array in g["bands"]:
+			_soft_tris(ci, e[1], e[0], e[2])
+	ci.draw_set_transform(Vector2.ZERO)
+
+
+static func _pen_geo(size: Vector2, st: Dictionary, col: Color) -> Dictionary:
+	var toned := int(st.get("ink_effect", 0)) != 0
+	var key := hash([size, st, min_pressure, pressure_on, dash_scale, gap_scale, col if toned else Color.BLACK])
+	_geo_lock.lock()
+	var g: Dictionary = _geo.get(key, {})
+	_geo_lock.unlock()
+	if g.is_empty():
+		var s := _pen_stroke(Rect2(Vector2.ZERO, size), st, col)
+		for i in s.widths.size():
+			s.widths[i] = maxf(0.25, s.widths[i] - 0.5)
+		s._stale = true
+		g = {"tris": s.ensure_tris(), "edges": _edges(s.ensure_tris()), "fill": s.ensure_fill_tris(), "fill_a": s.fill_alpha,
+			"bands": s.cached_extra_color_tris.map(func(e: Dictionary) -> Array: return [e["color"], e["tris"], _edges(e["tris"])])}
+		_geo_lock.lock()
+		if _geo.size() > 220:
+			_geo.clear()
+		_geo[key] = g
+		_geo_lock.unlock()
+	return g
+
+
+static func _pen_stroke(r: Rect2, st: Dictionary, col: Color) -> Stroke:
+	var size := clampf(float(st.get("brush_size", 3.0)), 0.4, r.size.y * 0.7)
+	var mode := int(st.get("width_dynamics_mode", 0))
+	var strength := float(st.get("width_dynamics_strength", 1.0))
+	var curve := int(st.get("pressure_curve_mode", 0))
+	var amp := maxf(3.0, (r.size.y - size * 1.5) * 0.45)
 	var pts := PackedVector2Array()
+	var n := 110
+	for i in n + 1:
+		var t := i / float(n)
+		# Loops lean over themselves a little, so every direction occurs.
+		var a := t * TAU * 2.5
+		pts.append(Vector2(r.position.x + 8.0 + (r.size.x - 22.0) * t + sin(a) * 6.0, r.get_center().y - cos(a) * amp))
+	var ws := PackedFloat32Array()
+	ws.resize(pts.size())
+	var last_v := 300.0
+	var run := 0.0
+	var curv := 0.0
+	var ang := (pts[1] - pts[0]).angle()
+	var w := -1.0
+	var min_p := float(st.get("min_pressure_scale", min_pressure))
+	var use_p := bool(st.get("use_pressure", pressure_on))
+	var slope := PenDynamics.width_slope_for_mode(mode) * pow(6.0, float(st.get("width_response", 0.5)) * 2.0 - 1.0) * size
+	var fx := int(st.get("ink_effect", 0))
+	var tones := PackedByteArray()
+	var tone := -1.0
+	for i in pts.size():
+		var t := i / float(n)
+		var raw := 0.06 + 0.94 * pow(sin(PI * t), 1.3)
+		var d := pts[mini(i + 1, n)] - pts[mini(i, n - 1)]
+		var na := d.angle()
+		curv = lerpf(curv, clampf(absf(angle_difference(ang, na)) / maxf(d.length(), 1.0), 0.0, 0.25), 0.4)
+		ang = na
+		run += d.length()
+		var v := 150.0 + 1250.0 * pow(absf(sin(t * TAU * 2.5)), 1.5) * lerpf(0.5, 1.0, t)
+		var tilt := Vector2.from_angle(-0.9) * lerpf(0.0, 0.8, t)
+		var p := PenDynamics.map_pressure(raw, curve)
+		var tw := PenDynamics.compute_width(size, mode, strength, min_p, use_p, p, true, v, ang, tilt, float(st.get("nib_angle_deg", 45.0)), curv, (v - last_v) * 60.0, run)
+		last_v = v
+		w = tw if w < 0.0 else clampf(tw, w - slope * d.length(), w + slope * d.length())
+		ws[i] = w
+		if fx != 0:
+			var k := PenDynamics.ink_tone(fx, float(st.get("ink_strength", 1.0)), p if use_p else 0.6, v, ang, tilt, run, float(st.get("ink_length", 300.0)))
+			tone = k if tone < 0.0 or fx in [3, 4, 5, 8] else lerpf(tone, k, 0.4)
+			tones.append(clampi(roundi(tone * 255.0), 0, 255))
+	ws = PenDynamics.apply_stroke_taper(pts, ws, int(st.get("stroke_taper_mode", 0)), float(st.get("stroke_taper_strength", 1.0)), 1.0, float(st.get("stroke_taper_length", 1.0)))
+	var s := Stroke.new()
+	s.points = pts
+	s.widths = ws
+	if fx != 0:
+		s.tone_kind = Stroke.TONE_HUE if fx == PenDynamics.Ink.RAINBOW else Stroke.TONE_BLEND
+		s.tones = tones
+		s.color = col
+		s.color2 = PenDynamics.second_color(col, str(st.get("ink_color2", "light")))
+	s.is_dashed = bool(st.get("line_dashed", false))
+	s.dash_scale = dash_scale
+	s.gap_scale = gap_scale
+	s.fill_alpha = float(st.get("fill_opacity", 0.5)) if bool(st.get("pen_fill_enabled", false)) else 0.0
+	return s
+
+
+static func _shape(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
+	var w := clampf(float(st.get("brush_size", 3.0)), 0.4, r.size.y * 0.4)
+	var mode := str(st.get("line_shape_mode", "line"))
+	var s := Stroke.new()
+	s.shape_type = mode
+	s.is_dashed = bool(st.get("line_dashed", false))
+	s.dash_scale = dash_scale
+	s.gap_scale = gap_scale
+	var b := r.grow(-w * 0.5 - 1.0)
+	b.size.x = minf(b.size.x, b.size.y * 2.2)
+	b.position.x = r.get_center().x - b.size.x * 0.5
+	var from := Vector2(maxf(r.position.x + w, r.get_center().x - 80.0), b.end.y)
+	var to := Vector2(minf(r.end.x - w, r.get_center().x + 80.0), b.position.y)
+	s.shape_center = b.get_center()
+	s.shape_half_size = b.size * 0.5
+	if bool(st.get("shape_fill_enabled", false)) and mode != "line" and mode != "coords":
+		s.fill_alpha = float(st.get("fill_opacity", 0.5))
 	match mode:
 		"line":
-			pts = PackedVector2Array([Vector2(r.position.x + w, b.end.y), Vector2(r.end.x - w, b.position.y)])
+			s.points = PackedVector2Array([from, to])
 		"arrow":
-			var a := Vector2(r.position.x + w, b.end.y)
-			var e := Vector2(r.end.x - w, b.position.y)
-			var d := (e - a).normalized()
-			_stroke(ci, PackedVector2Array([e - d.rotated(0.45) * 13.0, e, e - d.rotated(-0.45) * 13.0]), w, col, false, false)
-			pts = PackedVector2Array([a, e])
-		"rect":
-			pts = PackedVector2Array([b.position, Vector2(b.end.x, b.position.y), b.end, Vector2(b.position.x, b.end.y), b.position])
+			var dy := (from.y - to.y) * 0.25
+			s.shape_control_points = PackedVector2Array([from - Vector2(0, dy), to + Vector2(0, dy)])
+			s.arrow_head_scale = float(st.get("arrow_head_scale", 1.0))
+			s.arrow_head_style = int(st.get("arrow_head_style", 0))
+		"curve":
+			s.shape_control_points = PackedVector2Array([Vector2(from.x, r.get_center().y + b.size.y * 0.3), Vector2(r.get_center().x, r.get_center().y - b.size.y * 0.5), Vector2(to.x, r.get_center().y + b.size.y * 0.3)])
 		"triangle":
-			pts = PackedVector2Array([Vector2(b.get_center().x, b.position.y), b.end, Vector2(b.position.x, b.end.y), Vector2(b.get_center().x, b.position.y)])
-		"circle", "ellipse":
-			for i in 41:
-				pts.append(b.get_center() + Vector2(cos(i / 40.0 * TAU) * b.size.x * 0.5, sin(i / 40.0 * TAU) * b.size.y * 0.5))
-		_:
-			var ic := UiIcons.get_icon(str(p.get("icon", "shape_line")), minf(30.0, r.size.y))
-			if ic != null:
-				ci.draw_texture(ic, (r.get_center() - ic.get_size() * 0.5).round(), col if not UiIcons.light_ui_mode else Color.WHITE)
-			return
-	if bool(st.get("shape_fill_enabled", false)) and pts.size() > 3:
-		ci.draw_colored_polygon(pts.slice(0, pts.size() - 1), Color(col, clampf(float(st.get("fill_opacity", 0.5)), 0.1, 1.0)))
-	_stroke(ci, pts, w, col, bool(st.get("line_dashed", false)), false)
+			s.shape_control_points = PackedVector2Array([Vector2(b.get_center().x, b.position.y), b.end, Vector2(b.position.x, b.end.y)])
+		"coords":
+			s.coord_axes_mode = clampi(int(st.get("coord_axes_mode", 0)), 0, 3)
+			s.coord_arrows = clampi(int(st.get("coord_arrows", 1)), 0, 2)
+			s.coord_ticks = bool(st.get("coord_ticks", false))
+			s.coord_grid = bool(st.get("coord_grid", false))
+			s.coord_tick_step = clampf(float(st.get("coord_tick_step", 24.0)), 8.0, 200.0)
+			s.coord_origin_frac = Stroke.default_coord_origin_frac(s.coord_axes_mode)
+			s.arrow_head_scale = float(st.get("arrow_head_scale", 1.0))
+			s.arrow_head_style = int(st.get("arrow_head_style", 0))
+		"grid":
+			s.grid_rows = clampi(int(st.get("grid_shape_rows", 3)), 1, 24)
+			s.grid_cols = clampi(int(st.get("grid_shape_cols", 3)), 1, 24)
+	if mode == "rect" or mode == "triangle":
+		s.shape_corner_radius = float(st.get("shape_corner_radius", 0.0))
+	s.rebuild_shape_geometry(w, false)
+	_ink(ci, s, col)
 
 
-static func _stroke(ci: Control, pts: PackedVector2Array, w: float, col: Color, dashed: bool, taper: bool) -> void:
+## Puts a real stroke on a control. Its triangles have hard edges here, so each one also gets a
+## hairline in the same color that softens them.
+static func _ink(ci: Control, s: Stroke, col: Color) -> void:
+	for i in s.widths.size():
+		s.widths[i] = maxf(0.25, s.widths[i] - 0.5)
+	s._stale = true
+	var tris := s.ensure_tris()
+	var fill := s.ensure_fill_tris()
+	if fill.size() >= 3:
+		_tris(ci, fill, Color(col, col.a * clampf(s.fill_alpha, 0.0, 1.0)))
+	if tris.size() < 3:
+		return
+	_soft_tris(ci, tris, col)
+	for e: Dictionary in s.cached_extra_color_tris:
+		_soft_tris(ci, e["tris"], e["color"])
+
+
+static func _soft_tris(ci: Control, tris: PackedVector2Array, col: Color, edges := PackedVector2Array()) -> void:
+	_tris(ci, tris, col)
+	ci.draw_multiline(edges if not edges.is_empty() else _edges(tris), col, 0.5, true)
+
+
+static func _edges(tris: PackedVector2Array) -> PackedVector2Array:
+	var edges := PackedVector2Array()
+	edges.resize(tris.size() * 2)
+	for i in range(0, tris.size() - 2, 3):
+		edges[i * 2] = tris[i]
+		edges[i * 2 + 1] = tris[i + 1]
+		edges[i * 2 + 2] = tris[i + 1]
+		edges[i * 2 + 3] = tris[i + 2]
+		edges[i * 2 + 4] = tris[i + 2]
+		edges[i * 2 + 5] = tris[i]
+	return edges
+
+
+static func _tris(ci: Control, v: PackedVector2Array, col: Color) -> void:
+	var idx := PackedInt32Array(range(v.size() - v.size() % 3))
+	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), idx, v, PackedColorArray([col]))
+
+
+static func _stroke(ci: Control, pts: PackedVector2Array, w: float, col: Color, dashed: bool) -> void:
 	if dashed:
 		_dashes(ci, pts, w, col)
-		return
-	if taper:
-		var n := pts.size() - 1
-		for i in n:
-			var k := sin(PI * (i + 0.5) / n)
-			var ww := maxf(0.9, w * (0.25 + 0.75 * minf(1.0, k * 1.6)))
-			ci.draw_line(pts[i], pts[i + 1], col, ww, true)
-			ci.draw_circle(pts[i + 1], ww * 0.5, col, true, -1.0, true)
-		return
-	ci.draw_polyline(pts, col, w, true)
-	if col.a > 0.99:
-		ci.draw_circle(pts[0], w * 0.5, col, true, -1.0, true)
-		ci.draw_circle(pts[pts.size() - 1], w * 0.5, col, true, -1.0, true)
+	else:
+		ci.draw_polyline(pts, col, w, true)
 
 
 static func _dashes(ci: Control, pts: PackedVector2Array, w: float, col: Color) -> void:

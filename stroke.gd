@@ -57,6 +57,8 @@ class LiveState extends RefCounted:
 	var pw := PackedFloat32Array()
 	var tris := PackedVector2Array()
 	var frozen: Array[ArrayMesh] = []   # finished stretches, never uploaded again
+	var frozen_bands := PackedInt32Array()
+	var band := 0
 	var count := 0
 	var mesh_count := -1
 	var has_start := false
@@ -104,6 +106,14 @@ var grid_rows: int = 4
 var grid_cols: int = 4
 var grid_row_fracs := PackedFloat32Array()
 var grid_col_fracs := PackedFloat32Array()
+# Ink that changes along the stroke: one tone per point, 0 = color, 255 = color2 (or once
+# around the color wheel). Empty for ordinary strokes.
+const TONE_BLEND := 1
+const TONE_HUE := 2
+const TONE_BANDS := 56
+var tone_kind: int = 0
+var color2 := Color.WHITE
+var tones := PackedByteArray()
 var grid_line_styles: Dictionary = {}   # "r:<idx>" or "c:<idx>" -> {"w": float, "c": String}
 var cached_extra_color_tris: Array = [] # [{"color": Color, "tris": PackedVector2Array}]
 var extra_color_meshes: Array = []      # [{"color": Color, "mesh": ArrayMesh}]
@@ -211,6 +221,82 @@ func ensure_explicit_grid_fracs() -> void:
 	if grid_col_fracs.is_empty() and grid_cols > 1:
 		grid_col_fracs = get_grid_col_fracs()
 
+func has_tones() -> bool:
+	return tone_kind != 0 and shape_type == "" and not is_highlighter and not tones.is_empty()
+
+
+func copy_tones_from(s: Stroke) -> void:
+	tone_kind = s.tone_kind
+	color2 = s.color2
+	tones = s.tones.duplicate()
+
+
+func clear_tones() -> void:
+	tone_kind = 0
+	tones = PackedByteArray()
+	if shape_type != "grid" and shape_type != "coords":
+		cached_extra_color_tris = []
+
+
+func _band_at(i: int) -> int:
+	return int(tones[mini(i, tones.size() - 1)]) * TONE_BANDS / 256
+
+
+func band_color(b: int) -> Color:
+	if b <= 0 and tone_kind != TONE_HUE:
+		return color
+	if tone_kind == TONE_HUE:
+		return Color.from_hsv(fposmod(color.h + float(b) / TONE_BANDS, 1.0), maxf(color.s, 0.72), clampf(color.v, 0.62, 0.92))
+	return color.lerp(color2, float(b) / (TONE_BANDS - 1))
+
+
+## One color for places too small to show the change.
+func mean_color() -> Color:
+	return band_color(_band_at(tones.size() >> 1)) if has_tones() else color
+
+
+## Keeps one tone per point after the points were redistributed.
+func fit_tones() -> void:
+	var n := points.size()
+	var m := tones.size()
+	if tone_kind == 0 or m == n or m == 0:
+		return
+	var out := PackedByteArray()
+	out.resize(n)
+	for i in n:
+		out[i] = tones[roundi(float(i) * (m - 1) / maxf(1.0, n - 1))]
+	tones = out
+
+
+## Everything to draw for the stroke being written: [mesh, color].
+func live_draw_list() -> Array:
+	var out := []
+	var toned := has_tones()
+	if _lv != null:
+		for i in _lv.frozen.size():
+			out.append([_lv.frozen[i], band_color(_lv.frozen_bands[i]) if toned else color])
+	var cur := band_color(_lv.band) if toned and _lv != null else color
+	if mesh != null and mesh.get_surface_count() > 0:
+		out.append([mesh, cur])
+	if toned and _lv == null:
+		for em in extra_color_meshes:
+			out.append([em["mesh"], em["color"]])
+	if preview_mesh != null and preview_mesh.get_surface_count() > 0:
+		out.append([preview_mesh, cur])
+	return out
+
+
+func _freeze_live_tris() -> void:
+	var fm := ArrayMesh.new()
+	var farr := []
+	farr.resize(Mesh.ARRAY_MAX)
+	farr[Mesh.ARRAY_VERTEX] = _lv.tris
+	fm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
+	_lv.frozen.append(fm)
+	_lv.frozen_bands.append(_lv.band)
+	_lv.tris = PackedVector2Array()
+
+
 func ensure_tris() -> PackedVector2Array:
 	if _stale or _dirty:
 		_cold = false
@@ -280,6 +366,7 @@ func render_clone() -> Stroke:
 	c.gap_scale = gap_scale
 	c.fill_alpha = fill_alpha
 	c.bounds = bounds
+	c.copy_tones_from(self)
 	if shape_type != "":
 		c.shape_type = shape_type
 		c.shape_center = shape_center
@@ -1040,6 +1127,12 @@ func update_mesh() -> void:
 		while _lv.count < n_pts:
 			var p := points[_lv.count]
 			var r := maxf(widths[_lv.count], 0.01) * 0.5
+			if has_tones():
+				var nb := _band_at(_lv.count)
+				if nb != _lv.band:
+					if not _lv.tris.is_empty():
+						_freeze_live_tris()
+					_lv.band = nb
 			_lv.count += 1
 			if _lv.has_start and p.distance_squared_to(_lv.last_p) < MIN_PT_DIST_SQ:
 				continue
@@ -1070,13 +1163,7 @@ func update_mesh() -> void:
 			if _lv.tris.size() > LIVE_FREEZE_VERTS:
 				# Set this stretch aside; otherwise a long stroke would upload all of
 				# itself again for every new point.
-				var fm := ArrayMesh.new()
-				var farr := []
-				farr.resize(Mesh.ARRAY_MAX)
-				farr[Mesh.ARRAY_VERTEX] = _lv.tris
-				fm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
-				_lv.frozen.append(fm)
-				_lv.tris = PackedVector2Array()
+				_freeze_live_tris()
 			_build(_lv.tris)
 			_lv.mesh_count = _lv.count
 
@@ -1112,10 +1199,19 @@ func update_mesh() -> void:
 
 	var pts := points.duplicate()
 	var ws := widths.duplicate()
-	if not _lv.pv.is_empty():
+	if _lv != null:
 		for i in _lv.pv.size():
 			pts.append(_lv.pv[i])
 			ws.append(_lv.pw[i])
+		# Everything is drawn from here on; stretches set aside while it was still a freehand
+		# stroke would stay on screen behind the shape.
+		_lv.frozen.clear()
+		_lv.frozen_bands.clear()
+		_lv.tris.clear()
+		_lv.count = 0
+		_lv.mesh_count = -1
+		_lv.has_start = false
+		_lv.has_seg = false
 
 	_build_preview(PackedVector2Array())
 	_build(_generate_continuous_mesh(pts, ws))
@@ -1168,6 +1264,35 @@ func _recalculate_bounds() -> void:
 		bounds = Rect2(mn, mx - mn).grow(maxf(wmax * 4.0, 14.0))
 	else:
 		bounds = Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
+	if not bounds.is_finite() and _heal():
+		_recalculate_bounds()
+
+
+# Tapered strokes of older versions could end in a width that was not a number, which broke the
+# selection box around them. The neighbor's value is the right one.
+func _heal() -> bool:
+	var ok_w := 1.0
+	var ok_p := Vector2.ZERO
+	for i in points.size():
+		if is_finite(widths[i]) and points[i].is_finite():
+			ok_w = widths[i]
+			ok_p = points[i]
+			break
+	var fixed := false
+	for i in points.size():
+		if is_finite(widths[i]):
+			ok_w = widths[i]
+		else:
+			widths[i] = ok_w
+			fixed = true
+		if points[i].is_finite():
+			ok_p = points[i]
+		else:
+			points[i] = ok_p
+			fixed = true
+	if fixed:
+		_stale = true
+	return fixed
 
 
 # ---------------------------------------------------------------- Mesh generation
@@ -1550,7 +1675,13 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 			_append_polyline_mesh(head_pts, head_ws, tris)
 		return tris
 
+	var toned := has_tones()
+	var bands := {}
+	if toned:
+		cached_extra_color_tris = []
+
 	if is_dashed and pts_in.size() >= 2:
+		var dash_i := 0
 		var w_sum := 0.0
 		for w in ws_in:
 			w_sum += w
@@ -1583,22 +1714,71 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 				rem -= take
 				if rem <= 0.0001:
 					if in_dash:
-						_append_polyline_mesh(sub_pts, sub_ws, tris)
+						_append_polyline_mesh(sub_pts, sub_ws, _band_tris(dash_i, tris, bands) if toned else tris)
 						sub_pts.clear()
 						sub_ws.clear()
 						in_dash = false
 						rem = gap_len
 					else:
 						in_dash = true
+						dash_i = i
 						rem = dash_len
 						sub_pts = PackedVector2Array([p_end])
 						sub_ws = PackedFloat32Array([w_end])
 		if in_dash and not sub_pts.is_empty():
-			_append_polyline_mesh(sub_pts, sub_ws, tris)
-		return tris
+			_append_polyline_mesh(sub_pts, sub_ws, _band_tris(dash_i, tris, bands) if toned else tris)
+		return _store_bands(bands, tris, pts_in[0]) if toned else tris
+
+	if toned:
+		# Each stretch of one tone is a line of its own; their round ends hide the seams.
+		var from := 0
+		var n_p := pts_in.size()
+		for i in range(1, n_p + 1):
+			if i == n_p or _band_at(i) != _band_at(from):
+				var to := mini(i, n_p - 1)
+				_append_polyline_mesh(pts_in.slice(from, to + 1), ws_in.slice(from, to + 1), _band_tris(from, tris, bands))
+				from = i
+		return _store_bands(bands, tris, pts_in[0])
 
 	_append_polyline_mesh(pts_in, ws_in, tris)
 	return tris
+
+
+func _band_tris(i: int, base: PackedVector2Array, bands: Dictionary) -> PackedVector2Array:
+	var b := _band_at(i)
+	if b == 0 and tone_kind == TONE_BLEND:
+		return base
+	if not bands.has(b):
+		bands[b] = PackedVector2Array()
+	return bands[b]
+
+
+func _store_bands(bands: Dictionary, base: PackedVector2Array, at: Vector2) -> PackedVector2Array:
+	for b: int in bands:
+		cached_extra_color_tris.append({"color": band_color(b), "tris": bands[b]})
+	if base.is_empty():
+		# Drawing code takes a stroke without main triangles for an empty one.
+		for k in 3:
+			base.append(at)
+	return base
+
+
+## The colors to go with append_lod_tris().
+func append_lod_cols(out: PackedColorArray, min_step: float) -> void:
+	var step_sq := min_step * min_step
+	var a := points[0]
+	var last := points.size() - 1
+	if last == 0:
+		for k in 6:
+			out.append(band_color(_band_at(0)))
+		return
+	for i in range(1, points.size()):
+		if (points[i] - a).length_squared() < step_sq and i != last:
+			continue
+		var c := band_color(_band_at(i))
+		for k in 6:
+			out.append(c)
+		a = points[i]
 
 
 func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array, tris: PackedVector2Array) -> void:
@@ -2065,6 +2245,16 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 	p.shape_type = ""
 	p.points = pts_p
 	p.widths = ws_p
+	if has_tones() and not hull_flag:
+		# Points of a piece are points of this stroke, except for the new cut ends.
+		p.tone_kind = tone_kind
+		p.color2 = color2
+		p.tones.resize(pts_p.size())
+		var j := maxi(0, points.find(pts_p[mini(1, pts_p.size() - 1)]) - 1)
+		for i in pts_p.size():
+			while j < points.size() - 1 and pts_p[i].distance_squared_to(points[j + 1]) < pts_p[i].distance_squared_to(points[j]):
+				j += 1
+			p.tones[i] = tones[mini(j, tones.size() - 1)]
 	p._recalculate_bounds()
 	p._stale = true
 	return p
@@ -2400,6 +2590,8 @@ func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Di
 
 # ---------------------------------------------------------------- Serialization
 func to_dict() -> Dictionary:
+	if not bounds.is_finite():
+		_recalculate_bounds()
 	var n := points.size()
 	var flat := []
 	flat.resize(n * 3)
@@ -2478,10 +2670,16 @@ func to_dict() -> Dictionary:
 				d["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		d["gid"] = group_id
+	if has_tones():
+		d["tk"] = tone_kind
+		d["c2"] = color2.to_html(false)
+		d["tn"] = Marshalls.raw_to_base64(tones)
 	return d
 
 
 func to_fast_dict() -> Dictionary:
+	if not bounds.is_finite():
+		_recalculate_bounds()
 	# duplicate() is copy-on-write and cheap. Without it the snapshot would alias the live
 	# arrays, and edits made while a background save runs would end up half in the file.
 	var fd := {
@@ -2542,7 +2740,23 @@ func to_fast_dict() -> Dictionary:
 				fd["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		fd["gid"] = group_id
+	if has_tones():
+		fd["tk"] = tone_kind
+		fd["c2"] = color2
+		fd["tn"] = tones.duplicate()
 	return fd
+
+
+func read_tones(d: Dictionary) -> void:
+	if not d.has("tn"):
+		return
+	var tn: Variant = d["tn"]
+	tones = (tn as PackedByteArray).duplicate() if tn is PackedByteArray else Marshalls.base64_to_raw(str(tn))
+	tone_kind = clampi(int(d.get("tk", TONE_BLEND)), TONE_BLEND, TONE_HUE)
+	var c2: Variant = d.get("c2", color)
+	color2 = c2 if c2 is Color else Color.html(str(c2))
+	if tones.is_empty():
+		tone_kind = 0
 
 
 static func from_fast_dict(fd: Dictionary) -> Stroke:
@@ -2600,7 +2814,8 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 					var sv: Variant = (gls_v as Dictionary)[k_var]
 					s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate() if sv is Dictionary else sv
 	s.group_id = str(fd.get("gid", ""))
-	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
+	s.read_tones(fd)
+	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO and (fd["b"] as Rect2).is_finite():
 		s.bounds = fd["b"]
 	else:
 		s._recalculate_bounds()
@@ -2708,6 +2923,10 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 	var gid_fd := str(fd.get("gid", ""))
 	if not gid_fd.is_empty():
 		d["gid"] = gid_fd
+	if fd.has("tn"):
+		d["tk"] = fd["tk"]
+		d["c2"] = (fd["c2"] as Color).to_html(false)
+		d["tn"] = Marshalls.raw_to_base64(fd["tn"])
 	return d
 
 
@@ -2773,7 +2992,12 @@ static func from_dict(d: Dictionary) -> Stroke:
 					if sv is Dictionary:
 						s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate()
 	s.group_id = str(d.get("gid", ""))
+	s.read_tones(d)
 	var flat: Array = d["pts"]
+	if flat.has(null):
+		# An invalid number, written by an older version. Read as one, it is repaired below;
+		# before, the whole stroke was dropped.
+		flat = flat.map(func(v: Variant) -> float: return NAN if v == null else float(v))
 	var n := int(flat.size() / 3.0)
 	if n == 0:
 		return null

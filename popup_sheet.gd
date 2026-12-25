@@ -10,13 +10,17 @@ const SwatchRow := preload("res://swatch_row.gd")
 
 var _closing := false
 var _anchor := Rect2()
+var _lean := 0                          # at a finger: -1 up and to the left of it, 1 up and to the right
+var _beside := Rect2()                  # a window to stand next to instead of covering it
 
 
 ## items: [id, icon, label] entries, or [] for a dividing line. An id starting with "!" is
 ## destructive and drawn in red; one ending in "~" keeps the sheet open.
-static func open(host: Control, anchor: Rect2, pal: Dictionary, items: Array, colors: Array = [], current := "", title := "") -> PanelContainer:
+static func open(host: Control, anchor: Rect2, pal: Dictionary, items: Array, colors: Array = [], current := "", title := "", beside: Control = null, lean := 0) -> PanelContainer:
 	var s: PanelContainer = load("res://popup_sheet.gd").new()
 	s._anchor = anchor
+	s._lean = lean
+	s._beside = beside.get_global_rect() if beside != null else Rect2()
 	s._build(pal, items, colors, current, title)
 	host.add_child(s)
 	s._place()
@@ -39,10 +43,13 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 	sb.set_border_width_all(maxi(1, int(pal.get("border_w", 1))))
 	sb.set_corner_radius_all(rad)
 	sb.set_content_margin_all(6)
-	sb.shadow_color = Color(0, 0, 0, 0.32 if not bool(pal.get("is_light", false)) else 0.16)
-	sb.shadow_size = 14
-	sb.shadow_offset = Vector2(0, 4)
+	# Themes with a hard shadow keep it here too.
+	var hard: bool = int(pal.get("border_w", 1)) > 1 and int(pal.get("shadow_size", 0)) > 0
+	sb.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, 0.32 if not bool(pal.get("is_light", false)) else 0.16)
+	sb.shadow_size = int(pal["shadow_size"]) if hard else 14
+	sb.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 4)
 	add_theme_stylebox_override("panel", sb)
+	draw.connect(func(): preload("res://ui_themes.gd").paint_surface(self, pal))
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 0)
 	add_child(v)
@@ -125,9 +132,24 @@ func _place() -> void:
 	a.position -= host.global_position
 	var sz := get_combined_minimum_size()
 	var p := Vector2(a.end.x - sz.x, a.end.y + 4.0)
-	if a.size.x < 1.0:
+	if _beside.size.x > 0.0:
+		var w := _beside
+		w.position -= host.global_position
+		p = Vector2(w.end.x + 6.0, a.position.y)
+		if p.x + sz.x > area.x - 8.0:
+			p.x = w.position.x - sz.x - 6.0
+	elif _lean != 0:
+		p = a.position + Vector2(-sz.x - 14.0 if _lean < 0 else 14.0, -sz.y - 14.0)
+		if p.y < 8.0:
+			# No room above: beside the finger, never under it.
+			p.y = 8.0
+		if p.x < 8.0 or p.x + sz.x > area.x - 8.0:
+			p.x = clampf(p.x, 8.0, area.x - sz.x - 8.0)
+			if a.position.y - sz.y - 30.0 < 8.0:
+				p.x = a.position.x + (34.0 if _lean < 0 else -sz.x - 34.0)
+	elif a.size.x < 1.0:
 		p = a.position + Vector2(-16.0, 12.0)
-	if p.y + sz.y > area.y - 8.0:
+	if _beside.size.x <= 0.0 and _lean == 0 and p.y + sz.y > area.y - 8.0:
 		p.y = a.position.y - sz.y - 4.0
 	position = p.clamp(Vector2(8, 8), (area - sz - Vector2(8, 8)).max(Vector2(8, 8)))
 
