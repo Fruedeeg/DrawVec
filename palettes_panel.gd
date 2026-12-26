@@ -44,7 +44,7 @@ func _init() -> void:
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 4)
 	v.add_child(head)
-	_back = _icon_btn("arrow_left", "Back to the list", show_list)
+	_back = _icon_btn("arrow_left", "Back", show_list)
 	head.add_child(_back)
 	_title = Label.new()
 	_title.add_theme_font_size_override("font_size", 17)
@@ -217,7 +217,7 @@ func _card(p: Dictionary, own_idx: int) -> Button:
 		current = hexes.duplicate()
 		_keep_scroll(rebuild)
 	)
-	var m := _icon_btn("more_horizontal", "Edit, duplicate...", func(): pass)
+	var m := _icon_btn("more_horizontal", "More", func(): pass)
 	m.custom_minimum_size = Vector2(38, 32)
 	m.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
 	m.offset_left = -41
@@ -301,7 +301,7 @@ func _rebuild_row() -> void:
 		b.focus_mode = Control.FOCUS_NONE
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.custom_minimum_size = Vector2(26, 40)
-		b.tooltip_text = "Add a color" if add else ""
+		b.tooltip_text = "Add Color" if add else ""
 		for st in ["normal", "hover", "pressed"]:
 			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
 		b.draw.connect(func():

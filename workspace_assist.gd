@@ -41,8 +41,8 @@ func _ready() -> void:
 
 	_zoom_btn = _make_pill("Back to 100%")
 	_zoom_btn.pressed.connect(func(): zoom_reset_requested.emit())
-	_back_btn = _make_pill("Show the nearest thing on this page")
-	_back_btn.text = "Back to content"
+	_back_btn = _make_pill("Go to the nearest content")
+	_back_btn.text = "Back to Content"
 	_back_btn.pressed.connect(func(): back_to_content_requested.emit())
 
 	_notice = PanelContainer.new()
@@ -187,7 +187,7 @@ func _build_sheet(sections: Array) -> void:
 	var head := HBoxContainer.new()
 	v.add_child(head)
 	var title := Label.new()
-	title.text = "Keyboard shortcuts"
+	title.text = "Keyboard Shortcuts"
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(title)
 	var x := Button.new()

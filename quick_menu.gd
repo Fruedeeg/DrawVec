@@ -306,7 +306,7 @@ func _build_card() -> void:
 	UiIcons.apply_button_icon(e, "more_horizontal", 15.0)
 	e.flat = true
 	e.focus_mode = Control.FOCUS_NONE
-	e.tooltip_text = "Edit this menu"
+	e.tooltip_text = "Edit Menu"
 	e.custom_minimum_size = Vector2(0, 20)
 	e.modulate.a = 0.6
 	e.pressed.connect(_edit)
@@ -393,7 +393,7 @@ func _build_ring() -> void:
 	var e := Button.new()
 	UiIcons.apply_button_icon(e, "more_horizontal", 15.0)
 	e.focus_mode = Control.FOCUS_NONE
-	e.tooltip_text = "Edit this menu"
+	e.tooltip_text = "Edit Menu"
 	for s in ["normal", "hover", "pressed"]:
 		e.add_theme_stylebox_override(s, _box(Color(_txt(), 0.08), 12))
 	e.pressed.connect(_edit)
@@ -466,7 +466,7 @@ func _build_editor() -> void:
 			_changed()
 		)
 		head.add_child(b)
-	_note(v, "In the menu. Drag to reorder, tap to take out.")
+	_note(v, "Drag to reorder, tap to remove")
 	var g := _row(COLS)
 	v.add_child(g)
 	for id in cfg["items"]:

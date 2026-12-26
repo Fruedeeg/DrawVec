@@ -118,8 +118,8 @@ func _init() -> void:
 	_count.clip_text = true
 	_count.add_theme_font_size_override("font_size", 12)
 	names.add_child(_count)
-	_btn_find = _head_btn(head, "search", "Search the outline", _toggle_find)
-	_btn_pin = _head_btn(head, "pin", "Keep open while working", func(): set_pinned(not pinned))
+	_btn_find = _head_btn(head, "search", "Search", _toggle_find)
+	_btn_pin = _head_btn(head, "pin", "Keep open", func(): set_pinned(not pinned))
 	_btn_more = _head_btn(head, "more_horizontal", "More", _open_more)
 	_head_btn(head, "close", "Close", func(): close_requested.emit())
 
@@ -214,8 +214,8 @@ func _init() -> void:
 	_footer = HBoxContainer.new()
 	_footer.add_theme_constant_override("separation", 6)
 	v.add_child(_footer)
-	_btn_add = _foot_btn("plus", "Add This Spot", "Mark what is on screen now", _add_here)
-	_btn_sel = _foot_btn("lasso", "Add Selection", "Use the selected handwriting or text as the title", _add_selection)
+	_btn_add = _foot_btn("plus", "Add This Spot", "Adds what's on screen", _add_here)
+	_btn_sel = _foot_btn("lasso", "Add Selection", "Uses the selection as the title", _add_selection)
 
 	_grips = HBoxContainer.new()
 	_grips.custom_minimum_size = Vector2(0, 14)
@@ -324,7 +324,7 @@ func _style_pin() -> void:
 		_btn_pin.add_theme_stylebox_override("normal", _box(Color(_acc(), 0.28)))
 	else:
 		_btn_pin.remove_theme_stylebox_override("normal")
-	_btn_pin.tooltip_text = "Let it close by itself again" if pinned else "Keep open while working"
+	_btn_pin.tooltip_text = "Unpin" if pinned else "Keep open"
 
 
 func set_pinned(on: bool) -> void:
@@ -576,7 +576,7 @@ func _layout(animate: bool) -> void:
 			_empty_text.text = ""
 		else:
 			_empty_title.text = "No outline yet"
-			_empty_text.text = "Mark the spot you are looking at, or select a handwritten heading and add it."
+			_empty_text.text = "Add this spot, or select a heading and add it."
 	_list.queue_redraw()
 
 
@@ -1134,12 +1134,12 @@ func _open_row_menu(i: int, anchor: Rect2) -> void:
 	var depth := int(r["depth"])
 	var items: Array = [["rename", "pen", "Rename"], ["sub", "plus", "Add Entry Below"]]
 	if i > 0 and depth <= int(_rows[i - 1]["depth"]) and depth < 4:
-		items.append(["in", "chevron_right", "Move One Level In"])
+		items.append(["in", "chevron_right", "Indent"])
 	if depth > 0:
-		items.append(["out", "arrow_left", "Move One Level Out"])
-	items.append(["here", "pin", "Point to This Spot"])
+		items.append(["out", "arrow_left", "Outdent"])
+	items.append(["here", "pin", "Link to This Spot"])
 	if str(e.get("thumb_b64", "")) != "":
-		items.append(["thumb", "text" if bool(e.get("show_thumb", true)) else "pen", "Show as Text" if bool(e.get("show_thumb", true)) else "Show Handwriting"])
+		items.append(["thumb", "text" if bool(e.get("show_thumb", true)) else "pen", "Show Text" if bool(e.get("show_thumb", true)) else "Show Handwriting"])
 	items.append(["dup", "drag_duplicate", "Duplicate"])
 	items.append([])
 	items.append(["!del", "trash", "Delete"])
@@ -1198,7 +1198,7 @@ func _open_more() -> void:
 	if tab != TAB_PAGES:
 		for r in _rows:
 			if r["kids"]:
-				items = [["open", "chevron_down", "Unfold All"], ["fold", "chevron_right", "Fold All"], []]
+				items = [["open", "chevron_down", "Expand All"], ["fold", "chevron_right", "Collapse All"], []]
 				break
 		items.append(["bigger~", "plus", "Larger Text"])
 		items.append(["smaller~", "minus", "Smaller Text"])

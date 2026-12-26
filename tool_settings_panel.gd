@@ -75,7 +75,7 @@ func _init() -> void:
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(_title)
 	_btn_more = _head_btn(head, "more_horizontal", "More", func(): action.emit("menu"))
-	_btn_pin = _head_btn(head, "pin", "Keep open while writing", func(): set_pinned(not pinned))
+	_btn_pin = _head_btn(head, "pin", "Keep open", func(): set_pinned(not pinned))
 	_head_btn(head, "close", "Close", func(): close_requested.emit())
 
 	group_row = HFlowContainer.new()
@@ -132,7 +132,7 @@ func set_pinned(on: bool) -> void:
 	_btn_pin.flat = not on
 	if mark.is_valid():
 		mark.call(_btn_pin, on)
-	_btn_pin.tooltip_text = "Let it close by itself again" if on else "Keep open while writing"
+	_btn_pin.tooltip_text = "Unpin" if on else "Keep open"
 	pin_changed.emit(on)
 
 
@@ -574,14 +574,14 @@ func _pen_main() -> void:
 		_toggle(t[0], t[1], row).size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_when(_slider("Fill Opacity", "fill_opacity", 0.05, 1.0, 0.05), func() -> bool: return canvas.pen_fill_enabled)
 	_dash_sliders()
-	_label("Pen styles")
+	_label("Pen Styles")
 	var opts: Array = []
 	for i in PenDynamics.STYLES.size():
 		opts.append([i, PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]])
 	_tiles(opts, _current_style, func(i: int): _emit("_style", i), Callable(), func(i: int) -> Dictionary: return PenDynamics.STYLES[i])
 	_hint(func() -> String:
 		var i := _current_style()
-		return PenDynamics.STYLES[i]["tip"] + "." if i >= 0 else "Your own mix of settings."
+		return PenDynamics.STYLES[i]["tip"] + "." if i >= 0 else "Custom"
 	)
 
 
@@ -590,9 +590,9 @@ func _current_style() -> int:
 
 
 func _pen_width() -> void:
-	_toggle("Use Pen Pressure", "use_pressure")
+	_toggle("Pen Pressure", "use_pressure")
 	_slider("Amount", "width_dynamics_strength", 0.0, 1.0, 0.05)
-	var minr := _slider("Thinnest", "min_pressure_scale", 0.05, 0.9, 0.05)
+	var minr := _slider("Min Width", "min_pressure_scale", 0.05, 0.9, 0.05)
 	_when(minr, func() -> bool: return canvas.use_pressure)
 	_slider("Response", "width_response", 0.0, 1.0, 0.05, func(v: float) -> String: return "Lazy" if v < 0.3 else ("Instant" if v > 0.75 else "Normal"))
 	var nib := _slider("Nib Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return "%d°" % roundi(v))
@@ -604,7 +604,7 @@ func _pen_width() -> void:
 			opts.append([m, PenDynamics.MODE_SHORT[m], PenDynamics.MODE_DESCS[m]])
 		_tiles(opts, func() -> int: return canvas.width_dynamics_mode, func(m: int): _emit("width_dynamics_mode", m), Callable(),
 			func(m: int) -> Dictionary: return {"width_dynamics_mode": m})
-	var l := _label("Pressure curve")
+	var l := _label("Pressure Curve")
 	var copts: Array = []
 	for i in PenDynamics.PRESSURE_CURVE_NAMES.size():
 		copts.append([i, PenDynamics.CURVE_SHORT[i], PenDynamics.PRESSURE_CURVE_DESCS[i]])
@@ -644,7 +644,7 @@ func _pen_color() -> void:
 	_when(_slider("Length", "ink_length", 60.0, 1200.0, 20.0, _int), func() -> bool: return canvas.ink_effect in [3, 4, 5, 8])
 	var two := func() -> bool: return canvas.ink_effect != 0 and canvas.ink_effect != PenDynamics.Ink.RAINBOW
 	var which := func() -> String: return canvas.ink_color2 if canvas.ink_color2 in ["light", "dark"] else "color"
-	_when(_segment("2nd Color", [["light", "", "Lighter"], ["dark", "", "Darker"], ["color", "", "Own"]], which, func(v: String):
+	_when(_segment("2nd Color", [["light", "", "Lighter"], ["dark", "", "Darker"], ["color", "", "Custom"]], which, func(v: String):
 		_emit("ink_color2", v if v != "color" else str(swatches[-1] if not swatches.is_empty() else "f97316"))), two)
 	var own := func() -> bool: return two.call() and which.call() == "color"
 	var sw := SwatchRow.new()
@@ -693,15 +693,15 @@ func _pen_line() -> void:
 	_hint(func() -> String: return StrokeSmoother.get_description(canvas.smoothing_algorithm))
 	_catch_up()
 	_body.add_child(HSeparator.new())
-	_toggle("Hold to Snap to a Shape", "hold_shape_enabled")
-	_when(_slider("Hold for", "hold_shape_delay", 0.15, 1.2, 0.05, func(v: float) -> String: return "%.2fs" % v), func() -> bool: return canvas.hold_shape_enabled)
+	_toggle("Hold to Snap to Shape", "hold_shape_enabled")
+	_when(_slider("Hold Time", "hold_shape_delay", 0.15, 1.2, 0.05, func(v: float) -> String: return "%.2fs" % v), func() -> bool: return canvas.hold_shape_enabled)
 
 
 # Smoothing trails behind the pen; this is how much of the gap is closed at the end.
 func _catch_up() -> void:
 	var on := func() -> bool: return canvas.smoothing > 0.01 and not (canvas.smoothing_algorithm in [2, 12]) and not (canvas.smoothing_algorithm in [5, 9, 10, 14, 15, 16])
 	_when(_slider("Catch-Up", "end_catchup_strength", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.01 else _pct(v)), on)
-	_when(_hint(func() -> String: return "How far the end of a stroke reaches for the point where you lifted the pen."), on)
+	_when(_hint(func() -> String: return "How far the line catches up when you lift the pen"), on)
 
 
 func _dashes(_for_kind: String) -> void:
@@ -720,7 +720,7 @@ func _highlighter() -> void:
 	_slider("Opacity", "highlighter_opacity", 0.05, 1.0, 0.01)
 	_slider("Smoothing", "smoothing", 0.0, 1.0, 0.01)
 	_catch_up()
-	_toggle("Use Pen Pressure", "use_pressure")
+	_toggle("Pen Pressure", "use_pressure")
 
 
 func _area_highlighter() -> void:
@@ -773,7 +773,7 @@ func _shape() -> void:
 		row.add_theme_constant_override("separation", 6)
 		_body.add_child(row)
 		var l := Label.new()
-		l.text = "Shape buttons in toolbar"
+		l.text = "Shape Buttons"
 		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		row.add_child(l)
 		var less := _mini("minus", "slot_remove", row)
@@ -800,16 +800,16 @@ func _mini(icon: String, id: String, row: Control) -> Button:
 
 
 func _eraser() -> void:
-	_segment_key("Erases", [[true, "eraser", "What It Touches"], [false, "eraser_stroke", "Whole Strokes"]], "eraser_partial")
+	_segment_key("Erases", [[true, "eraser", "Partial"], [false, "eraser_stroke", "Whole Strokes"]], "eraser_partial")
 	_size_row()
-	_toggle("Erase Highlights Too", "eraser_affects_highlighters")
-	_toggle("Pen Tail Erases Whole Strokes", "pen_inverted_uses_whole_stroke")
+	_toggle("Erase Highlights", "eraser_affects_highlighters")
+	_toggle("Pen Tail Erases Strokes", "pen_inverted_uses_whole_stroke")
 
 
 func _lasso_eraser() -> void:
 	_segment_key("Area", [[false, "lasso_eraser", "Lasso"], [true, "rect_eraser", "Rectangle"]], "lasso_eraser_rect_mode")
 	_segment_key("Erases", [[true, "", "Inside Only"], [false, "", "Whole Strokes"]], "lasso_eraser_partial")
-	_toggle("Erase Highlights Too", "eraser_affects_highlighters")
+	_toggle("Erase Highlights", "eraser_affects_highlighters")
 
 
 func _select() -> void:
@@ -823,7 +823,7 @@ func _select() -> void:
 		_toggle(e[0], e[1])
 	if group_row.visible or preset_id != "":
 		return
-	_label("Own toolbar button")
+	_label("Toolbar Buttons")
 	for e in [["Rectangle Selection", "rect"], ["Add Space", "vspace"]]:
 		var b := CheckButton.new()
 		b.text = e[0]
@@ -836,8 +836,8 @@ func _select() -> void:
 		_no_box(b)
 		_body.add_child(b)
 		_sync_list.append(func(): b.set_pressed_no_signal(bool(separate.get(e[1], false))))
-	_label("With something selected")
-	var places := [[0, "", "Off"], [1, "", "At It"], [2, "", "On Top"], [3, "", "Both"]]
+	_label("Selection Controls")
+	var places := [[0, "", "Off"], [1, "", "Popup"], [2, "", "Top"], [3, "", "Both"]]
 	_segment_key("Size Slider", places, "selection_size_slider_mode")
 	_segment_key("Opacity Slider", places, "selection_opacity_slider_mode")
-	_toggle("Fill the Selection Box", "selection_fill_enabled")
+	_toggle("Fill Selection Box", "selection_fill_enabled")

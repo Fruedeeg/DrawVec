@@ -71,14 +71,14 @@ func _init() -> void:
 	_scroll.add_child(_grid)
 
 	_empty = Label.new()
-	_empty.text = "Set up a tool the way you like it, with its color and size, and save it here. Then one tap brings it back, from the toolbar, from this window or from the quick menu."
+	_empty.text = "Save a tool with its color and size, then get it back with one tap."
 	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_empty.custom_minimum_size = Vector2(290, 0)
 	_empty.modulate.a = 0.65
 	_empty.add_theme_font_size_override("font_size", 14)
 	v.add_child(_empty)
 	_hint = Label.new()
-	_hint.text = "Tap one to write with it. The pin shows it in the toolbar. Hold and drag to reorder."
+	_hint.text = "Pin to show in the toolbar. Hold and drag to reorder."
 	_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_hint.custom_minimum_size.x = 290
 	_hint.modulate.a = 0.5
@@ -151,7 +151,7 @@ func fill(presets: Array, current: Dictionary) -> void:
 	_scroll.custom_minimum_size = Vector2(cols * (TILE.x + 8.0) + 4.0, minf(rows * (TILE.y + 8.0) - 4.0, 3.4 * (TILE.y + 8.0)))
 	_save.disabled = current.is_empty()
 	_save.modulate.a = 0.5 if current.is_empty() else 1.0
-	_save_label.text = "This tool cannot be saved" if current.is_empty() else "Save Current Tool"
+	_save_label.text = "Can't Save This Tool" if current.is_empty() else "Save Current Tool"
 	_save_sample.queue_redraw()
 	_save_ink.show_with(func(ci: Control, r: Rect2): draw_sample(ci, r, _current, dark_paper, paper))
 
@@ -314,7 +314,7 @@ func open_preset_menu(host: Control, anchor: Rect2, p: Dictionary, beside: Contr
 	var shown := in_toolbar.has("preset:" + id)
 	var s := PopupSheet.open(host, anchor, pal, [
 		["rename", "pen", "Rename"],
-		["update", "check", "Update to Current Settings"],
+		["update", "check", "Use Current Settings"],
 		["dup", "drag_duplicate", "Duplicate"],
 		["bar", "minus" if shown else "plus", "Remove from Toolbar" if shown else "Add to Toolbar"],
 		[], ["!del", "trash", "Delete"]

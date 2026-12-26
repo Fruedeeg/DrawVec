@@ -133,8 +133,8 @@ const TOOLBAR_CATALOG: Array[Dictionary] = [
 	{"id": "lasso_eraser", "label": "Sel Erase", "icon": "lasso_eraser", "cat": "Drawing"},
 	{"id": "dashed", "label": "Dashed", "icon": "dashed", "cat": "Drawing"},
 	{"id": "select", "label": "Select", "icon": "lasso", "cat": "Select & Shapes"},
-	{"id": "rect_select", "label": "Rect Sel", "icon": "select_square", "cat": "Select & Shapes"},
-	{"id": "vspace", "label": "V-Space", "icon": "vertical_space", "cat": "Select & Shapes"},
+	{"id": "rect_select", "label": "Rectangle", "icon": "select_square", "cat": "Select & Shapes"},
+	{"id": "vspace", "label": "Add Space", "icon": "vertical_space", "cat": "Select & Shapes"},
 	{"id": "screenshot", "label": "Snapshot", "icon": "screenshot", "cat": "Utilities"},
 	{"id": "text", "label": "Text", "icon": "text", "cat": "Drawing"},
 	{"id": "insert", "label": "Insert", "icon": "plus", "cat": "Utilities"},
@@ -153,8 +153,8 @@ const GROUPABLE_TOOLS: Array[Dictionary] = [
 	{"id": "eraser", "label": "Eraser", "icon": "eraser"},
 	{"id": "lasso_eraser", "label": "Sel Erase", "icon": "lasso_eraser"},
 	{"id": "select", "label": "Select", "icon": "lasso"},
-	{"id": "rect_select", "label": "Rect Sel", "icon": "select_square"},
-	{"id": "vspace", "label": "V-Space", "icon": "vertical_space"},
+	{"id": "rect_select", "label": "Rectangle", "icon": "select_square"},
+	{"id": "vspace", "label": "Add Space", "icon": "vertical_space"},
 	{"id": "screenshot", "label": "Snapshot", "icon": "screenshot"},
 	{"id": "text", "label": "Text", "icon": "text"},
 	{"id": "dashed", "label": "Dashed", "icon": "dashed"},
@@ -940,10 +940,10 @@ var export_pdf_popup: PanelContainer
 var export_mode_buttons: Array[Button] = []
 const EXPORT_PDF_MODES := ["auto", "fit", "a4", "pdf_pages_expanded"]
 const EXPORT_PDF_MODE_DESCS := {
-	"auto": "Auto: Separate pages if PDF is imported, else Fit Page",
-	"fit": "Fit Page: Single page tightly framing all note content",
-	"a4": "A4 Pages: Tiled A4 sheets across note content",
-	"pdf_pages_expanded": "Expanded PDF: One page per PDF page, widened sideways to include side notes"
+	"auto": "PDFs page by page, everything else on one page",
+	"fit": "Everything on one page",
+	"a4": "Split into A4 pages",
+	"pdf_pages_expanded": "PDF pages, widened to fit your notes beside them"
 }
 var _export_pdf_mode: String = "auto"
 var chk_export_pdf_bg: CheckButton
@@ -1752,15 +1752,15 @@ func _process(delta: float) -> void:
 # ---------------------------------------------------------------- Pencil gestures & quick menu
 
 const PENCIL_ACTIONS := [
-	["system", "As set in iPadOS"], ["quick_menu", "Quick Menu"], ["switch_eraser", "Eraser On / Off"],
+	["system", "iPadOS Default"], ["quick_menu", "Quick Menu"], ["switch_eraser", "Toggle Eraser"],
 	["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"], ["undo", "Undo"], ["ignore", "Nothing"]
 ]
 ## What a gesture with the fingers can do. Everything the quick menu offers works as well.
 const GESTURE_ACTIONS := [
-	["", "Nothing"], ["undo", "Undo"], ["redo", "Redo"], ["menu", "Paste & Insert Menu"], ["quick_menu", "Quick Menu"],
-	["switch_eraser", "Eraser On / Off"], ["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"],
+	["", "Nothing"], ["undo", "Undo"], ["redo", "Redo"], ["menu", "Paste Menu"], ["quick_menu", "Quick Menu"],
+	["switch_eraser", "Toggle Eraser"], ["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"],
 	["select", "Lasso"], ["paste", "Paste"], ["sticker", "Stickers"], ["outline", "Outline"],
-	["finger", "Draw with Finger On / Off"], ["dark", "Dark Page On / Off"], ["zoom", "Back to 100%"]
+	["finger", "Toggle Finger Drawing"], ["dark", "Toggle Dark Page"], ["zoom", "Zoom to 100%"]
 ]
 
 
@@ -1830,10 +1830,10 @@ const QUICK_ACTIONS := [
 	["eraser", "eraser", "Eraser"], ["lasso_eraser", "lasso_eraser", "Area Eraser"], ["select", "lasso", "Lasso"],
 	["rect_select", "select_square", "Rectangle Selection"], ["text", "text", "Text"], ["shape_line", "shape_line", "Line"],
 	["shape_arrow", "shape_arrow", "Arrow"], ["shape_rect", "shape_rect", "Rectangle"], ["shape_circle", "shape_circle", "Circle"],
-	["vspace", "vertical_space", "Insert Space"], ["screenshot", "screenshot", "Snapshot"],
+	["vspace", "vertical_space", "Add Space"], ["screenshot", "screenshot", "Snapshot"],
 	["undo", "undo", "Undo"], ["redo", "redo", "Redo"], ["paste", "paste", "Paste"], ["select_all", "select_all", "Select All"],
 	["sticker", "sticker", "Stickers"], ["image", "image", "Insert Image"], ["presets", "grid_large", "Tool Presets"],
-	["outline", "outline", "Outline"], ["finger", "finger_draw", "Draw with Finger"], ["zoom", "search", "Back to 100%"]
+	["outline", "outline", "Outline"], ["finger", "finger_draw", "Draw with Finger"], ["zoom", "search", "Zoom to 100%"]
 ]
 
 
@@ -2598,8 +2598,8 @@ func _setup_ui() -> void:
 # ---------------------------------------------------------------- On-page helpers
 
 const SHORTCUTS := [
-	["Tools", [["B", "Pen"], ["H", "Highlighter"], ["G", "Area highlighter"], ["E", "Eraser / back to pen"], ["F", "Lasso eraser"], ["S", "Lasso select"], ["L", "Line"], ["T", "Text"], ["K", "Screenshot"], ["V", "Vertical space"], ["[  ]", "Thinner / thicker"], ["1 - 9", "Pick a color"], ["Q", "Quick menu at the pen"]]],
-	["Edit", [["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"], ["Ctrl+A", "Select everything"], ["Esc", "Clear selection"], ["Ctrl+C / X / V", "Copy / cut / paste"], ["Ctrl+Shift+V", "Paste image"], ["Ctrl+D", "Duplicate"], ["Ctrl+R", "Rotate 90 degrees"], ["Arrows", "Nudge selection"], ["Shift+Arrows", "Nudge further"], ["Del", "Delete selection"]]],
+	["Tools", [["B", "Pen"], ["H", "Highlighter"], ["G", "Area highlighter"], ["E", "Eraser / pen"], ["F", "Lasso eraser"], ["S", "Lasso select"], ["L", "Line"], ["T", "Text"], ["K", "Screenshot"], ["V", "Vertical space"], ["[  ]", "Thinner / thicker"], ["1 - 9", "Pick a color"], ["Q", "Quick menu"]]],
+	["Edit", [["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"], ["Ctrl+A", "Select all"], ["Esc", "Clear selection"], ["Ctrl+C / X / V", "Copy / cut / paste"], ["Ctrl+Shift+V", "Paste image"], ["Ctrl+D", "Duplicate"], ["Ctrl+R", "Rotate 90°"], ["Arrows", "Nudge selection"], ["Shift+Arrows", "Nudge further"], ["Del", "Delete selection"]]],
 	["View and notes", [["Space+drag", "Pan"], ["Arrows", "Scroll"], ["PgUp / PgDn", "Scroll one screen"], ["Ctrl + / -", "Zoom"], ["Ctrl+0", "Zoom to 100%"], ["Ctrl+9", "Fit everything"], ["Home", "Back to the start"], ["Ctrl+Tab", "Next tab"], ["Ctrl+W", "Close tab"], ["Ctrl+N / O", "New note / all notes"], ["Ctrl+S", "Save now"], ["Ctrl+F", "Fullscreen"], ["F1", "This list"]]]
 ]
 const WorkspaceAssist := preload("res://workspace_assist.gd")
@@ -2707,7 +2707,7 @@ func _setup_top_left_menu() -> void:
 	UiIcons.apply_button_icon(btn_back_notes, "arrow_left", 18.0)
 	btn_back_notes.custom_minimum_size = Vector2(32, 30)
 	btn_back_notes.focus_mode = Control.FOCUS_NONE
-	btn_back_notes.tooltip_text = "Notes & Notebooks (Ctrl+O)"
+	btn_back_notes.tooltip_text = "All Notes (Ctrl+O)"
 	btn_back_notes.pressed.connect(func():
 		_hide_all_popups()
 		_on_open_manager_pressed()
@@ -2746,7 +2746,7 @@ func _setup_top_left_menu() -> void:
 	UiIcons.apply_button_icon(btn_finger_draw, "finger_draw", 18.0)
 	btn_finger_draw.custom_minimum_size = Vector2(32, 30)
 	btn_finger_draw.focus_mode = Control.FOCUS_NONE
-	btn_finger_draw.tooltip_text = "Finger Draw Mode: 1-finger draws, 2-finger pans & zooms"
+	btn_finger_draw.tooltip_text = "Draw with Finger"
 	btn_finger_draw.pressed.connect(func():
 		var next_val := not bool(workspace_settings.get("finger_draw_mode", false))
 		workspace_settings["finger_draw_mode"] = next_val
@@ -2778,7 +2778,7 @@ func _setup_top_right_menu() -> void:
 	edit_pdf_page.add_theme_constant_override("minimum_character_width", 1)
 	edit_pdf_page.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	edit_pdf_page.select_all_on_focus = true
-	edit_pdf_page.tooltip_text = "Current PDF page (edit & press Enter to jump)"
+	edit_pdf_page.tooltip_text = "Go to page"
 	edit_pdf_page.text_changed.connect(func(txt: String): _update_pdf_page_edit_width(txt))
 	edit_pdf_page.text_submitted.connect(func(txt: String):
 		_commit_pdf_page_jump(txt)
@@ -2804,7 +2804,7 @@ func _setup_top_right_menu() -> void:
 	btn_add_sel_to_outline.custom_minimum_size = Vector2(28, 30)
 	btn_add_sel_to_outline.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	btn_add_sel_to_outline.focus_mode = Control.FOCUS_NONE
-	btn_add_sel_to_outline.tooltip_text = "Add selection to Outline"
+	btn_add_sel_to_outline.tooltip_text = "Add to Outline"
 	btn_add_sel_to_outline.visible = false
 	btn_add_sel_to_outline.pressed.connect(_on_add_selection_to_outline_pressed)
 	_add_sel_outline_slot.add_child(btn_add_sel_to_outline)
@@ -2813,7 +2813,7 @@ func _setup_top_right_menu() -> void:
 	UiIcons.apply_button_icon(btn_pdf_outline, "outline", 18.0)
 	btn_pdf_outline.custom_minimum_size = Vector2(32, 30)
 	btn_pdf_outline.focus_mode = Control.FOCUS_NONE
-	btn_pdf_outline.tooltip_text = "Outline & Bookmarks"
+	btn_pdf_outline.tooltip_text = "Outline"
 	btn_pdf_outline.visible = false
 	btn_pdf_outline.pressed.connect(_toggle_pdf_outline_popup)
 	h.add_child(btn_pdf_outline)
@@ -2956,13 +2956,13 @@ func _sync_pdf_nav_ui() -> void:
 		if can_add_sel:
 			var sk := c.get_outline_selection_kind()
 			if sk == "text":
-				btn_add_sel_to_outline.tooltip_text = "Add selected text to Outline"
+				btn_add_sel_to_outline.tooltip_text = "Add Text to Outline"
 			elif sk == "handwriting":
-				btn_add_sel_to_outline.tooltip_text = "Add handwritten title to Outline"
+				btn_add_sel_to_outline.tooltip_text = "Add Handwriting to Outline"
 			else:
-				btn_add_sel_to_outline.tooltip_text = "Add selection to Outline"
+				btn_add_sel_to_outline.tooltip_text = "Add to Outline"
 		else:
-			btn_add_sel_to_outline.tooltip_text = "Select text or handwriting to add to Outline"
+			btn_add_sel_to_outline.tooltip_text = "Select something to add it to the outline"
 	if _top_right_sep != null:
 		_top_right_sep.visible = (has_pdf or has_outline)
 	if has_pdf:
@@ -3004,28 +3004,28 @@ func _setup_floating_toolbox() -> void:
 	btn_drag_grip.flat = true
 	btn_drag_grip.focus_mode = Control.FOCUS_NONE
 	btn_drag_grip.mouse_default_cursor_shape = Control.CURSOR_MOVE
-	btn_drag_grip.tooltip_text = "Drag to move toolbox (hold for toolbar settings)"
+	btn_drag_grip.tooltip_text = "Drag to move, hold for settings"
 	btn_drag_grip.gui_input.connect(_on_grip_drag_input)
 
 	btn_flip_toolbox = Button.new()
 	UiIcons.apply_button_icon(btn_flip_toolbox, "flip_vertical", 16.0)
 	btn_flip_toolbox.custom_minimum_size = Vector2(28, 30)
 	btn_flip_toolbox.focus_mode = Control.FOCUS_NONE
-	btn_flip_toolbox.tooltip_text = "Flip Toolbox Horizontal / Vertical"
+	btn_flip_toolbox.tooltip_text = "Rotate Toolbar"
 	btn_flip_toolbox.pressed.connect(_toggle_toolbox_orientation)
 
 	btn_pen = Button.new()
 	UiIcons.apply_button_icon(btn_pen, "pen", 20.0)
 	btn_pen.custom_minimum_size = Vector2(36, 36)
 	btn_pen.focus_mode = Control.FOCUS_NONE
-	btn_pen.tooltip_text = "Pen (B) — Click again for size & smoothness"
+	btn_pen.tooltip_text = "Pen (B) · Click again for options"
 	btn_pen.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.PEN, btn_pen, true))
 
 	btn_line = Button.new()
 	UiIcons.apply_button_icon(btn_line, "shape_line", 20.0)
 	btn_line.custom_minimum_size = Vector2(36, 36)
 	btn_line.focus_mode = Control.FOCUS_NONE
-	btn_line.tooltip_text = "Line (L) — Hold Shift to snap; click again for shapes & size"
+	btn_line.tooltip_text = "Line (L) · Click again for options"
 	btn_line.pressed.connect(func(): _on_shape_slot_pressed(0, btn_line))
 	shape_slot_buttons = [btn_line]
 
@@ -3033,77 +3033,77 @@ func _setup_floating_toolbox() -> void:
 	UiIcons.apply_button_icon(btn_dashed, "dashed", 20.0)
 	btn_dashed.custom_minimum_size = Vector2(36, 36)
 	btn_dashed.focus_mode = Control.FOCUS_NONE
-	btn_dashed.tooltip_text = "Striped / Dashed Strokes & Shapes"
+	btn_dashed.tooltip_text = "Dashed Lines"
 	btn_dashed.pressed.connect(_on_dashed_button_pressed)
 
 	btn_text = Button.new()
 	UiIcons.apply_button_icon(btn_text, "text", 20.0)
 	btn_text.custom_minimum_size = Vector2(36, 36)
 	btn_text.focus_mode = Control.FOCUS_NONE
-	btn_text.tooltip_text = "Text (T) — Click or drag to type; click again for size"
+	btn_text.tooltip_text = "Text (T) · Click again for options"
 	btn_text.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.TEXT, btn_text, true))
 
 	btn_highlighter = Button.new()
 	UiIcons.apply_button_icon(btn_highlighter, "highlighter", 20.0)
 	btn_highlighter.custom_minimum_size = Vector2(36, 36)
 	btn_highlighter.focus_mode = Control.FOCUS_NONE
-	btn_highlighter.tooltip_text = "Highlighter (H) — Click again for size, opacity & smoothness"
+	btn_highlighter.tooltip_text = "Highlighter (H) · Click again for options"
 	btn_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HIGHLIGHTER, btn_highlighter, true))
 
 	btn_hull_highlighter = Button.new()
 	UiIcons.apply_button_icon(btn_hull_highlighter, "lasso_highlighter", 20.0)
 	btn_hull_highlighter.custom_minimum_size = Vector2(36, 36)
 	btn_hull_highlighter.focus_mode = Control.FOCUS_NONE
-	btn_hull_highlighter.tooltip_text = "Selection Highlighter (G) — Click again for size & opacity"
+	btn_hull_highlighter.tooltip_text = "Area Highlighter (G) · Click again for options"
 	btn_hull_highlighter.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.HULL_HIGHLIGHTER, btn_hull_highlighter, true))
 
 	btn_select = Button.new()
 	UiIcons.apply_button_icon(btn_select, "lasso", 20.0)
 	btn_select.custom_minimum_size = Vector2(36, 36)
 	btn_select.focus_mode = Control.FOCUS_NONE
-	btn_select.tooltip_text = "Selection (S) — Click again for options"
+	btn_select.tooltip_text = "Lasso (S) · Click again for options"
 	btn_select.pressed.connect(_on_select_main_pressed)
 
 	btn_rect_select = Button.new()
 	UiIcons.apply_button_icon(btn_rect_select, "select_square", 20.0)
 	btn_rect_select.custom_minimum_size = Vector2(36, 36)
 	btn_rect_select.focus_mode = Control.FOCUS_NONE
-	btn_rect_select.tooltip_text = "Rectangle Selection — Click again for options"
+	btn_rect_select.tooltip_text = "Rectangle Selection · Click again for options"
 	btn_rect_select.pressed.connect(_on_rect_select_pressed)
 
 	btn_vspace = Button.new()
 	UiIcons.apply_button_icon(btn_vspace, "vertical_space", 20.0)
 	btn_vspace.custom_minimum_size = Vector2(36, 36)
 	btn_vspace.focus_mode = Control.FOCUS_NONE
-	btn_vspace.tooltip_text = "Insert Vertical Space (V) — Drag up/down to shift content below"
+	btn_vspace.tooltip_text = "Add Space (V) · Drag to move everything below"
 	btn_vspace.pressed.connect(_on_vspace_pressed)
 
 	btn_screenshot = Button.new()
 	UiIcons.apply_button_icon(btn_screenshot, "screenshot", 20.0)
 	btn_screenshot.custom_minimum_size = Vector2(36, 36)
 	btn_screenshot.focus_mode = Control.FOCUS_NONE
-	btn_screenshot.tooltip_text = "Quick Screenshot (K) — Drag a region to capture and insert as an image"
+	btn_screenshot.tooltip_text = "Snapshot (K) · Drag to copy an area as an image"
 	btn_screenshot.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.SCREENSHOT, btn_screenshot, false))
 
 	btn_eraser = Button.new()
 	UiIcons.apply_button_icon(btn_eraser, "eraser", 20.0)
 	btn_eraser.custom_minimum_size = Vector2(36, 36)
 	btn_eraser.focus_mode = Control.FOCUS_NONE
-	btn_eraser.tooltip_text = "Eraser (E) — Click again for size & mode"
+	btn_eraser.tooltip_text = "Eraser (E) · Click again for options"
 	btn_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.ERASER, btn_eraser, true))
 
 	btn_lasso_eraser = Button.new()
 	UiIcons.apply_button_icon(btn_lasso_eraser, "lasso_eraser", 20.0)
 	btn_lasso_eraser.custom_minimum_size = Vector2(36, 36)
 	btn_lasso_eraser.focus_mode = Control.FOCUS_NONE
-	btn_lasso_eraser.tooltip_text = "Selection Eraser (F) — Click again for options"
+	btn_lasso_eraser.tooltip_text = "Area Eraser (F) · Click again for options"
 	btn_lasso_eraser.pressed.connect(func(): _on_tool_button_pressed(InkCanvas.Tool.LASSO_ERASER, btn_lasso_eraser, true))
 
 	btn_insert_plus = Button.new()
 	UiIcons.apply_button_icon(btn_insert_plus, "plus", 20.0)
 	btn_insert_plus.focus_mode = Control.FOCUS_NONE
 	btn_insert_plus.custom_minimum_size = Vector2(36, 36)
-	btn_insert_plus.tooltip_text = "Insert Image, PDF, or File"
+	btn_insert_plus.tooltip_text = "Insert Image, PDF or File"
 	btn_insert_plus.pressed.connect(_toggle_insert_popup)
 
 	_rebuild_color_buttons(false)
@@ -3173,7 +3173,7 @@ func _rebuild_color_buttons(relayout: bool = true) -> void:
 		cb.custom_minimum_size = col_sz
 		cb.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 		cb.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		cb.tooltip_text = "Select color (tap active to edit · hold for palettes)"
+		cb.tooltip_text = "Tap again to edit, hold for palettes"
 
 		var c_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		c_style.bg_color = palette_colors[i]
@@ -3643,7 +3643,7 @@ func _wrap_toolbar_edit_slot(slot_idx: int, item_id: String, inner: Control, can
 		rm.custom_minimum_size = Vector2(16, 16)
 		rm.size = Vector2(16, 16)
 		rm.add_theme_font_size_override("font_size", 11)
-		rm.tooltip_text = "Remove from toolbar"
+		rm.tooltip_text = "Remove from Toolbar"
 		var rs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		rs.bg_color = Color(0.86, 0.24, 0.24, 0.96)
 		rs.set_corner_radius_all(8)
@@ -4221,7 +4221,7 @@ func _apply_custom_toolbar_preset(pid: String) -> void:
 
 
 const BUILTIN_LAYOUTS := [
-	["default", "Default", "Every everyday tool"],
+	["default", "Default", "The everyday tools"],
 	["minimal", "Minimal", "Just the essentials"],
 	["compact_pro", "Compact Pro", "Related tools share a button"],
 	["lecture", "Lecture", "Three pens and two highlighters"],
@@ -4664,7 +4664,7 @@ func _setup_toolbar_edit_panel() -> void:
 	hdr.add_theme_constant_override("separation", 4)
 	hdr.mouse_filter = Control.MOUSE_FILTER_STOP
 	hdr.mouse_default_cursor_shape = Control.CURSOR_MOVE
-	hdr.tooltip_text = "Drag header to move editor"
+	hdr.tooltip_text = "Drag to move"
 	hdr.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
 			if ev.pressed:
@@ -4677,7 +4677,7 @@ func _setup_toolbar_edit_panel() -> void:
 	)
 	v.add_child(hdr)
 	var lbl := Label.new()
-	lbl.text = "Edit Toolbars"
+	lbl.text = "Edit Toolbar"
 	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.add_theme_font_size_override("font_size", 14)
 	hdr.add_child(lbl)
@@ -4686,7 +4686,7 @@ func _setup_toolbar_edit_panel() -> void:
 	UiIcons.apply_button_icon(_tb_edit_undo_btn, "undo", 13.0)
 	_tb_edit_undo_btn.flat = true
 	_tb_edit_undo_btn.focus_mode = Control.FOCUS_NONE
-	_tb_edit_undo_btn.tooltip_text = "Undo toolbar change"
+	_tb_edit_undo_btn.tooltip_text = "Undo"
 	_tb_edit_undo_btn.custom_minimum_size = Vector2(26, 26)
 	_tb_edit_undo_btn.pressed.connect(_undo_tb_edit)
 	hdr.add_child(_tb_edit_undo_btn)
@@ -4695,7 +4695,7 @@ func _setup_toolbar_edit_panel() -> void:
 	UiIcons.apply_button_icon(_tb_edit_redo_btn, "redo", 13.0)
 	_tb_edit_redo_btn.flat = true
 	_tb_edit_redo_btn.focus_mode = Control.FOCUS_NONE
-	_tb_edit_redo_btn.tooltip_text = "Redo toolbar change"
+	_tb_edit_redo_btn.tooltip_text = "Redo"
 	_tb_edit_redo_btn.custom_minimum_size = Vector2(26, 26)
 	_tb_edit_redo_btn.pressed.connect(_redo_tb_edit)
 	hdr.add_child(_tb_edit_redo_btn)
@@ -4743,7 +4743,7 @@ func _setup_toolbar_edit_panel() -> void:
 	_tb_edit_body.add_child(_tb_edit_main_box)
 
 	var sub := Label.new()
-	sub.text = "Drag to reorder · drag from below onto toolbar · drag off to remove · tap to inspect"
+	sub.text = "Drag tools in, around or off the toolbar. Tap one to edit it."
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.custom_minimum_size = Vector2(330, 0)
 	sub.size = Vector2(330, 0)
@@ -4752,7 +4752,7 @@ func _setup_toolbar_edit_panel() -> void:
 	_tb_edit_main_box.add_child(sub)
 
 	var b_layouts := Button.new()
-	UiIcons.apply_centered(b_layouts, "grid_large", 16.0, "Choose a Layout", 14)
+	UiIcons.apply_centered(b_layouts, "grid_large", 16.0, "Layouts", 14)
 	b_layouts.focus_mode = Control.FOCUS_NONE
 	b_layouts.custom_minimum_size = Vector2(0, 40)
 	b_layouts.pressed.connect(func():
@@ -4780,7 +4780,7 @@ func _setup_toolbar_edit_panel() -> void:
 	ftr.add_theme_constant_override("separation", 6)
 	v.add_child(ftr)
 	var b_rst := Button.new()
-	b_rst.text = "Reset Default"
+	b_rst.text = "Reset"
 	b_rst.focus_mode = Control.FOCUS_NONE
 	b_rst.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_rst.pressed.connect(func():
@@ -4864,7 +4864,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			UiIcons.apply_button_icon(b, str(entry["icon"]), 14.0, str(entry["label"]))
 			b.focus_mode = Control.FOCUS_NONE
 			b.add_theme_font_size_override("font_size", 11)
-			b.tooltip_text = "Click or drag onto toolbar"
+			b.tooltip_text = "Click or drag to add"
 			var cap_elbl := str(entry["label"])
 			_attach_palette_drag(b, "main", eid, cap_elbl)
 			b.pressed.connect(func():
@@ -4878,7 +4878,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			UiIcons.apply_button_icon(b_shape, "plus", 13.0, "Shape")
 			b_shape.focus_mode = Control.FOCUS_NONE
 			b_shape.add_theme_font_size_override("font_size", 11)
-			b_shape.tooltip_text = "Click or drag onto toolbar"
+			b_shape.tooltip_text = "Click or drag to add"
 			_attach_palette_drag(b_shape, "main", "shape_new", "Shape")
 			b_shape.pressed.connect(func():
 				if Time.get_ticks_msec() <= _tb_palette_suppress_click_msec:
@@ -4890,7 +4890,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			UiIcons.apply_button_icon(b_new_preset, "star", 13.0, "+ Tool Preset")
 			b_new_preset.focus_mode = Control.FOCUS_NONE
 			b_new_preset.add_theme_font_size_override("font_size", 11)
-			b_new_preset.tooltip_text = "Save current tool & settings as a separate toolbar button"
+			b_new_preset.tooltip_text = "Add the current tool as its own button"
 			b_new_preset.pressed.connect(func():
 				_save_current_tool_as_preset(true)
 			)
@@ -4906,7 +4906,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 				UiIcons.apply_button_icon(bp, str(pr.get("icon", "pen")), 14.0)
 				bp.custom_minimum_size = Vector2(30, 26)
 				bp.focus_mode = Control.FOCUS_NONE
-				bp.tooltip_text = "%s (click or drag onto toolbar)" % str(pr.get("name", "Preset"))
+				bp.tooltip_text = "%s · Click or drag to add" % str(pr.get("name", "Preset"))
 				_attach_preset_visual_badge(bp, pr)
 				_attach_palette_drag(bp, "main", tok, str(pr.get("name", "Preset")))
 				var cap_tok := tok
@@ -4920,7 +4920,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 				b_del_p.text = "×"
 				b_del_p.add_theme_font_size_override("font_size", 10)
 				b_del_p.focus_mode = Control.FOCUS_NONE
-				b_del_p.tooltip_text = "Delete preset permanently"
+				b_del_p.tooltip_text = "Delete Preset"
 				var cap_pid := pid
 				b_del_p.pressed.connect(func():
 					_delete_tool_preset(cap_pid)
@@ -4931,7 +4931,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			UiIcons.apply_button_icon(b_grp, "plus", 13.0, "Group")
 			b_grp.focus_mode = Control.FOCUS_NONE
 			b_grp.add_theme_font_size_override("font_size", 11)
-			b_grp.tooltip_text = "Click or drag onto toolbar to add a collapsible tool group"
+			b_grp.tooltip_text = "A button that holds several tools"
 			_attach_palette_drag(b_grp, "main", "group_new", "Group")
 			b_grp.pressed.connect(func():
 				if Time.get_ticks_msec() <= _tb_palette_suppress_click_msec:
@@ -4944,7 +4944,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			b_sp.text = "+ Spacer"
 			b_sp.focus_mode = Control.FOCUS_NONE
 			b_sp.add_theme_font_size_override("font_size", 11)
-			b_sp.tooltip_text = "Click or drag onto toolbar"
+			b_sp.tooltip_text = "Click or drag to add"
 			_attach_palette_drag(b_sp, "main", "spacer", "Spacer")
 			b_sp.pressed.connect(func():
 				if Time.get_ticks_msec() <= _tb_palette_suppress_click_msec:
@@ -5034,7 +5034,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 				_tb_edit_group_box.add_child(gmv_row)
 
 			var cur_lbl := Label.new()
-			cur_lbl.text = "In this group:"
+			cur_lbl.text = "In this group"
 			cur_lbl.add_theme_font_size_override("font_size", 10)
 			cur_lbl.modulate = Color(1, 1, 1, 0.75)
 			_tb_edit_group_box.add_child(cur_lbl)
@@ -5042,7 +5042,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			var c_ac := get_active_canvas()
 			if g_tools.is_empty():
 				var emp := Label.new()
-				emp.text = "Empty — add tools below."
+				emp.text = "Empty. Add tools below."
 				emp.add_theme_font_size_override("font_size", 10)
 				emp.modulate = Color(1, 1, 1, 0.6)
 				_tb_edit_group_box.add_child(emp)
@@ -5092,7 +5092,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 					dup_ids.append(ts)
 			if not dup_ids.is_empty():
 				var b_dedup := Button.new()
-				b_dedup.text = "Remove standalone duplicates (%d)" % dup_ids.size()
+				b_dedup.text = "Remove Duplicates (%d)" % dup_ids.size()
 				b_dedup.focus_mode = Control.FOCUS_NONE
 				b_dedup.add_theme_font_size_override("font_size", 10)
 				b_dedup.pressed.connect(func():
@@ -5105,7 +5105,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 				_tb_edit_group_box.add_child(b_dedup)
 
 			var add_g_lbl := Label.new()
-			add_g_lbl.text = "Add tool to group:"
+			add_g_lbl.text = "Add to group"
 			add_g_lbl.add_theme_font_size_override("font_size", 10)
 			add_g_lbl.modulate = Color(1, 1, 1, 0.75)
 			_tb_edit_group_box.add_child(add_g_lbl)
@@ -5256,9 +5256,9 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 		_tb_edit_popup_box.add_child(sc_row)
 		var hint_lbl := Label.new()
 		if _tb_edit_selection_scope == "all":
-			hint_lbl.text = "Editing all selection popups together"
+			hint_lbl.text = "Changes apply to all selection menus"
 		else:
-			hint_lbl.text = "Editing %s popup only (switch to All to edit together)" % str(InkCanvas.SELECTION_POPUP_SCOPE_LABELS.get(_tb_edit_selection_scope, _tb_edit_selection_scope))
+			hint_lbl.text = "Changes apply to %s only" % str(InkCanvas.SELECTION_POPUP_SCOPE_LABELS.get(_tb_edit_selection_scope, _tb_edit_selection_scope))
 		hint_lbl.add_theme_font_size_override("font_size", 10)
 		hint_lbl.modulate = Color(1, 1, 1, 0.68)
 		_tb_edit_popup_box.add_child(hint_lbl)
@@ -5295,7 +5295,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 				vis_sliders.append(sl_entry)
 		if not vis_sliders.is_empty():
 			var sl_lbl := Label.new()
-			sl_lbl.text = "Sliders & controls (click to show/hide):"
+			sl_lbl.text = "Controls"
 			sl_lbl.add_theme_font_size_override("font_size", 10)
 			sl_lbl.modulate = Color(1, 1, 1, 0.72)
 			_tb_edit_popup_box.add_child(sl_lbl)
@@ -5329,7 +5329,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 		_tb_edit_popup_box.add_child(chk_sz)
 
 	var drag_hint := Label.new()
-	drag_hint.text = "Drag buttons on the popup to reorder, drag off to remove"
+	drag_hint.text = "Drag to reorder, drag off to remove"
 	drag_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	drag_hint.custom_minimum_size = Vector2(330, 0)
 	drag_hint.size = Vector2(330, 0)
@@ -5338,7 +5338,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 	_tb_edit_popup_box.add_child(drag_hint)
 
 	var add_lbl := Label.new()
-	add_lbl.text = "Add action (click or drag onto popup toolbar):"
+	add_lbl.text = "Add Buttons"
 	add_lbl.add_theme_font_size_override("font_size", 10)
 	add_lbl.modulate = Color(1, 1, 1, 0.72)
 	_tb_edit_popup_box.add_child(add_lbl)
@@ -5356,7 +5356,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 		UiIcons.apply_button_icon(ab, str(entry["icon"]), 13.0, str(entry["label"]))
 		ab.focus_mode = Control.FOCUS_NONE
 		ab.add_theme_font_size_override("font_size", 10)
-		ab.tooltip_text = "Click or drag onto popup toolbar"
+		ab.tooltip_text = "Click or drag to add"
 		_attach_palette_drag(ab, eff_kind, aid, str(entry["label"]))
 		ab.pressed.connect(func():
 			if Time.get_ticks_msec() <= _tb_palette_suppress_click_msec:
@@ -5370,7 +5370,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 	b_psp.text = "+ Spacer"
 	b_psp.focus_mode = Control.FOCUS_NONE
 	b_psp.add_theme_font_size_override("font_size", 10)
-	b_psp.tooltip_text = "Click or drag onto popup toolbar"
+	b_psp.tooltip_text = "Click or drag to add"
 	_attach_palette_drag(b_psp, eff_kind, "spacer", "Spacer")
 	b_psp.pressed.connect(func():
 		if Time.get_ticks_msec() <= _tb_palette_suppress_click_msec:
@@ -5987,7 +5987,7 @@ func _update_tb_reorder_indicator(gpos: Vector2) -> void:
 			if _tb_drag_ghost != null:
 				var gl := _tb_drag_ghost.get_node_or_null("GhostLabel") as Label
 				if gl != null:
-					gl.text = "Release to remove: %s" % src_id
+					gl.text = "Remove %s" % src_id
 					gl.modulate = Color(1.0, 0.45, 0.45)
 				_tb_drag_ghost.position = gpos - ca_off + Vector2(12, 12)
 				_tb_drag_ghost.visible = true
@@ -6866,7 +6866,7 @@ func _setup_insert_popup() -> void:
 	iv.add_child(b_pdf)
 
 	var b_any := Button.new()
-	UiIcons.apply_button_icon(b_any, "paperclip", 16.0, "Insert File (.pdf/.np/Image)...")
+	UiIcons.apply_button_icon(b_any, "paperclip", 16.0, "Insert File...")
 	b_any.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	b_any.focus_mode = Control.FOCUS_NONE
 	b_any.pressed.connect(func():
@@ -7020,7 +7020,7 @@ func _setup_color_popup() -> void:
 	btn_add_color.focus_mode = Control.FOCUS_NONE
 	btn_add_color.add_theme_font_size_override("font_size", 13)
 	btn_add_color.custom_minimum_size = Vector2(0, 32)
-	btn_add_color.tooltip_text = "Add New Color Preset"
+	btn_add_color.tooltip_text = "Add Color"
 	btn_add_color.pressed.connect(_on_add_color_pressed)
 	btn_row.add_child(btn_add_color)
 
@@ -7297,7 +7297,7 @@ func _on_color_button_pressed(idx: int) -> void:
 		_color_popup_mode = "edit"
 		_color_popup_idx = idx
 		_color_popup_anchor = color_buttons[idx]
-		lbl_color_popup_title.text = "Edit Color Preset"
+		lbl_color_popup_title.text = "Edit Color"
 		lbl_color_popup_title.visible = false
 		var disp_col := InkCanvas.dark_adapt_color(palette_colors[idx]) if _should_adapt_color_popup() else palette_colors[idx]
 		color_picker.color = disp_col
@@ -7336,7 +7336,7 @@ func _on_add_color_pressed() -> void:
 	_color_popup_mode = "add"
 	_color_popup_idx = -1
 	_color_popup_anchor = anchor
-	lbl_color_popup_title.text = "Add Color Preset"
+	lbl_color_popup_title.text = "Add Color"
 	lbl_color_popup_title.visible = false
 	var init_col := Color("8e24aa")
 	color_picker.color = init_col
@@ -8019,10 +8019,10 @@ func _setup_settings_popup() -> void:
 	_settings_pages.setup(self, func(title: String) -> VBoxContainer: return _make_settings_dropdown(_settings_root_vbox, title))
 
 	# Sync, backup and storage
-	var sec_sync := _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (Nextcloud / WebDAV)")
+	var sec_sync := _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (WebDAV)")
 
 	chk_sync_enabled = CheckButton.new()
-	chk_sync_enabled.text = "Enable Auto-Sync"
+	chk_sync_enabled.text = "Sync Automatically"
 	chk_sync_enabled.focus_mode = Control.FOCUS_NONE
 	chk_sync_enabled.toggled.connect(func(_on: bool):
 		if _syncing_toolbar:
@@ -8060,14 +8060,14 @@ func _setup_settings_popup() -> void:
 	var sync_lf_row := HBoxContainer.new()
 	sync_lf_row.add_theme_constant_override("separation", 6)
 	var lbl_slf := Label.new()
-	lbl_slf.text = "Sync Notebook"
+	lbl_slf.text = "Folder to Sync"
 	lbl_slf.custom_minimum_size = Vector2(96, 0)
 	lbl_slf.add_theme_font_size_override("font_size", 12)
 	sync_lf_row.add_child(lbl_slf)
 	opt_sync_local_folder = OptionButton.new()
 	opt_sync_local_folder.focus_mode = Control.FOCUS_NONE
 	opt_sync_local_folder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	opt_sync_local_folder.tooltip_text = "Choose one notebook/folder to sync with Nextcloud, or All Notebooks"
+	opt_sync_local_folder.tooltip_text = "Sync one folder or all notes"
 	opt_sync_local_folder.item_selected.connect(func(_idx: int):
 		if not _syncing_toolbar:
 			_save_sync_config_from_ui()
@@ -8077,11 +8077,11 @@ func _setup_settings_popup() -> void:
 	UiIcons.apply_button_icon(btn_sync_new_folder, "plus", 14.0)
 	btn_sync_new_folder.focus_mode = Control.FOCUS_NONE
 	btn_sync_new_folder.custom_minimum_size = Vector2(28, 26)
-	btn_sync_new_folder.tooltip_text = "Create a new notebook/folder to sync"
+	btn_sync_new_folder.tooltip_text = "New Folder"
 	btn_sync_new_folder.pressed.connect(func():
 		if notes_manager == null or webdav_sync == null:
 			return
-		notes_manager.prompt_user("New Notebook / Folder:", "Uni", func(raw_name: String):
+		notes_manager.prompt_user("New Folder", "Uni", func(raw_name: String):
 			var created := notes_manager.create_folder("", raw_name)
 			if created.is_empty():
 				return
@@ -8138,7 +8138,7 @@ func _setup_settings_popup() -> void:
 		if webdav_sync == null:
 			return
 		_save_sync_config_from_ui()
-		_set_sync_status("Testing connection...", Color(0.75, 0.85, 1.0))
+		_set_sync_status("Testing...", Color(0.75, 0.85, 1.0))
 		btn_sync_test.disabled = true
 		webdav_sync.test_connection_async(webdav_sync.get_config())
 	)
@@ -8162,9 +8162,9 @@ func _setup_settings_popup() -> void:
 	sec_sync.add_child(HSeparator.new())
 
 	btn_backup_all_settings = Button.new()
-	UiIcons.apply_button_icon(btn_backup_all_settings, "backup", 16.0, "Backup All Notes (.zip)...")
+	UiIcons.apply_button_icon(btn_backup_all_settings, "backup", 16.0, "Back Up All Notes...")
 	btn_backup_all_settings.focus_mode = Control.FOCUS_NONE
-	btn_backup_all_settings.tooltip_text = "Save all notebooks, notes, and PDFs into a single .zip archive"
+	btn_backup_all_settings.tooltip_text = "Saves all notes and PDFs as one ZIP"
 	btn_backup_all_settings.pressed.connect(_start_backup_all_notes)
 	sec_sync.add_child(btn_backup_all_settings)
 
@@ -9640,6 +9640,7 @@ func _apply_ui_scale(scale_val: float) -> void:
 
 
 func _on_ui_scale_applied() -> void:
+	UiIcons.redraw_pixel_icons()
 	for c in canvases:
 		if is_instance_valid(c) and c.visible:
 			c._update_viewport_size()
@@ -9805,14 +9806,14 @@ func _setup_toolbar_settings_popup() -> void:
 		b.pressed.connect(e[2])
 		g.add_child(b)
 
-	var place := _tb_pages.card(v, "Place")
+	var place := _tb_pages.card(v, "Position")
 	_tb_pages.segment(place, "", [["", "Free"], ["top", "Top"], ["left", "Left"], ["right", "Right"], ["bottom", "Bottom"]], func() -> String: return _toolbox_dock_edge, _put_toolbar_at)
-	_tb_pages.segment(place, "Direction", [[false, "Across"], [true, "Upright"]], func() -> bool: return toolbox_vertical, func(up: bool):
+	_tb_pages.segment(place, "Direction", [[false, "Horizontal"], [true, "Vertical"]], func() -> bool: return toolbox_vertical, func(up: bool):
 		if up != toolbox_vertical:
 			_put_toolbar_at({"top": "left", "bottom": "right", "left": "top", "right": "bottom"}.get(_toolbox_dock_edge, "flip"))
 	)
-	_tb_pages.toggle(place, "Snap to the Edges", func() -> bool: return bool(workspace_settings.get("toolbar_docking_enabled", true)), func(on: bool): workspace_settings["toolbar_docking_enabled"] = on)
-	_tb_pages.toggle(place, "Look Like Floating at the Edges", func() -> bool: return bool(workspace_settings.get("toolbar_edge_floating", false)), func(on: bool):
+	_tb_pages.toggle(place, "Snap to Edges", func() -> bool: return bool(workspace_settings.get("toolbar_docking_enabled", true)), func(on: bool): workspace_settings["toolbar_docking_enabled"] = on)
+	_tb_pages.toggle(place, "Floating Look at Edges", func() -> bool: return bool(workspace_settings.get("toolbar_edge_floating", false)), func(on: bool):
 		workspace_settings["toolbar_edge_floating"] = on
 		_relayout_toolbar()
 	)
@@ -9828,7 +9829,7 @@ func _setup_toolbar_settings_popup() -> void:
 		workspace_settings["toolbar_line_mode"] = n
 		_relayout_toolbar()
 	)
-	_tb_pages.toggle(look, "Shrink When the Window Is Small", func() -> bool: return bool(workspace_settings.get("toolbar_auto_fit_dimensions", true)), func(on: bool):
+	_tb_pages.toggle(look, "Shrink in Small Windows", func() -> bool: return bool(workspace_settings.get("toolbar_auto_fit_dimensions", true)), func(on: bool):
 		workspace_settings["toolbar_auto_fit_dimensions"] = on
 		_relayout_toolbar()
 	)
@@ -9917,7 +9918,7 @@ func _setup_tabbar_settings_popup() -> void:
 	v.add_child(chk_tab_compact)
 
 	chk_tab_themed = CheckButton.new()
-	chk_tab_themed.text = "Tabs in Theme Style"
+	chk_tab_themed.text = "Themed Tabs"
 	chk_tab_themed.focus_mode = Control.FOCUS_NONE
 	chk_tab_themed.toggled.connect(func(on: bool):
 		if not _syncing_toolbar:
@@ -9926,7 +9927,7 @@ func _setup_tabbar_settings_popup() -> void:
 	v.add_child(chk_tab_themed)
 
 	chk_tab_hide_single = CheckButton.new()
-	chk_tab_hide_single.text = "Hide with a Single Note"
+	chk_tab_hide_single.text = "Hide with One Note"
 	chk_tab_hide_single.focus_mode = Control.FOCUS_NONE
 	chk_tab_hide_single.toggled.connect(func(on: bool):
 		if _syncing_toolbar:
@@ -9960,7 +9961,7 @@ func _setup_tabbar_settings_popup() -> void:
 	)
 	v.add_child(chk_tab_show_rename)
 
-	var r_hd := _add_labeled_slider(v, "Hold to Drag", 0.10, 0.60, 0.05, 0.25, func(val: float):
+	var r_hd := _add_labeled_slider(v, "Hold Before Dragging", 0.10, 0.60, 0.05, 0.25, func(val: float):
 		var cl := clampf(snappedf(val, 0.05), 0.10, 0.60)
 		workspace_settings["tab_hold_delay"] = cl
 		lbl_tab_hold_delay_val.text = "%.2fs" % cl
@@ -10079,7 +10080,7 @@ func _setup_export_pdf_popup() -> void:
 	mode_grid.add_theme_constant_override("h_separation", 6)
 	mode_grid.add_theme_constant_override("v_separation", 6)
 	ev.add_child(mode_grid)
-	var mode_labels := ["Auto", "Fit Page", "A4 Pages", "Expanded PDF"]
+	var mode_labels := ["Auto", "Fit Page", "A4 Pages", "Whole PDF"]
 	export_mode_buttons.clear()
 	for i in range(EXPORT_PDF_MODES.size()):
 		var mb := Button.new()
@@ -10102,31 +10103,31 @@ func _setup_export_pdf_popup() -> void:
 	ev.add_child(lbl_export_pdf_mode_desc)
 
 	chk_export_pdf_bg = CheckButton.new()
-	chk_export_pdf_bg.text = "Include Paper Color & Grid"
+	chk_export_pdf_bg.text = "Include Paper"
 	chk_export_pdf_bg.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_bg.button_pressed = true
 	ev.add_child(chk_export_pdf_bg)
 
 	chk_export_pdf_border = CheckButton.new()
-	chk_export_pdf_border.text = "Add Page Border / Margin"
+	chk_export_pdf_border.text = "Page Margin"
 	chk_export_pdf_border.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_border.button_pressed = true
 	ev.add_child(chk_export_pdf_border)
 
 	chk_export_pdf_const_w = CheckButton.new()
-	chk_export_pdf_const_w.text = "Constant Page Width"
+	chk_export_pdf_const_w.text = "Same Page Width"
 	chk_export_pdf_const_w.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_const_w.button_pressed = false
 	ev.add_child(chk_export_pdf_const_w)
 
 	chk_export_pdf_annotated = CheckButton.new()
-	chk_export_pdf_annotated.text = "Export Annotated PDF Pages Only"
+	chk_export_pdf_annotated.text = "Only Pages with Notes"
 	chk_export_pdf_annotated.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_annotated.button_pressed = false
 	ev.add_child(chk_export_pdf_annotated)
 
 	chk_export_pdf_light = CheckButton.new()
-	chk_export_pdf_light.text = "Force Light Mode Paper on Export"
+	chk_export_pdf_light.text = "Light Paper"
 	chk_export_pdf_light.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_light.button_pressed = true
 	ev.add_child(chk_export_pdf_light)
@@ -10134,11 +10135,11 @@ func _setup_export_pdf_popup() -> void:
 	var pr_row := HBoxContainer.new()
 	pr_row.add_theme_constant_override("separation", 6)
 	var lbl_pr := Label.new()
-	lbl_pr.text = "Page Range"
+	lbl_pr.text = "Pages"
 	lbl_pr.custom_minimum_size = Vector2(90, 0)
 	pr_row.add_child(lbl_pr)
 	edit_export_pdf_range = LineEdit.new()
-	edit_export_pdf_range.placeholder_text = "All (e.g. 1-3, 5)"
+	edit_export_pdf_range.placeholder_text = "All, or 1-3, 5"
 	edit_export_pdf_range.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pr_row.add_child(edit_export_pdf_range)
 	ev.add_child(pr_row)
@@ -10146,7 +10147,7 @@ func _setup_export_pdf_popup() -> void:
 	export_pdf_pad_row = HBoxContainer.new()
 	export_pdf_pad_row.add_theme_constant_override("separation", 6)
 	var lbl_sp := Label.new()
-	lbl_sp.text = "Side Padding"
+	lbl_sp.text = "Side Margin"
 	lbl_sp.custom_minimum_size = Vector2(90, 0)
 	export_pdf_pad_row.add_child(lbl_sp)
 	slider_export_pdf_side_pad = HSlider.new()
@@ -10187,7 +10188,7 @@ func _setup_export_pdf_popup() -> void:
 	btn_row.add_child(b_cancel)
 
 	var b_save := Button.new()
-	b_save.text = "Choose File & Export..."
+	b_save.text = "Export..."
 	b_save.focus_mode = Control.FOCUS_NONE
 	b_save.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b_save.pressed.connect(_open_export_pdf_file_dialog)
@@ -11375,12 +11376,12 @@ func _sync_toolbar() -> void:
 	if _btn_fullscreen != null:
 		if OS.get_name() == "iOS":
 			var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
-			_btn_fullscreen.text = "Fullscreen (Hide Status Bar)" if not fs_on else "Exit Fullscreen (Show Status Bar)"
+			_btn_fullscreen.text = "Full Screen" if not fs_on else "Exit Full Screen"
 		elif OS.get_name() == "Android":
 			var fs_on := bool(workspace_settings.get("android_fullscreen", true))
-			_btn_fullscreen.text = "Fullscreen (Hide System Bars)" if not fs_on else "Exit Fullscreen (Show System Bars)"
+			_btn_fullscreen.text = "Full Screen" if not fs_on else "Exit Full Screen"
 		else:
-			_btn_fullscreen.text = "Toggle Fullscreen (Ctrl+F)"
+			_btn_fullscreen.text = "Full Screen (Ctrl+F)"
 	if btn_unsplit != null:
 		btn_unsplit.visible = (current_mode == ViewMode.SPLIT)
 	var active_c := get_active_canvas()
@@ -11410,7 +11411,7 @@ func _sync_toolbar() -> void:
 	for i in range(size_preset_buttons.size()):
 		var pb := size_preset_buttons[i]
 		var pv: float = presets[i]
-		pb.tooltip_text = "Size: %s (click again to adjust)" % _format_size_num(pv)
+		pb.tooltip_text = "Size %s · Click again to change" % _format_size_num(pv)
 		var is_active := is_equal_approx(current_val, pv) and (active_preset_idx == i or active_preset_idx == -1)
 		_mark_choice(pb, is_active)
 		if i < size_preset_previews.size():
@@ -11714,7 +11715,7 @@ func _sync_toolbar() -> void:
 			btn_finger_draw.remove_theme_stylebox_override("normal")
 			btn_finger_draw.remove_theme_stylebox_override("hover")
 			btn_finger_draw.modulate = Color(1, 1, 1, 0.65)
-		btn_finger_draw.tooltip_text = "Finger Draw Mode: ON (1-finger draws, 2-finger pan/zoom)" if active_c.finger_draw_mode else "Finger Draw Mode: OFF (Stylus draws, 1-finger pans)"
+		btn_finger_draw.tooltip_text = "Draw with Finger: On" if active_c.finger_draw_mode else "Draw with Finger: Off"
 
 	if UiIcons.set_tool_colors(active_c._safe_color(active_c.color_index), active_c._safe_color(active_c.highlighter_color_index)):
 		UiIcons.refresh_tree_icons(floating_toolbox)
@@ -11741,7 +11742,7 @@ func _sync_toolbar() -> void:
 		var sb_slot := shape_slot_buttons[si]
 		var sm := str(shape_slots[si])
 		UiIcons.apply_button_icon(sb_slot, str(SHAPE_MODE_ICONS.get(sm, "shape_line")), tool_icon_px)
-		sb_slot.tooltip_text = "%s — Hold Shift to snap; click again for shapes & size" % str(SHAPE_MODE_NAMES.get(sm, "Line"))
+		sb_slot.tooltip_text = "%s · Click again for options" % str(SHAPE_MODE_NAMES.get(sm, "Line"))
 		var slot_hl := false if preset_active else ((active_c.current_tool == InkCanvas.Tool.LINE and sm == active_c.line_shape_mode) if group_active else (active_c.current_tool == InkCanvas.Tool.LINE and _active_shape_slot == si))
 		_mark_choice(sb_slot, slot_hl)
 	_mark_choice(btn_text, not preset_active and active_c.current_tool == InkCanvas.Tool.TEXT)
@@ -11797,7 +11798,7 @@ func _sync_toolbar() -> void:
 	_mark_choice(btn_highlighter, not preset_active and active_c.current_tool == InkCanvas.Tool.HIGHLIGHTER)
 	var hull_hl_icon := ("rect_highlighter_rounded" if active_c.rect_highlight_corner_radius > 0.5 else "rect_highlighter") if active_c.hull_highlighter_rect_mode else "lasso_highlighter"
 	UiIcons.apply_button_icon(btn_hull_highlighter, hull_hl_icon, tool_icon_px)
-	btn_hull_highlighter.tooltip_text = ("Rectangle Highlight (G) — Drag filled highlight; click again for mode & opacity" if active_c.hull_highlighter_rect_mode else "Selection Highlighter (G) — Click again for mode, size & opacity")
+	btn_hull_highlighter.tooltip_text = ("Rectangle Highlighter (G) · Click again for options" if active_c.hull_highlighter_rect_mode else "Area Highlighter (G) · Click again for options")
 	_mark_choice(btn_hull_highlighter, not preset_active and active_c.current_tool == InkCanvas.Tool.HULL_HIGHLIGHTER)
 
 	for gid_var in toolbar_group_buttons.keys():
@@ -11810,11 +11811,11 @@ func _sync_toolbar() -> void:
 		var g_name := str(tgrp.get("name", "Group"))
 		if act_tid.is_empty():
 			UiIcons.apply_button_icon(gb, "plus", tool_icon_px)
-			gb.tooltip_text = "%s (Empty) — Open Edit Toolbar to add tools" % g_name
+			gb.tooltip_text = "%s (Empty)" % g_name
 			gb.modulate = Color(1, 1, 1, 0.6)
 		else:
 			UiIcons.apply_button_icon(gb, _get_tool_id_icon(active_c, act_tid), tool_icon_px)
-			gb.tooltip_text = "%s: %s — Click again to switch tools" % [g_name, _get_tool_id_label(act_tid)]
+			gb.tooltip_text = "%s: %s · Click again to switch" % [g_name, _get_tool_id_label(act_tid)]
 			_mark_choice(gb, not preset_active and _is_toolbar_group_selected(active_c, gid))
 		var badge := gb.find_child("GroupBadge", false, false) as Control
 		if badge != null:
@@ -12181,7 +12182,7 @@ func _rebuild_tabs_ui() -> void:
 		var pill := PanelContainer.new()
 		pill.mouse_filter = Control.MOUSE_FILTER_STOP
 		pill.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-		pill.tooltip_text = "%s / %s — Drag onto canvas edge to split" % [c.current_notebook, c.current_note]
+		pill.tooltip_text = "%s / %s · Drag to the edge to split" % [c.current_notebook, c.current_note]
 		var pal := _get_active_theme_def()
 		var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		UiThemes.shape_tab(ps, pal, "open" if is_active else ("side" if is_left or is_right else ""))
@@ -12991,7 +12992,7 @@ func _refresh_sync_folder_options(override_selected: String = "__USE_CFG__") -> 
 	var prev_syncing := _syncing_toolbar
 	_syncing_toolbar = true
 	opt_sync_local_folder.clear()
-	opt_sync_local_folder.add_item("All Notebooks", 0)
+	opt_sync_local_folder.add_item("All Notes", 0)
 	opt_sync_local_folder.set_item_metadata(0, "")
 	var sel_idx := 0
 	var folders: Array[String] = notes_manager.get_all_folders() if notes_manager != null else []
@@ -13045,9 +13046,9 @@ func _populate_sync_ui_from_config() -> void:
 			var dt := Time.get_datetime_dict_from_unix_time(int(ts))
 			_set_sync_status("Last synced %02d:%02d" % [int(dt["hour"]), int(dt["minute"])], Color(0.60, 0.90, 0.70))
 		else:
-			_set_sync_status("Configured — ready to sync", Color(0.80, 0.88, 0.98))
+			_set_sync_status("Ready to sync", Color(0.80, 0.88, 0.98))
 	else:
-		_set_sync_status("Enter Nextcloud WebDAV URL, username, and app password.", Color(0.85, 0.88, 0.94, 0.85))
+		_set_sync_status("Enter URL, username and app password.", Color(0.85, 0.88, 0.94, 0.85))
 
 
 func _save_sync_config_from_ui() -> void:
@@ -13097,11 +13098,11 @@ func _update_sync_browser_btn(syncing: bool) -> void:
 	if notes_manager == null or webdav_sync == null:
 		return
 	var show_btn: bool = webdav_sync.is_configured()
-	var tip := "Sync with Nextcloud / WebDAV"
+	var tip := "Sync Now"
 	if syncing:
-		tip = "Syncing with Nextcloud..."
+		tip = "Syncing..."
 	elif not _sync_status_msg.is_empty():
-		tip = "Sync with Nextcloud (%s)" % _sync_status_msg
+		tip = "Sync Now (%s)" % _sync_status_msg
 	notes_manager.set_sync_button_state(show_btn, syncing, tip)
 	var cfg: Dictionary = webdav_sync.get_config()
 	notes_manager.set_sync_folder_badge(show_btn, str(cfg.get("local_folder", "")))
@@ -13121,7 +13122,7 @@ func _trigger_manual_sync() -> void:
 		return
 	_save_sync_config_from_ui()
 	if not webdav_sync.is_configured():
-		_set_sync_status("Enter URL, username, and app password first.", Color(0.98, 0.68, 0.55))
+		_set_sync_status("Enter URL, username and app password.", Color(0.98, 0.68, 0.55))
 		return
 	for c in canvases:
 		if c != null:
@@ -13485,7 +13486,7 @@ func _set_backup_status(msg: String, is_error: bool = false) -> void:
 # or cancelled backup never leaves half a file where a good one may have been.
 func _run_backup_to_path(dest_path: String) -> Dictionary:
 	if notes_manager == null:
-		return {"ok": false, "error": "Notes manager unavailable"}
+		return {"ok": false, "error": "Notes aren't loaded yet"}
 	notes_manager.wait_pending_writes()
 	notes_manager.ensure_notebooks_structure()
 	var root := ProjectSettings.globalize_path(notes_manager.notebooks_root)
@@ -13493,12 +13494,12 @@ func _run_backup_to_path(dest_path: String) -> Dictionary:
 	if FileAccess.file_exists(root + "/.browser_meta.json"):
 		entries.append({"abs": root + "/.browser_meta.json", "rel": ".browser_meta.json"})
 	notes_manager._collect_backup_files(root, "", entries)
-	_busy_begin("Backing up all notes")
+	_busy_begin("Backing up notes")
 	var tmp := ProjectSettings.globalize_path("user://.backup_tmp.zip")
 	var res := await _exporter.pack(entries, tmp)
 	busy.finish()
 	if bool(res["ok"]) and not _move_file(tmp, dest_path):
-		res = {"ok": false, "error": "Could not write to the chosen place"}
+		res = {"ok": false, "error": "Can't save there"}
 	if bool(res["ok"]):
 		var fname := dest_path.get_file()
 		_set_backup_status("Backup saved: %s (%d files, %s)" % [fname if fname != "" else "backup.zip", int(res["files"]), _format_bytes(int(res["bytes"]))], false)
@@ -13588,7 +13589,7 @@ func _export_open_pdf(c: InkCanvas, path: String) -> Dictionary:
 func _ask_export(folders: Array, note_keys: Array) -> void:
 	var list := _exporter.collect(folders, note_keys)
 	if list.is_empty():
-		notes_manager.show_status_message("There are no notes in it to export")
+		notes_manager.show_status_message("No notes to export")
 		return
 	if _export_panel == null:
 		_export_shade = ColorRect.new()
@@ -13666,7 +13667,7 @@ func _run_export(list: Array, opts: Dictionary, name_: String, keep_folder: Stri
 			var ok := true
 			for f: Dictionary in files:
 				ok = _move_file(f["abs"], _free_path(dir.path_join(f["rel"]))) and ok
-			_export_note(done if ok else "Can't write there", not ok, dir)
+			_export_note(done if ok else "Can't save there", not ok, dir)
 	_clear_dir(tmp)
 
 
@@ -13749,7 +13750,7 @@ static func _clear_dir(path: String) -> void:
 
 func _import_notes_zip(path: String, parent: String, title: String) -> void:
 	if not NoteExport.is_notes_zip(path):
-		notes_manager.show_status_message("This ZIP has no notes from this app in it", true)
+		notes_manager.show_status_message("No InkNotes notes in this ZIP", true)
 		return
 	_busy_begin("Importing notes")
 	var folder := await _exporter.import_zip(path, parent, title)
@@ -13949,7 +13950,7 @@ func _ensure_tool_preset_buttons() -> void:
 		UiIcons.apply_button_icon(pb, str(pr.get("icon", "pen")), tool_icon_px * 0.86)
 		pb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		pb.vertical_icon_alignment = VERTICAL_ALIGNMENT_CENTER
-		pb.tooltip_text = "%s\nTap again for its settings, hold for more" % str(pr.get("name", "Tool Preset"))
+		pb.tooltip_text = "%s\nTap again for options, hold for more" % str(pr.get("name", "Tool Preset"))
 		_attach_preset_visual_badge(pb, pr)
 
 
@@ -14580,7 +14581,7 @@ func _on_stamp_placed(at: Vector2, c: InkCanvas) -> void:
 	var once: bool = stamp_popup.place_mode != "many"
 	var ok := c.insert_sticker(_stamp_now, at, false)
 	if not ok:
-		_assist.notify_user("Sticker unreadable")
+		_assist.notify_user("Can't read this sticker")
 	if once or not ok:
 		_disarm_stamp()
 
@@ -14611,7 +14612,7 @@ func _place_sticker(st: Dictionary, global_pos: Vector2) -> void:
 		at = _sticker_at
 	_hide_all_popups()
 	if not c.insert_sticker(st, at):
-		_assist.notify_user("Sticker unreadable")
+		_assist.notify_user("Can't read this sticker")
 
 
 func _save_selection_as_sticker() -> void:

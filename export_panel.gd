@@ -5,8 +5,8 @@ signal export_requested(opts: Dictionary)
 signal close_requested
 
 const FORMATS := [
-	["zip", "backup", "Editable", "A ZIP with everything. Can be imported again."],
-	["pdf", "file_text", "PDF", "One PDF per note, sharp at any size."],
+	["zip", "backup", "Editable", "A ZIP you can import again."],
+	["pdf", "file_text", "PDF", "One PDF per note."],
 	["png", "image", "Images", "One PNG per page."],
 ]
 const MODES := [["auto", "Automatic"], ["fit", "One Page"], ["a4", "A4 Pages"]]
@@ -65,9 +65,9 @@ func _init() -> void:
 	_scale_row = _labeled(v, "Sharpness")
 	for s: Array in [[1.0, "Normal"], [2.0, "High"], [3.0, "Very High"]]:
 		_scales[s[0]] = _choice(_scale_row, s[1], func(): _set_opt("scale", s[0]))
-	_bg = _toggle(v, "Paper Color and Lines", "background")
-	_light = _toggle(v, "Always on Light Paper", "light")
-	_pack = _toggle(v, "Pack into One ZIP", "pack")
+	_bg = _toggle(v, "Include Paper", "background")
+	_light = _toggle(v, "Light Paper", "light")
+	_pack = _toggle(v, "Single ZIP", "pack")
 	var foot := HBoxContainer.new()
 	foot.add_theme_constant_override("separation", 8)
 	v.add_child(foot)

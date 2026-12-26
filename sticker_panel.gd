@@ -93,7 +93,7 @@ func _init() -> void:
 	sm.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sm.add_child(_search)
 	head.add_child(sm)
-	_btn_pin = _icon_btn(head, "pin", "Keep open while writing", func(): set_pinned(not pinned))
+	_btn_pin = _icon_btn(head, "pin", "Keep open", func(): set_pinned(not pinned))
 	_icon_btn(head, "close", "Close", func(): close_requested.emit())
 
 	var mid := HBoxContainer.new()
@@ -167,7 +167,7 @@ func _init() -> void:
 	ml.add_theme_font_size_override("font_size", 13)
 	ml.modulate.a = 0.7
 	foot.add_child(ml)
-	for e in [["once", "Where I Tap", "Pick a sticker, then tap the spot for it"], ["many", "Several", "Every tap puts down another one"], ["middle", "In the Middle", "Puts it in the middle of the page right away"]]:
+	for e in [["once", "Once", "Pick a sticker, then tap where it goes"], ["many", "Repeat", "Every tap adds another"], ["middle", "Center", "Goes straight to the middle of the page"]]:
 		var b := Button.new()
 		b.text = e[1]
 		b.tooltip_text = e[2]
@@ -183,7 +183,7 @@ func _init() -> void:
 	foot.add_child(gap)
 	_btn_save = Button.new()
 	UiIcons.apply_button_icon(_btn_save, "lasso", 16.0, "Save Selection")
-	_btn_save.tooltip_text = "Turns what is selected on the page into a sticker"
+	_btn_save.tooltip_text = "Turn the selection into a sticker"
 	_btn_save.focus_mode = Control.FOCUS_NONE
 	_btn_save.custom_minimum_size = Vector2(0, 38)
 	_btn_save.add_theme_font_size_override("font_size", 13)
@@ -191,7 +191,7 @@ func _init() -> void:
 	foot.add_child(_btn_save)
 	var imp := Button.new()
 	UiIcons.apply_button_icon(imp, "import_pdf", 16.0, "Import")
-	imp.tooltip_text = "SVG, PNG, JPG and WebP pictures, or a whole pack as ZIP or .wastickers"
+	imp.tooltip_text = "SVG, PNG, JPG, WebP, ZIP or .wastickers"
 	imp.focus_mode = Control.FOCUS_NONE
 	imp.custom_minimum_size = Vector2(0, 38)
 	imp.add_theme_font_size_override("font_size", 13)
@@ -367,7 +367,7 @@ func _pack_btn(n: String) -> Control:
 	b.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and not ev.pressed and Rect2(Vector2.ZERO, b.size).has_point(ev.position) and not _packs_scroll.get_node("TouchScroll").is_scrolling():
 			if n == "New Pack":
-				_ask_name("Name of the new pack", "", _new_pack)
+				_ask_name("Pack name", "", _new_pack)
 				return
 			_query = ""
 			_search.text = ""
@@ -402,11 +402,11 @@ func _fill_grid() -> void:
 	_btn_pack.visible = _query == "" and _pack != FAV
 	_empty.visible = list.is_empty()
 	if _query != "":
-		_empty.text = "Nothing found."
+		_empty.text = "Nothing found"
 	elif _pack == StemTools.MY_PACK:
-		_empty.text = "Select anything on the page with the lasso, ink, shapes, text or pictures, and tap Save Selection to use it again.\n\nImport adds your own pictures and packs."
+		_empty.text = "Select something with the lasso and tap Save Selection, or import your own."
 	else:
-		_empty.text = "This pack is empty. Hold a sticker of yours to move it here, or tap Import."
+		_empty.text = "This pack is empty. Hold a sticker to move it here, or tap Import."
 	_scroll.scroll_vertical = 0
 	for c in _packs.get_children():
 		c.queue_redraw()
@@ -621,7 +621,7 @@ func _open_menu(t: Control, anchor: Rect2) -> void:
 		items.append(["rename", "pen", "Rename"])
 		items.append(["move", "folder", "Move to Pack..."])
 		if str(st.get("kind", "")) == "image" and StemTools.sheet_parts(StemTools.load_stamp_image(st)).size() > 1:
-			items.append(["split", "layout_grid", "Split Sheet into Stickers"])
+			items.append(["split", "layout_grid", "Split into Stickers"])
 		items.append([])
 		items.append(["!del", "trash", "Delete"])
 	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, [], "", str(st.get("name", "Sticker")))
@@ -662,7 +662,7 @@ func _open_move_menu(id: String, anchor: Rect2) -> void:
 	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, [], "", "Move to")
 	s.chosen.connect(func(a: String):
 		if a == "\tnew":
-			_ask_name("Name of the new pack", "", func(n: String): _edit_own(id, "pack", n))
+			_ask_name("Pack name", "", func(n: String): _edit_own(id, "pack", n))
 		else:
 			_edit_own(id, "pack", a)
 	)
@@ -679,7 +679,7 @@ func _open_pack_menu() -> void:
 		if not _stickers_of(_pack).is_empty():
 			items.append(["export", "export_pdf", "Export Pack..."])
 		if built:
-			items.append(["hide", "minus", "Hide This Pack"])
+			items.append(["hide", "minus", "Hide Pack"])
 		elif _pack != StemTools.MY_PACK:
 			items.append([])
 			items.append(["!del", "trash", "Delete Pack and Stickers"])
@@ -703,7 +703,7 @@ func _open_pack_menu() -> void:
 				import_requested.emit()
 				return
 			"rename":
-				_ask_name("Name of the pack", _pack, _rename_pack)
+				_ask_name("Pack name", _pack, _rename_pack)
 				return
 			"del":
 				for st in _stickers_of(_pack):

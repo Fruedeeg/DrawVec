@@ -108,6 +108,8 @@ const SVG_DATA: Dictionary = {
 	"ungroup": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect width=\"8\" height=\"6\" x=\"5\" y=\"4\" rx=\"1\"/><rect width=\"8\" height=\"6\" x=\"11\" y=\"14\" rx=\"1\"/><line x1=\"3\" y1=\"21\" x2=\"21\" y2=\"3\"/></svg>",
 }
 
+const PixelIcon := preload("res://pixel_icon.gd")
+
 static var _cache: Dictionary = {}
 static var current_icon_set: String = "lucide"  # "lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"
 static var light_ui_mode: bool = false
@@ -117,14 +119,14 @@ static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
 const ICON_SET_IDS := ["lucide", "lucide_thin", "lucide_bold", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
 const ICON_SET_NAMES := {
-	"lucide": "Lucide (Minimal)",
+	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
 	"lucide_bold": "Lucide Bold",
-	"phosphor": "Phosphor Duotone",
-	"remix": "Remix Solid",
-	"pixel": "Pixel Art (Retro)",
-	"flat_color": "Flat Color (Multi-Color)",
-	"colorful_lucide": "Lucide (Tool-Colored)"
+	"phosphor": "Phosphor",
+	"remix": "Remix",
+	"pixel": "Pixel",
+	"flat_color": "Flat Color",
+	"colorful_lucide": "Lucide Color"
 }
 
 const COLORFUL_PALETTE: Dictionary = {
@@ -350,6 +352,13 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 	return raw_svg.replace("#ffffff", mono_hex)
 
 
+## The interface got another size, so the pixels of pixel icons have to be measured again.
+static func redraw_pixel_icons() -> void:
+	for t in _cache.values():
+		if t is PixelIcon:
+			t.emit_changed()
+
+
 static func clear_cache() -> void:
 	_cache.clear()
 	_symbol_font = null
@@ -391,6 +400,10 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
+	if current_icon_set == "pixel" and PixelIcon.ART.has(icon_name):
+		var mono := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
+		_cache[key] = PixelIcon.make(icon_name, size_px, Color.html(mono))
+		return _cache[key]
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
 		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
@@ -546,8 +559,11 @@ static func make_swatch_check_icon(swatch_col: Color, size_px: float = 16.0) -> 
 	var lum := 0.2126 * _srgb_to_lin(swatch_col.r) + 0.7152 * _srgb_to_lin(swatch_col.g) + 0.0722 * _srgb_to_lin(swatch_col.b)
 	var fg_hex := "#ffffff"
 	var halo_hex := "#000000"
-	var key := "swatch_chk2_%s_%s_%.1f" % [fg_hex, halo_hex, size_px]
+	var key := "swatch_chk2_%s_%s_%s_%.1f" % [current_icon_set == "pixel", fg_hex, halo_hex, size_px]
 	if _cache.has(key):
+		return _cache[key]
+	if current_icon_set == "pixel":
+		_cache[key] = PixelIcon.make("swatch_check", size_px, Color.WHITE, Color.BLACK)
 		return _cache[key]
 	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"5.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>" % [halo_hex, fg_hex]
 	var tex := DPITexture.create_from_string(svg, maxf(0.25, size_px / 24.0))

@@ -220,7 +220,7 @@ static func _pct(v: float) -> String:
 
 func _appearance(p: VBoxContainer) -> void:
 	var t := card(p, "Theme")
-	segment(t, "", [["light", "Light"], ["dark", "Dark"], ["auto", "Like the System"]], func() -> String:
+	segment(t, "", [["light", "Light"], ["dark", "Dark"], ["auto", "Auto"]], func() -> String:
 		return "auto" if bool(_v("ui_dark_auto", false)) else ("dark" if bool(_v("ui_dark_mode", true)) else "light"), func(m: String):
 			ws.workspace_settings["ui_dark_auto"] = m == "auto"
 			ws._set_ui_dark(DisplayServer.is_dark_mode() if m == "auto" else m == "dark")
@@ -262,14 +262,14 @@ func _appearance(p: VBoxContainer) -> void:
 	own.edit_alpha = false
 	own.custom_minimum_size = Vector2(44, 32)
 	own.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	own.tooltip_text = "Any other color"
+	own.tooltip_text = "Custom color"
 	UiIcons.configure_simple_color_picker(own.get_picker(), 156, 130, 18)
 	own.popup_closed.connect(func():
 		set_accent.call(own.color.to_html(false))
 		sync()
 	)
 	ar.add_child(own)
-	hint(a, "Every theme remembers its own accent. The crossed circle goes back to the original.")
+	hint(a, "Saved for each theme.")
 	_sync.append(func():
 		var pal: Dictionary = ws._get_active_theme_def()
 		var cur := str((_v("theme_accents", {}) as Dictionary).get(str(_v("ui_theme", "midnight")), ""))
@@ -305,15 +305,15 @@ func _appearance(p: VBoxContainer) -> void:
 		ws.workspace_settings["thin_outlines"] = on
 		ws._apply_ui_theme_and_icons()
 		ws._sync_toolbar()
-	, "The hairlines around windows, buttons and dark colors")
+	, "Around windows and buttons")
 	toggle(l, "Theme Decorations", func() -> bool: return bool(_v("theme_decorations", true)), func(on: bool):
 		ws.workspace_settings["theme_decorations"] = on
 		ws._apply_ui_theme_and_icons()
-	, "The patterns on bars and windows")
+	, "Patterns on bars and windows")
 	toggle(l, "Corner Picture", func() -> bool: return bool(_v("theme_picture", true)), func(on: bool): ws.set_theme_picture(on),
-		"The small picture of the theme in the bottom right corner of the page")
-	var tabs := toggle(l, "Tabs in Theme Style", func() -> bool: return bool(_v("theme_tabs", true)), func(on: bool): ws.set_theme_tabs(on),
-		"Off, every theme uses the ordinary tabs")
+		"At the bottom right of the page")
+	var tabs := toggle(l, "Themed Tabs", func() -> bool: return bool(_v("theme_tabs", true)), func(on: bool): ws.set_theme_tabs(on),
+		"Tabs shaped to match the theme")
 	# Most themes only have the ordinary ones.
 	_sync.append(func(): tabs.disabled = not ws.theme_has_tabs())
 	toggle(l, "Animations", func() -> bool: return bool(_v("animations", true)), func(on: bool):
@@ -429,7 +429,7 @@ func _paper(p: VBoxContainer) -> void:
 		ws.workspace_settings["grid_color"] = _c().grid_color.to_html(true)
 		_c()._refresh()
 	))
-	slider(g, "Line Strength", 0.05, 1.0, 0.05, func() -> float: return _c().grid_color.a, func(v: float):
+	slider(g, "Line Opacity", 0.05, 1.0, 0.05, func() -> float: return _c().grid_color.a, func(v: float):
 		_c().grid_color.a = v
 		ws.workspace_settings["grid_color"] = _c().grid_color.to_html(true)
 		_c()._refresh()
@@ -445,19 +445,19 @@ func _paper(p: VBoxContainer) -> void:
 		_c()._refresh()
 	, func(v: float) -> String: return "%.1fx" % v)
 	segment(g, "Page Guides", [[0, "Off"], [1, "A4"], [2, "Letter"]], func() -> int: return int(_c().page_guide_mode), func(v: int): put("page_guide_mode", v))
-	hint(g, "Guides show where pages end on an endless note, for clean printing. New notes start with the paper chosen here.")
+	hint(g, "Guides show where printed pages end. New notes use this paper too.")
 	_sync.append(func():
 		var pal: Dictionary = ws._get_active_theme_def()
 		sw.setup(colors, _c().paper_color.to_html(false), Color(pal["accent"], 1.0), pal["text"], 34.0)
 	)
 
-	var d := card(p, "Dark Pages")
-	toggle(d, "Dark Mode for Notes and PDFs", func() -> bool: return _c().dark_mode, func(on: bool):
+	var d := card(p, "Dark Mode")
+	toggle(d, "Dark Pages", func() -> bool: return _c().dark_mode, func(on: bool):
 		put("dark_mode", on)
 		ws._sync_toolbar()
 	)
-	key_toggle(d, "Switch Together with the Theme", "dark_paper_follows", false, "Pages turn dark when the interface does")
-	key_toggle(d, "Darken Pictures Too", "dark_mode_invert_images", false)
+	key_toggle(d, "Match Theme", "dark_paper_follows", false, "Pages turn dark with the interface")
+	key_toggle(d, "Darken Images", "dark_mode_invert_images", false)
 	slider(d, "PDF Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v)
 
 
@@ -477,95 +477,104 @@ func _picker(now: Callable, on_set: Callable) -> ColorPickerButton:
 
 
 func _writing(p: VBoxContainer) -> void:
-	var h := card(p, "Hand and Pencil")
-	segment(h, "I Write With", [["left", "Left Hand"], ["right", "Right Hand"]], func() -> String: return str(_v("writing_hand", "right")), func(v: String): put("writing_hand", v))
-	hint(h, "Menus at the pen open on the other side, where your hand doesn't cover them.")
-	toggle(h, "Draw with the Finger", func() -> bool: return _c().finger_draw_mode, func(on: bool):
+	var h := card(p, "Hand & Pencil")
+	segment(h, "Writing Hand", [["left", "Left"], ["right", "Right"]], func() -> String: return str(_v("writing_hand", "right")), func(v: String): put("writing_hand", v))
+	hint(h, "Menus open where your hand doesn't cover them.")
+	toggle(h, "Draw with Finger", func() -> bool: return _c().finger_draw_mode, func(on: bool):
 		put("finger_draw_mode", on)
 		ws._sync_toolbar()
-	, "One finger draws and two move the page. Off, only the pen draws.")
-	segment(h, "Ignore the Palm", [[0, "Off"], [200, "Light"], [400, "Normal"], [800, "Strong"]], func() -> int:
+	, "One finger draws, two move the page")
+	segment(h, "Palm Rejection", [[0, "Off"], [200, "Light"], [400, "Normal"], [800, "Strong"]], func() -> int:
 		var ms: int = _c().palm_rejection_ms
 		return 0 if ms < 100 else (200 if ms < 300 else (400 if ms < 600 else 800)), func(v: int): put("palm_rejection_ms", v))
 	var acts: Array = []
 	for a: Array in ws.PENCIL_ACTIONS:
 		acts.append([a[0], a[1]])
 	choice(h, "Pencil Double-Tap", acts, func() -> String: return str(_v("pencil_tap_action", "system")), func(v: String): ws.workspace_settings["pencil_tap_action"] = v)
-	choice(h, "Pencil Pro Squeeze", acts.slice(1), func() -> String: return str(_v("pencil_squeeze_action", "quick_menu")), func(v: String): ws.workspace_settings["pencil_squeeze_action"] = v)
+	choice(h, "Pencil Squeeze", acts.slice(1), func() -> String: return str(_v("pencil_squeeze_action", "quick_menu")), func(v: String): ws.workspace_settings["pencil_squeeze_action"] = v)
 	button(h, "Edit Quick Menu...", func():
 		var at: Vector2 = ws.canvas_area.global_position + ws.canvas_area.size * Vector2(0.5, 0.75)
 		ws._hide_all_popups()
 		ws._toggle_quick_menu(at, true)
 	, "pen")
-	hint(h, "Choose what the quick menu holds, and whether it is a card or a ring. The Q key opens it as well.")
+	if _desktop():
+		hint(h, "Shortcut: Q")
 
 	var g := card(p, "Gestures")
-	for e in [["Tap with Two Fingers", "gesture_tap2", "undo"], ["Tap with Three Fingers", "gesture_tap3", "redo"], ["Press and Hold", "gesture_hold", "menu"]]:
+	for e in [["Two-Finger Tap", "gesture_tap2", "undo"], ["Three-Finger Tap", "gesture_tap3", "redo"], ["Touch and Hold", "gesture_hold", "menu"]]:
 		choice(g, e[0], ws.GESTURE_ACTIONS, func() -> String: return str(_v(e[1], e[2])), func(v: String): put(e[1], v))
-	slider(g, "Hold for", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v)
-	key_toggle(g, "Pages Glide After a Swipe", "pan_inertia_enabled", true)
-	key_toggle(g, "Keep Scrolling Straight", "vertical_scroll_lock_enabled", true, "A swipe that goes mostly up or down doesn't drift sideways")
-	toggle(g, "Vibrate on Touch", func() -> bool: return Motion.haptics, func(on: bool):
+	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v)
+	key_toggle(g, "Momentum Scrolling", "pan_inertia_enabled", true)
+	key_toggle(g, "Lock Scroll Direction", "vertical_scroll_lock_enabled", true, "Vertical swipes don't drift sideways")
+	toggle(g, "Vibration", func() -> bool: return Motion.haptics, func(on: bool):
 		ws.workspace_settings["haptics"] = on
 		Motion.haptics = on
 	)
-	toggle(g, "Show the Percentage While Zooming", func() -> bool: return bool(_v("show_zoom", false)), func(on: bool):
+	toggle(g, "Show Zoom Level", func() -> bool: return bool(_v("show_zoom", false)), func(on: bool):
 		ws.workspace_settings["show_zoom"] = on
 		ws._assist.zoom_shown = on
 	)
 	if _desktop():
-		slider(g, "Zoom per Wheel Step", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v)
-		key_toggle(g, "Show the Tip of the Pen", "show_pen_tip", true)
+		slider(g, "Wheel Zoom Speed", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v)
+		key_toggle(g, "Show Pen Tip", "show_pen_tip", true)
+
+	# The same choices are in the window of the lasso.
+	var sl := card(p, "Selection")
+	for e in [["Size Slider", "selection_size_slider_mode"], ["Opacity Slider", "selection_opacity_slider_mode"]]:
+		var seg := segment(sl, e[0], [[0, "Off"], [1, "Popup"], [2, "Top"], [3, "Both"]], func() -> int: return int(_v(e[1], 3)), func(v: int): put(e[1], v))
+		seg.set_meta("search", "%s selection popup top position place" % e[0])
+	hint(sl, "Popup shows it at the selection, Top at the top of the screen.")
+	key_toggle(sl, "Fill Selection Box", "selection_fill_enabled", false)
 
 
 func _pdf(p: VBoxContainer) -> void:
-	var t := card(p, "In This Note")
-	toggle(t, "Two Pages Side by Side", func() -> bool: return _c().pdf_dual_page, func(on: bool):
+	var t := card(p, "This Note")
+	toggle(t, "Two-Page View", func() -> bool: return _c().pdf_dual_page, func(on: bool):
 		ws.workspace_settings["pdf_dual_page"] = on
 		_c().set_pdf_dual_page(on, true)
 	)
-	toggle(t, "Cover Page on Its Own", func() -> bool: return _c().pdf_cover_alone, func(on: bool):
+	toggle(t, "Separate Cover Page", func() -> bool: return _c().pdf_cover_alone, func(on: bool):
 		ws.workspace_settings["pdf_cover_alone"] = on
 		_c().pdf_cover_alone = on
 		if _c().pdf_dual_page:
 			_c().reflow_pdf_pages(true)
 	)
 	toggle(t, "Lock PDF Pages", func() -> bool: return _c().pdf_locked, func(on: bool): _c().set_pdf_locked(on))
-	toggle(t, "Lock Pictures", func() -> bool: return _c().images_locked, func(on: bool): _c().set_images_locked(on), "Locked pictures are only selected when nothing else is")
+	toggle(t, "Lock Images", func() -> bool: return _c().images_locked, func(on: bool): _c().set_images_locked(on), "Selected only when nothing else is")
 
-	var m := card(p, "Room for Notes Around the Pages")
-	for e in [["Left", "pdf_margin_left"], ["Right", "pdf_margin_right"], ["Below", "pdf_margin_bottom"]]:
+	var m := card(p, "Page Margins")
+	for e in [["Left", "pdf_margin_left"], ["Right", "pdf_margin_right"], ["Bottom", "pdf_margin_bottom"]]:
 		slider(m, e[0], 0.0, 1.0, 0.05, func() -> float: return float(_c().get(e[1])), func(v: float):
 			ws.workspace_settings[e[1]] = v
 			var c := _c()
 			c.set_pdf_margins(v if e[1] == "pdf_margin_left" else c.pdf_margin_left, v if e[1] == "pdf_margin_right" else c.pdf_margin_right, v if e[1] == "pdf_margin_bottom" else c.pdf_margin_bottom, false)
 		, _pct)
-	hint(m, "Exported PDFs keep this extra space.")
+	hint(m, "Included in exported PDFs.")
 
-	var n := card(p, "Size and Spacing")
+	var n := card(p, "Page Layout")
 	slider(n, "Page Width", 500.0, 1400.0, 25.0, func() -> float: return _c().pdf_page_width, func(v: float): put("pdf_page_width", v), func(v: float) -> String: return "%d" % roundi(v))
-	slider(n, "Gap Between Pages", 0.0, 120.0, 5.0, func() -> float: return _c().pdf_page_gap, func(v: float):
+	slider(n, "Page Gap", 0.0, 120.0, 5.0, func() -> float: return _c().pdf_page_gap, func(v: float):
 		put("pdf_page_gap", v)
 		put("pdf_column_gap", v * 0.7)
 	, func(v: float) -> String: return "%d" % roundi(v))
-	button(n, "Apply to the PDFs in This Note", func(): _c().reflow_pdf_pages(true))
+	button(n, "Apply to This Note", func(): _c().reflow_pdf_pages(true))
 
 	var o := card(p, "Outline")
-	toggle(o, "\"Add to Outline\" Button at the Top", func() -> bool: return bool(_v("show_top_add_outline_btn", true)), func(on: bool):
+	toggle(o, "\"Add to Outline\" Button", func() -> bool: return bool(_v("show_top_add_outline_btn", true)), func(on: bool):
 		ws.workspace_settings["show_top_add_outline_btn"] = on
 		ws._sync_pdf_nav_ui()
 	)
 
 
 func _general(p: VBoxContainer) -> void:
-	var s := card(p, "Start and Save")
-	segment(s, "Open With", [["last", "Last Notes"], ["browser", "All Notes"], ["new", "New Note"]], func() -> String: return str(_v("startup", "last")), func(v: String): ws.workspace_settings["startup"] = v)
-	toggle(s, "Save Automatically", func() -> bool: return bool(_v("autosave_enabled", true)), func(on: bool): ws.workspace_settings["autosave_enabled"] = on, "In the background, whenever the pen rests for a moment")
-	toggle(s, "Keep the Screen On", func() -> bool: return bool(_v("keep_screen_on", true)), func(on: bool):
+	var s := card(p, "Startup & Saving")
+	segment(s, "Start With", [["last", "Last Notes"], ["browser", "All Notes"], ["new", "New Note"]], func() -> String: return str(_v("startup", "last")), func(v: String): ws.workspace_settings["startup"] = v)
+	toggle(s, "Autosave", func() -> bool: return bool(_v("autosave_enabled", true)), func(on: bool): ws.workspace_settings["autosave_enabled"] = on, "Saves whenever the pen rests")
+	toggle(s, "Keep Screen On", func() -> bool: return bool(_v("keep_screen_on", true)), func(on: bool):
 		ws.workspace_settings["keep_screen_on"] = on
 		DisplayServer.screen_set_keep_on(on)
 	)
-	key_toggle(s, "Select What Was Just Inserted", "auto_select_inserted", true)
+	key_toggle(s, "Select After Inserting", "auto_select_inserted", true)
 
 	var w := card(p, "Window")
 	toggle(w, "Full Screen", func() -> bool:
@@ -579,15 +588,15 @@ func _general(p: VBoxContainer) -> void:
 	w.add_child(h)
 	button(h, "Toolbar...", ws._open_toolbar_settings_popup, "panel_left")
 	button(h, "Tab Bar...", func(): ws._open_tabbar_settings_popup(ws.tab_panel.global_position + Vector2(ws.size.x * 0.5, 30)), "folder")
-	hint(w, "Their settings also open with a long press on the toolbar's grip or on the empty part of the tab bar.")
+	hint(w, "Or hold the toolbar grip or an empty part of the tab bar.")
 
-	var o := card(p, "Help and Reset")
+	var o := card(p, "Help & Reset")
 	button(o, "Keyboard Shortcuts (F1)", ws._toggle_shortcut_sheet, "file_text")
-	button(o, "Reset Settings to Defaults", ws._ask_reset_settings, "undo")
+	button(o, "Reset All Settings", ws._ask_reset_settings, "undo")
 
 
 func _performance(p: VBoxContainer) -> void:
-	var c := card(p, "Overall")
+	var c := card(p, "Preset")
 	var seg := segment(c, "", [[0, "High"], [1, "Balanced"], [2, "Battery"], [3, "Low-End"], [4, "Minimal"]], func() -> int: return ws._detect_performance_preset(), func(v: int): ws._apply_performance_preset(v))
 	seg.set_meta("search", "Performance preset quality battery")
 	var about := Label.new()
@@ -596,9 +605,9 @@ func _performance(p: VBoxContainer) -> void:
 	about.modulate.a = 0.6
 	c.add_child(about)
 	_sync.append(func():
-		about.text = ["Everything at its sharpest.", "Sharp, at up to 60 frames per second.", "Less work for the battery: slightly softer, slower when idle.", "For older devices.", "For very old devices: softer pages, little memory.", "Your own mix."][clampi(ws._detect_performance_preset() if ws._detect_performance_preset() >= 0 else 5, 0, 5)]
+		about.text = ["Best quality.", "Sharp, up to 60 fps.", "Saves power. Slightly softer.", "For older devices.", "For very old devices. Softer, but light on memory.", "Custom."][clampi(ws._detect_performance_preset() if ws._detect_performance_preset() >= 0 else 5, 0, 5)]
 	)
-	var d := card(p, "Fine Tuning")
+	var d := card(p, "Advanced")
 	segment(d, "Ink Sharpness", [[1, "Normal"], [2, "Extra"]], func() -> int: return int(_v("supersample", 1)), func(v: int):
 		var ms := int(Viewport.MSAA_4X) if v >= 2 else int(Viewport.MSAA_2X)
 		ws.workspace_settings["supersample"] = v
@@ -607,18 +616,18 @@ func _performance(p: VBoxContainer) -> void:
 			cv.set_supersample(v)
 			cv.set_msaa_level(ms)
 	)
-	segment(d, "While Drawing", [[0, "Fastest"], [1, "Smooth"], [2, "Smoothest"]], func() -> int: return int(_c().live_stroke_aa), func(v: int):
+	segment(d, "Live Ink", [[0, "Fast"], [1, "Smooth"], [2, "Smoothest"]], func() -> int: return int(_c().live_stroke_aa), func(v: int):
 		ws.workspace_settings["live_stroke_aa"] = v
 		for cv in ws.canvases:
 			cv.set_live_stroke_aa(v)
 	)
 	segment(d, "PDF Quality", [[0, "Low"], [1, "Medium"], [2, "High"]], func() -> int: return int(_v("pdf_quality", 2)), func(v: int): ws._set_pdf_quality_level(v))
-	segment(d, "Frame Limit", [[30, "30"], [60, "60"], [90, "90"], [120, "120"], [0, "None"]], func() -> int: return int(_v("max_fps_cap", 0)), func(v: int):
+	segment(d, "Frame Rate Limit", [[30, "30"], [60, "60"], [90, "90"], [120, "120"], [0, "None"]], func() -> int: return int(_v("max_fps_cap", 0)), func(v: int):
 		ws.workspace_settings["max_fps_cap"] = v
 		ws._is_power_idle = false
 		ws._apply_active_fps_and_sleep()
 	)
-	toggle(d, "Quick PDF Previews While Moving", func() -> bool: return bool(_v("fast_nav_low_res", false)), func(on: bool):
+	toggle(d, "Fast PDF Previews", func() -> bool: return bool(_v("fast_nav_low_res", false)), func(on: bool):
 		ws.workspace_settings["fast_nav_low_res"] = on
 		for cv in ws.canvases:
 			cv.set_fast_nav_low_res(on)
@@ -628,7 +637,7 @@ func _performance(p: VBoxContainer) -> void:
 			ws.workspace_settings["vsync_enabled"] = on
 			ws._apply_vsync_setting()
 			ws._apply_active_fps_and_sleep()
-		, "Turn it off if the pen feels delayed")
+		, "Turn off if the pen lags")
 
 
 ## What the notes take up, and the way to throw away what can be made again.
@@ -637,11 +646,11 @@ func add_storage(page: VBoxContainer) -> void:
 	_storage = Label.new()
 	_storage.text = "..."
 	c.add_child(_storage)
-	button(c, "Delete Temporary Files", func():
+	button(c, "Clear Cache", func():
 		ws._clear_caches()
 		measure()
 	, "trash")
-	hint(c, "Thumbnails and prepared pages. They are made again when needed; notes are not touched.")
+	hint(c, "Your notes are not affected.")
 
 
 func measure() -> void:
@@ -658,7 +667,7 @@ func measure() -> void:
 	while not WorkerThreadPool.is_task_completed(tid):
 		await ws.get_tree().process_frame
 	WorkerThreadPool.wait_for_task_completion(tid)
-	_storage.text = "Notes %s   ·   Temporary files %s" % [String.humanize_size(out[0]), String.humanize_size(out[1])]
+	_storage.text = "Notes %s   ·   Cache %s" % [String.humanize_size(out[0]), String.humanize_size(out[1])]
 
 
 static func _dir_size(dir: String, skip_hidden: bool) -> int:

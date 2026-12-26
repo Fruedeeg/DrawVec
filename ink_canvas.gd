@@ -440,11 +440,11 @@ const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
 	"text_box": "Text Box"
 }
 const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
-	{"id": "bring_front", "label": "Bring Front", "icon": "bring_front", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "send_back", "label": "Send Back", "icon": "send_back", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "bring_forward", "label": "Step Up", "icon": "bring_forward", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "send_backward", "label": "Step Down", "icon": "send_backward", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "drag_duplicate", "label": "Drag Dup", "icon": "drag_duplicate", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "bring_front", "label": "Bring to Front", "icon": "bring_front", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "send_back", "label": "Send to Back", "icon": "send_back", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "bring_forward", "label": "Bring Forward", "icon": "bring_forward", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "send_backward", "label": "Send Backward", "icon": "send_backward", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "drag_duplicate", "label": "Drag a Copy", "icon": "drag_duplicate", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "duplicate", "label": "Duplicate", "icon": "drag_duplicate", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "copy", "label": "Copy", "icon": "copy", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "cut", "label": "Cut", "icon": "scissors", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -454,20 +454,20 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "rotate_90", "label": "Rotate 90°", "icon": "rotate_cw", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "rotate_ccw", "label": "Rotate -90°", "icon": "rotate_ccw", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "reset_rotation", "label": "Straighten", "icon": "reset_rotation", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "flip_h", "label": "Flip H", "icon": "flip_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "flip_v", "label": "Flip V", "icon": "flip_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "align_h", "label": "Align H", "icon": "align_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "align_v", "label": "Align V", "icon": "align_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "flip_h", "label": "Flip Horizontal", "icon": "flip_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "flip_v", "label": "Flip Vertical", "icon": "flip_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "align_h", "label": "Align Horizontally", "icon": "align_horizontal", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "align_v", "label": "Align Vertically", "icon": "align_vertical", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "select_same_color", "label": "Same Color", "icon": "select_similar", "scopes": ["stroke", "text_box"]},
 	{"id": "edit_text", "label": "Edit Text", "icon": "pen", "scopes": ["text_box"]},
 	{"id": "dashed", "label": "Dashed", "icon": "dashed", "scopes": ["stroke"]},
-	{"id": "pdf_dual", "label": "Dual Page", "icon": "book_open", "scopes": ["pdf"]},
+	{"id": "pdf_dual", "label": "Two Pages", "icon": "book_open", "scopes": ["pdf"]},
 	{"id": "whole_pdf", "label": "Select PDF", "icon": "select_all_pages", "scopes": ["pdf"]},
 	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
-	{"id": "lock_img", "label": "Lock Image", "icon": "lock", "scopes": ["image"]},
+	{"id": "lock_img", "label": "Lock Images", "icon": "lock", "scopes": ["image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
-	{"id": "add_outline", "label": "Add Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "save_stamp", "label": "Sticker", "icon": "sticker", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
@@ -495,12 +495,12 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "duplicate", "label": "Duplicate", "icon": "drag_duplicate"},
 	{"id": "color", "label": "Color", "icon": "color_swatch"},
 	{"id": "fill", "label": "Fill", "icon": "fill_bucket"},
-	{"id": "flip_h", "label": "Flip H", "icon": "flip_horizontal"},
-	{"id": "flip_v", "label": "Flip V", "icon": "flip_vertical"},
+	{"id": "flip_h", "label": "Flip Horizontal", "icon": "flip_horizontal"},
+	{"id": "flip_v", "label": "Flip Vertical", "icon": "flip_vertical"},
 	{"id": "rotate_90", "label": "Rotate 90°", "icon": "rotate_cw"},
-	{"id": "bring_front", "label": "Bring Front", "icon": "bring_front"},
-	{"id": "send_back", "label": "Send Back", "icon": "send_back"},
-	{"id": "add_outline", "label": "Add Outline", "icon": "outline"}
+	{"id": "bring_front", "label": "Bring to Front", "icon": "bring_front"},
+	{"id": "send_back", "label": "Send to Back", "icon": "send_back"},
+	{"id": "add_outline", "label": "Add to Outline", "icon": "outline"}
 ]
 const SELECTION_POPUP_SLIDERS: Array[Dictionary] = [
 	{"id": "size", "label": "Size", "scopes": ["all", "stroke", "text_box"]},
@@ -17977,7 +17977,7 @@ func _update_selection_menu() -> void:
 			btn_sel_lock_img.visible = active_items.has("lock_img") and (non_pdf_count > 0)
 			if btn_sel_lock_img.visible:
 				UiIcons.apply_button_icon(btn_sel_lock_img, "unlock" if images_locked else "lock", 18.0)
-				btn_sel_lock_img.tooltip_text = "Unlock Images (currently locked)" if images_locked else "Lock Images (only selectable when alone)"
+				btn_sel_lock_img.tooltip_text = "Unlock Images" if images_locked else "Lock Images"
 		if btn_sel_arrange_grid != null:
 			btn_sel_arrange_grid.visible = active_items.has("arrange_grid") and (selected_images.size() >= 2 and non_pdf_count > 0)
 	elif btn_sel_arrange_grid != null:
@@ -17993,7 +17993,7 @@ func _update_selection_menu() -> void:
 		if btn_sel_group.visible:
 			var show_ungroup := g_all or (g_tot == 1 and g_any)
 			UiIcons.apply_button_icon(btn_sel_group, "ungroup" if show_ungroup else "group", 18.0)
-			btn_sel_group.tooltip_text = "Ungroup Selected Objects" if show_ungroup else "Group Selected Objects"
+			btn_sel_group.tooltip_text = "Ungroup" if show_ungroup else "Group"
 			_mark_chosen(btn_sel_group, show_ungroup)
 
 	var has_size := _has_resizable_strokes_selected()
@@ -18337,7 +18337,7 @@ func _setup_gui() -> void:
 	m_vbox.add_child(selection_fill_opacity_row)
 
 	var l_fop := Label.new()
-	l_fop.text = "Fill Op"
+	l_fop.text = "Fill"
 	l_fop.custom_minimum_size = Vector2.ZERO
 	selection_fill_opacity_row.add_child(l_fop)
 
@@ -18686,7 +18686,7 @@ func _setup_gui() -> void:
 	UiIcons.apply_button_icon(b_del, "trash", 18.0)
 	b_del.custom_minimum_size = MENU_BTN
 	b_del.focus_mode = Control.FOCUS_NONE
-	b_del.tooltip_text = "Delete Selection"
+	b_del.tooltip_text = "Delete"
 	b_del.gui_input.connect(_on_del_button_input)
 	m_hbox.add_child(b_del)
 	
@@ -18714,7 +18714,7 @@ func _setup_gui() -> void:
 	UiIcons.apply_button_icon(btn_sel_dashed, "dashed", 18.0)
 	btn_sel_dashed.custom_minimum_size = MENU_BTN
 	btn_sel_dashed.focus_mode = Control.FOCUS_NONE
-	btn_sel_dashed.tooltip_text = "Toggle Striped / Dashed"
+	btn_sel_dashed.tooltip_text = "Dashed"
 	btn_sel_dashed.visible = false
 	btn_sel_dashed.pressed.connect(toggle_selected_dashed)
 	m_hbox.add_child(btn_sel_dashed)
@@ -18722,7 +18722,7 @@ func _setup_gui() -> void:
 	btn_sel_pdf_dual = Button.new()
 	UiIcons.apply_button_icon(btn_sel_pdf_dual, "book_open", 16.0, "Dual Page")
 	btn_sel_pdf_dual.focus_mode = Control.FOCUS_NONE
-	btn_sel_pdf_dual.tooltip_text = "Toggle Single / Dual Page PDF Layout"
+	btn_sel_pdf_dual.tooltip_text = "Two-Page View"
 	btn_sel_pdf_dual.visible = false
 	btn_sel_pdf_dual.pressed.connect(func():
 		set_pdf_dual_page(not pdf_dual_page, true)
@@ -18733,7 +18733,7 @@ func _setup_gui() -> void:
 	btn_sel_whole_pdf = Button.new()
 	UiIcons.apply_button_icon(btn_sel_whole_pdf, "select_all_pages", 16.0, "Select PDF")
 	btn_sel_whole_pdf.focus_mode = Control.FOCUS_NONE
-	btn_sel_whole_pdf.tooltip_text = "Select all pages of this PDF"
+	btn_sel_whole_pdf.tooltip_text = "Select Whole PDF"
 	btn_sel_whole_pdf.visible = false
 	btn_sel_whole_pdf.pressed.connect(select_whole_pdf_for_selection)
 	m_hbox.add_child(btn_sel_whole_pdf)
@@ -18741,7 +18741,7 @@ func _setup_gui() -> void:
 	btn_sel_lock_pdf = Button.new()
 	UiIcons.apply_button_icon(btn_sel_lock_pdf, "lock", 16.0, "Lock PDF")
 	btn_sel_lock_pdf.focus_mode = Control.FOCUS_NONE
-	btn_sel_lock_pdf.tooltip_text = "Lock PDFs in this note (unlock in Settings)"
+	btn_sel_lock_pdf.tooltip_text = "Lock PDFs (unlock in Settings)"
 	btn_sel_lock_pdf.visible = false
 	btn_sel_lock_pdf.pressed.connect(func(): set_pdf_locked(true))
 	m_hbox.add_child(btn_sel_lock_pdf)
@@ -18750,7 +18750,7 @@ func _setup_gui() -> void:
 	btn_sel_lock_img.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_lock_img, "lock", 18.0)
 	btn_sel_lock_img.focus_mode = Control.FOCUS_NONE
-	btn_sel_lock_img.tooltip_text = "Lock Images (only selectable when alone)"
+	btn_sel_lock_img.tooltip_text = "Lock Images"
 	btn_sel_lock_img.visible = false
 	btn_sel_lock_img.pressed.connect(func(): set_images_locked(not images_locked))
 	m_hbox.add_child(btn_sel_lock_img)
@@ -18758,7 +18758,7 @@ func _setup_gui() -> void:
 	btn_sel_arrange_grid = Button.new()
 	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")
 	btn_sel_arrange_grid.focus_mode = Control.FOCUS_NONE
-	btn_sel_arrange_grid.tooltip_text = "Arrange Selected Images in a Grid"
+	btn_sel_arrange_grid.tooltip_text = "Arrange in Grid"
 	btn_sel_arrange_grid.visible = false
 	btn_sel_arrange_grid.pressed.connect(arrange_selected_images_in_grid)
 	m_hbox.add_child(btn_sel_arrange_grid)
@@ -18767,7 +18767,7 @@ func _setup_gui() -> void:
 	btn_sel_add_outline.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_add_outline, "outline", 18.0)
 	btn_sel_add_outline.focus_mode = Control.FOCUS_NONE
-	btn_sel_add_outline.tooltip_text = "Add Selection to Outline"
+	btn_sel_add_outline.tooltip_text = "Add to Outline"
 	btn_sel_add_outline.pressed.connect(func():
 		add_selection_to_custom_outline(0)
 	)
@@ -18819,14 +18819,14 @@ func _setup_gui() -> void:
 	UiIcons.apply_button_icon(btn_sel_step_up, "bring_forward", 18.0)
 	btn_sel_step_up.custom_minimum_size = MENU_BTN
 	btn_sel_step_up.focus_mode = Control.FOCUS_NONE
-	btn_sel_step_up.tooltip_text = "Bring Forward One Step"
+	btn_sel_step_up.tooltip_text = "Bring Forward"
 	btn_sel_step_up.pressed.connect(func(): step_selection_order(true))
 
 	var btn_sel_step_down := Button.new()
 	UiIcons.apply_button_icon(btn_sel_step_down, "send_backward", 18.0)
 	btn_sel_step_down.custom_minimum_size = MENU_BTN
 	btn_sel_step_down.focus_mode = Control.FOCUS_NONE
-	btn_sel_step_down.tooltip_text = "Send Backward One Step"
+	btn_sel_step_down.tooltip_text = "Send Backward"
 	btn_sel_step_down.pressed.connect(func(): step_selection_order(false))
 
 	var sel_col_info := _create_color_swatch_button(MENU_BTN, 18.0, "Change Color")
@@ -18852,35 +18852,35 @@ func _setup_gui() -> void:
 	UiIcons.apply_button_icon(btn_sel_align_h, "align_horizontal", 18.0)
 	btn_sel_align_h.custom_minimum_size = MENU_BTN
 	btn_sel_align_h.focus_mode = Control.FOCUS_NONE
-	btn_sel_align_h.tooltip_text = "Align Centers Horizontally"
+	btn_sel_align_h.tooltip_text = "Align Horizontally"
 	btn_sel_align_h.pressed.connect(func(): align_selection(true))
 
 	btn_sel_align_v = Button.new()
 	UiIcons.apply_button_icon(btn_sel_align_v, "align_vertical", 18.0)
 	btn_sel_align_v.custom_minimum_size = MENU_BTN
 	btn_sel_align_v.focus_mode = Control.FOCUS_NONE
-	btn_sel_align_v.tooltip_text = "Align Centers Vertically"
+	btn_sel_align_v.tooltip_text = "Align Vertically"
 	btn_sel_align_v.pressed.connect(func(): align_selection(false))
 
 	btn_sel_reset_rot = Button.new()
 	UiIcons.apply_button_icon(btn_sel_reset_rot, "reset_rotation", 18.0)
 	btn_sel_reset_rot.custom_minimum_size = MENU_BTN
 	btn_sel_reset_rot.focus_mode = Control.FOCUS_NONE
-	btn_sel_reset_rot.tooltip_text = "Straighten (Reset Rotation)"
+	btn_sel_reset_rot.tooltip_text = "Straighten"
 	btn_sel_reset_rot.pressed.connect(reset_selection_rotation)
 
 	var btn_sel_save_stamp := Button.new()
 	btn_sel_save_stamp.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_save_stamp, "sticker", 18.0)
 	btn_sel_save_stamp.focus_mode = Control.FOCUS_NONE
-	btn_sel_save_stamp.tooltip_text = "Save as sticker"
+	btn_sel_save_stamp.tooltip_text = "Save as Sticker"
 	btn_sel_save_stamp.pressed.connect(func(): save_sticker_requested.emit())
 
 	btn_sel_group = Button.new()
 	btn_sel_group.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_group, "group", 18.0)
 	btn_sel_group.focus_mode = Control.FOCUS_NONE
-	btn_sel_group.tooltip_text = "Group Selected Objects"
+	btn_sel_group.tooltip_text = "Group"
 	btn_sel_group.visible = false
 	btn_sel_group.pressed.connect(group_or_ungroup_selection)
 
@@ -18888,7 +18888,7 @@ func _setup_gui() -> void:
 	btn_sel_to_formula.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_to_formula, "file_text", 18.0)
 	btn_sel_to_formula.focus_mode = Control.FOCUS_NONE
-	btn_sel_to_formula.tooltip_text = "Send Selection to Formula Sheet"
+	btn_sel_to_formula.tooltip_text = "Add to Formula Sheet"
 	btn_sel_to_formula.pressed.connect(func():
 		var bundle := export_selection_bundle()
 		if not bundle.is_empty():
