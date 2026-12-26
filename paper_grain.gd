@@ -6,12 +6,13 @@ extends RefCounted
 ## What a stroke wants from the paper is packed into the UV of its corners (see pack()). Ink without
 ## UVs, text and pictures have small ones and are left alone.
 
-const NAMES := ["Drawing Paper", "Rough Paper", "Canvas", "Washi"]
+const NAMES := ["Drawing Paper", "Rough Paper", "Canvas", "Washi", "Laid Paper", "Granules", "Newsprint", "Fibers"]
 const SIDE := 512                        # of the picture of the paper, in pixels
 const SPAN := 256.0                      # how much of a page it covers at size 1
 
 const CODE_VERTEX := """
 uniform sampler2D paper : repeat_enable, filter_linear_mipmap;
+uniform sampler2D paper_b : repeat_enable, filter_linear_mipmap;
 varying flat vec2 grit;
 varying highp vec2 on_paper;
 void vertex() {
@@ -24,7 +25,13 @@ const CODE_FRAGMENT := """
 		float kind = floor(grit.x / 8.0) - 1.0;
 		float tooth = (grit.x - 8.0 * (kind + 1.0)) / 7.0;
 		float settle = (grit.y - 8.0 * floor(grit.y / 8.0)) / 7.0;
-		vec4 all = texture(paper, on_paper);
+		vec4 all;
+		if (kind > 3.5) {
+			kind -= 4.0;
+			all = texture(paper_b, on_paper);
+		} else {
+			all = texture(paper, on_paper);
+		}
 		float high = kind < 0.5 ? all.r : (kind < 1.5 ? all.g : (kind < 2.5 ? all.b : all.a));
 		// Seen from far away the grain turns into an even tone.
 		float far = max(length(dFdx(on_paper)), length(dFdy(on_paper))) * 512.0;
@@ -40,20 +47,31 @@ const CODE_FRAGMENT := """
 
 static var _mat: ShaderMaterial
 static var _tex: ImageTexture
+static var _tex2: ImageTexture
 
 
-static func picture() -> Image:
-	return load("res://paper_grain.res") as Image
+## Each picture holds four papers, one per channel.
+static func picture(second := false) -> Image:
+	return load("res://paper_grain2.res" if second else "res://paper_grain.res") as Image
 
 
 static func texture() -> ImageTexture:
 	if _tex == null:
-		var img := picture()
-		if img != null and not img.has_mipmaps():
-			img = img.duplicate()
-			img.generate_mipmaps()
-		_tex = ImageTexture.create_from_image(img) if img != null else ImageTexture.new()
+		_tex = _textured(picture())
 	return _tex
+
+
+static func texture2() -> ImageTexture:
+	if _tex2 == null:
+		_tex2 = _textured(picture(true))
+	return _tex2
+
+
+static func _textured(img: Image) -> ImageTexture:
+	if img != null and not img.has_mipmaps():
+		img = img.duplicate()
+		img.generate_mipmaps()
+	return ImageTexture.create_from_image(img) if img != null else ImageTexture.new()
 
 
 ## For everything that draws ink.
@@ -63,6 +81,7 @@ static func material() -> ShaderMaterial:
 		_mat.shader = Shader.new()
 		_mat.shader.code = "shader_type canvas_item;\n" + CODE_VERTEX + "void fragment() {\n" + CODE_FRAGMENT + "}\n"
 		_mat.set_shader_parameter("paper", texture())
+		_mat.set_shader_parameter("paper_b", texture2())
 	return _mat
 
 
@@ -70,7 +89,7 @@ static func material() -> ShaderMaterial:
 static func pack(kind: int, tooth: float, settle: float, size: float) -> Vector2:
 	if tooth <= 0.0 and settle <= 0.0:
 		return Vector2.ZERO
-	return Vector2(8.0 * (clampi(kind, 0, 3) + 1) + 7.0 * clampf(tooth, 0.0, 1.0), 8.0 * clampi(roundi(8.0 * log(clampf(size, 0.25, 8.0) * 4.0) / log(2.0)), 0, 40) + 7.0 * clampf(settle, 0.0, 1.0))
+	return Vector2(8.0 * (clampi(kind, 0, NAMES.size() - 1) + 1) + 7.0 * clampf(tooth, 0.0, 1.0), 8.0 * clampi(roundi(8.0 * log(clampf(size, 0.25, 8.0) * 4.0) / log(2.0)), 0, 40) + 7.0 * clampf(settle, 0.0, 1.0))
 
 
 ## Back from pack(): [kind, tooth, settle, size]

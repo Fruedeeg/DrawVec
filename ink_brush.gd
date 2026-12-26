@@ -9,15 +9,17 @@ extends RefCounted
 ## drawn. Everything is measured in widths of the stroke, so it scales along with it.
 
 const PaperGrain := preload("res://paper_grain.gd")
+const Paint := preload("res://paint.gd")
+const Mixbox := preload("res://addons/mixbox/mixbox.gd")
 
-enum Body { LINE, BRISTLES, STAMPS, PATTERN, OUTLINE, RIBBON, SKETCH, HATCHING, WASH, BRANCH }
+enum Body { LINE, BRISTLES, STAMPS, PATTERN, OUTLINE, RIBBON, SKETCH, HATCHING, WASH, BRANCH, THREADS, TIP }
 
-const BODY_NAMES := ["Line", "Bristles", "Shapes", "Pattern", "Outline", "Ribbon", "Sketch", "Hatching", "Wash", "Branches"]
-const BODY_HINTS := ["One solid line", "Many hairs side by side", "Shapes placed along the way", "A pattern that repeats", "Only the edges", "A band that turns over", "Thin lines that connect to what is nearby", "Slanted lines, as for shading", "Watercolor in several thin coats", "Twigs that grow out of the line"]
+const BODY_NAMES := ["Line", "Bristles", "Shapes", "Pattern", "Outline", "Ribbon", "Sketch", "Hatching", "Paint", "Branches", "Threads", "Real Tip"]
+const BODY_HINTS := ["One solid line", "Many hairs side by side", "Shapes placed along the way", "A pattern that repeats", "Only the edges", "A band that turns over", "Thin lines that connect to what is nearby", "Slanted lines, as for shading", "For pencils, ink and watercolor, with real edges, bristles and paper", "Twigs that grow out of the line", "Fine threads on springs that swing behind the pen", "Prints of charcoal, bristles, sponges and more, one after another"]
 
 ## key: [name, lowest, highest, step, default, hint]
 const PARAMS := {
-	"body": ["Type", 0, 9, 1, 0, ""],
+	"body": ["Type", 0, 11, 1, 0, ""],
 	# line and outline
 	"edge": ["Roughness", 0.0, 1.0, 0.05, 0.0, "Uneven edges, like ink on rough paper"],
 	"edge_len": ["Grain Size", 0.1, 3.0, 0.05, 0.6, ""],
@@ -49,10 +51,49 @@ const PARAMS := {
 	"sides": ["Alternate Sides", 0.0, 2.0, 0.05, 0.0, "Left, right, left, like footsteps"],
 	"load": ["Paint Load", 0.0, 300.0, 5.0, 0.0, "How far the paint lasts, in line widths. Off never runs out."],
 	"lift": ["Light Touch", 0.0, 1.0, 0.05, 0.0, "Pressing lightly puts fewer bristles on the paper"],
-	"relief": ["Thick Paint", 0.0, 1.0, 0.05, 0.0, "Ridges that catch the light"],
-	# wash
-	"bleed": ["Bleeding", 0.0, 1.0, 0.05, 0.4, "How unevenly the coats run out"],
-	"cloud": ["Uneven Pigment", 0.0, 1.0, 0.05, 0.4, "Darker and lighter spots inside"],
+	"relief": ["Thick Paint", 0.0, 1.0, 0.05, 0.0, "How high the paint stands. It catches the light."],
+	"knife": ["Knife Ridges", 0.0, 1.0, 0.05, 0.0, "From fine bristle marks to the few hard ridges of a knife"],
+	"lip": ["Raised Rim", 0.0, 1.0, 0.05, 0.0, "Paint squeezed out to the sides"],
+	"skin": ["Surface Grain", 0.0, 1.0, 0.05, 0.0, "Small bumps and pits all over the paint"],
+	"gloss": ["Shine", 0.0, 1.0, 0.05, 0.0, "Wet oil shines, gouache is matte"],
+	"marble": ["Streaky Color", 0.0, 1.0, 0.05, 0.0, "The second color runs through the paint in streaks"],
+	"tear": ["Torn Edge", 0.0, 1.0, 0.05, 0.0, "Lumps are missing at the edge"],
+	"model": ["Light and Shade", 0.0, 1.0, 0.05, 0.0, "Every piece gets a bright and a dark side"],
+	# nib and ink
+	"nib": ["Broad Nib", 0, 1, 1, 0, "Thick and thin by direction, with slanted ends"],
+	"nib_turn": ["Nib Angle", 0.0, 360.0, 5.0, 40.0, ""],
+	"nib_thin": ["Thinnest Line", 0.02, 0.6, 0.02, 0.1, ""],
+	"pool": ["Shading", 0.0, 1.0, 0.05, 0.0, "Slow strokes get dark, quick ones stay pale"],
+	"sheen": ["Sheen", 0.0, 1.0, 0.05, 0.0, "The second color shines where much ink dried"],
+	"rail": ["Split Nib", 0.0, 1.0, 0.05, 0.0, "Press hard and the line breaks into two rails"],
+	"skip": ["Skips", 0.0, 1.0, 0.05, 0.0, "The ink doesn't always come"],
+	"seep": ["Soaks In", 0.0, 1.0, 0.05, 0.0, "Soft paper drinks the ink"],
+	"foil": ["Metal", 0.0, 1.0, 0.05, 0.0, "Mirrors the light. It moves when you move the page."],
+	"glitter": ["Glitter", 0.0, 1.0, 0.05, 0.0, "Flakes that sparkle when you move the page"],
+	"craft": ["Material", 0, 10, 1, 0, ""],
+	"felt": ["Felt", 0.0, 1.0, 0.05, 0.0, "Fibers and uneven ink, as from a real marker"],
+	# real tips
+	"print": ["Tip", 0, 23, 1, 0, ""],
+	"hard": ["Contrast", 0.0, 1.0, 0.05, 0.3, "Low is soft, high keeps only the strongest marks"],
+	# threads
+	"threads": ["Threads", 1, 48, 1, 14, ""],
+	"pull": ["Springs", 0.02, 1.0, 0.02, 0.3, "Weak springs swing far out"],
+	"swing": ["Swing", 0.0, 0.97, 0.01, 0.6, "How long they keep moving"],
+	"flow": ["Drift", 0.0, 1.0, 0.05, 0.0, "Currents on the page carry them along"],
+	"fall": ["Gravity", -1.0, 1.0, 0.05, 0.0, "Pulls them down, or up"],
+	"whirl": ["Spin", 0.0, 1.0, 0.05, 0.0, "They circle around the pen"],
+	"dab": ["Short Strokes", 0.0, 20.0, 0.25, 0.0, "Lifts again and again, every so many line widths"],
+	"weave": ["Canvas Below", 0.0, 1.0, 0.05, 0.0, "The paper chosen under Texture shows through the paint"],
+	# paint
+	"build": ["Build-Up", 0.0, 1.0, 0.05, 0.0, "How much darker a stroke gets where it crosses itself"],
+	"glaze": ["Glaze", 0, 1, 1, 0, "Colors below shine through and mix, so yellow over blue turns green"],
+	"rough": ["Rough Edge", 0.0, 1.5, 0.05, 0.0, "Ink that frays on the paper, more so with a light touch"],
+	"streak": ["Bristle Marks", 0.0, 1.0, 0.05, 0.0, "Lighter and darker lines along the stroke"],
+	"hairs": ["Bristles", 2, 80, 1, 24, ""],
+	"parch": ["Dryness", 0.0, 1.0, 0.05, 0.0, "Bristles skip over the paper. Pressing harder helps."],
+	"melt": ["Soft Grain", 0.0, 1.0, 0.05, 0.4, "Low is crisp like chalk, high is smooth like graphite"],
+	"bleed": ["Bleeding", 0.0, 1.0, 0.05, 0.0, "The water runs out unevenly"],
+	"cloud": ["Uneven Pigment", 0.0, 1.0, 0.05, 0.0, "Darker and lighter spots inside"],
 	"bloom": ["Blooms", 0.0, 1.0, 0.05, 0.0, "Rings where extra water pushed the pigment away"],
 	# branches
 	"sprout": ["Spacing", 0.15, 12.0, 0.05, 1.6, ""],
@@ -65,8 +106,11 @@ const PARAMS := {
 	"stem": ["Stem", 0, 1, 1, 1, "Draws the line itself too"],
 	# ribbon, sketch, hatching
 	"twist": ["Twist Length", 1.0, 30.0, 0.5, 9.0, "How far until the band has turned over"],
-	"web": ["Reach", 1.0, 20.0, 0.5, 6.0, "How far away the lines still connect"],
+	"web": ["Reach", 1.0, 60.0, 0.5, 6.0, "How far away the lines still connect"],
 	"web_amt": ["Connections", 0.05, 1.0, 0.05, 0.4, ""],
+	"web_ink": ["Link Strength", 0.02, 1.0, 0.02, 1.0, "How dark the connections are"],
+	"web_kind": ["Connect With", 0, 5, 1, 0, ""],
+	"web_all": ["Other Lines Too", 0, 1, 1, 0, "Also connects to lines you drew before with this pen"],
 	"hatch_turn": ["Direction", 0.0, 180.0, 5.0, 45.0, "Of the lines, on the page"],
 	"hatch_gap": ["Line Distance", 0.08, 2.0, 0.02, 0.3, ""],
 	"cross": ["Cross Lines", 0, 2, 1, 0, ""],
@@ -107,7 +151,7 @@ const PARAMS := {
 	# paper
 	"tooth": ["Paper Grain", 0.0, 1.0, 0.05, 0.0, "The paper shows where there is little ink"],
 	"settle": ["Settling", 0.0, 1.0, 0.05, 0.0, "Pigment gathers in the pits of the paper"],
-	"grit_kind": ["Paper", 0, 3, 1, 0, ""],
+	"grit_kind": ["Paper", 0, 7, 1, 0, ""],
 	"grit_size": ["Grain Size", 0.25, 8.0, 0.05, 1.0, ""],
 	# accidents
 	"feather": ["Feathering", 0.0, 2.0, 0.05, 0.0, "Ink creeps into the paper in fine hairs"],
@@ -133,34 +177,43 @@ const PARAMS := {
 ## What every body can do with its ink. Any of these, or the ones in FINE, needs a color of its own for
 ## every corner; without them a brush is drawn the simpler and faster way.
 const INK := ["opacity", "tint", "hue", "sat", "val", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each"]
-const FINE := ["soft", "wet", "glow", "across", "side", "twin", "relief", "tooth", "settle", "pick", "feather"]
+const FINE := ["soft", "wet", "glow", "across", "side", "twin", "relief", "tooth", "settle", "pick", "feather", "build", "glaze", "rough", "streak", "marble", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "model"]
 ## For every brush: the paper it is drawn on, and mixing with what is already there.
-const SHARED := ["tooth", "settle", "grit_kind", "grit_size", "pick", "paint", "drag", "drip", "drip_len"]
+const SHARED := ["tooth", "settle", "melt", "grit_kind", "grit_size", "build", "glaze", "pick", "paint", "drag", "drip", "drip_len"]
 const SIGNED := ["hue", "sat", "val"]    # random inputs push these both ways
 const MOST_LAYERS := 3                   # besides the pen itself
 
 const PAPER_NAMES := ["Rough", "Canvas", "Lines", "Dots", "Fibers"]
 
+const CRAFT_NAMES := ["Plain", "Satin Stitch", "Rope", "Knitting", "Pearls", "Sequins", "Stripes", "Checks", "Dots", "Braid", "Zipper"]
+
+const TIP_NAMES := ["Soft Round", "Round", "Pencil Side", "Charcoal", "Chalk", "Pastel", "Round Bristle", "Flat Bristle", "Fan", "Dry Brush", "Sponge", "Cloth",
+	"Splash", "Speckles", "Fine Spray", "Water Drop", "Wash", "Foliage", "Grass", "Fur", "Cloud", "Stone", "Roller", "Knife"]
+
+const WEB_NAMES := ["Lines", "Short Lines", "Fur", "Arcs", "Long Lines", "Corners"]
+
 const CAP_NAMES := ["Round", "Flat", "Pointed"]
 
 ## Which of PARAMS a body uses, in the order they are shown.
 const USES := [
-	["edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "paper", "paper_kind", "paper_size", "paper_fix", "core", "halo", "shadow", "offset", "soft", "wet", "glow", "across", "side", "twin", "relief", "feather", "blob"],
+	["edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "paper", "paper_kind", "paper_size", "paper_fix", "core", "halo", "shadow", "offset", "soft", "wet", "glow", "across", "side", "twin", "relief", "feather", "blob", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "rough"],
 	["count", "thick", "spread", "dry", "fray", "edge", "paper", "paper_kind", "paper_size", "paper_fix", "pulse", "pulse_len", "wiggle", "wiggle_len", "mix", "shadow", "offset", "glow", "across", "load", "lift", "relief", "side", "twin"],
-	["gap", "size", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "shape_b", "snap", "press", "paper", "paper_kind", "paper_size", "paper_fix", "wiggle", "wiggle_len", "mix", "shadow", "offset", "soft", "wet"],
+	["gap", "size", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "shape_b", "snap", "press", "paper", "paper_kind", "paper_size", "paper_fix", "wiggle", "wiggle_len", "mix", "model", "shadow", "offset", "soft", "wet"],
 	["tile_len", "tile_h", "line", "press", "wiggle", "wiggle_len", "mix", "shadow", "offset"],
 	["line", "edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "core", "shadow", "offset", "glow"],
 	["twist", "edge", "edge_len", "wiggle", "wiggle_len", "shadow", "offset", "glow"],
-	["web", "web_amt", "line", "wiggle", "wiggle_len", "mix", "offset", "glow"],
+	["web_kind", "web", "web_amt", "web_ink", "web_all", "line", "wiggle", "wiggle_len", "mix", "offset", "glow"],
 	["hatch_turn", "hatch_gap", "line", "cross", "edge", "edge_len", "pulse", "pulse_len", "mix", "shadow", "offset"],
-	["bleed", "cloud", "bloom", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "across", "side", "twin", "feather", "blob", "offset"],
-	["sprout", "grow", "grow_turn", "curl", "fork", "chaos", "tip", "stem", "line", "follow", "press", "mix", "shadow", "offset", "wiggle", "wiggle_len"],
+	["rough", "edge_len", "streak", "hairs", "parch", "load", "lift", "relief", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "dab", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "bleed", "cloud", "bloom", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "glow", "across", "side", "twin", "feather", "blob", "cap", "shadow", "offset"],
+	["sprout", "grow", "grow_turn", "curl", "fork", "chaos", "tip", "stem", "line", "follow", "press", "mix", "model", "shadow", "offset", "wiggle", "wiggle_len"],
+	["threads", "line", "spread", "tooth", "pull", "swing", "flow", "fall", "whirl", "chaos", "press", "mix", "shadow", "offset", "wiggle", "wiggle_len"],
+	["print", "gap", "size", "hard", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "lift", "press", "relief", "gloss", "skin", "wet", "cloud", "load", "mix", "offset", "wiggle", "wiggle_len"],
 ]
 
 ## What can follow the pen: a parameter's value is multiplied by what an input says.
 const DRIVEN := ["edge", "pulse", "wiggle", "core", "halo", "shadow", "mix", "line", "thick", "spread", "dry", "fray", "gap", "size", "size_rand",
-	"scatter", "amount", "turn", "turn_rand", "squash", "density", "sides", "tile_h", "offset", "paper", "web", "web_amt",
-	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout"]
+	"scatter", "amount", "turn", "turn_rand", "squash", "density", "sides", "tile_h", "offset", "paper", "web", "web_amt", "web_ink",
+	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl"]
 
 ## Inputs: [name, hint, has to be written down while drawing]
 const INPUTS := {
@@ -261,6 +314,10 @@ var _at_b := 0
 var _fine := 0.2                         # points closer together than this add nothing one could see
 var _most := INF                         # longest piece that may stay straight
 var _my := PackedVector2Array()          # a shape of the user's own
+var _near := PackedVector2Array()        # places on other lines a sketch may connect to
+var _pieces := false                     # made of single prints or shapes
+var _joins := false
+var _joined := PackedVector2Array()
 var _past := PackedVector2Array()        # where a sketch has been
 var _full := 1.0                         # usual width of the stroke
 var _seed := 0
@@ -286,11 +343,23 @@ var _side := 0.0
 var _twin := 0.0
 var _relief := 0.0
 var _pick := 0.0
+var _got2 := Color.BLACK
+var _nib := false
+var _nib_field := false
+var _th_p := PackedVector2Array()       # threads: where they are, how they move, their ends with the side and half width
+var _th_v := PackedVector2Array()
+var _th_l := PackedVector2Array()
+var _th_r := PackedVector2Array()
+var _th_h := PackedFloat32Array()
+var _th_at := Vector2.ZERO
+var _dab_no := -1                       # which of the short strokes this is
+var _dab_at := Vector2.ZERO             # and where it began
 var _got := Color.BLACK                  # what a brush that picks up color carries right now
-var _edge_c2 := PackedColorArray()
-var _edge_m := PackedVector2Array()
-var _hair_at := 0.0                      # where the next hair, drip and blot are due
-var _drip_at := INF
+## Draws the stroke if its look is made by the shader, see paint.gd.
+var paint: Paint.Painter = null
+var _page := 0                           # of the book of looks
+var _row_moves := false                  # some of it follows the pen
+var _drip_at := INF                      # where the next drip and blot are due
 var _blot_at := INF
 var _raw := Vector2.ZERO                 # the last point fed
 var _raw_w := 0.0
@@ -308,12 +377,12 @@ static func value(look: Dictionary, key: String) -> float:
 
 ## Everything a kind of brush can be set to.
 static func uses(body: int) -> Array:
-	return USES[clampi(body, 0, 9)] + INK + SHARED
+	return USES[clampi(body, 0, 11)] + INK + SHARED
 
 
 ## Whether a brush needs a color of its own for every corner.
 static func is_rich(look: Dictionary) -> bool:
-	if look.has("grad") or int(look.get("body", 0)) == Body.WASH:
+	if look.has("grad") or int(look.get("body", 0)) in [Body.WASH, Body.THREADS, Body.TIP] or look.has("near"):
 		return true
 	var by: Dictionary = look.get("by", {})
 	for k: String in INK + FINE:
@@ -368,6 +437,8 @@ static func tidy(look: Dictionary, layer := false) -> Dictionary:
 	var grad := tidy_grad(look.get("grad"))
 	if not grad.is_empty():
 		t["grad"] = grad
+	if look.has("near") and int(t.get("body", 0)) == Body.SKETCH:
+		t["near"] = str(look["near"])
 	if layer:
 		var ink := str(look.get("ink", ""))
 		if ink == "2" or (ink != "" and Color.html_is_valid(ink)):
@@ -409,10 +480,14 @@ static func channels(look: Dictionary) -> PackedStringArray:
 			for e: Array in list:
 				if INPUTS[e[0]][2] and not out.has(e[0]):
 					out.append(e[0])
-		if value(l, "lift") > 0.0 and not out.has("pressure"):
+		if (value(l, "lift") + value(l, "rough") + value(l, "parch") + value(l, "relief") + value(l, "rail") + value(l, "skip") > 0.0) and int(l.get("body", 0)) in [Body.LINE, Body.WASH, Body.BRISTLES] and not out.has("pressure"):
 			out.append("pressure")
+		if value(l, "pool") > 0.0 and not out.has("speed"):
+			out.append("speed")
+		if value(l, "side") > 0.0 and not out.has("lean"):
+			out.append("lean")
 		if value(l, "pick") > 0.0 and not out.has("mix_r"):
-			out.append_array(PackedStringArray(["mix_r", "mix_g", "mix_b", "mix_a"]))
+			out.append_array(PackedStringArray(["mix_r", "mix_g", "mix_b", "mix_a", "mix2_r", "mix2_g", "mix2_b", "mix2_a"] if is_painted(l) else ["mix_r", "mix_g", "mix_b", "mix_a"]))
 	return out
 
 
@@ -421,9 +496,9 @@ static func channels(look: Dictionary) -> PackedStringArray:
 static var _ramps := {}
 
 
-## 65 colors from one end of the gradient to the other, mixed the way the eye sees them.
-static func ramp(c1: Color, c2: Color, grad: Array) -> PackedColorArray:
-	var key := hash([c1, c2, grad])
+## 65 colors from one end of the gradient to the other, mixed the way the eye sees them, or like paint.
+static func ramp(c1: Color, c2: Color, grad: Array, pigment := false) -> PackedColorArray:
+	var key := hash([c1, c2, grad, pigment])
 	_lock.lock()
 	var got: PackedColorArray = _ramps.get(key, PackedColorArray())
 	_lock.unlock()
@@ -431,19 +506,22 @@ static func ramp(c1: Color, c2: Color, grad: Array) -> PackedColorArray:
 		return got
 	var at := PackedFloat32Array([0.0, 1.0])
 	var labs := [_lab(c1), _lab(c2)]
+	var inks := [c1, c2]
 	if not grad.is_empty():
 		at.clear()
 		labs = []
+		inks = []
 		for e: Array in grad:
 			at.append(e[0])
-			labs.append(_lab(c1 if e[1] == "1" else (c2 if e[1] == "2" else Color.html(e[1]))))
+			inks.append(c1 if e[1] == "1" else (c2 if e[1] == "2" else Color.html(e[1])))
+			labs.append(_lab(inks[-1]))
 	var k := 0
 	for i in 65:
 		var t := i / 64.0
 		while k < at.size() - 2 and t > at[k + 1]:
 			k += 1
 		var f := clampf((t - at[k]) / maxf(0.0001, at[k + 1] - at[k]), 0.0, 1.0)
-		got.append(_from_lab((labs[k] as Vector3).lerp(labs[k + 1], f)))
+		got.append(mix_paint(Color(inks[k], 1.0), Color(inks[k + 1], 1.0), f) if pigment else _from_lab((labs[k] as Vector3).lerp(labs[k + 1], f)))
 	if grad.is_empty():
 		got[0] = Color(c1, 1.0)
 		got[64] = Color(c2, 1.0)
@@ -536,16 +614,21 @@ static func reach(look: Dictionary) -> float:
 	match int(look.get("body", 0)):
 		Body.BRISTLES:
 			r = 0.5 * value(look, "spread") + 0.2 * value(look, "fray") + 0.1
-		Body.STAMPS:
+		Body.SKETCH:
+			if look.has("near") or value(look, "web_kind") > 1.0:
+				r = 0.5 + value(look, "web") * [1.0, 0.7, 0.5, 1.0, 0.5, 1.0][int(value(look, "web_kind"))]
+		Body.STAMPS, Body.TIP:
 			r = value(look, "scatter") + 0.75 * value(look, "size") + value(look, "sides") + 0.5 * value(look, "snap")
 		Body.PATTERN:
 			r = 0.5 * value(look, "tile_h") + 0.5 * value(look, "line")
 		Body.HATCHING:
 			r = 0.6
 		Body.WASH:
-			r = 0.5 + 0.5 * value(look, "bleed")
+			r = 0.5 + 0.5 * value(look, "bleed") + 0.5 * value(look, "rough") + 0.25 * value(look, "feather") + 0.4 * value(look, "seep")
 		Body.BRANCH:
 			r = 0.5 + value(look, "grow") * 1.7 + value(look, "tip")
+		Body.THREADS:
+			r = 0.6 * value(look, "spread") + 2.0 * value(look, "swing") + 3.0 * value(look, "flow") + 4.0 * absf(value(look, "fall"))
 	for l: Dictionary in layers(look):
 		r = maxf(r, reach(l) * value(l, "wide"))
 	return maxf(r, 0.5 + 0.9 * value(look, "glow")) * (1.0 + 0.6 * value(look, "pulse")) + 0.5 * value(look, "halo") + value(look, "wiggle") + absf(value(look, "offset")) + 0.6 * value(look, "shadow") \
@@ -577,6 +660,7 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 	_offset = _v["offset"]
 	_paper = _v["paper"]
 	_body = int(_v["body"])
+	_nib = _v["nib"] > 0.5 and _body in [Body.LINE, Body.WASH]
 	if look.has("art"):
 		_my = _unpack_art(look["art"])
 	_full = maxf(full_width, 0.01)
@@ -587,6 +671,12 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 	_soft = _v["soft"]
 	if _body == Body.STAMPS and _v["snap"] > 0.5:
 		_grid = maxf(0.1, _v["gap"]) * _full
+	_pieces = _body in [Body.STAMPS, Body.TIP]
+	if look.has("near"):
+		_near = unpack_near(look["near"])
+	# Tips set down so close that they are meant as one line get joined, or their corners would show.
+	_joins = _body == Body.STAMPS and _grid <= 0.0 and int(_v["shape"]) in [0, 1, 2, 3, 18] and _v["scatter"] + _v["sides"] + _v["turn_rand"] + _v["size_rand"] + _v["shape_b"] + _v["soft"] + _v["wet"] + _paper + _mix + _v["model"] + _v["hue_rand"] + _v["sat_rand"] + _v["val_rand"] <= 0.0 \
+		and _v["amount"] < 2.0 and _v["density"] >= 1.0 and _v["spin"] <= 10.0 and _v["opacity"] >= 0.99 and _v["gap"] <= 0.35
 	var every: float = _every()
 	if every > 0.0:
 		_step_no = ceili(start / every - 0.0001)
@@ -603,13 +693,13 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 		Body.LINE:
 			if _paper > 0.0 and not rich:
 				strips = PAPER_ROWS
-	_hair_at = start
 	if _v["drip"] > 0.0:
 		_drip_at = start + _drip_gap(0)
 	if _v["blob"] > 0.0:
 		_blot_at = start + 14.0 + 26.0 * _r(611)
 	_by = look.get("by", {})
 	if not _by.is_empty():
+		_v["full"] = snappedf(_full * 0.5, 0.05)
 		_base = _v.duplicate()
 	_edges.resize((strips + 3) * 2)
 	_on.resize(strips + 3)
@@ -623,7 +713,7 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 		if is_layer and look.has("ink"):
 			_c1 = _c2 if look["ink"] == "2" else Color.html(look["ink"])
 			_hued = false
-		_ramp = ramp(_c1, _c2, look.get("grad", []))
+		_ramp = ramp(_c1, _c2, look.get("grad", []), _body in [Body.WASH, Body.BRISTLES] and _v["tooth"] + _v["glaze"] + _v["streak"] + _v["relief"] + _v["sheen"] + _twin_of(look) > 0.0)
 		_jit = Vector3(_v["hue_rand"], _v["sat_rand"], _v["val_rand"])
 		_each = Vector3(_v["hue_each"] * (_r(501) * 2.0 - 1.0), _v["sat_each"] * (_r(502) * 2.0 - 1.0), _v["val_each"] * (_r(503) * 2.0 - 1.0))
 		_soft = _v["soft"]
@@ -636,10 +726,9 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 		_pick = _v["pick"]
 		_got = Color(_c1, 1.0 if _v["paint"] > 0.0 else 0.35)
 		grit = PaperGrain.pack(int(_v["grit_kind"]), _v["tooth"], _v["settle"], _v["grit_size"])
-		if _relief > 0.0 and _body == Body.BRISTLES:
-			_edge_c2.resize(strips + 3)
-			_edge_m.resize(strips + 3)
-		if _body == Body.LINE and (_soft > 0.0 or _wet > 0.0 or _across > 0.0 or _paper > 0.0 or _side > 0.0 or _twin > 0.0 or _relief > 0.0 or _by.has("soft") or _by.has("wet") or _by.has("across") or _by.has("paper") or _by.has("side") or _by.has("twin") or _by.has("relief")):
+		if _paints(look):
+			_start_paint(look, seed_no)
+		if paint == null and _body == Body.LINE and (_soft > 0.0 or _wet > 0.0 or _across > 0.0 or _paper > 0.0 or _side > 0.0 or _twin > 0.0 or _relief > 0.0 or _by.has("soft") or _by.has("wet") or _by.has("across") or _by.has("paper") or _by.has("side") or _by.has("twin") or _by.has("relief")):
 			_xs = PackedFloat32Array([-1.0, -0.8, -0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0]) if _paper > 0.0 else PackedFloat32Array([-1.0, -0.92, -0.74, -0.45, 0.0, 0.45, 0.74, 0.92, 1.0])
 	_measure()
 	if not is_layer:
@@ -660,26 +749,29 @@ const PAPER_ROWS := 7                     # a line on rough paper is made of thi
 
 
 func _measure() -> void:
-	var fine: float = [0.16, 0.42, 0.22, 0.22, 0.16, 0.16, 0.5, 0.1, 0.2, 0.2][_body]
+	var fine: float = [0.16, 0.42, 0.22, 0.22, 0.16, 0.16, 0.5, 0.1, 0.2, 0.2, 0.15, 0.22][_body]
+	if _nib:
+		fine = 0.08
 	var most := INF
-	if _body == Body.BRISTLES and _v["lift"] + _v["load"] + _v["relief"] > 0.0:
-		fine = 0.22
-	if _edge > 0.0 and _body != Body.STAMPS and _body != Body.PATTERN:
+	if _edge > 0.0 and not _pieces and _body != Body.PATTERN and paint == null:
 		most = maxf(0.12, _edge_len * 0.5)
 		fine = minf(fine, most * 0.7)
-	if _body == Body.WASH:
-		most = clampf(_edge_len * 0.4, 0.2, 0.5)
+	if paint != null:
+		# A field rounds every bend by itself, a band has to follow it.
+		fine = 0.2 if paint.field else clampf(1.1 / _full, 0.06, 0.4)
+		if not _by.is_empty() or _pick > 0.0 or _jit != Vector3.ZERO:
+			most = 0.8
 	elif _body == Body.BRANCH:
 		most = 1.0
-	if _v["feather"] > 0.0 or _by.has("feather"):
-		most = minf(most, 0.35)
+	elif _body == Body.THREADS:
+		most = 0.5
 	if _v["drip"] > 0.0 or _v["blob"] > 0.0 or _pick > 0.0:
 		most = minf(most, 1.0)
 	if _wiggle > 0.0:
 		most = minf(most, _wiggle_len / 7.0)
 	if _pulse > 0.0:
 		most = minf(most, _pulse_len / 7.0)
-	if _body == Body.BRISTLES or _dash_on > 0.0 or (_body == Body.LINE and _paper > 0.0):
+	if (_body == Body.BRISTLES and paint == null) or _dash_on > 0.0 or (_body == Body.LINE and _paper > 0.0):
 		most = minf(most, 1.1)
 		if _paper > 0.0:
 			most = minf(most, maxf(0.24, _v["paper_size"] * 0.8))
@@ -693,7 +785,7 @@ func _measure() -> void:
 		most = minf(most, 1.5)
 	elif _body == Body.PATTERN:
 		most = minf(most, _every() / 5.0)
-	if rich and _body == Body.LINE and _xs.size() > 2 and _paper <= 0.0 and _edge <= 0.0:
+	if rich and paint == null and _body == Body.LINE and _xs.size() > 2 and _paper <= 0.0 and _edge <= 0.0:
 		fine = 0.28
 	if rich and _body in [Body.LINE, Body.OUTLINE, Body.RIBBON, Body.SKETCH, Body.BRISTLES] and (_jit != Vector3.ZERO or not _by.is_empty()):
 		most = minf(most, 1.0)
@@ -743,15 +835,21 @@ func copy() -> RefCounted:
 	c._sec_n = _sec_n.duplicate()
 	c._sec_u = _sec_u.duplicate()
 	c._sec_w = _sec_w.duplicate()
-	for k in ["_offset", "_paper", "_by", "_base", "_at", "_at_b", "_fine", "_most", "_my", "rich", "_c1", "_c2", "_dark", "_lift", "_hued", "_ramp", "_wide", "_now", "_each", "_jit", "_soft", "_wet", "_glow", "_across", "_xs", "grit", "_side", "_twin", "_relief", "_pick", "_got", "_hair_at", "_drip_at", "_blot_at"]:
+	for k in ["_offset", "_paper", "_by", "_base", "_at", "_at_b", "_fine", "_most", "_my", "rich", "_c1", "_c2", "_dark", "_lift", "_hued", "_ramp", "_wide", "_now", "_each", "_jit", "_soft", "_wet", "_glow", "_across", "_xs", "grit", "_side", "_twin", "_relief", "_pick", "_got", "_got2", "_th_at", "_nib", "_nib_field", "_dab_no", "_dab_at", "_drip_at", "_blot_at", "_page", "_row_moves", "_pieces", "_joins", "_joined", "_near"]:
 		c.set(k, get(k))
 	if rich:
 		c._rows = _rows.duplicate(true)
 		c._rows_c = _rows_c.duplicate(true)
 		c._row_on = _row_on.duplicate()
 		c._edge_c = _edge_c.duplicate()
-		c._edge_c2 = _edge_c2.duplicate()
-		c._edge_m = _edge_m.duplicate()
+	if paint != null:
+		c.paint = paint.copy()
+	if not _th_p.is_empty():
+		c._th_p = _th_p.duplicate()
+		c._th_v = _th_v.duplicate()
+		c._th_l = _th_l.duplicate()
+		c._th_r = _th_r.duplicate()
+		c._th_h = _th_h.duplicate()
 	for e: Array in subs:
 		c.subs.append([e[0], e[1].copy()])
 	c._past = _past.duplicate()
@@ -762,6 +860,8 @@ func copy() -> RefCounted:
 func _every() -> float:
 	if _grid > 0.0:
 		return _grid / _full * 0.6
+	if _body == Body.TIP:
+		return maxf(0.04 * _v["amount"], _v["gap"] * _v["size"])
 	if _body == Body.STAMPS:
 		return maxf((0.07 if not rich or _soft <= 0.0 else 0.16) if _v["amount"] < 2.0 else 0.22, _v["gap"] * _v["size"])
 	if _body == Body.PATTERN:
@@ -825,13 +925,13 @@ func end() -> void:
 			_tile(true, _band_b)
 			_next += _every()
 			_step_no += 1
-	elif _body != Body.STAMPS:
+	elif not _pieces:
 		_cap(_dir, _band_b)
 
 
 func _unit(wa: float, wb: float) -> float:
 	var w := (wa + wb) * 0.5
-	if _body == Body.STAMPS or _body == Body.PATTERN:
+	if _pieces or _body == Body.PATTERN:
 		w = lerpf(_full, w, _press)
 	return maxf(w, _full * 0.2)
 
@@ -841,7 +941,7 @@ func _push(p: Vector2, w: float, band: int) -> void:
 		_dir = (p - _pb).normalized()
 		_have = 2
 		_section(_pb, _dir, _wb, _u, _band_b, true)
-		if _body != Body.STAMPS and _body != Body.PATTERN:
+		if not _pieces and _body != Body.PATTERN:
 			_cap(-_dir, _band_b)
 		if _v["blob"] > 0.0 and _u < 0.01:
 			_blot(_pb, _wb, _u, _band_b, 1)
@@ -850,18 +950,23 @@ func _push(p: Vector2, w: float, band: int) -> void:
 		var d := (p - _pb).normalized()
 		var turn := _dir.dot(d)
 		var mid := (_dir + d).normalized() if turn > -0.98 else d
+		if paint != null and turn < 0.0 and not _nib:
+			# The end of the way there. The way back begins with a section of its own.
+			mid = _dir
 		var u := _u + l / _unit(_wa, _wb)
 		_section(_pb, mid, _wb, u, _band_b, false)
 		_u = u
-		if turn < 0.55 and _body != Body.STAMPS and _body != Body.PATTERN:
+		if turn < 0.55 and not _pieces and _body != Body.PATTERN and not _nib and _body != Body.THREADS:
 			_corner(_pb, _wb, _band_b)
 			if turn < 0.0:
-				if rich and _body == Body.LINE:
+				if paint != null:
+					paint.cap(_dir, _v["cap"] == 1)
+				elif rich and _body == Body.LINE:
 					_round_end(0, MAIN, _dir)
-				elif rich and _body == Body.WASH:
-					_wash_end(_dir, u)
 				# Start over in the new direction, or the strip would fold.
 				_section(_pb, d, _wb, u, _band_b, true)
+				if paint != null and not paint.field:
+					paint.cap(-d, _v["cap"] == 1)
 		_dir = d
 	_pa = _pb
 	_wa = _wb
@@ -909,6 +1014,8 @@ func _follow(u: float, dir: Vector2, no: int) -> void:
 			"side": _side = v
 			"twin": _twin = v
 			"relief": _relief = v
+	if _row_moves:
+		_page = _book_row(0.08)
 
 
 # 0 to 1.
@@ -1132,9 +1239,6 @@ func _round_end(which: int, layer: int, dir: Vector2) -> void:
 			c.append(inks[i]); c.append(inks[i + 1]); c.append(inks[m / 2])
 			cols[k] = c
 		return
-	if which == 0 and m > 2 and (_side > 0.0 or _twin > 0.0 or _relief > 0.0):
-		_uneven_end(pts, inks, dir)
-		return
 	var at := PackedFloat32Array([0.0])
 	var ring := PackedColorArray()
 	if m < 3:
@@ -1148,32 +1252,6 @@ func _round_end(which: int, layer: int, dir: Vector2) -> void:
 	_round(layer, mid, dir.angle() - PI * 0.5, PI, h, at, ring)
 
 
-# The end of a line that looks different on its two sides: goes over from one to the other.
-func _uneven_end(pts: PackedVector2Array, inks: PackedColorArray, dir: Vector2) -> void:
-	var m := pts.size()
-	var mid := (pts[0] + pts[m - 1]) * 0.5
-	var side := (pts[m - 1] - pts[0]) * 0.5
-	var h := side.length()
-	var segs := maxi(6, _segs(h) / 2)
-	var before := PackedVector2Array()
-	var before_c := PackedColorArray()
-	for i in segs + 1:
-		var a := PI * i / segs
-		var arm := side * cos(a) + dir * (h * sin(a))
-		var now := PackedVector2Array()
-		var now_c := PackedColorArray()
-		for j in range(m / 2, m):
-			now.append(mid + arm * absf(_xs[j]))
-			now_c.append(inks[j].lerp(inks[m - 1 - j], 0.5 - 0.5 * cos(a)))
-		if i > 0:
-			for j in now.size() - 1:
-				_tri(before[j], before[j + 1], now[j + 1], before_c[j], before_c[j + 1], now_c[j + 1])
-				if j > 0:
-					_tri(before[j], now[j + 1], now[j], before_c[j], now_c[j + 1], now_c[j])
-		before = now
-		before_c = now_c
-
-
 # A line in ink of its own. l and r are its edges.
 func _line_row(p: Vector2, n: Vector2, hl: float, hr: float, w: float, u: float, band: int, dash: bool, fresh: bool) -> void:
 	var pts := PackedVector2Array()
@@ -1183,13 +1261,8 @@ func _line_row(p: Vector2, n: Vector2, hl: float, hr: float, w: float, u: float,
 	for x in _xs:
 		# From right to left, like the corners of a strip.
 		var q := p + n * (x * (hl if x > 0.0 else hr))
-		var c := base
-		if _across > 0.0 or _twin > 0.0 or _relief > 0.0:
-			# Lit from the top left: the bulging line is bright where it faces the light.
-			c = _shade(-1, u, absf(x), band, _twin * (x * 0.5 + 0.5), _relief * 0.75 * n.dot(LIGHT) * x * absf(x))
+		var c := _shade(-1, u, absf(x), band) if _across > 0.0 else base
 		var a := _profile(absf(x))
-		if _side > 0.0:
-			a *= lerpf(1.0, pow(0.5 - 0.5 * x, 1.4), _side)
 		if _paper > 0.0:
 			var line := _paper * lerpf(1.0, 0.45, clampf(w / _full * (0.55 + 0.6 * (1.0 - absf(x))), 0.0, 1.0)) * 0.95
 			a *= smoothstep(line - 0.08, line + 0.05, _grain(u, x * 0.5, q))
@@ -1219,186 +1292,30 @@ func _glow_row(p: Vector2, n: Vector2, w: float, dash: bool, fresh: bool) -> voi
 
 # The color that was on the brush at this place. The canvas works it out while drawing.
 func _look_up_mix() -> void:
-	var r: PackedByteArray = _sense.get("mix_r", PackedByteArray())
-	if r.is_empty():
+	if (_sense.get("mix_r", PackedByteArray()) as PackedByteArray).is_empty():
 		return
-	var i := mini(_at, r.size() - 1)
-	var g: PackedByteArray = _sense["mix_g"]
-	var b: PackedByteArray = _sense["mix_b"]
-	var a: PackedByteArray = _sense["mix_a"]
-	_got = Color(r[i] / 255.0, g[mini(i, g.size() - 1)] / 255.0, b[mini(i, b.size() - 1)] / 255.0, a[mini(i, a.size() - 1)] / 255.0)
+	_got = _mix_at("mix_")
+	_got2 = _mix_at("mix2_") if _sense.has("mix2_r") else _got
+
+
+func _mix_at(name: String) -> Color:
+	var c := Color.BLACK
+	for k in 4:
+		var row: PackedByteArray = _sense[name + "rgba"[k]]
+		if not row.is_empty():
+			c[k] = row[mini(_at, row.size() - 1)] / 255.0
+	return c
 
 
 ## Mixes two paints the way pigments do, so blue and yellow make green. t: how much of b.
 static func mix_paint(a: Color, b: Color, t: float) -> Color:
 	if t <= 0.0 or a.is_equal_approx(b):
 		return a
-	var la := a.srgb_to_linear()
-	var lb := b.srgb_to_linear()
-	# Each paint takes away light, which multiplies.
-	var by := Color(pow(la.r + 0.012, 1.0 - t) * pow(lb.r + 0.012, t) - 0.012, pow(la.g + 0.012, 1.0 - t) * pow(lb.g + 0.012, t) - 0.012, pow(la.b + 0.012, 1.0 - t) * pow(lb.b + 0.012, t) - 0.012)
-	# On its own that gets muddy, so part of it is mixed like light.
-	return by.lerp(la.lerp(lb, t), 0.3).clamp().linear_to_srgb()
+	var c: Color = Mixbox.lerp(Color(a, 1.0), Color(b, 1.0), clampf(t, 0.0, 1.0))
+	return Color(c, lerpf(a.a, b.a, t))
 
 
 # ---------------------------------------------------------------- Paint and accidents
-
-# A triangle with a color at each corner.
-func _tri(a: Vector2, b: Vector2, c: Vector2, ca: Color, cb: Color, cc: Color) -> void:
-	var t := _to(MAIN, 0)
-	t.append(a); t.append(b); t.append(c)
-	if not cols.has(MAIN * LAYER):
-		cols[MAIN * LAYER] = PackedColorArray()
-	var o: PackedColorArray = cols[MAIN * LAYER]
-	o.append(ca); o.append(cb); o.append(cc)
-
-
-# One bristle of thick paint: a lit and a shaded side that meet at its top.
-func _ridge(no: int, l: Vector2, m: Vector2, r: Vector2, cl: Color, cr: Color, on: bool, fresh: bool) -> void:
-	var i := no * 2
-	var top := _now
-	if on and not fresh and _on[no] == 1:
-		var l0 := _edges[i]
-		var r0 := _edges[i + 1]
-		var m0 := _edge_m[no]
-		var c0 := _edge_c[no]
-		var c1 := _edge_c2[no]
-		_tri(l0, l, m, c0, cl, top)
-		_tri(l0, m, m0, c0, top, top)
-		_tri(m0, m, r, top, top, cr)
-		_tri(m0, r, r0, top, cr, c1)
-	_edges[i] = l
-	_edges[i + 1] = r
-	_edge_m[no] = m
-	_edge_c[no] = cl
-	_edge_c2[no] = cr
-	_on[no] = 1 if on else 0
-
-
-const COATS := 3
-const WASH_AT := [-1.0, -0.94, -0.8, -0.4, 0.0, 0.4, 0.8, 0.94, 1.0]
-
-
-# Watercolor: thin coats on top of each other. Each one ends somewhere else, so the edge has steps,
-# and pigment gathers along it.
-func _wash(p: Vector2, n: Vector2, w: float, u: float, band: int, dash: bool, fresh: bool) -> void:
-	var bleed: float = _v["bleed"]
-	var x := u / _edge_len
-	if not rich:
-		_strip(0, p + n * (w * 0.5 * (1.0 + bleed * 0.5 * _wave(x, 100))), p - n * (w * 0.5 * (1.0 + bleed * 0.5 * _wave(x, 101))), dash, MAIN, band, fresh)
-		return
-	var ink := _shade(-1, u, 0.0, band)
-	_now = ink
-	var coat := 1.0 - pow(1.0 - clampf(ink.a, 0.0, 0.985), 1.0 / COATS)
-	var cloud: float = _v["cloud"]
-	for k in COATS:
-		var hl := w * 0.5
-		var hr := hl
-		if bleed > 0.0:
-			# What all coats share, and what is different for each.
-			hl *= 1.0 + bleed * (0.26 * _wave(x, 100) + 0.24 * _wave(x * 1.9, 110 + k) + 0.13 * _wave(x * 5.3, 120 + k)) - 0.07 * k * bleed
-			hr *= 1.0 + bleed * (0.26 * _wave(x, 101) + 0.24 * _wave(x * 1.9, 113 + k) + 0.13 * _wave(x * 5.3, 123 + k)) - 0.07 * k * bleed
-		var pts := PackedVector2Array()
-		var inks := PackedColorArray()
-		for i in WASH_AT.size():
-			var at: float = WASH_AT[i]
-			var c := ink
-			if _twin > 0.0 or _across > 0.0:
-				c = _shade(-1, u, absf(at), band, _twin * (at * 0.5 + 0.5))
-			var a := coat
-			if cloud > 0.0:
-				a *= 1.0 + cloud * (0.75 * _wave(u / 2.6 + k * 3.7, 140 + i / 2) + 0.35 * _wave(u / 0.8, 150 + i + k * 9))
-			if _wet > 0.0:
-				a *= lerpf(1.0, [2.3, 1.9, 0.95, 0.75, 0.7, 0.75, 0.95, 1.9, 2.3][i], _wet)
-			if _soft > 0.0:
-				var s := clampf((1.0 - absf(at)) / maxf(0.06, _soft), 0.0, 1.0)
-				a *= s * s * (3.0 - 2.0 * s)
-			if _side > 0.0:
-				a *= lerpf(1.0, pow(0.5 - 0.5 * at, 1.4), _side)
-			pts.append(p + n * (at * (hl if at > 0.0 else hr)))
-			inks.append(Color(c, clampf(a, 0.0, 1.0)))
-		_row(2 + k, MAIN, pts, inks, dash, fresh)
-	var bloom: float = _v["bloom"]
-	if bloom > 0.0 and not fresh and dash:
-		var no := floori(u * 0.7)
-		if no != floori((u - _pa.distance_to(p) / maxf(w, 0.01)) * 0.7) and _r(no * 3 + 801) < bloom * 0.5:
-			_backrun(p + n * ((_r(no * 3 + 802) - 0.5) * 0.7 * w), w * (0.16 + 0.26 * _r(no * 3 + 803)), no, ink)
-
-
-# A drop of water that pushed the pigment outward: a jagged ring, dark on the outside.
-func _backrun(c: Vector2, r: float, no: int, ink: Color) -> void:
-	var clear := Color(ink, 0.0)
-	var rim := Color(ink, minf(1.0, ink.a * 0.75))
-	var m := 26
-	var last := Vector2.ZERO
-	var last_r := 0.0
-	for i in m + 1:
-		var a := Vector2.from_angle(TAU * i / m)
-		var rr := r * (1.0 + 0.3 * _wave((i % m) * 0.55, 160 + (no & 7)) + 0.16 * _r((i % m) * 5 + no))
-		if i > 0:
-			var b := last
-			_tri(c + b * last_r * 0.62, c + b * last_r, c + a * rr, clear, rim, rim)
-			_tri(c + b * last_r * 0.62, c + a * rr, c + a * rr * 0.62, clear, rim, clear)
-			_tri(c + b * last_r, c + b * last_r * 1.06, c + a * rr * 1.06, rim, clear, clear)
-			_tri(c + b * last_r, c + a * rr * 1.06, c + a * rr, rim, clear, rim)
-		last = a
-		last_r = rr
-
-
-# The round, uneven end of the coats.
-func _wash_end(dir: Vector2, u: float) -> void:
-	for k in COATS:
-		if _row_on[2 + k] == 0:
-			continue
-		var pts: PackedVector2Array = _rows[2 + k]
-		var inks: PackedColorArray = _rows_c[2 + k]
-		var m := pts.size()
-		var mid := (pts[0] + pts[m - 1]) * 0.5
-		var side := (pts[m - 1] - pts[0]) * 0.5
-		var h := side.length()
-		if h < 0.001:
-			continue
-		var segs := maxi(8, _segs(h) / 2)
-		var before := PackedVector2Array()
-		var before_c := PackedColorArray()
-		for i in segs + 1:
-			var a := PI * i / segs
-			var f: float = 1.0 + _v["bleed"] * sin(a) * (0.35 * _wave(i * 7.0 / segs + u, 170 + k) + 0.12 * _r(i + k * 31 + 900))
-			var arm := (side * cos(a) + dir * (h * sin(a))) * f
-			var now := PackedVector2Array()
-			var now_c := PackedColorArray()
-			for j in range(m / 2, m):
-				now.append(mid + arm * float(WASH_AT[j]))
-				now_c.append(inks[j].lerp(inks[m - 1 - j], 0.5 - 0.5 * cos(a)))
-			if i > 0:
-				for j in now.size() - 1:
-					_tri(before[j], before[j + 1], now[j + 1], before_c[j], before_c[j + 1], now_c[j + 1])
-					if j > 0:
-						_tri(before[j], now[j + 1], now[j], before_c[j], now_c[j + 1], now_c[j])
-			before = now
-			before_c = now_c
-
-
-# Fine hairs of ink that creep out of the edge.
-func _hairs(p: Vector2, n: Vector2, w: float, u: float, band: int) -> void:
-	var ink := _shade(-1, u, 0.0, band)
-	var clear := Color(ink, 0.0)
-	var far: float = _v["feather"]
-	var no := floori(_hair_at * 26.0)
-	while _hair_at <= u:
-		no += 1
-		_hair_at = no / 26.0
-		var r := _r(no * 11 + 301)
-		var l := far * w * (0.05 + 0.6 * r * r * r * r)
-		var d := (n if no % 2 == 0 else -n).rotated((_r(no * 11 + 302) - 0.5) * 2.2)
-		var root := p + (n if no % 2 == 0 else -n) * (w * 0.46) + n.orthogonal() * ((_r(no * 11 + 303) - 0.5) * 0.2 * w)
-		var t := d.orthogonal() * (w * (0.012 + 0.024 * r))
-		var bow := root + d * l * 0.55 + d.orthogonal() * (l * 0.16 * (_r(no * 11 + 304) - 0.5))
-		var half := Color(ink, ink.a * 0.75)
-		_tri(root - t, root + t, bow + t * 0.6, ink, ink, half)
-		_tri(root - t, bow + t * 0.6, bow - t * 0.6, ink, half, half)
-		_tri(bow - t * 0.6, bow + t * 0.6, root + d * l, half, half, clear)
-
 
 func _drip_gap(no: int) -> float:
 	return lerpf(9.0, 1.2, _v["drip"]) * (0.4 + 1.2 * _r(no * 3 + 501))
@@ -1412,6 +1329,13 @@ func _drip(p: Vector2, n: Vector2, w: float, u: float, band: int) -> void:
 	var l: float = _v["drip_len"] * w * (0.15 + 0.85 * r * r)
 	var h := w * (0.035 + 0.04 * _r(no * 7 + 503))
 	var a := p + n * ((_r(no * 7 + 504) - 0.5) * 0.75 * w)
+	if paint != null:
+		var c := _shade(-1, u, 0.0, band)
+		h = maxf(h, paint.cell * 0.6 if paint.field else 0.0)
+		paint.line(a, a + Vector2(0.0, l * 0.12), h * 1.8, h, u, 0.7, c, _page)
+		paint.line(a + Vector2(0.0, l * 0.12), a + Vector2(0.0, l), h, h * 1.1, u, 0.7, c, _page)
+		paint.spot(a + Vector2(0.0, l), h * 1.6, u, 0.7, c, _page)
+		return
 	var tris := PackedVector2Array()
 	var was := 2.6 * h
 	var y0 := 0.0
@@ -1427,15 +1351,240 @@ func _drip(p: Vector2, n: Vector2, w: float, u: float, band: int) -> void:
 	_put(MAIN, band, tris)
 
 
+# ---------------------------------------------------------------- Paint
+
+# Whether the shader makes this look.
+func _paints(look: Dictionary) -> bool:
+	match _body:
+		Body.WASH, Body.THREADS, Body.TIP, Body.SKETCH:
+			return true
+		Body.LINE:
+			return _paper <= 0.0
+		Body.BRISTLES:
+			return _v["lift"] + _v["load"] + _v["relief"] > 0.0 or _v["count"] > 14.0
+	return false
+
+
+## Whether a brush is worked out by the shader, see paint.gd.
+static func is_painted(look: Dictionary) -> bool:
+	match int(value(look, "body")):
+		Body.WASH, Body.THREADS, Body.TIP:
+			return true
+		Body.LINE:
+			return is_rich(look) and value(look, "paper") <= 0.0
+		Body.SKETCH:
+			return is_rich(look)
+		Body.BRISTLES:
+			return is_rich(look) and (value(look, "lift") + value(look, "load") + value(look, "relief") > 0.0 or value(look, "count") > 14.0)
+	return false
+
+
+static func _twin_of(look: Dictionary) -> float:
+	return value(look, "twin")
+
+
+func _start_paint(look: Dictionary, seed_no: int) -> void:
+	paint = Paint.Painter.new()
+	paint.number = (seed_no & 1023)
+	if _body == Body.LINE:
+		_v["rough"] = maxf(_v["rough"], _edge * 0.7)
+		_edge = 0.0
+		if _v["tooth"] > 0.0 and not look.has("build"):
+			_v["build"] = 1.0
+	elif _body == Body.BRISTLES:
+		_v["streak"] = maxf(_v["streak"], 0.35 + _v["val_rand"])
+		_v["hairs"] = _v["count"]
+		_v["parch"] = _v["dry"]
+		_jit = Vector3.ZERO
+		if not look.has("build"):
+			_v["build"] = 1.0
+	paint.build = _v["build"]
+	var marks: bool = _v["streak"] + _v["parch"] + _v["load"] + _v["lift"] > 0.0
+	# What gets darker anyway can do without a grid as long as it is thin.
+	if _body in [Body.THREADS, Body.SKETCH]:
+		paint.build = 1.0
+		_v["build"] = 1.0
+	paint.field = not (_body in [Body.THREADS, Body.TIP, Body.SKETCH]) and _v["craft"] < 0.5 and (_across > 0.0 or paint.build <= 0.0 or _side > 0.0 or (_full >= 6.95 and (not marks or _v["tooth"] > 0.5) and _v["opacity"] < 0.97))
+	if _nib:
+		# Clear ink from a broad edge has to be one even area too.
+		paint.field = not marks and _full >= 4.95 and (_v["glaze"] > 0.5 or (_v["opacity"] < 0.97 and _full >= 11.95))
+	paint.cell = _full / 6.0 if _full >= 5.95 else maxf(_full / 4.0, 0.7)
+	paint.margin = clampf(0.12 + 0.75 * _v["rough"] + 0.6 * _v["bleed"] + 0.45 * _v["feather"] + 0.14 * _v["relief"] + 1.1 * _v["seep"], 0.12, 1.4)
+	paint.nib = _nib and not paint.field
+	if _nib and paint.field:
+		_nib_field = true
+		paint.edge = Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+		paint.cell = clampf(_full * _v["nib_thin"] / 1.7, _full / 13.0, _full / 6.0)
+		paint.thick = maxf(_full * 0.5 * _v["nib_thin"], paint.cell * 0.85)
+	if _v["marble"] > 0.0:
+		_v["relief"] = maxf(_v["relief"], 0.02)
+	_v["inky"] = 1.0 if _v["rail"] + _v["seep"] + _v["foil"] + _v["glitter"] + _v["skip"] + _v["craft"] + _v["sheen"] + _v["pool"] + _v["felt"] > 0.0 or _body == Body.TIP else 0.0
+	_v["tipped"] = _v["print"] + 1.0 if _body == Body.TIP else 0.0
+	_v["margin"] = 1.0 if paint.field else 1.0 + paint.margin
+	_v["spare"] = 0.0 if _twin > 0.0 or _pick > 0.0 else 1.0
+	for k: String in look.get("by", {}):
+		_row_moves = _row_moves or k in Paint.KEYS
+	if _row_moves:
+		_v["full"] = snappedf(_full * 0.5, 0.05)
+		_base = _v.duplicate()
+	_v["full"] = snappedf(_full * 0.5, 0.05)
+	_page = _book_row(0.001)
+
+
+# step: how finely values are told apart, so a brush that follows the pen gets by with few rows.
+func _book_row(step: float) -> int:
+	var a := PackedFloat32Array()
+	for k: String in Paint.KEYS:
+		var x: float = _v.get(k, 0.0)
+		a.append(snappedf(x, step) if k in DRIVEN else x)
+	return Paint.row(a)
+
+
+# How hard the pen presses, or how wide the line is if that was not written down.
+func _push_at(w: float) -> float:
+	return _input("pressure", 0.0, Vector2.RIGHT, 0) if _sense.has("pressure") else clampf(w / _full, 0.0, 1.0)
+
+
+func _paint_on(p: Vector2, n: Vector2, dir: Vector2, w: float, u: float, band: int, dash: bool, fresh: bool) -> void:
+	var c := _shade(-1, u, 0.0, band)
+	var c2 := _shade(-1, u, 0.0, band, _twin if _twin > 0.0 else 1.0) if _twin > 0.0 or _v["marble"] + _v["sheen"] > 0.0 or _v["craft"] > 5.5 else c
+	if _v["pool"] > 0.0:
+		# Where the pen lingers, more ink gets onto the paper.
+		var quick := _input("speed", u, dir, 0)
+		var wet := lerpf(1.0, 0.34 + 0.66 * pow(1.0 - quick, 1.8), _v["pool"])
+		c.a *= wet
+		c2.a *= wet
+	if _pick > 0.0 and _got2 != _got:
+		var one := _got
+		_got = _got2
+		c2 = _shade(-1, u, 0.0, band)
+		_got = one
+	_now = c
+	if paint.field:
+		if _across > 0.0:
+			paint.rim_ink = _shade(-1, u, 1.0, band)
+			paint.rim = 1.0
+		# Lines thinner than the grid get paler instead of falling through it.
+		var least := paint.cell * 1.7
+		if w < least:
+			c.a *= w / least
+			c2.a *= w / least
+			w = least
+	if fresh:
+		paint.on = false
+	if _v["dab"] > 0.0 and not paint.field:
+		# Lifts and sets down again, every time a little different.
+		var no := floori(u / _v["dab"])
+		var long := (0.72 + 0.24 * _r(no * 11 + 811)) * float(_v["dab"])
+		var down := dash and u - no * float(_v["dab"]) < long
+		if no != _dab_no or not down:
+			if paint.on:
+				paint.cap(_dir, false, true)
+			paint.on = false
+		if not down:
+			return
+		var turned := (_r(no * 11 + 812) - 0.5) * 0.7
+		var near := p + n * ((_r(no * 11 + 813) - 0.5) * w)
+		w *= 0.75 + 0.4 * _r(no * 11 + 814)
+		c = _shade(no, u, 0.0, band)
+		c2 = _shade(no, u, 0.0, band, _twin if _twin > 0.0 else 1.0) if _twin > 0.0 or _v["marble"] > 0.0 else c
+		var starts := not paint.on
+		if no != _dab_no:
+			_dab_no = no
+			_dab_at = near
+			paint.number = (_seed + no * 37) & 1023
+		p = _dab_at + (near - _dab_at).rotated(turned)
+		n = n.rotated(turned)
+		paint.to(p, n, w * 0.5, u * _full, _push_at(w), c, c2, _page, true)
+		if starts:
+			paint.cap(-Vector2(n.y, -n.x), false)
+		return
+	if _side > 0.0:
+		# The pen lies to the lower right unless it says otherwise. The other side has the firm edge.
+		var lies := _input("lean", 0.0, Vector2.RIGHT, 0) if _sense.has("lean") else 0.0
+		paint.lean = Vector2.from_angle(lies * TAU) if lies > 0.0 else Vector2(0.64, 0.77)
+	paint.to(p, n, w * 0.5, u * _full, _push_at(w), c, c2, _page, dash)
+
+
 # Where ink had time to gather.
 func _blot(p: Vector2, w: float, u: float, band: int, no: int) -> void:
+	if _nib:
+		return
 	var r: float = w * 0.5 * (1.0 + _v["blob"] * (0.25 + 0.55 * _r(no * 5 + 601)))
+	if paint != null:
+		paint.spot(p, r, u, 0.9, _shade(-1, u, 0.0, band), _page)
+		return
 	var rim := PackedVector2Array()
 	for i in 17:
 		rim.append(p + Vector2.from_angle(TAU * i / 16.0) * r * (1.0 + 0.16 * _wave((i % 16) * 0.75, 180 + (no & 7))))
 	if rich:
 		_now = _shade(-1, u, 0.0, band)
 	_put(MAIN, band, _fan(p, rim, 1.0))
+
+
+# ---------------------------------------------------------------- Threads
+
+# Every thread hangs on a spring of its own that the pen drags along.
+func _swing(p: Vector2, w: float, u: float, band: int, dash: bool, fresh: bool) -> void:
+	if fresh or _th_p.is_empty():
+		var n := int(_v["threads"])
+		_th_p.resize(n)
+		_th_v.resize(n)
+		_th_l.resize(n)
+		_th_r.resize(n)
+		_th_h.resize(n)
+		for i in n:
+			_th_p[i] = p + _th_place(i, w, u)
+			_th_v[i] = Vector2.ZERO
+			_th_l[i] = _th_p[i]
+			_th_r[i] = Vector2.ZERO
+		_th_at = p
+		return
+	var l := _th_at.distance_to(p)
+	var steps := clampi(ceili(l / (_full * 0.2)), 1, 40)
+	var from := _th_at
+	for k in range(1, steps + 1):
+		_swing_step(from.lerp(p, float(k) / steps), w, u, band, 1.0, dash)
+	_th_at = p
+
+
+func _th_place(i: int, w: float, u: float) -> Vector2:
+	var far := sqrt(_r(i * 3 + 851)) * 0.5 * float(_v["spread"]) * w
+	return Vector2.from_angle(TAU * _r(i * 3 + 852) + float(_v["whirl"]) * u * (1.8 + 2.0 * _r(i * 3 + 853))) * far
+
+
+func _swing_step(at: Vector2, w: float, u: float, band: int, fades: float, on: bool) -> void:
+	var pull: float = _v["pull"] * 0.6
+	var keep: float = _v["swing"]
+	# Stronger springs hold them back less far, so both stay near the pen whatever they are.
+	var flow: float = _v["flow"] * _full * 0.8
+	var fall: float = _v["fall"] * _full * 1.1
+	var wild: float = _v["chaos"]
+	var thin: float = _v["line"] * _full * 0.5
+	for i in _th_p.size():
+		var q := _th_p[i]
+		var k := pull * (1.0 - 0.75 * wild * _r(i * 3 + 854))
+		var go := _th_v[i] * keep + (at + _th_place(i, w, u) - q) * k
+		if flow > 0.0:
+			# Slow currents that stay in their place on the page.
+			var a := sin(q.x * 0.011 + 1.7 * sin(q.y * 0.0083)) + sin(q.y * 0.0137 + 1.3 * sin(q.x * 0.0071 + 2.0))
+			go += Vector2.from_angle(a * 2.6 + 0.5 * wild * (_r(i * 3 + 855) - 0.5)) * (flow * k)
+		go.y += fall * k * (0.4 + 1.6 * _r(i * 3 + 856))
+		_th_v[i] = go
+		var z := q + go
+		_th_p[i] = z
+		var far := go.length()
+		if far < 0.0001:
+			continue
+		# Quick threads get thin, as if they were stretched.
+		var h := maxf(0.03, thin * (0.4 + 0.9 * _r(i * 3 + 857)) * fades / (1.0 + 0.6 * far / _full))
+		var side := Vector2(-go.y, go.x) / far
+		if on and _th_r[i] != Vector2.ZERO:
+			var c := _shade(i, u, 0.0, band, _mix * _r(i * 3 + 858))
+			paint.strand(_th_l[i], _th_r[i], _th_h[i], z, side, h, u * _full, u * _full + far, _push_at(w), Color(c, c.a * (0.35 + 0.65 * fades)), _page)
+		_th_l[i] = z
+		_th_r[i] = side
+		_th_h[i] = h
 
 
 # ---------------------------------------------------------------- Branches
@@ -1488,6 +1637,9 @@ func _twig(p: Vector2, ang: float, l: float, thick: float, forks: int, no: int, 
 		var x := Vector2.from_angle(ang) * s
 		if rich:
 			_now = _shade((no + 1) & 4095, _next, 0.0, band, _mix * (0.6 + 0.4 * _r(no * 5 + 742)))
+		if rich and _v["model"] > 0.0:
+			_modeled(Transform2D(x, -x.orthogonal(), q + x * 0.35), art, kind, (no + 1) & 4095, _next, band, _mix * (0.6 + 0.4 * _r(no * 5 + 742)))
+			return
 		_put(MAIN, clampi(roundi(_mix * (0.6 + 0.4 * floorf(_r(no * 5 + 742) * 4.0) / 4.0) * 55.0), 0, 55) if _mix > 0.0 else band, Transform2D(x, -x.orthogonal(), q + x * 0.35) * art)
 
 
@@ -1603,7 +1755,7 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 	_at = _at_b
 	_w_now = w
 	_here = p
-	if not _by.is_empty() and _body != Body.STAMPS:
+	if not _by.is_empty() and not _pieces:
 		_follow(u, dir, floori(u * 1.5))
 	if _pick > 0.0:
 		_look_up_mix()
@@ -1613,10 +1765,21 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 		p += n * (_wave(u / _wiggle_len, 1) * _wiggle * maxf(w, _full * 0.3))
 	if _pulse > 0.0:
 		w *= 1.0 + 0.75 * _pulse * _wave(u / _pulse_len, 2)
+	if _nib_field:
+		paint.edge = Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+	elif _nib:
+		# The edge of the nib sweeps over the page. How wide the line gets depends on where it goes,
+		# and it begins and ends with the slant of the nib.
+		var edge := Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+		var over := edge.dot(n)
+		var half := w * 0.5 * absf(over) + _full * 0.5 * float(_v["nib_thin"])
+		# Going along the edge leaves a hairline without a slant, so no corner sticks out of a curve.
+		n += dir * (edge.dot(dir) * signf(over) * w * 0.5 / half * smoothstep(0.0, 0.4, absf(over)))
+		w = half * 2.0
 	var dash := _dash_on <= 0.0 or fposmod(u, _dash_on + _dash_off) < _dash_on
 	var last := _on.size() - 1
 	if rich:
-		if _glow > 0.0 and _body in [Body.LINE, Body.BRISTLES, Body.OUTLINE, Body.RIBBON, Body.SKETCH]:
+		if _glow > 0.0 and _body in [Body.LINE, Body.WASH, Body.BRISTLES, Body.OUTLINE, Body.RIBBON, Body.SKETCH]:
 			_glow_row(p, n, w, dash, fresh)
 		if _body in [Body.OUTLINE, Body.RIBBON, Body.SKETCH]:
 			_now = _shade(-1, u, 0.0, band)
@@ -1626,11 +1789,21 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 		if _blot_at <= u:
 			_blot(p, w * 0.8, u, band, floori(_blot_at))
 			_blot_at += 14.0 + 40.0 * _r(floori(_blot_at) + 612)
-		if rich and _v["feather"] > 0.0 and (_body == Body.LINE or _body == Body.WASH):
-			_hairs(p, n, w, u, band)
+	if _body == Body.THREADS:
+		if paint != null:
+			_swing(p, w, u, band, dash, fresh)
+		return
+	if paint != null and not (_body in [Body.LINE, Body.TIP, Body.SKETCH]):
+		if _shadow > 0.0:
+			var by := Vector2(0.28, 0.34) * (_shadow * _full)
+			_now = _shade(-1, u, 0.0, band)
+			_strip(0, p + by + n * w * 0.5, p + by - n * w * 0.5, dash, SHADOW, 0, fresh)
+		_paint_on(p, n, dir, w, u, band, dash, fresh)
+		return
 	match _body:
 		Body.WASH:
-			_wash(p, n, w, u, band, dash, fresh)
+			# As a highlighter.
+			_strip(0, p + n * w * 0.5, p - n * w * 0.5, dash, MAIN, band, fresh)
 		Body.BRANCH:
 			var h: float = _v["line"] * 0.5 * w
 			if rich:
@@ -1658,7 +1831,10 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 					var by := Vector2(0.28, 0.34) * (_shadow * _full)
 					_now = _shade(-1, u, 0.0, band)
 					_strip(0, p + by + n * hl, p + by - n * hr, dash, SHADOW, 0, fresh)
-				_line_row(p, n, hl, hr, w, u, band, dash, fresh)
+				if paint != null:
+					_paint_on(p, n, dir, w, u, band, dash, fresh)
+				else:
+					_line_row(p, n, hl, hr, w, u, band, dash, fresh)
 			elif _body == Body.LINE and _paper > 0.0:
 				# Rows next to each other, each of them with gaps where the paper shows.
 				for k in PAPER_ROWS:
@@ -1680,35 +1856,18 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 			var dry: float = _v["dry"]
 			# Pressing harder brings more of the brush onto the paper.
 			dry = clampf(dry * lerpf(1.5, 0.75, clampf(w / _full, 0.0, 1.0)), 0.0, 1.0)
-			var paint: float = _v["load"]
-			var lift: float = _v["lift"]
-			var push := _input("pressure", u, dir, 0) if lift > 0.0 else 1.0
-			var ridge := (signf(n.dot(LIGHT)) * (0.35 + 0.65 * absf(n.dot(LIGHT)))) if rich and _relief > 0.0 else 0.0
 			for k in cnt:
 				var at: float = ((k + 0.5) / cnt - 0.5) * _v["spread"]
 				at += _fray * 0.2 * _wave(u / 7.0, 20 + k)
 				var th: float = 0.5 / cnt * _v["thick"] * (0.65 + 0.8 * _r(900 + k))
 				if _edge > 0.0:
 					th *= 1.0 - 0.8 * _edge * (0.5 + 0.5 * _wave(u * 1.7, 60 + k))
-				var thirst := dry
-				if paint > 0.0:
-					# Every bristle holds a different amount, and gets patchy before it is empty.
-					thirst += 1.6 * smoothstep(0.55, 1.0, u / (paint * (0.45 + 1.1 * _r(1000 + k))))
-				var wet := thirst <= 0.0 or 0.5 + 0.5 * _wave(u / (2.0 + 5.0 * _r(700 + k)) + k * 9.0, 40 + k) >= thirst * (0.55 + 0.6 * _r(800 + k))
-				if lift > 0.0 and absf(at) * 1.4 + 0.35 * _r(1100 + k) > lerpf(2.0, 0.12 + 1.15 * push, lift):
-					wet = false
+				var wet := dry <= 0.0 or 0.5 + 0.5 * _wave(u / (2.0 + 5.0 * _r(700 + k)) + k * 9.0, 40 + k) >= dry * (0.55 + 0.6 * _r(800 + k))
 				if rich:
 					var aside := clampf(at + 0.5, 0.0, 1.0)
 					_now = _shade(k, u, clampf(absf(at) * 2.0, 0.0, 1.0), band, _r(k * 13 + 5) * _mix + _twin * aside)
 					if _side > 0.0:
 						_now.a *= lerpf(1.0, pow(1.0 - aside, 1.4), _side)
-				if ridge != 0.0:
-					# Each bristle leaves a small ridge with a bright and a dark side.
-					var height := _relief * (0.35 + 0.65 * _r(1200 + k)) * ridge
-					var extra := _r(k * 13 + 5) * _mix + _twin * clampf(at + 0.5, 0.0, 1.0)
-					var far := clampf(absf(at) * 2.0, 0.0, 1.0)
-					_ridge(k, p + n * (at + th) * w, p + n * at * w, p + n * (at - th) * w, Color(_shade(k, u, far, band, extra, height * 0.55), _now.a), Color(_shade(k, u, far, band, extra, -height * 0.45), _now.a), wet and dash and not _bare(u, at, w / _full, p + n * at * w), fresh)
-					continue
 				_strip(k, p + n * (at + th) * w, p + n * (at - th) * w, wet and dash and not _bare(u, at, w / _full, p + n * at * w), MAIN, _mixed(k, band), fresh)
 		Body.RIBBON:
 			var turn := cos(PI * u / float(_v["twist"]))
@@ -1723,7 +1882,13 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 			_strip(1, p + n * h, p - n * h, side == 1 and dash, MAIN, 55, fresh)
 		Body.SKETCH:
 			var h: float = _v["line"] * 0.5 * w
-			_strip(0, p + n * h, p - n * h, dash, MAIN, band, fresh)
+			if paint != null:
+				if fresh:
+					paint.on = false
+				var c := _shade(-1, u, 0.0, band)
+				paint.to(p, n, h, u * _full, _push_at(w), c, c, _page, dash)
+			else:
+				_strip(0, p + n * h, p - n * h, dash, MAIN, band, fresh)
 			var far: float = _v["web"] * _full
 			var hits := 0
 			var no := floori(u * 2.0)
@@ -1732,14 +1897,21 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 				var q := _past[i]
 				var d := p.distance_to(q)
 				if d < far and _r(no * 53 + i * 17) < float(_v["web_amt"]) * (1.0 - d / far) * 0.45:
-					var m := (q - p) * 0.92
-					var t := Vector2(-m.y, m.x).normalized() * h * 0.55
-					if rich:
-						_now = _shade(no + i, u, 0.0, band, _r((no + i) * 13 + 5) * _mix)
-					_put(MAIN, _mixed(no + i, band), PackedVector2Array([p + t, p + m + t, p + m - t, p + t, p + m - t, p - t]))
+					_link(p, q, h, no + i, u, band)
 					hits += 1
 					if hits > 6:
 						break
+			hits = 0
+			for q in _near:
+				var d := p.distance_to(q)
+				if d < far:
+					# Which ones it takes depends on where they are, not on how many are known.
+					var name := (roundi(q.x * 7.0) * 73 + roundi(q.y * 7.0) * 179) & 0xffff
+					if _r(no * 59 + name) < float(_v["web_amt"]) * (1.0 - d / far) * 0.5:
+						_link(p, q, h, no + name, u, band)
+						hits += 1
+						if hits > 8:
+							break
 			_past.append(p)
 			if _past.size() > 260:
 				_past = _past.slice(60)
@@ -1762,7 +1934,7 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 							_now = _shade(line & 4095, u, 0.0, band, _r((line & 4095) * 13 + 5) * _mix)
 						_put(MAIN, _mixed(line, band), PackedVector2Array([c - e - t, c + e - t, c + e + t, c - e - t, c + e + t, c - e + t]))
 			_sec_p = PackedVector2Array([p, p, p])
-		Body.STAMPS:
+		Body.STAMPS, Body.TIP:
 			if fresh:
 				_sec_p = PackedVector2Array([p])
 				_sec_w = PackedFloat32Array([w])
@@ -1793,6 +1965,68 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 					_sec_n = _sec_n.slice(keep)
 					_sec_u = _sec_u.slice(keep)
 					_sec_w = _sec_w.slice(keep)
+
+
+# One connection of a sketch.
+func _link(p: Vector2, q: Vector2, h: float, no: int, u: float, band: int) -> void:
+	if rich:
+		_now = _shade(no, u, 0.0, band, _r(no * 13 + 5) * _mix)
+	var m := q - p
+	var path: PackedVector2Array
+	match int(_v["web_kind"]):
+		1:
+			path = PackedVector2Array([p + m * 0.28, p + m * 0.72])
+		2:
+			path = PackedVector2Array([p - m * 0.5, p + m * 0.5])
+		3:
+			var side := m.orthogonal() * (0.22 + 0.2 * _r(no * 3 + 71)) * (1.0 if _r(no * 3 + 72) > 0.5 else -1.0)
+			path = PackedVector2Array([p, p + m * 0.2 + side * 0.64, p + m * 0.5 + side, p + m * 0.8 + side * 0.64, q])
+		4:
+			path = PackedVector2Array([p - m * 0.4, p + m * 1.4])
+		5:
+			path = PackedVector2Array([p, Vector2(q.x, p.y) if _r(no * 3 + 73) > 0.5 else Vector2(p.x, q.y), q])
+		_:
+			path = PackedVector2Array([p, p + m * 0.92])
+	if paint != null:
+		var c := Color(_now, _now.a * float(_v["web_ink"]))
+		for i in path.size() - 1:
+			var side := (path[i + 1] - path[i]).orthogonal().normalized()
+			paint.strand(path[i], side, h * 0.55, path[i + 1], side, h * 0.55, u, u + 0.1, 0.8, c, _page)
+		return
+	var tris := PackedVector2Array()
+	for i in path.size() - 1:
+		var a := path[i]
+		var b := path[i + 1]
+		var t := (b - a).orthogonal().normalized() * h * 0.55
+		tris.append_array(PackedVector2Array([a + t, b + t, b - t, a + t, b - t, a - t]))
+	_put(MAIN, _mixed(no, band), tris)
+
+
+## Places on other lines, small enough to be kept with every stroke.
+static func pack_near(list: PackedVector2Array) -> String:
+	if list.is_empty():
+		return ""
+	var at := list[0].round()
+	var b := PackedByteArray()
+	b.resize(8 + list.size() * 4)
+	b.encode_float(0, at.x)
+	b.encode_float(4, at.y)
+	for i in list.size():
+		var d := (list[i] - at) * 4.0
+		b.encode_s16(8 + i * 4, clampi(roundi(d.x), -32767, 32767))
+		b.encode_s16(10 + i * 4, clampi(roundi(d.y), -32767, 32767))
+	return Marshalls.raw_to_base64(b)
+
+
+static func unpack_near(t: String) -> PackedVector2Array:
+	var list := PackedVector2Array()
+	var b := Marshalls.base64_to_raw(t)
+	if b.size() < 12:
+		return list
+	var at := Vector2(b.decode_float(0), b.decode_float(4))
+	for i in range(8, b.size() - 3, 4):
+		list.append(at + Vector2(b.decode_s16(i), b.decode_s16(i + 2)) * 0.25)
+	return list
 
 
 func _disc(c: Vector2, r: float, segs: int) -> PackedVector2Array:
@@ -1829,13 +2063,23 @@ func _corner(p: Vector2, w: float, band: int) -> void:
 
 # dir points away from the stroke.
 func _cap(dir: Vector2, band: int) -> void:
-	if rich and _body == Body.WASH:
-		_wash_end(dir, _u)
+	if _body == Body.THREADS:
+		if dir == _dir and not _th_p.is_empty():
+			# The threads come to rest and get thinner.
+			for i in 9:
+				_swing_step(_th_at, _wb, _u, band, 1.0 - (i + 1) / 9.0, true)
+		return
+	if _nib:
+		if _nib_field and dir == _dir:
+			paint.lift()
+		return
+	if paint != null and not paint.field:
+		paint.cap(dir, _v["cap"] == 1, dir == _dir)
+	if _body == Body.WASH:
+		if _row_on[1] == 1 and _glow > 0.0:
+			_round_end(1, HALO, dir)
 		return
 	if _body == Body.BRANCH:
-		return
-	if _body == Body.BRISTLES and _v["lift"] + _v["load"] + _relief > 0.0:
-		_ragged_end(dir, band)
 		return
 	if rich and _body != Body.OUTLINE:
 		if _row_on[1] == 1 and _glow > 0.0:
@@ -1888,24 +2132,6 @@ func _cap(dir: Vector2, band: int) -> void:
 		_put(CORE, 0, _fan(c, rim, _core))
 
 
-# Every hair of a brush lets go at a different place.
-func _ragged_end(dir: Vector2, band: int) -> void:
-	var cnt := int(_v["count"])
-	var way := 0 if dir.dot(_dir) > 0.0 else 40
-	for k in cnt:
-		if _on[k] == 0:
-			continue
-		var l := _edges[k * 2]
-		var r := _edges[k * 2 + 1]
-		var x := (k + 0.5) / cnt * 2.0 - 1.0
-		var tip := (l + r) * 0.5 + dir * (_w_now * (0.04 + 0.22 * _r(1300 + k + way) + 0.12 * sqrt(1.0 - x * x)))
-		var a := l.lerp(tip, 0.6) + (r - l) * 0.12
-		var b := r.lerp(tip, 0.6) - (r - l) * 0.12
-		if rich:
-			_now = _edge_c[k] if _edge_c2.is_empty() else _edge_c[k].lerp(_edge_c2[k], 0.5)
-		_put(MAIN, _mixed(k, band), PackedVector2Array([l, r, b, l, b, a, a, b, tip]))
-
-
 func _half_disc(c: Vector2, dir: Vector2, h: float) -> PackedVector2Array:
 	var rim := PackedVector2Array()
 	var s := maxi(4, _segs(h) / 2)
@@ -1927,20 +2153,37 @@ func _fan(c: Vector2, rim: PackedVector2Array, k: float) -> PackedVector2Array:
 # A tap.
 func _dot() -> void:
 	var r := _wb * 0.5
+	if _nib:
+		# A tap leaves the shape of the nib.
+		var d := Vector2.from_angle(-deg_to_rad(_v["nib_turn"])).orthogonal() * maxf(0.3, _full * 0.09)
+		_section(_pb - d, d.normalized(), _wb, _u, _band_b, true)
+		_section(_pb + d, d.normalized(), _wb, _u + 0.1, _band_b, false)
+		if _nib_field:
+			paint.lift()
+		return
 	if rich:
 		_w_now = _wb
 		_here = _pb
 		_at = _at_b
-		if not _by.is_empty() and _body != Body.STAMPS:
+		if not _by.is_empty() and not _pieces:
 			_follow(_u, Vector2.RIGHT, 0)
 		_now = _shade(0, _u, 0.0, _band_b)
-		if _glow > 0.0 and _body != Body.STAMPS and _body != Body.PATTERN:
+		if _glow > 0.0 and not _pieces and _body != Body.PATTERN:
 			var g := PackedFloat32Array([0.0, 0.25, 0.5, 0.75, 1.0])
 			var inks := PackedColorArray()
 			var c := _second()
 			for x in g:
 				inks.append(Color(c, c.a * 0.75 * (1.0 - x) * (1.0 - x)))
 			_round(HALO, _pb, 0.0, TAU, r + _glow * _full * 0.75, g, inks)
+		if paint != null:
+			_at = _at_b
+			if _pick > 0.0:
+				_look_up_mix()
+			if _pieces:
+				_stamp(_pb, Vector2.RIGHT, _wb, _band_b)
+				return
+			paint.spot(_pb, maxf(r, paint.cell * 0.8 if paint.field else 0.0), 0.0, _push_at(_wb), _shade(0, _u, 0.0, _band_b), _page)
+			return
 		if _body == Body.LINE:
 			var at := PackedFloat32Array([0.0, 0.4, 0.66, 0.84, 1.0])
 			var inks := PackedColorArray()
@@ -1989,7 +2232,7 @@ func _stamp(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 	w = lerpf(_full, w, _press)
 	var no_shape := int(_v["shape"])
 	var art := _my if no_shape == 20 else _shapes[no_shape]
-	if no_shape < 20 and _v["size"] <= 0.3 and _tiny[no_shape].size() > 0:
+	if _body == Body.STAMPS and no_shape < 20 and _v["size"] <= 0.3 and _tiny[no_shape].size() > 0:
 		art = _tiny[no_shape]
 	var many := int(_v["amount"])
 	if _v["amount_rand"] > 0.0:
@@ -2016,9 +2259,19 @@ func _stamp(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 		var y: Vector2 = x.orthogonal() * -_v["squash"]
 		if _v["flip"] > 0.5 and _r(no * 5 + 402) > 0.5:
 			y = -y
+		if _body == Body.TIP:
+			if _v["load"] > 0.0 and _r(no * 5 + 403) < smoothstep(0.35, 1.2, _next / float(_v["load"])):
+				continue
+			paint.dab(Transform2D(x, y, at), _next * _full, _push_at(w), _shade(no, _next, 0.0, band, _r(no * 13 + 5) * _mix), _page)
+			continue
+		if _joins:
+			_join(Transform2D(x, y, at) * art, no, band)
 		if rich:
 			_now = _shade(no, _next, 0.0, band, _r(no * 13 + 5) * _mix)
-			_dab(Transform2D(x, y, at), art, no_shape == 0, s)
+			if _v["model"] > 0.0 and _soft <= 0.0:
+				_modeled(Transform2D(x, y, at), art, no_shape, no, _next, band, _r(no * 13 + 5) * _mix)
+			else:
+				_dab(Transform2D(x, y, at), art, no_shape == 0, s)
 		else:
 			_put(MAIN, _mixed(no, band), Transform2D(x, y, at) * art)
 	_step_no += 1
@@ -2026,6 +2279,21 @@ func _stamp(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 		_next += _every()
 	else:
 		_next = _step_no * _every()
+
+
+# Fills what lies between a tip and the one before it.
+func _join(tris: PackedVector2Array, no: int, band: int) -> void:
+	if not _joined.is_empty():
+		var both := _joined.duplicate()
+		both.append_array(tris)
+		var rim := Geometry2D.convex_hull(both)
+		var fill := PackedVector2Array()
+		for i in range(1, rim.size() - 2):
+			fill.append_array(PackedVector2Array([rim[0], rim[i], rim[i + 1]]))
+		if rich:
+			_now = _shade(no, _next, 0.0, band)
+		_put(MAIN, _mixed(no, band), fill)
+	_joined = tris
 
 
 # Shapes that sit on a grid of the page: the line only decides which of them show.
@@ -2072,6 +2340,34 @@ func _stamp_grid(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 		_seen = {}
 	_step_no += 1
 	_next = _step_no * _every()
+
+
+# One shape with a bright side toward the light and a dark one, leaves with a fold in the middle.
+func _modeled(at: Transform2D, art: PackedVector2Array, kind: int, no: int, u: float, band: int, extra: float) -> void:
+	var much: float = _v["model"]
+	var dark := _shade(no, u, 0.0, band, extra, -0.5 * much)
+	var lit := _shade(no, u, 0.0, band, extra, 0.42 * much)
+	var tris: PackedVector2Array = at * art
+	var size := maxf(at.x.length(), 0.001)
+	var folds := kind in [6, 21, 22, 23, 29, 16]
+	if _shadow > 0.0:
+		var by := Vector2(0.28, 0.34) * (_shadow * _full)
+		var s := _to(SHADOW, 0)
+		for p in tris:
+			s.append(p + by)
+		_ink_to(SHADOW * LAYER, tris.size(), _layer_ink(SHADOW))
+	_to(MAIN, 0).append_array(tris)
+	var k := MAIN * LAYER
+	if not cols.has(k):
+		cols[k] = PackedColorArray()
+	var o: PackedColorArray = cols[k]
+	for i in range(0, tris.size() - 2, 3):
+		var half := 0.0
+		if folds:
+			half = 0.2 if art[i].y + art[i + 1].y + art[i + 2].y < 0.0 else -0.2
+		for j in 3:
+			var d := (tris[i + j] - at.origin) / size
+			o.append(dark.lerp(lit, clampf(0.5 - (d.x * 0.62 + d.y * 0.78) * 0.95 + half, 0.0, 1.0)))
 
 
 # One shape in rich ink, with soft or wet edges if it has any.
@@ -2491,7 +2787,7 @@ static func cover(look: Dictionary) -> float:
 	match int(look.get("body", 0)):
 		Body.BRISTLES:
 			return clampf(value(look, "spread") * (1.0 - 0.5 * value(look, "dry")), 0.3, 1.2)
-		Body.STAMPS:
+		Body.STAMPS, Body.TIP:
 			return clampf(value(look, "size") * 0.7 / maxf(1.0, value(look, "gap")) + value(look, "scatter") * 0.3, 0.25, 1.5)
 		Body.PATTERN:
 			return 0.45

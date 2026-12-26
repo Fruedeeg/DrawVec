@@ -5,6 +5,9 @@ extends RefCounted
 ## Usage:
 ##   PDFExporter.export_canvas_to_pdf(canvas, "/path/to/out.pdf", {"mode": "auto", "include_background": true})
 
+const PaintPictures := preload("res://paint_pictures.gd")
+const PAINT_SHARP := 2.5              # pixels per unit of the page, for painted strokes
+
 const A4_W_PT := 595.28
 const A4_H_PT := 841.89
 
@@ -64,6 +67,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
 	var gs_counter := 0
 	var hl_form_counter := 0
+	var painted := {}                      # Stroke -> {"name", "id", "area", "glaze"}
 
 	var page_ids: Array[int] = []
 	# Called every now and then with how far it is (0..1); returning false stops the export.
@@ -102,6 +106,18 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 
 		if include_bg:
 			_emit_background(parts, canvas, world_rect, scale, force_light)
+
+		# Brushes that are worked out by the graphics card become pictures.
+		var to_paint: Array = []
+		for item in canvas.draw_order:
+			if item is Stroke and not item.is_highlighter and not painted.has(item) and item.is_rich() and item.bounds.intersects(world_rect):
+				item.ensure_tris()
+				if PaintPictures.is_painted(item):
+					to_paint.append(item)
+		if not to_paint.is_empty():
+			await PaintPictures.take(canvas, to_paint, PAINT_SHARP, func(s: Stroke, area: Rect2, rgb: Image, alpha: Image) -> void:
+				painted[s] = {"name": "/Pt%d" % painted.size(), "id": _add_paint_picture(writer, rgb, alpha), "area": area, "glaze": alpha == null}
+			)
 
 		# 1. Background highlighters (hl_layer < 0)
 		for item in canvas.draw_order:
@@ -166,7 +182,14 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 						parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
 						_emit_tris(parts, ftris)
 						parts.append("Q\n")
-					if s.is_rich():
+					if painted.has(s):
+						var pic: Dictionary = painted[s]
+						page_xobjs.append("%s %d 0 R" % [pic["name"], pic["id"]])
+						var pgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, pic["glaze"], gs_counter)
+						gs_counter = int(pgs["next_counter"])
+						var a: Rect2 = pic["area"]
+						parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [pgs["name"], a.size.x, -a.size.y, a.position.x, a.end.y, pic["name"]])
+					elif s.is_rich():
 						s.ensure_tris()
 						var alphas := {}
 						for step in range(1, 49):
@@ -549,6 +572,19 @@ static func _emit_tris(parts: PackedStringArray, tris: PackedVector2Array) -> vo
 	parts.append("f\n")
 
 
+static func _add_paint_picture(writer: _PDFWriter, rgb: Image, alpha: Image) -> int:
+	var dict := "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent 8 /Filter /%s%s /Length %d >>"
+	if alpha == null and rgb.get_width() * rgb.get_height() > 250000:
+		var jpg := rgb.save_jpg_to_buffer(0.96)
+		return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "DCTDecode", "", jpg.size()], jpg)
+	var c := rgb.get_data().compress(FileAccess.COMPRESSION_DEFLATE)
+	if alpha == null:
+		return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "FlateDecode", "", c.size()], c)
+	var a := alpha.get_data().compress(FileAccess.COMPRESSION_DEFLATE)
+	var mask := writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceGray", "FlateDecode", "", a.size()], a)
+	return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "FlateDecode", " /SMask %d 0 R" % mask, c.size()], c)
+
+
 static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
 	var tris := _get_stroke_tris(s)
 	if tris.is_empty():
@@ -564,6 +600,15 @@ static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
 # Ink with a color and an opacity for every corner. PDFs only have even areas, so triangles that change
 # are cut into smaller ones. names: opacity in steps of 1/48 -> graphics state.
 static func _emit_rich_stroke(parts: PackedStringArray, s: Stroke, names: Dictionary, grain: Dictionary) -> void:
+	if PaintPictures.is_painted(s):
+		# There was no way to paint it. Better a plain line than none.
+		if s.points.size() > 1:
+			var c := s.far_color()
+			parts.append("q %.3f %.3f %.3f RG 1 J 1 j %.2f w %.2f %.2f m\n" % [c.r, c.g, c.b, s.full_width() * 0.7, s.points[0].x, s.points[0].y])
+			for i in range(1, s.points.size()):
+				parts.append("%.2f %.2f l\n" % [s.points[i].x, s.points[i].y])
+			parts.append("S Q\n")
+		return
 	var tris := s.cached_tris
 	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
 	_emit_tris(parts, tris)
@@ -673,11 +718,11 @@ static func _grain_pattern(grain: Dictionary, kind: int, size: float, level: int
 	var pic := "%d %d %s" % [kind, level, pits]
 	if not grain["pics"].has(pic):
 		var side: int = Stroke.PaperGrain.SIDE
-		var data := Stroke.PaperGrain.picture().get_data()
+		var data := Stroke.PaperGrain.picture(kind > 3).get_data()
 		var bits := PackedByteArray()
 		bits.resize(side * side / 8)
 		var line := level * 255 / 20
-		var i := kind
+		var i := kind % 4
 		for b in bits.size():
 			var x := 0
 			for n in 8:

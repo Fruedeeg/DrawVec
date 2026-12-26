@@ -33,7 +33,6 @@ func add(paint: Callable, prep := Callable()) -> TextureRect:
 	var d := Control.new()
 	d.visible = false
 	d.clip_contents = true
-	d.material = InkSample.PaperGrain.material()
 	d.draw.connect(func(): paint.call(d, Rect2(Vector2.ZERO, cell)))
 	add_child(d)
 	_drawers.append(d)

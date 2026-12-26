@@ -10,6 +10,12 @@ const Papers := preload("res://papers.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
+var _ink_base: ColorRect
+var _ink_parts: Array[Node2D] = []       # what comes after the first glaze: one for each change
+var _ink_plan: Array = []                # for each of them: [is a glaze, entries of _ink_batches]
+var _ink_glazed := false
+var _live_dark_mat: ShaderMaterial
+var _live_glaze_mat: ShaderMaterial
 
 @export var grid_type: GridType = GridType.NONE
 @export var grid_spacing: float = 32.0
@@ -63,6 +69,7 @@ var _last_reported_outline_sel: bool = false
 @export var end_catchup_strength: float = 1.0
 ## What the pen leaves behind, see ink_brush.gd. Replaced as a whole, never changed in place.
 const InkBrush := preload("res://ink_brush.gd")
+const Paint := preload("res://paint.gd")
 const PaperGrain := preload("res://paper_grain.gd")
 var pen_look := {}
 var hl_look := {}
@@ -1113,14 +1120,15 @@ vec3 _dark_adapt_pdf_rgb(vec3 rgb, float gamma_exp) {
 
 	if _shared_dark_adapt_shader == null:
 		_shared_dark_adapt_shader = Shader.new()
-		_shared_dark_adapt_shader.code = "shader_type canvas_item;\n" + PaperGrain.CODE_VERTEX + DARK_ADAPT_GLSL + "void fragment() {\n" + PaperGrain.CODE_FRAGMENT + """
+		_shared_dark_adapt_shader.code = "shader_type canvas_item;\n" + Paint.code_head() + DARK_ADAPT_GLSL + "void fragment() {\n" + PaperGrain.CODE_FRAGMENT + Paint.CODE_FRAGMENT + Paint.CODE_OVER + """
 	vec4 tex = COLOR;
 	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
 }
 """
 	_dark_adapt_mat = ShaderMaterial.new()
 	_dark_adapt_mat.shader = _shared_dark_adapt_shader
-	_dark_adapt_mat.set_shader_parameter("paper", PaperGrain.texture())
+	Paint.dress(_dark_adapt_mat)
+	_dark_adapt_mat.set_shader_parameter("turned", true)
 	# Pictures share one layer, but not all of them change with a dark page. The ones that do
 	# are drawn with a tint no color can have.
 	if _shared_dark_img_shader == null:
@@ -1358,9 +1366,21 @@ void fragment() {
 	ink_viewport.msaa_2d = msaa_level as Viewport.MSAA
 	add_child(ink_viewport)
 
+	# While glazes are on the page the ink lies on white, or there would be nothing to shine through.
+	# The white is taken out again when the ink is put on the page.
+	_ink_base = ColorRect.new()
+	_ink_base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_ink_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	# The code has to be there before the material is used, or it stays without effect.
+	var base_mat := ShaderMaterial.new()
+	base_mat.shader = Shader.new()
+	base_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nvoid fragment() {\n\tCOLOR = vec4(1.0, 1.0, 1.0, 0.0);\n}\n"
+	_ink_base.material = base_mat
+	_ink_base.visible = false
+	ink_viewport.add_child(_ink_base)
 	ink_layer = Node2D.new()
 	ink_layer.draw.connect(_draw_ink)
-	ink_layer.material = PaperGrain.material()
+	ink_layer.material = Paint.material()
 	ink_viewport.add_child(ink_layer)
 
 	ink_shown = TextureRect.new()
@@ -1384,15 +1404,19 @@ void fragment() {
 			texture(TEXTURE, UV + vec2( _ss_o.x,  _ss_o.y))
 		);
 	}
+	if (over_white > 0.5) {
+		float _ow_a = max(_ss_sample.a, 1.0 - min(_ss_sample.r, min(_ss_sample.g, _ss_sample.b)));
+		_ss_sample = vec4(max(_ss_sample.rgb - vec3(1.0 - _ow_a), vec3(0.0)), _ow_a);
+	}
 """
 	if _shared_ink_light_shader == null:
 		_shared_ink_light_shader = Shader.new()
-		_shared_ink_light_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + "\tCOLOR = _ss_sample;\n}\n"
+		_shared_ink_light_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nuniform float over_white = 0.0;\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + "\tCOLOR = _ss_sample;\n}\n"
 	_ink_light_mat = ShaderMaterial.new()
 	_ink_light_mat.shader = _shared_ink_light_shader
 	if _shared_ink_dark_shader == null:
 		_shared_ink_dark_shader = Shader.new()
-		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\n" + DARK_ADAPT_GLSL + "\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + """	vec4 tex = _ss_sample;
+		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nuniform float over_white = 0.0;\n" + DARK_ADAPT_GLSL + "\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + """	vec4 tex = _ss_sample;
 	if (tex.a <= 0.0005) {
 		COLOR = vec4(0.0);
 	} else {
@@ -1418,13 +1442,13 @@ void fragment() {
 
 	live_ink_layer = Node2D.new()
 	live_ink_layer.draw.connect(_draw_live_ink)
-	live_ink_layer.material = PaperGrain.material()
+	live_ink_layer.material = Paint.material()
 	live_ink_viewport.add_child(live_ink_layer)
 
 	_sel_live_aa_ink_node = Node2D.new()
 	_sel_live_aa_ink_node.visible = false
 	_sel_live_aa_ink_node.draw.connect(_draw_sel_live_aa_ink)
-	_sel_live_aa_ink_node.material = PaperGrain.material()
+	_sel_live_aa_ink_node.material = Paint.material()
 	live_ink_viewport.add_child(_sel_live_aa_ink_node)
 
 	live_ink_shown = TextureRect.new()
@@ -1439,6 +1463,11 @@ void fragment() {
 	_live_ink_mat.shader = _shared_ink_light_shader
 	_live_ink_mat.set_shader_parameter("ss_factor", 1.0)
 	live_ink_shown.material = _live_ink_mat
+	_live_dark_mat = ShaderMaterial.new()
+	_live_dark_mat.shader = _shared_ink_dark_shader
+	_live_glaze_mat = ShaderMaterial.new()
+	_live_glaze_mat.shader = Shader.new()
+	_live_glaze_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_mul;\nvoid fragment() {\n\tvec4 t = texture(TEXTURE, UV);\n\tCOLOR = vec4(t.rgb + vec3(1.0 - t.a), 1.0);\n}\n"
 	add_child(live_ink_shown)
 
 	_sel_live_node = Node2D.new()
@@ -2072,6 +2101,8 @@ func _apply_dark_mode_materials() -> void:
 		layer.material = _dark_img_mat if dark_mode else null
 	if ink_shown != null:
 		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
+	if ink_layer != null:
+		ink_layer.material = Paint.material(dark_mode)
 	if text_editor != null:
 		text_editor.dark_mode = dark_mode
 		text_editor.queue_redraw()
@@ -2082,7 +2113,7 @@ func _sync_sel_live_materials() -> void:
 	if _sel_live_pdf_node != null:
 		_sel_live_pdf_node.material = _pdf_dark_mat if dark_mode else _pdf_light_mat
 	if _sel_live_ink_node != null:
-		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else PaperGrain.material()
+		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else Paint.material()
 	if _sel_live_img_node != null:
 		_sel_live_img_node.material = _dark_img_mat if dark_mode else null
 	if _sel_live_bg_node != null:
@@ -2365,7 +2396,7 @@ func set_dark_mode(enabled: bool) -> void:
 		return
 	dark_mode = enabled
 	for s: Stroke in strokes:
-		if s.has_own_colors():
+		if s.has_own_colors() and not s.is_glaze():
 			_mark_stroke_chunk_dirty(s)
 	_apply_dark_mode_materials()
 	_refresh_dark_mode_only()
@@ -2575,7 +2606,8 @@ func _get_live_aa_msaa_enum() -> Viewport.MSAA:
 
 
 func _uses_live_ink_viewport() -> bool:
-	return live_stroke_aa > 0 and live_ink_viewport != null and live_ink_shown != null
+	# Brushes that need their own shader can't be drawn on the overlay, whatever is set.
+	return (live_stroke_aa > 0 or (live != null and live.has_grit())) and live_ink_viewport != null and live_ink_shown != null
 
 
 func _has_sel_live_aa_ink() -> bool:
@@ -2639,6 +2671,8 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	if live_ink_viewport.msaa_2d != want_msaa:
 		live_ink_viewport.msaa_2d = want_msaa
 	live_ink_shown.visible = true
+	# A glaze mixes with the page from the first moment on.
+	live_ink_shown.material = _live_ink_mat if not (need_live and live.is_glaze()) else (_live_dark_mat if dark_mode else _live_glaze_mat)
 	if _sel_live_aa_ink_node != null:
 		_sel_live_aa_ink_node.visible = need_sel
 	live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -3048,7 +3082,7 @@ func _find_in_order(item: Object) -> int:
 
 
 func _extend_chunk(ch: Dictionary, add: Array) -> bool:
-	if ch.get("kind", "") != "mesh" or ch["use_opacity_rgb"]:
+	if ch.get("kind", "") != "mesh" or ch["use_opacity_rgb"] or add.any(func(s: Stroke) -> bool: return s.is_glaze() != ch["glaze"]):
 		return false
 	var total: int = ch["vert_count"]
 	var b: Rect2 = ch["bounds"]
@@ -3106,6 +3140,9 @@ func _insert_stroke_into_batches(s: Stroke, home: Dictionary, ci: int, oi: int) 
 
 
 func _put_in_chunk(s: Stroke, ch: Dictionary, ci: int) -> void:
+	if not s.is_highlighter and s.is_glaze() != ch["glaze"]:
+		_invalidate_render_batches()
+		return
 	var list: Array = ch["strokes"]
 	list.insert(clampi(ci, 0, list.size()), s)
 	_stroke_to_chunk[s] = ch
@@ -3440,6 +3477,10 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool, dark := fals
 	var cols := PackedColorArray()
 	var col_buf := PackedColorArray()
 	var uvs := PackedVector2Array()
+	var cust := PackedFloat32Array()
+	var own := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var listed := [0]
 	var bounds := Rect2()
 	var has_b := false
 	var min_step: float = LOD_LEVELS[level][1]
@@ -3471,6 +3512,9 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool, dark := fals
 			if not use_op:
 				for extra_e in s.cached_extra_color_tris:
 					var etris: PackedVector2Array = extra_e["tris"]
+					if extra_e.has("cust"):
+						_paint_into(verts, cols, uvs, cust, own, idx, listed, extra_e, dark)
+						continue
 					verts.append_array(etris)
 					if extra_e.has("cols"):
 						cols.append_array(Stroke.dark_inks(extra_e, true) if dark else extra_e["cols"])
@@ -3481,11 +3525,13 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool, dark := fals
 					cols.append_array(col_buf)
 		bounds = bounds.merge(s.bounds) if has_b else s.bounds
 		has_b = true
-	return {"verts": verts, "cols": cols, "uvs": uvs, "bounds": bounds}
+	if not idx.is_empty():
+		_list_triangles(idx, listed, verts.size())
+	return {"verts": verts, "cols": cols, "uvs": uvs, "cust": cust, "own": own, "idx": idx, "bounds": bounds}
 
 
 func _mesh_from_job(out: Dictionary) -> ArrayMesh:
-	return _make_colored_batch_mesh(out["verts"], out["cols"], out["uvs"])
+	return _make_colored_batch_mesh(out["verts"], out["cols"], out["uvs"], out["cust"], out["idx"], out["own"])
 
 
 func _on_chunk_job_done(job: Dictionary) -> void:
@@ -5544,7 +5590,7 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 			_pick_up_color(to_world(raw_screen))
 		for k: String in _sense_now:
 			var x := _sensed(k)
-			if k.begins_with("mix_"):
+			if k.begins_with("mix"):
 				_sense_now[k] = x
 				continue
 			var was: float = _sense_now[k]
@@ -5581,17 +5627,27 @@ func _sensed(what: String) -> float:
 			return _on_brush.b
 		"mix_a":
 			return _on_brush.a
+		"mix2_r":
+			return _on_brush2.r
+		"mix2_g":
+			return _on_brush2.g
+		"mix2_b":
+			return _on_brush2.b
+		"mix2_a":
+			return _on_brush2.a
 	return 0.5
 
 
 # What a brush that takes color along carries, and the ink it can cross.
-var _on_brush := Color.BLACK
+var _on_brush := Color.BLACK              # on its left side
+var _on_brush2 := Color.BLACK             # on its right side
 var _on_brush_at := Vector2.INF
 var _under_brush: Array[Stroke] = []
 
 
 func _load_brush(own: Color, paint: float) -> void:
 	_on_brush = Color(own, 1.0 if paint > 0.0 else 0.0)
+	_on_brush2 = _on_brush
 	_on_brush_at = Vector2.INF
 	_under_brush.clear()
 	var view := _visible_world_rect().grow(brush_size)
@@ -5616,25 +5672,36 @@ func _pick_up_color(p: Vector2) -> void:
 	var t := 1.0 - exp(-way * 3.0 / far)
 	if first and paint <= 0.0:
 		t = 1.0
+	var out := dir.orthogonal() * brush_size
+	_on_brush = _soak(_on_brush, [p + out * 0.38, p + out * 0.12], t, pick, paint)
+	_on_brush2 = _soak(_on_brush2, [p - out * 0.38, p - out * 0.12], t, pick, paint)
+	# The two sides of the brush slowly get to know each other.
+	var was := _on_brush
+	_on_brush = InkBrush.mix_paint(_on_brush, _on_brush2, t * 0.12)
+	_on_brush2 = InkBrush.mix_paint(_on_brush2, was, t * 0.12)
+
+
+# What one side of the brush carries after passing these places.
+func _soak(had: Color, places: Array, t: float, pick: float, paint: float) -> Color:
 	var a := 0.0
 	var ink := Color(0, 0, 0, 0)
-	for side: float in [-0.3, 0.0, 0.3]:
-		var c := _ink_below(p + dir.orthogonal() * (side * brush_size))
+	for q: Vector2 in places:
+		var c := _ink_below(q)
 		if c.a > 0.0:
-			ink = c if ink.a <= 0.0 else InkBrush.mix_paint(ink, c, 0.4)
+			ink = c if ink.a <= 0.0 else InkBrush.mix_paint(ink, c, 0.5)
 			ink.a = 1.0
-			a += c.a / 3.0
+			a += c.a / places.size()
 	if a > 0.0:
 		var k := t * pick
-		var left := lerpf(_on_brush.a, a, k)
-		var c := InkBrush.mix_paint(_on_brush, ink, clampf(k * a / maxf(left, 0.001), 0.0, 1.0))
-		_on_brush = Color(c, left)
+		var left := lerpf(had.a, a, k)
+		had = Color(InkBrush.mix_paint(had, ink, clampf(k * a / maxf(left, 0.001), 0.0, 1.0)), left)
 	elif paint <= 0.0:
-		_on_brush.a *= 1.0 - 0.45 * t
+		had.a *= 1.0 - 0.45 * t
 	# Its own paint keeps flowing.
 	if paint > 0.0:
 		var k := t * paint * 0.5
-		_on_brush = Color(InkBrush.mix_paint(_on_brush, live.color, k), lerpf(_on_brush.a, 1.0, k))
+		had = Color(InkBrush.mix_paint(had, live.color, k), lerpf(had.a, 1.0, k))
+	return had
 
 
 func _ink_below(p: Vector2) -> Color:
@@ -6741,6 +6808,12 @@ func selection_as_shape() -> String:
 					ws.append(n.widths[i])
 				n.points = ps
 				n.widths = ws
+				n._stale = true
+			n.ensure_tris()
+			if n.cached_extra_color_tris.any(func(e: Dictionary) -> bool: return e.has("cust")):
+				# Painted strokes have no outline of their own, only the plain line does.
+				n.look = {}
+				n.cached_extra_color_tris = []
 				n._stale = true
 			all.append_array(n.ensure_tris())
 			for e in n.cached_extra_color_tris:
@@ -8497,14 +8570,11 @@ func _begin_stroke(screen_p: Vector2) -> void:
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
 	var look: Dictionary = hl_look if live.is_highlighter else pen_look
 	if not look.is_empty():
-		live.look = look
+		live.look = _with_near(look) if int(look.get("body", 0)) == InkBrush.Body.SKETCH and look.has("web_all") else look
 		live.look_seed = randi() & 1023
 		live.look_full = highlighter_size if live.is_highlighter else brush_size
-		live.on_dark = dark_mode
+		live.on_dark = dark_mode and not (live.is_glaze() and _uses_live_ink_viewport())
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
-		if overlay != null:
-			# Without a layer of its own the line is drawn there.
-			overlay.material = PaperGrain.material() if live.has_grit() and not _uses_live_ink_viewport() else null
 		for k in InkBrush.channels(look):
 			live.sense[k] = PackedByteArray()
 			_raw_sense[k] = PackedByteArray()
@@ -8743,6 +8813,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 	if _shape_snapped:
 		live.clear_preview()
 		live.seal_look()
+		_trim_near(live)
 		live.finalize()
 		_shape_snapped = false
 		_shape_kind = ""
@@ -8782,6 +8853,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01), stroke_taper_length)
 				live._dirty = true
 		live.seal_look()
+		_trim_near(live)
 		live.finalize()
 	aids.done()
 	if aids.special == "laser":
@@ -16649,7 +16721,7 @@ func redo() -> void:
 
 
 # ---------------------------------------------------------------- Rendering
-func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray, uvs := PackedVector2Array()) -> ArrayMesh:
+func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray, uvs := PackedVector2Array(), cust := PackedFloat32Array(), idx := PackedInt32Array(), own := PackedVector2Array()) -> ArrayMesh:
 	var m := ArrayMesh.new()
 	if verts.is_empty():
 		return m
@@ -16660,8 +16732,49 @@ func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray,
 	if not uvs.is_empty():
 		uvs.resize(verts.size())
 		arrays[Mesh.ARRAY_TEX_UV] = uvs
+	if not cust.is_empty():
+		cust.resize(verts.size() * 4)
+		arrays[Mesh.ARRAY_CUSTOM0] = cust
+		if not idx.is_empty():
+			arrays[Mesh.ARRAY_INDEX] = idx
+		if not own.is_empty():
+			own.resize(verts.size())
+		Paint.turn_page()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, Paint.Mesher.own_into(arrays, own))
+		return m
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return m
+
+
+# Adds paint to a batch. Tiles of a field share corners and need a list of triangles; as soon as a
+# batch has one, all of it does.
+static func _paint_into(verts: PackedVector2Array, cols: PackedColorArray, uvs: PackedVector2Array, cust: PackedFloat32Array, own: PackedVector2Array, idx: PackedInt32Array, listed: Array, e: Dictionary, dark: bool) -> void:
+	var tris: PackedVector2Array = e["tris"]
+	var at := verts.size()
+	if e["idx"] != null:
+		_list_triangles(idx, listed, at)
+		# Lists for tiles are ready-made for every place in steps of a tile.
+		at = ceili(at / float(Paint.CORNERS)) * Paint.CORNERS
+		verts.resize(at)
+		cols.resize(at)
+		for no in tris.size() / Paint.CORNERS:
+			idx.append_array(Paint.indices(at / Paint.CORNERS + no))
+		listed[0] = at + tris.size()
+	verts.append_array(tris)
+	cols.append_array(Stroke.dark_inks(e, true) if dark else e["cols"])
+	uvs.resize(at)
+	uvs.append_array(e["uvs"])
+	cust.resize(at * 4)
+	cust.append_array(e["cust"])
+	if e.has("own"):
+		own.resize(at)
+		own.append_array(e["own"])
+
+
+static func _list_triangles(idx: PackedInt32Array, listed: Array, till: int) -> void:
+	if till > int(listed[0]):
+		idx.append_array(PackedInt32Array(range(int(listed[0]), till)))
+	listed[0] = till
 
 
 ## Paper grain for the ink of a batch, one entry per corner. Empty as long as nothing in it needs one.
@@ -16682,6 +16795,7 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 	var chunk_bounds := Rect2()
 	var chunk_strokes: Array = []
 	var has_chunk := false
+	var glazes := false
 
 	for s_var in stroke_list:
 		var s: Stroke = s_var
@@ -16691,7 +16805,8 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			s._recalculate_bounds()
 		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
 
-		var split := chunk_est_verts + est_v > max_verts
+		var is_glaze := not use_opacity_rgb and s.is_glaze()
+		var split := chunk_est_verts + est_v > max_verts or is_glaze != glazes
 		if not split and chunk_est_verts >= CHUNK_SPLIT_VERTS:
 			# Keep chunks spatially compact so off-screen ones can be skipped.
 			var grown := chunk_bounds.merge(s.bounds).size
@@ -16704,6 +16819,7 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 				"strokes": chunk_strokes,
 				"dirty": true,
 				"use_opacity_rgb": use_opacity_rgb,
+				"glaze": glazes,
 				"vert_count": chunk_est_verts,
 				"ver": 0,
 				"gen": _batch_build_count,
@@ -16720,6 +16836,7 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			chunk_strokes = []
 			has_chunk = false
 
+		glazes = is_glaze
 		chunk_est_verts += est_v
 		chunk_strokes.append(s)
 
@@ -16743,6 +16860,7 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			"strokes": chunk_strokes,
 			"dirty": true,
 			"use_opacity_rgb": use_opacity_rgb,
+			"glaze": glazes,
 			"vert_count": chunk_est_verts,
 			"ver": 0,
 			"gen": _batch_build_count,
@@ -16785,6 +16903,10 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	var cols := PackedColorArray()
 	var col_buf := PackedColorArray()
 	var uvs := PackedVector2Array()
+	var cust := PackedFloat32Array()
+	var own := PackedVector2Array()
+	var idx := PackedInt32Array()
+	var listed := [0]
 	var u_bounds := Rect2()
 	var has_b := false
 	for s_var in st_list:
@@ -16816,6 +16938,9 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 				var etris: PackedVector2Array = extra_e["tris"]
 				if etris.is_empty():
 					continue
+				if extra_e.has("cust"):
+					_paint_into(verts, cols, uvs, cust, own, idx, listed, extra_e, dark_mode)
+					continue
 				verts.append_array(etris)
 				if extra_e.has("cols"):
 					cols.append_array(Stroke.dark_inks(extra_e, true) if dark_mode else extra_e["cols"])
@@ -16830,7 +16955,9 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 			has_b = true
 		else:
 			u_bounds = u_bounds.merge(s.bounds)
-	chunk["mesh"] = _make_colored_batch_mesh(verts, cols, uvs) if not verts.is_empty() else null
+	if not idx.is_empty():
+		_list_triangles(idx, listed, verts.size())
+	chunk["mesh"] = _make_colored_batch_mesh(verts, cols, uvs, cust, idx, own) if not verts.is_empty() else null
 	chunk["bounds"] = u_bounds
 	chunk["vert_count"] = verts.size()
 	for s_var in st_list:
@@ -17185,8 +17312,60 @@ func _draw_sel_live_aa_ink() -> void:
 
 func _draw_ink() -> void:
 	_ensure_render_batches()
+	_plan_ink()
+	_draw_ink_part(ink_layer, 0)
+
+
+# Glazes are multiplied with what is below them and everything else covers it. One layer can only do
+# one of the two, so the ink is split where it changes.
+func _plan_ink() -> void:
+	var view := _visible_world_rect()
+	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
+	_ink_plan = [[false, []]]
+	var glazed := false
+	for entry: Dictionary in _ink_batches:
+		var kind: String = entry["kind"]
+		var glaze := false
+		if kind == "mesh":
+			glaze = entry["glaze"]
+		elif kind == "dynamic_stroke":
+			glaze = (entry["stroke"] as Stroke).is_glaze()
+		if glaze:
+			var s: Stroke = entry.get("stroke")
+			var b: Rect2 = entry["bounds"] if s == null else s.bounds
+			if not view.intersects(b) and not (is_transforming and s != null and selected_strokes_map.has(s)):
+				continue
+			glazed = true
+		if glaze != _ink_plan[-1][0]:
+			_ink_plan.append([glaze, []])
+		_ink_plan[-1][1].append(entry)
+	if _ink_plan[-1][0]:
+		# Whatever is drawn last belongs on top.
+		_ink_plan.append([false, []])
+	if glazed != _ink_glazed:
+		_ink_glazed = glazed
+		_ink_base.visible = glazed
+		for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+			m.set_shader_parameter("over_white", 1.0 if glazed else 0.0)
+	while _ink_parts.size() < _ink_plan.size() - 1:
+		var n := Node2D.new()
+		var no := _ink_parts.size() + 1
+		n.draw.connect(func(): _draw_ink_part(n, no))
+		ink_viewport.add_child(n)
+		_ink_parts.append(n)
+	for i in _ink_parts.size():
+		var n := _ink_parts[i]
+		n.visible = i + 1 < _ink_plan.size()
+		if n.visible:
+			n.material = Paint.glaze_material() if _ink_plan[i + 1][0] else Paint.material(dark_mode)
+			n.queue_redraw()
+
+
+func _draw_ink_part(on: Node2D, part: int) -> void:
+	if part >= _ink_plan.size():
+		return
 	var ro := _render_origin()
-	ink_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	on.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
@@ -17199,14 +17378,14 @@ func _draw_ink() -> void:
 	var read_ahead := level == 0 and _built_verts < _chunk_vert_budget() * 0.6
 
 	# 1. Regular ink strokes & text items (in draw_order)
-	for entry in _ink_batches:
+	for entry in _ink_plan[part][1]:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
 			var b: Rect2 = entry["bounds"]
 			if view.intersects(b):
 				var m := _chunk_mesh(entry, level)
 				if m != null:
-					ink_layer.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
+					on.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
 			elif read_ahead and entry["dirty"] and ahead.intersects(b):
 				# About to scroll into view: get it ready in the background.
 				_want_chunk(entry, 0)
@@ -17221,9 +17400,9 @@ func _draw_ink() -> void:
 				if s.has_geometry():
 					var xform := selection_transform if is_selected else Transform2D.IDENTITY
 					if s.has_fill_geometry():
-						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
-					_draw_stroke_extra_colors(ink_layer, s, xform, false)
+						on.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+					on.draw_mesh(s.mesh, null, xform, s.color)
+					_draw_stroke_extra_colors(on, s, xform, false)
 		else:
 			var txt: NoteText = entry["text"]
 			if _is_editing_text() and txt == editing_text:
@@ -17234,8 +17413,10 @@ func _draw_ink() -> void:
 			var raw_bounds := txt.get_bounds()
 			var txt_bounds := _transform_rect(raw_bounds, selection_transform) if is_selected else raw_bounds
 			if view.intersects(txt_bounds):
-				_draw_note_text(txt, world_xform, is_selected)
+				_draw_note_text(txt, world_xform, is_selected, on)
 
+	if part < _ink_plan.size() - 1:
+		return
 	if not _sel_live_active:
 		for s: Stroke in _detached_selected_ink:
 			var is_selected := is_transforming and selected_strokes_map.has(s)
@@ -17245,18 +17426,18 @@ func _draw_ink() -> void:
 				if s.has_geometry():
 					var xform := selection_transform if is_selected else Transform2D.IDENTITY
 					if s.has_fill_geometry():
-						ink_layer.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-					ink_layer.draw_mesh(s.mesh, null, xform, s.color)
-					_draw_stroke_extra_colors(ink_layer, s, xform, false)
+						on.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+					on.draw_mesh(s.mesh, null, xform, s.color)
+					_draw_stroke_extra_colors(on, s, xform, false)
 
 	for s: Stroke in _erase_dynamic_ink:
 		if view.intersects(s.bounds):
 			s.ensure_mesh()
 			if s.has_geometry():
 				if s.has_fill_geometry():
-					ink_layer.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-				ink_layer.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
-				_draw_stroke_extra_colors(ink_layer, s, Transform2D.IDENTITY, false)
+					on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+				on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+				_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, false)
 
 	# 2. Highlights explicitly brought to Top (in front of ink)
 	for s: Stroke in _top_hl_strokes:
@@ -17268,7 +17449,7 @@ func _draw_ink() -> void:
 			s.ensure_mesh()
 			if s.has_geometry():
 				var xform := selection_transform if is_selected else Transform2D.IDENTITY
-				ink_layer.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
+				on.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
 
 
 func _ensure_hl_pool_slot(slot: int) -> void:
@@ -20942,7 +21123,7 @@ func render_sticker_thumb(st: Dictionary, px := 176) -> Image:
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var n := Node2D.new()
 	n.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
-	n.material = PaperGrain.material()
+	n.material = Paint.material()
 	n.draw.connect(func():
 		var xf := Transform2D(Vector2(z, 0), Vector2(0, z), off)
 		for img: NoteImage in c["images"]:
@@ -21029,3 +21210,52 @@ func append_bundle_below(bundle: Dictionary) -> void:
 	_invalidate_render_batches()
 	mark_content_dirty()
 	_refresh()
+
+
+# A sketch that connects to other lines: takes along where the latest lines of its kind are.
+func _with_near(look: Dictionary) -> Dictionary:
+	var list := PackedVector2Array()
+	var step: float = maxf(brush_size * 1.2, InkBrush.value(look, "web") * brush_size / 14.0)
+	var seen := 0
+	for i in range(strokes.size() - 1, -1, -1):
+		var s: Stroke = strokes[i] as Stroke
+		seen += 1
+		if seen > 400 or list.size() >= 420:
+			break
+		if s == null or int(s.look.get("body", -1)) != InkBrush.Body.SKETCH:
+			continue
+		var last := Vector2.INF
+		for p in s.points:
+			if p.distance_to(last) > step:
+				list.append(p)
+				last = p
+	var out := look.duplicate()
+	out.erase("near")
+	if list.is_empty():
+		return out
+	out["near"] = InkBrush.pack_near(list)
+	return out
+
+
+# Keeps only the places close enough to matter, so notes stay small.
+func _trim_near(s: Stroke) -> void:
+	if not s.look.has("near") or s.points.is_empty():
+		return
+	var far := InkBrush.value(s.look, "web") * s.full_width()
+	var kept := PackedVector2Array()
+	var box := Rect2(s.points[0], Vector2.ZERO)
+	for p in s.points:
+		box = box.expand(p)
+	box = box.grow(far)
+	for q in InkBrush.unpack_near(s.look["near"]):
+		if not box.has_point(q):
+			continue
+		for p in s.points:
+			if p.distance_to(q) < far * 1.1:
+				kept.append(q)
+				break
+	s.look = s.look.duplicate()
+	if kept.is_empty():
+		s.look.erase("near")
+	else:
+		s.look["near"] = InkBrush.pack_near(kept)

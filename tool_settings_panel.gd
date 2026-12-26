@@ -17,20 +17,21 @@ const SwatchRow := preload("res://swatch_row.gd")
 
 const WIDTH := 356.0
 const TABS := {
-	"pen": [["pen", "Library"], ["tip", "Tip"], ["vary", "Variation"], ["grain", "Texture"], ["ink", "Ink"], ["color", "Color"], ["layers", "Layers"], ["width", "Width"], ["tips", "Taper"], ["line", "Line"]],
+	"pen": [["pen", "Library"], ["quick", "Adjust"], ["tip", "Tip"], ["edge", "Edges"], ["grain", "Texture"], ["ink", "Ink"], ["vary", "Variation"], ["color", "Color"], ["layers", "Layers"], ["width", "Width"], ["tips", "Taper"], ["line", "Line"]],
 	"highlighter": [["pen", "Highlighter"], ["tip", "Tip"], ["vary", "Variation"], ["grain", "Texture"], ["line", "Line"]],
 }
-const SIMPLE_TABS := {"pen": ["pen", "color", "line"], "highlighter": ["pen"]}
-const TAB_HINTS := {"pen": "Ready-made and saved pens", "tip": "What the pen leaves behind", "vary": "Everything uneven and random", "grain": "Paper that shows through", "ink": "Opacity, soft edges, glow and borders",
+const SIMPLE_TABS := {"pen": ["pen", "quick", "color", "line"], "highlighter": ["pen"]}
+const TAB_HINTS := {"pen": "Ready-made and saved pens", "tip": "What the pen leaves behind", "quick": "The settings that matter most for this pen", "vary": "Everything random", "edge": "Soft, wet, rough and bleeding edges", "grain": "Paper that shows through", "ink": "Opacity, overlaps, mixing and glow",
 	"color": "Colors, gradients and how they change", "layers": "Several brushes in one pen", "width": "What makes the line thick or thin", "tips": "How a line begins and ends", "line": "Smoothing and shapes"}
 
 ## Which settings are on which page. What a brush can't do is left out.
 const PARTS := {
-	"tip": [["", ["count", "thick", "spread", "sprout", "grow", "grow_turn", "curl", "fork", "tip", "stem", "gap", "size", "press", "line", "tile_len", "tile_h", "twist", "web", "web_amt", "hatch_turn", "hatch_gap", "cross"]],
-		["Angle", ["squash", "turn", "spin", "follow"]], ["Placing", ["snap", "amount", "density", "sides", "offset"]]],
-	"vary": [["Random", ["size_rand", "scatter", "amount_rand", "turn_rand", "flip"]], ["Dry Brush", ["dry", "fray", "load", "lift"]], ["Watercolor", ["bleed", "cloud", "bloom"]], ["Edges", ["edge", "edge_len", "feather"]], ["Growth", ["chaos"]], ["Accidents", ["blob", "drip", "drip_len"]], ["Hand", ["pulse", "pulse_len", "wiggle", "wiggle_len"]]],
-	"grain": [["", ["tooth", "settle", "grit_size"]], ["Cut-Outs", ["paper", "paper_size", "paper_fix"]]],
-	"ink": [["", ["opacity", "soft", "wet", "side", "relief"]], ["Mixing", ["pick", "paint", "drag"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
+	"tip": [["", ["threads", "pull", "swing", "flow", "fall", "whirl", "count", "thick", "spread", "sprout", "grow", "grow_turn", "curl", "fork", "tip", "stem", "gap", "size", "press", "line", "tile_len", "tile_h", "twist", "web", "web_amt", "web_ink", "web_all", "hard", "hatch_turn", "hatch_gap", "cross"]],
+		["Broad Nib", ["nib", "nib_turn", "nib_thin", "rail"]], ["Bristles", ["streak", "hairs", "parch", "load", "lift", "dry", "fray"]], ["Angle", ["squash", "turn", "spin", "follow"]], ["Placing", ["dab", "snap", "amount", "density", "sides", "model", "offset"]]],
+	"vary": [["Random", ["size_rand", "scatter", "amount_rand", "turn_rand", "flip"]], ["Growth", ["chaos"]], ["Accidents", ["blob", "drip", "drip_len"]], ["Hand", ["pulse", "pulse_len", "wiggle", "wiggle_len"]]],
+	"edge": [["", ["soft", "side"]], ["Wet", ["wet", "bleed", "feather", "seep"]], ["Dry", ["rough", "tear", "edge", "edge_len"]]],
+	"grain": [["", ["tooth", "melt", "settle", "grit_size"]], ["Cut-Outs", ["paper", "paper_size", "paper_fix"]]],
+	"ink": [["", ["opacity", "build", "glaze"]], ["Ink Flow", ["felt", "pool", "sheen", "skip"]], ["Shine", ["foil", "glitter"]], ["Surface", ["relief", "gloss", "knife", "lip", "skin", "weave"]], ["Pigment", ["cloud", "bloom"]], ["Mixing", ["pick", "paint", "drag"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
 }
 
 var pal: Dictionary = {}
@@ -51,6 +52,8 @@ var pinned := false
 var simple := false                      # only the settings one needs every day
 var my_shape := ""                       # the drawing last taken as a brush shape
 var own_pens: Array = []                 # saved pens: [id, name, settings]
+var _style_was := -1
+var _mix_from: Array = []                # the two colors a mixed one came from
 var _open_by := ""                       # the slider whose inputs are shown
 var group_row: HFlowContainer
 
@@ -77,6 +80,7 @@ const ColorBoard := preload("res://color_board.gd")
 const GradientBar := preload("res://gradient_bar.gd")
 
 var recent_pens: Array = []              # names of ready-made pens used lately
+var loved_pens: Array = []               # and of the favorites
 var recent: Array = []                   # colors used before, as hex values
 var _pad_view: TryPad
 var _side: VBoxContainer                 # list of pages, in the large window
@@ -256,7 +260,7 @@ var _foot_for := ""
 func _page_key() -> int:
 	var c := canvas
 	var more: Array = (canvas.pen_look.get("more", []) as Array).map(func(l: Dictionary) -> Array: return [l.get("body", 0), l.has("off"), l.has("under"), l.has("art")])
-	return hash([_cw, _layer, more, _aim if _tab.get(kind, "") == "color" else "", simple, own_pens if _cat == "Mine" else (recent_pens if _cat == "Recent" else []), kind, preset_id, _tab.get(kind, ""), _cat if _tab.get(kind, "") == "pen" else "", pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
+	return hash([_cw, _layer, more, _aim if _tab.get(kind, "") == "color" else "", simple, own_pens if _cat == "Mine" else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, _tab.get(kind, ""), _cat if _tab.get(kind, "") == "pen" else "", pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
 		c.line_shape_mode if kind == "shape" else "", UiIcons.current_icon_set, UiIcons.touch_ui(),
 		[my_shape, c.pen_look.has("art"), c.hl_look.has("art"), c._safe_color(c.color_index) if _tab.get(kind, "") != "color" else 0, c.nib_angle_deg, c.ink_color2 if _tab.get(kind, "") != "color" else "", PP.min_pressure, PP.pressure_on, PP.dash_scale, PP.gap_scale] if kind in ["pen", "highlighter"] else []])
 
@@ -322,6 +326,8 @@ func _fill_page() -> void:
 					else:
 						_highlighter()
 				"tip": _pen_tip()
+				"quick": _pen_quick()
+				"edge": _params("edge")
 				"vary": _params("vary")
 				"grain": _pen_grain()
 				"ink": _params("ink")
@@ -712,9 +718,6 @@ func _int(v: float) -> String:
 
 func _pen_main() -> void:
 	_size_row()
-	_slider("Smoothing", "smoothing", 0.0, 1.0, 0.01)
-	if simple:
-		_slider("Pressure", "width_dynamics_strength", 0.0, 1.0, 0.05)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 18)
 	_body.add_child(row)
@@ -731,9 +734,9 @@ func _pen_main() -> void:
 	_body.add_child(chips)
 	if _cat == "Mine" and own_pens.is_empty():
 		_cat = PenDynamics.STYLE_CATS[0]
-	if _cat == "Recent" and recent_pens.is_empty():
+	if _cat == "Recent" and recent_pens.is_empty() or _cat == "Favorites" and loved_pens.is_empty():
 		_cat = PenDynamics.STYLE_CATS[0]
-	for name: String in ([] if recent_pens.is_empty() else ["Recent"]) + PenDynamics.STYLE_CATS + ([] if own_pens.is_empty() else ["Mine"]):
+	for name: String in ([] if loved_pens.is_empty() else ["Favorites"]) + ([] if recent_pens.is_empty() else ["Recent"]) + PenDynamics.STYLE_CATS + ([] if own_pens.is_empty() else ["Mine"]):
 		var b := Button.new()
 		b.text = name
 		b.focus_mode = Control.FOCUS_NONE
@@ -756,15 +759,89 @@ func _pen_main() -> void:
 		return
 	var opts: Array = []
 	for i in PenDynamics.STYLES.size():
-		if PenDynamics.STYLES[i]["cat"] == _cat or (_cat == "Recent" and PenDynamics.STYLES[i]["name"] in recent_pens):
+		if PenDynamics.STYLES[i]["cat"] == _cat or (_cat == "Recent" and PenDynamics.STYLES[i]["name"] in recent_pens) or (_cat == "Favorites" and PenDynamics.STYLES[i]["name"] in loved_pens):
 			opts.append([i, PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]])
 	if _cat == "Recent":
 		opts.sort_custom(func(a: Array, b: Array) -> bool: return recent_pens.find(a[1]) < recent_pens.find(b[1]))
-	_tiles(opts, _current_style, func(i: int): _emit("_style", i), Callable(), func(i: int) -> Dictionary: return PenDynamics.STYLES[i])
-	_hint(func() -> String:
-		var i := _current_style()
-		return PenDynamics.STYLES[i]["tip"] if i >= 0 else "Custom"
+	_pen_name()
+	_tiles(opts, _current_style, func(i: int): _emit("_style", i), Callable(), func(i: int) -> Dictionary: return PenDynamics.STYLES[i], 3, 72.0)
+
+
+# Which pen it is, what it is for, and whether it is one of the favorites.
+func _pen_name() -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	_body.add_child(row)
+	var l := Label.new()
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.clip_text = true
+	l.add_theme_font_size_override("font_size", 13)
+	l.modulate.a = 0.75
+	row.add_child(l)
+	var star := Button.new()
+	star.focus_mode = Control.FOCUS_NONE
+	star.custom_minimum_size = Vector2(40, 32)
+	star.tooltip_text = "Favorite"
+	UiIcons.apply_button_icon(star, "star", 16.0)
+	star.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	star.pressed.connect(func():
+		if _last_style() >= 0:
+			action.emit("love_pen:" + str(PenDynamics.STYLES[_last_style()]["name"]))
 	)
+	row.add_child(star)
+	_sync_list.append(func():
+		var i := _last_style()
+		l.text = "Your own mix" if i < 0 else ("%s: %s" % [PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]] if _current_style() == i else "%s, changed" % PenDynamics.STYLES[i]["name"])
+		star.visible = i >= 0
+		mark.call(star, i >= 0 and PenDynamics.STYLES[i]["name"] in loved_pens)
+	)
+
+
+# The ready-made pen in use, also after some of its settings were changed.
+func _last_style() -> int:
+	var now := _current_style()
+	if now >= 0:
+		_style_was = now
+	return _style_was
+
+
+## Settings worth having at hand, the most telling ones first.
+const QUICK := ["nib_turn", "nib_thin", "web", "web_amt", "web_ink", "hard", "felt", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "threads", "pull", "swing", "flow", "fall", "whirl", "line", "spread", "model", "count", "gap", "size", "amount", "scatter", "tile_len", "hatch_gap", "web", "sprout", "grow", "curl", "chaos", "relief", "knife", "marble", "gloss", "lip", "skin", "weave", "dab", "tear", "tooth", "melt", "wet", "bleed", "soft", "settle", "bloom", "cloud", "parch", "rough", "load", "lift", "streak",
+	"side", "build", "grit_size", "pick", "paint", "drag", "dry", "glow", "feather", "blob", "drip", "wiggle", "edge", "paper", "shadow", "turn"]
+const QUICK_MOST := 9
+
+
+# The few settings that make this pen what it is, all in one place.
+func _pen_quick() -> void:
+	_layer = -1
+	_pen_name()
+	_size_row()
+	_when(_slider("Opacity", "look:opacity", 0.02, 1.0, 0.02), func() -> bool: return _can("opacity"))
+	_slider("Pressure", "width_dynamics_strength", 0.0, 1.0, 0.05)
+	_slider("Smoothing", "smoothing", 0.0, 1.0, 0.01)
+	var chosen := [[], 0]
+	var pick := func() -> void:
+		# What a setting is turned down to must not make it disappear under the finger.
+		var i := _last_style()
+		var from: Dictionary = (PenDynamics.STYLES[i].get("pen_look", {}) as Dictionary) if i >= 0 and int((PenDynamics.STYLES[i].get("pen_look", {}) as Dictionary).get("body", 0)) == int(Brush.value(_look(), "body")) else {}
+		var l := _look()
+		chosen[0] = QUICK.filter(func(k: String) -> bool: return (l.has(k) or from.has(k)) and _can(k)).slice(0, QUICK_MOST)
+	_sync_list.append(pick)
+	var some := func() -> bool: return not (chosen[0] as Array).is_empty()
+	_when(_label("This Pen"), some)
+	for k: String in QUICK:
+		_param(k, "", func() -> bool: return k in chosen[0], false)
+	_when(_hint(func() -> String: return "Everything else is on the pages below." if not simple else "Turn on all settings at the top for more."), func() -> bool: return true)
+	var changed_now := func() -> bool: return _last_style() >= 0 and _current_style() < 0
+	var back := Button.new()
+	back.focus_mode = Control.FOCUS_NONE
+	back.custom_minimum_size.y = 36
+	back.pressed.connect(func(): _emit("_style", _last_style()))
+	_body.add_child(back)
+	mark.call(back, false)
+	_sync_list.append(func(): back.text = "Back to %s" % PenDynamics.STYLES[maxi(0, _last_style())]["name"])
+	_when(back, changed_now)
 
 
 # What the pen leaves behind.
@@ -774,7 +851,15 @@ func _pen_tip() -> void:
 	var opts: Array = []
 	for i in Brush.BODY_NAMES.size():
 		opts.append([i, Brush.BODY_NAMES[i], Brush.BODY_HINTS[i]])
-	_tiles(opts, body, func(i: int): _emit("look:body", i), Callable(), func(i: int) -> Dictionary: return {"brush_size": 14.0 if i == 7 else 9.0, "pen_look": {"body": i}}, 4, 56.0)
+	_tiles(opts, body, func(i: int):
+		if i == Brush.Body.WASH and not Brush.is_painted(_look().merged({"body": 0}, true)):
+			# As such it would look like any line.
+			_set_look({"wet": 0.6, "bleed": 0.25, "opacity": 0.6, "glaze": 1})
+		if i == Brush.Body.TIP:
+			# The usual gap for shapes would leave holes.
+			_set_look({"gap": 0.12})
+		_emit("look:body", i)
+	, Callable(), func(i: int) -> Dictionary: return {"brush_size": 14.0 if i in [7, 11] else 9.0, "pen_look": {"body": i} if not (i in [8, 11]) else ({"body": i, "print": 3, "gap": 0.1, "turn_rand": 1.0} if i == 11 else {"body": i, "glaze": 1, "opacity": 0.6, "wet": 0.6, "bleed": 0.25})}, 4, 56.0)
 	var is_body := func(b: int) -> Callable: return func() -> bool: return body.call() == b
 	_when(_shape_tiles("shape"), func() -> bool: return body.call() == Brush.Body.STAMPS or (body.call() == Brush.Body.BRANCH and Brush.value(_look(), "tip") > 0.0))
 	var two := _segment("Second Shape", [[0, "", "Off"], [1, "", "In Turn"]], func() -> int: return int(Brush.value(_look(), "shape_b") > 0.0), func(v: int):
@@ -796,6 +881,23 @@ func _pen_tip() -> void:
 		tiles.append([i, Brush.TILE_NAMES[i], ""])
 	_when(_tiles(tiles, func() -> int: return int(Brush.value(_look(), "tile")), func(i: int): _emit("look:tile", i), Callable(),
 		func(i: int) -> Dictionary: return {"brush_size": 10.0, "width_dynamics_strength": 0.0, "pen_look": {"body": 3, "tile": i}}, 4, 54.0), is_body.call(Brush.Body.PATTERN))
+	var prints: Array = []
+	for i in Brush.TIP_NAMES.size():
+		prints.append([i, Brush.TIP_NAMES[i], ""])
+	_when(_tiles(prints, func() -> int: return int(Brush.value(_look(), "print")), func(i: int): _emit("look:print", i), Callable(),
+		func(i: int) -> Dictionary: return {"brush_size": 22.0, "width_dynamics_strength": 0.0, "pen_look": {"body": 11, "print": i, "gap": 1.1, "hard": 0.2, "follow": 0}}, 4, 56.0), is_body.call(Brush.Body.TIP))
+	var webs: Array = []
+	for i in Brush.WEB_NAMES.size():
+		webs.append([i, Brush.WEB_NAMES[i], ""])
+	_when(_label("Connect With"), is_body.call(Brush.Body.SKETCH))
+	_when(_tiles(webs, func() -> int: return int(Brush.value(_look(), "web_kind")), func(i: int): _emit("look:web_kind", i), Callable(),
+		func(i: int) -> Dictionary: return {"brush_size": 2.2, "width_dynamics_strength": 0.0, "pen_look": {"body": 6, "web_kind": i, "web": 9.0, "web_amt": 0.6, "line": 0.5, "web_ink": 0.6, "opacity": 0.95}}, 3, 56.0), is_body.call(Brush.Body.SKETCH))
+	var stuff: Array = []
+	for i in Brush.CRAFT_NAMES.size():
+		stuff.append([i, Brush.CRAFT_NAMES[i], ""])
+	_when(_label("Material"), is_body.call(Brush.Body.WASH))
+	_when(_tiles(stuff, func() -> int: return int(Brush.value(_look(), "craft")), func(i: int): _emit("look:craft", i), Callable(),
+		func(i: int) -> Dictionary: return {"brush_size": 13.0, "width_dynamics_strength": 0.0, "ink_color2": "ffffff" if i < 10 else "475569", "pen_look": {"body": 8, "build": 1.0, "craft": i}}, 4, 56.0), is_body.call(Brush.Body.WASH))
 	var caps: Array = []
 	for i in Brush.CAP_NAMES.size():
 		caps.append([i, "", Brush.CAP_NAMES[i]])
@@ -865,8 +967,18 @@ func _part_rows(page: String, only := -1) -> void:
 # Whether a setting means anything for the brush as it is.
 func _can(k: String) -> bool:
 	var l := _look()
-	if k == "grit_size":
-		return kind != "highlighter" and (Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0)
+	if k == "grit_size" or k == "melt":
+		return kind != "highlighter" and (Brush.value(l, "tooth") > 0.0 or (k == "grit_size" and Brush.value(l, "settle") > 0.0))
+	if k == "build" and kind == "pen":
+		return Brush.is_painted(l)
+	if k in ["gloss", "knife", "lip", "skin", "weave"] and Brush.value(l, "relief") <= 0.0 and not (l.get("by", {}) as Dictionary).has("relief"):
+		return false
+	if k in ["nib_turn", "nib_thin"]:
+		return int(Brush.value(l, "body")) in [Brush.Body.LINE, Brush.Body.WASH] and Brush.value(l, "nib") > 0.5
+	if k == "hairs" and int(Brush.value(l, "body")) == Brush.Body.WASH:
+		return ["streak", "parch", "load", "lift", "knife", "marble"].any(func(m: String) -> bool: return Brush.value(l, m) > 0.0 or (l.get("by", {}) as Dictionary).has(m))
+	if k == "edge_len" and int(Brush.value(l, "body")) == Brush.Body.WASH:
+		return Brush.value(l, "rough") > 0.0
 	if k == "sprout" or k == "stem":
 		return int(Brush.value(l, "body")) == Brush.Body.BRANCH
 	if kind == "highlighter" and (k in Brush.INK or k in Brush.FINE or k in Brush.SHARED or k in ["core", "halo", "shadow", "mix"]):
@@ -876,7 +988,7 @@ func _can(k: String) -> bool:
 	return k in Brush.uses(int(Brush.value(l, "body"))) and (not Brush.NEEDS.has(k) or Brush.value(l, Brush.NEEDS[k]) > 0.0 or (l.get("by", {}) as Dictionary).has(Brush.NEEDS[k]))
 
 
-func _param(k: String, title := "", there := Callable()) -> void:
+func _param(k: String, title := "", there := Callable(), with_inputs := true) -> void:
 	var p: Array = Brush.PARAMS[k]
 	if title == "":
 		title = p[0]
@@ -885,13 +997,13 @@ func _param(k: String, title := "", there := Callable()) -> void:
 	var row: Control
 	if k == "cross":
 		row = _segment(title, [[0, "", "Off"], [1, "", "1"], [2, "", "2"]], func() -> int: return int(Brush.value(_look(), k)), func(v: int): _emit("look:" + k, v))
-	elif k in ["follow", "flip", "paper_fix", "under", "snap", "stem"]:
+	elif k in ["follow", "flip", "paper_fix", "under", "snap", "stem", "glaze", "nib", "web_all"]:
 		row = _segment(title, [[1, "", "On"], [0, "", "Off"]], func() -> int: return int(Brush.value(_look(), k)), func(v: int): _emit("look:" + k, v))
 	else:
 		var f := func(v: float) -> String: return "%.2f" % v
-		if k in ["count", "amount", "fork"]:
+		if k in ["count", "amount", "fork", "hairs", "threads"]:
 			f = _int
-		elif k in ["turn", "spin", "hatch_turn", "grow_turn"]:
+		elif k in ["turn", "spin", "hatch_turn", "grow_turn", "nib_turn"]:
 			f = func(v: float) -> String: return "%d°" % roundi(v)
 		elif k == "opacity":
 			f = _pct
@@ -909,7 +1021,7 @@ func _param(k: String, title := "", there := Callable()) -> void:
 		if c is Label:
 			c.mouse_filter = Control.MOUSE_FILTER_PASS
 	_when(row, there)
-	if k in Brush.DRIVEN:
+	if with_inputs and k in Brush.DRIVEN:
 		_inputs(k, title, row, there)
 
 
@@ -967,6 +1079,10 @@ const READY_LAYERS := [
 	["Stars", {"body": 2, "shape": 4, "size": 0.7, "scatter": 1.4, "gap": 2.2, "ink": "2", "size_rand": 0.5}],
 	["Dry Streaks", {"body": 1, "count": 9, "dry": 0.6, "ink": "2", "opacity": 0.6}],
 	["Hatching", {"body": 7, "wide": 1.6, "opacity": 0.7}],
+	["Wash", {"body": 8, "glaze": 1, "wide": 5.0, "opacity": 0.3, "wet": 0.5, "bleed": 0.4, "cloud": 0.3, "under": 1}],
+	["Smudge", {"body": 8, "wide": 4.0, "opacity": 0.2, "soft": 1.0, "tooth": 0.4, "melt": 1.0, "grit_size": 0.4, "under": 1}],
+	["Bristles", {"body": 8, "build": 1.0, "ink": "2", "parch": 0.6, "hairs": 18, "wide": 1.1}],
+	["Grain", {"body": 8, "build": 1.0, "ink": "2", "tooth": 1.0, "melt": 0.1, "grit_kind": 1, "grit_size": 0.4, "opacity": 0.5}],
 	["Pattern", {"body": 3, "tile": 0, "ink": "2", "wide": 1.4}],
 ]
 
@@ -1224,7 +1340,7 @@ func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt
 func _uses_color2() -> bool:
 	for l: Dictionary in [canvas.pen_look] + (canvas.pen_look.get("more", []) as Array):
 		var by: Dictionary = l.get("by", {})
-		for k in ["core", "halo", "mix", "glow", "across", "tint"]:
+		for k in ["core", "halo", "mix", "glow", "across", "tint", "marble", "twin", "sheen"]:
 			if l.has(k) or by.has(k):
 				return true
 		if int(l.get("body", 0)) == Brush.Body.RIBBON or l.get("ink", "") == "2":
@@ -1233,10 +1349,15 @@ func _uses_color2() -> bool:
 
 
 func _random_look() -> void:
-	var look := {"body": [0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 4, 5, 6, 7, 8, 8, 9, 9].pick_random()}
+	var look := {"body": [0, 0, 1, 1, 2, 2, 2, 2, 3, 3, 4, 5, 6, 7, 8, 8, 9, 9, 10, 11, 11, 11].pick_random()}
+	if look["body"] == Brush.Body.WASH:
+		_put_look(_random_paint())
+		return
 	look["shape"] = randi() % 20 if randf() < 0.5 else randi_range(21, Brush.SHAPE_NAMES.size() - 1)
 	look["tile"] = randi() % Brush.TILE_NAMES.size()
 	look["cap"] = randi() % 3
+	look["print"] = randi() % Brush.TIP_NAMES.size()
+	look["web_kind"] = randi() % Brush.WEB_NAMES.size()
 	look["paper_kind"] = randi() % Brush.PAPER_NAMES.size()
 	for k: String in Brush.USES[look["body"]]:
 		var p: Array = Brush.PARAMS[k]
@@ -1269,6 +1390,25 @@ func _random_look() -> void:
 	else:
 		look["wide"] = Brush.value(_look(), "wide")
 	_put_look(look)
+
+
+# Somewhere between two ready-made brushes of the same kind, and a little off.
+func _random_paint() -> Dictionary:
+	var all := PenDynamics.STYLES.map(func(st: Dictionary) -> Dictionary: return st.get("pen_look", {})).filter(func(l: Dictionary) -> bool: return int(l.get("body", 0)) == Brush.Body.WASH and not l.has("pick"))
+	var a: Dictionary = all.pick_random()
+	var alike := all.filter(func(l: Dictionary) -> bool: return l.has("glaze") == a.has("glaze") and l.has("tooth") == a.has("tooth"))
+	var b: Dictionary = alike.pick_random()
+	var look := a.duplicate(true)
+	for k: String in Brush.USES[Brush.Body.WASH] + ["tooth", "settle", "melt", "grit_size", "opacity"]:
+		if not a.has(k) and not b.has(k):
+			continue
+		var p: Array = Brush.PARAMS[k]
+		var v := lerpf(float(a.get(k, p[4])), float(b.get(k, p[4])), randf())
+		look[k] = clampf(v + (float(p[2]) - float(p[1])) * randf_range(-0.12, 0.12) * (1.0 if v > float(p[1]) else 0.0), p[1], p[2])
+	look["opacity"] = maxf(0.25, float(look.get("opacity", 1.0)))
+	if randf() < 0.3:
+		look["hue_rand"] = randf_range(0.01, 0.06)
+	return look
 
 
 func _current_style() -> int:
@@ -1422,6 +1562,7 @@ func _pen_color() -> void:
 	)
 	_when(board, board_on)
 	if aim == "1" and not on_layer:
+		_mix_strip()
 		_foot_row([["Add to Palette", func(): action.emit("add_color")]])
 	if simple:
 		_effects()
@@ -1429,6 +1570,7 @@ func _pen_color() -> void:
 	_label("Changes with the Pen")
 	_param("tint")
 	_param("across")
+	_param("marble")
 	_param("mix")
 	_label("Shift")
 	for k in ["hue", "sat", "val"]:
@@ -1441,6 +1583,45 @@ func _pen_color() -> void:
 		_param(k)
 	if not on_layer:
 		_effects()
+
+
+# The pen color and the second color stirred together like paint. Tap a step to draw with it.
+func _mix_strip() -> void:
+	_label("Mix with the Second Color")
+	var strip := Control.new()
+	strip.custom_minimum_size = Vector2(_cw - 6.0, 36)
+	strip.tooltip_text = "Mixes like paint. Tap a step to use it."
+	_body.add_child(strip)
+	const STEPS := 9
+	var shown := [Color.BLACK, Color.WHITE]
+	var step := func(i: int) -> Color: return Brush.Mixbox.lerp(shown[0], shown[1], float(i) / (STEPS - 1))
+	strip.draw.connect(func():
+		var w := strip.size.x / STEPS
+		for i in STEPS:
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			sb.bg_color = canvas._display_color(step.call(i))
+			sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))
+			strip.draw_style_box(sb, Rect2(i * w + 2.0, 2.0, w - 4.0, strip.size.y - 4.0))
+	)
+	strip.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			_mix_from = [shown[0], shown[1]]
+			_emit("_color", (step.call(clampi(int(ev.position.x / strip.size.x * STEPS), 0, STEPS - 1)) as Color).to_html(false))
+	)
+	_sync_list.append(func():
+		var a := _pen_ink()
+		var b := _second_ink()
+		# Taking a step from the strip leaves the strip as it is, or one could not try another one.
+		if not _mix_from.is_empty() and range(STEPS).any(func(i: int) -> bool: return Brush.Mixbox.lerp(_mix_from[0], _mix_from[1], float(i) / (STEPS - 1)).is_equal_approx(a)):
+			a = _mix_from[0]
+			b = _mix_from[1]
+		else:
+			_mix_from = []
+		if a != shown[0] or b != shown[1]:
+			shown[0] = a
+			shown[1] = b
+			strip.queue_redraw()
+	)
 
 
 func _pen_ink() -> Color:

@@ -1164,6 +1164,7 @@ func _get_default_settings() -> Dictionary:
 		"brush_shape": "",
 		"recent_colors": [],
 		"recent_pens": [],
+		"loved_pens": [],
 		"width_mix": {"pressure": 0.7},
 		"pressure_points": [0.0, 0.25, 0.5, 0.75, 1.0],
 		"grid_shape_rows": 4,
@@ -9920,7 +9921,7 @@ func _on_ui_scale_applied() -> void:
 func _reset_settings_to_defaults() -> void:
 	# The user's own things are not settings: they stay.
 	var keep := {}
-	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets", "keys", "brush_shape", "recent_colors", "recent_pens"]:
+	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets", "keys", "brush_shape", "recent_colors", "recent_pens", "loved_pens"]:
 		if workspace_settings.has(k):
 			keep[k] = workspace_settings[k]
 	workspace_settings = _get_default_settings()
@@ -11063,6 +11064,7 @@ func _feed_tool_panel(c: InkCanvas) -> void:
 	tool_popup.size_spec = _get_tool_size_spec(c)
 	tool_popup.recent = workspace_settings.get("recent_colors", [])
 	tool_popup.recent_pens = workspace_settings.get("recent_pens", [])
+	tool_popup.loved_pens = workspace_settings.get("loved_pens", [])
 	tool_popup.simple = bool(workspace_settings.get("simple_tools", false))
 	tool_popup.my_shape = str(workspace_settings.get("brush_shape", ""))
 	tool_popup.own_pens = _get_tool_presets().filter(func(p: Variant) -> bool: return p is Dictionary and p.get("tool_kind", "") == "pen" and p.get("settings") is Dictionary) \
@@ -11191,6 +11193,16 @@ func _on_tool_panel_action(id: String) -> void:
 			tool_popup.recent = workspace_settings["recent_colors"]
 			_save_aids_later()
 			tool_popup.sync()
+		"love_pen":
+			var loved: Array = (workspace_settings.get("loved_pens", []) as Array).duplicate()
+			if loved.has(arg):
+				loved.erase(arg)
+			else:
+				loved.push_front(arg)
+			workspace_settings["loved_pens"] = loved
+			tool_popup.loved_pens = loved
+			_save_aids_later()
+			tool_popup.go_to(str(tool_popup._tab["pen"]))
 		"add_color":
 			var hex := c._safe_color(c.color_index).to_html(false)
 			if palette_colors.any(func(p: Color) -> bool: return p.to_html(false) == hex):

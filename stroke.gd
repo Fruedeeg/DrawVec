@@ -300,8 +300,16 @@ func _mean_width() -> float:
 
 
 ## Whether the tooth of the paper shows in it.
+const PAINT_KEY := 2500                   # among the parts of a brush: above its main ink, below its center line
+
+
+## Whether it lets what is below shine through like a filter, and has to be drawn that way.
+func is_glaze() -> bool:
+	return not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
+
+
 func has_grit() -> bool:
-	return not is_highlighter and ([look] + Brush.layers(look)).any(func(l: Dictionary) -> bool: return Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0)
+	return not is_highlighter and ([look] + Brush.layers(look)).any(func(l: Dictionary) -> bool: return Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0 or Brush.is_rich(l))
 
 
 ## The stroke is finished: from now on the usual width follows from its widths, so it stays right
@@ -330,9 +338,13 @@ func _parts(b: RefCounted) -> Dictionary:
 	var out := {}
 	for k: int in b.out:
 		out[k] = [b.out[k], b.cols.get(k), Color.WHITE if b.rich else _look_color(k), b._lift, b.grit]
+	if b.paint != null and not b.paint.is_empty():
+		out[PAINT_KEY] = [b.paint.verts, b.paint.cols, Color.WHITE, b._lift, Vector2.ZERO, b.paint]
 	for e: Array in b.subs:
 		for k: int in e[1].out:
 			out[int(e[0]) + k] = [e[1].out[k], e[1].cols.get(k), Color.WHITE, e[1]._lift, e[1].grit]
+		if e[1].paint != null and not e[1].paint.is_empty():
+			out[int(e[0]) + PAINT_KEY] = [e[1].paint.verts, e[1].paint.cols, Color.WHITE, e[1]._lift, Vector2.ZERO, e[1].paint]
 	return out
 
 
@@ -369,6 +381,12 @@ func _look_tris(pts: PackedVector2Array, ws: PackedFloat32Array) -> PackedVector
 	var base := PackedVector2Array()
 	for k: int in keys:
 		var tris: PackedVector2Array = parts[k][0]
+		if parts[k].size() > 5:
+			var a: Array = parts[k][5].arrays()
+			cached_extra_color_tris.append({"color": Color.WHITE, "tris": a[0] if look_m == Transform2D.IDENTITY else look_m * (a[0] as PackedVector2Array), "cols": a[1], "uvs": a[2], "cust": a[3], "idx": a[4], "lift": parts[k][3], "grit": Vector2.ZERO})
+			if look_m != Transform2D.IDENTITY:
+				cached_extra_color_tris[-1]["own"] = a[0]
+			continue
 		if tris.is_empty():
 			continue
 		if look_m != Transform2D.IDENTITY:
@@ -427,6 +445,9 @@ static func dark_mesh(em: Dictionary, turned := false) -> ArrayMesh:
 	if not em.has(slot):
 		var e: Dictionary = em["from"]
 		var inks := dark_inks(e, turned)
+		if e.has("cust"):
+			em[slot] = Brush.Paint.make_mesh([e["tris"], inks, e["uvs"], e["cust"], e["idx"], e.get("own")])
+			return em[slot]
 		var arr := []
 		arr.resize(Mesh.ARRAY_MAX)
 		arr[Mesh.ARRAY_VERTEX] = e["tris"]
@@ -444,6 +465,9 @@ func far_color(turned := false) -> Color:
 	if not is_rich():
 		return color
 	var c := Brush.mean_ink(look, color, color2)
+	if Brush.value(look, "glaze") > 0.5:
+		# The light a thin coat lets through.
+		return Brush.Paint.through(c, c.a)
 	return Color(InkCanvas.dark_unadapt_color(Brush.for_dark(c, true)), c.a) if turned and Brush.has_own_colors(look) else c
 
 
@@ -778,6 +802,8 @@ func add_point(p: Vector2, w: float) -> void:
 
 
 func translate(delta: Vector2) -> void:
+	if is_rich():
+		look_m = Transform2D(0.0, delta) * look_m
 	for i in range(points.size()):
 		points[i] += delta
 	for i in range(shape_control_points.size()):
@@ -791,10 +817,9 @@ func translate(delta: Vector2) -> void:
 		for i in range(cached_fill_tris.size()):
 			cached_fill_tris[i] += delta
 		for extra_e in cached_extra_color_tris:
-			var etris: PackedVector2Array = extra_e["tris"]
-			for i in range(etris.size()):
-				etris[i] += delta
-			extra_e["tris"] = etris
+			if extra_e.has("cust") and not extra_e.has("own"):
+				extra_e["own"] = extra_e["tris"]
+			extra_e["tris"] = Transform2D(0.0, delta) * (extra_e["tris"] as PackedVector2Array)
 		if mesh != null:
 			_build(cached_tris)
 			if fill_alpha > 0.001 and not is_hull:
@@ -807,6 +832,10 @@ func translate(delta: Vector2) -> void:
 
 
 func scale_around(pivot: Vector2, factor: Vector2) -> void:
+	if look.has("near"):
+		var m := look_m.affine_inverse() * Transform2D(Vector2(factor.x, 0.0), Vector2(0.0, factor.y), pivot - pivot * factor) * look_m
+		look = look.duplicate()
+		look["near"] = Brush.pack_near(m * Brush.unpack_near(look["near"]))
 	var avg_factor := (absf(factor.x) + absf(factor.y)) * 0.5
 	for i in range(points.size()):
 		points[i] = pivot + (points[i] - pivot) * factor
@@ -841,6 +870,8 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 func rotate_around(pivot: Vector2, angle: float) -> void:
 	var cs := cos(angle)
 	var sn := sin(angle)
+	if is_rich():
+		look_m = Transform2D(angle, pivot) * Transform2D(0.0, -pivot) * look_m
 	for i in range(points.size()):
 		var rel := points[i] - pivot
 		points[i] = Vector2(pivot.x + rel.x * cs - rel.y * sn, pivot.y + rel.x * sn + rel.y * cs)
@@ -1518,9 +1549,11 @@ func _update_look() -> void:
 	var done := _parts(b)
 	for k: int in done:
 		var tris: PackedVector2Array = done[k][0]
+		if done[k].size() > 5 and done[k][5].field:
+			continue
 		var o: Array = _lv.open.get(k, [null, 0])
 		if tris.size() != int(o[1]):
-			o = [_mesh_of(tris, o[0], done[k][1], done[k][4]), tris.size()]
+			o = [_mesh_of(tris, o[0], done[k][1], done[k][4], done[k][5] if done[k].size() > 5 else null), tris.size()]
 			if tris.size() > LIVE_FREEZE_VERTS:
 				if not _lv.chunks.has(k):
 					_lv.chunks[k] = []
@@ -1531,6 +1564,9 @@ func _update_look() -> void:
 				if done[k][1] != null:
 					var inks: PackedColorArray = done[k][1]
 					inks.clear()
+				if done[k].size() > 5:
+					done[k][5].uvs.clear()
+					done[k][5].cust.clear()
 			_lv.open[k] = o
 	var e: RefCounted = b.copy()
 	var pb := PackedInt32Array()
@@ -1556,13 +1592,26 @@ func _update_look() -> void:
 		# Colors of a rich brush are part of its mesh and already made for the page.
 		var rich: bool = (done.has(k) and done[k][1] != null) or (ends.has(k) and ends[k][1] != null)
 		var col := Color.WHITE if rich else _look_color(k)
+		var field: RefCounted = done[k][5] if done.has(k) and done[k].size() > 5 and done[k][5].field else null
+		var tail: RefCounted = ends[k][5] if ends.has(k) and ends[k].size() > 5 and ends[k][5].field else null
+		if field != null or tail != null:
+			# Tiles the open end touches are drawn as it leaves them.
+			if field != null:
+				for at: Vector2i in field.tiles:
+					if tail == null or not tail.tiles.has(at):
+						_lv.looks.append([field.tiles[at].to_mesh(), col, true])
+			if tail != null:
+				for at: Vector2i in tail.tiles:
+					_lv.looks.append([tail.tiles[at].to_mesh(), col, true])
+			continue
 		for m in _lv.chunks.get(k, []):
 			_lv.looks.append([m, col, rich])
 		if _lv.open.has(k) and int(_lv.open[k][1]) > 0:
 			_lv.looks.append([_lv.open[k][0], col, rich])
 		if ends.has(k) and not (ends[k][0] as PackedVector2Array).is_empty():
-			_lv.ends[k] = _mesh_of(ends[k][0], _lv.ends.get(k), ends[k][1], ends[k][4])
+			_lv.ends[k] = _mesh_of(ends[k][0], _lv.ends.get(k), ends[k][1], ends[k][4], ends[k][5] if ends[k].size() > 5 else null)
 			_lv.looks.append([_lv.ends[k], col, rich])
+	Brush.Paint.turn_page()
 	# Others ask these whether there is anything to see.
 	mesh = _lv.looks[0][0] if not _lv.looks.is_empty() else null
 	if fill_alpha > 0.001:
@@ -1571,7 +1620,9 @@ func _update_look() -> void:
 		_build_fill(_generate_fill_tris(all))
 
 
-func _mesh_of(tris: PackedVector2Array, into: Variant, inks: Variant = null, grit := Vector2.ZERO) -> ArrayMesh:
+func _mesh_of(tris: PackedVector2Array, into: Variant, inks: Variant = null, grit := Vector2.ZERO, paint: RefCounted = null) -> ArrayMesh:
+	if paint != null:
+		return Brush.Paint.make_mesh([paint.verts, paint.cols, paint.uvs, paint.cust, null], into if into is ArrayMesh else null)
 	var m: ArrayMesh = into if into is ArrayMesh else ArrayMesh.new()
 	m.clear_surfaces()
 	var arrays := []
@@ -2380,6 +2431,9 @@ func _build(v: PackedVector2Array) -> void:
 		var earr := []
 		earr.resize(Mesh.ARRAY_MAX)
 		earr[Mesh.ARRAY_VERTEX] = ev
+		if entry.has("cust"):
+			extra_color_meshes.append({"color": Color.WHITE, "mesh": Brush.Paint.make_mesh([ev, entry["cols"], entry["uvs"], entry["cust"], entry["idx"], entry.get("own")]), "from": entry})
+			continue
 		if entry.has("cols"):
 			earr[Mesh.ARRAY_COLOR] = entry["cols"]
 			if entry["grit"] != Vector2.ZERO:
@@ -3179,7 +3233,7 @@ func read_look(d: Dictionary) -> void:
 	var ls: Variant = d.get("ls")
 	if ls is Dictionary:
 		for k: String in ls:
-			if Brush.INPUTS.has(k):
+			if Brush.INPUTS.has(k) or (k.begins_with("mix") and k.length() < 7):
 				sense[k] = (ls[k] as PackedByteArray).duplicate() if ls[k] is PackedByteArray else Marshalls.base64_to_raw(str(ls[k]))
 	var c2: Variant = d.get("c2", color)
 	color2 = c2 if c2 is Color else Color.html(str(c2))

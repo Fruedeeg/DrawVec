@@ -2,7 +2,7 @@ extends Control
 ## A smooth-edged preview of what a tool draws. Panels have no antialiasing for ink, so the
 ## sample is drawn once at a higher resolution and shown scaled down.
 
-const PaperGrain := preload("res://paper_grain.gd")
+const Paint := preload("res://paint.gd")
 
 var _vp: SubViewport
 var _pen: Control
@@ -32,7 +32,6 @@ func _init() -> void:
 	add_child(_vp)
 	_pen = Control.new()
 	_pen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_pen.material = PaperGrain.material()
 	_vp.add_child(_pen)
 	_pen.draw.connect(func():
 		if _paint.is_valid():

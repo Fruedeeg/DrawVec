@@ -518,6 +518,7 @@ static func draw_tracks(ci: Control, tracks: Array, p: Dictionary, dark: bool, p
 
 static func _pen(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
 	var g := _pen_geo(r.size, st, col)
+	_ready_for(ci, g["bands"].any(func(e: Array) -> bool: return e[3] != null))
 	ci.draw_set_transform(r.position)
 	if g["fill"].size() >= 3:
 		_tris(ci, g["fill"], Color(col, col.a * clampf(float(g["fill_a"]), 0.0, 1.0)))
@@ -525,7 +526,7 @@ static func _pen(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
 		_soft_tris(ci, g["tris"], col, g["edges"])
 		for e: Array in g["bands"]:
 			if e[3] != null:
-				_ink_tris(ci, e[1], e[3], e[4])
+				_ink_tris(ci, e[1], e[3], e[4], e)
 			else:
 				_soft_tris(ci, e[1], e[0], e[2])
 	ci.draw_set_transform(Vector2.ZERO)
@@ -543,7 +544,7 @@ static func _pen_geo(size: Vector2, st: Dictionary, col: Color) -> Dictionary:
 			s.widths[i] = maxf(0.25, s.widths[i] - 0.5)
 		s._stale = true
 		g = {"tris": s.ensure_tris(), "edges": _edges(s.ensure_tris()) if s.ensure_tris().size() <= 9000 else PackedVector2Array(), "fill": s.ensure_fill_tris(), "fill_a": s.fill_alpha,
-			"bands": s.cached_extra_color_tris.map(func(e: Dictionary) -> Array: return [e["color"], e["tris"], PackedVector2Array() if e.has("cols") else _edges(e["tris"]), e.get("cols"), e.get("grit", Vector2.ZERO)])}
+			"bands": s.cached_extra_color_tris.map(func(e: Dictionary) -> Array: return [e["color"], e["tris"], PackedVector2Array() if e.has("cols") else _edges(e["tris"]), e.get("cols"), e.get("grit", Vector2.ZERO), e if e.has("cust") else null])}
 		_geo_lock.lock()
 		if _geo.size() > 220:
 			_geo.clear()
@@ -720,23 +721,56 @@ static func _ink(ci: Control, s: Stroke, col: Color) -> void:
 		_tris(ci, fill, Color(col, col.a * clampf(s.fill_alpha, 0.0, 1.0)))
 	if tris.size() < 3:
 		return
+	_ready_for(ci, ci.material != null or s.cached_extra_color_tris.any(func(e: Dictionary) -> bool: return e.has("cols")))
 	_soft_tris(ci, tris, col)
 	for e: Dictionary in s.cached_extra_color_tris:
 		if e.has("cols"):
-			_ink_tris(ci, e["tris"], e["cols"], e["grit"])
+			_ink_tris(ci, e["tris"], e["cols"], e["grit"], [e])
 		else:
 			_soft_tris(ci, e["tris"], e["color"])
 
 
+# Brushes with grain or paint need our shader, and with it only meshes can be drawn.
+static func _ready_for(ci: Control, paint: bool) -> void:
+	var m: Material = Stroke.Brush.Paint.material() if paint else null
+	if ci.material != m:
+		ci.material = m
+
+
+static func _put_mesh(ci: Control, m: Mesh) -> void:
+	# The control only remembers the number of a mesh, so somebody has to keep it alive.
+	var kept: Array = ci.get_meta("meshes", [])
+	ci.set_meta("meshes", kept.slice(-60) + [m])
+	ci.draw_mesh(m, null)
+
+
+static func _plain_mesh(v: PackedVector2Array, cols: PackedColorArray, uvs := PackedVector2Array()) -> ArrayMesh:
+	var a := []
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX] = v
+	a[Mesh.ARRAY_COLOR] = cols
+	if not uvs.is_empty():
+		a[Mesh.ARRAY_TEX_UV] = uvs
+	var m := ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
+	return m
+
+
 # Triangles that bring a color for each corner.
-static func _ink_tris(ci: Control, v: PackedVector2Array, cols: PackedColorArray, grit := Vector2.ZERO) -> void:
-	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), PackedInt32Array(range(v.size() - v.size() % 3)), v, cols,
-		PackedVector2Array() if grit == Vector2.ZERO else Stroke.PaperGrain.spread(grit, v.size()))
+static func _ink_tris(ci: Control, v: PackedVector2Array, cols: PackedColorArray, grit := Vector2.ZERO, from := []) -> void:
+	for x: Variant in from:
+		if x is Dictionary and x.has("cust"):
+			if not x.has("mesh"):
+				x["mesh"] = Stroke.Brush.Paint.make_mesh([x["tris"], x["cols"], x["uvs"], x["cust"], x["idx"], x.get("own")])
+			_put_mesh(ci, x["mesh"])
+			return
+	if v.size() >= 3:
+		_put_mesh(ci, _plain_mesh(v, cols, PackedVector2Array() if grit == Vector2.ZERO else Stroke.PaperGrain.spread(grit, v.size())))
 
 
 static func _soft_tris(ci: Control, tris: PackedVector2Array, col: Color, edges := PackedVector2Array()) -> void:
 	_tris(ci, tris, col)
-	if tris.size() > 9000:
+	if tris.size() > 9000 or ci.material != null:
 		return
 	ci.draw_multiline(edges if not edges.is_empty() else _edges(tris), col, 0.5, true)
 
@@ -755,6 +789,12 @@ static func _edges(tris: PackedVector2Array) -> PackedVector2Array:
 
 
 static func _tris(ci: Control, v: PackedVector2Array, col: Color) -> void:
+	if ci.material != null:
+		var cols := PackedColorArray()
+		cols.resize(v.size())
+		cols.fill(col)
+		_put_mesh(ci, _plain_mesh(v, cols))
+		return
 	var idx := PackedInt32Array(range(v.size() - v.size() % 3))
 	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), idx, v, PackedColorArray([col]))
 
