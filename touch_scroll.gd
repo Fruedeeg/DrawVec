@@ -4,9 +4,8 @@ extends Node
 ## button, slider or label. Once it is clearly a scroll, the control underneath is released
 ## without being triggered, and a slider that was touched gets its old value back.
 
-const START_DIST := 9.0
+const Tuning := preload("res://tuning.gd")
 const START_DIST_SLIDER := 16.0
-const FRICTION := 2.4            # 1/s, close to the iPadOS feel
 const MIN_FLING := 90.0
 const MAX_FLING := 5200.0
 
@@ -121,10 +120,10 @@ func _move(p: Vector2) -> void:
 		return
 	if not _scrolling:
 		var d := (p - _start).abs()
-		if d.x > START_DIST and d.x > d.y:
+		if d.x > Tuning.list_start and d.x > d.y:
 			_rejected = true      # a slider or a sideways gesture
 			return
-		if d.y < (START_DIST_SLIDER if _slider != null else START_DIST) or d.y < d.x * 1.2:
+		if d.y < (START_DIST_SLIDER if _slider != null else Tuning.list_start) or d.y < d.x * 1.2:
 			return
 		_scrolling = true
 		_start = p
@@ -184,7 +183,7 @@ func _process(delta: float) -> void:
 		return
 	var dt := minf(delta, 0.05)
 	_pos += _fling * dt
-	_fling *= exp(-FRICTION * dt)
+	_fling *= exp(-Tuning.list_friction * dt)
 	var bar := scroll.get_v_scroll_bar()
 	var top := maxf(0.0, bar.max_value - bar.page)
 	scroll.scroll_vertical = roundi(clampf(_pos, 0.0, top))

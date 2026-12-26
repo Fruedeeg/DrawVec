@@ -23,6 +23,7 @@ func _get_webdav_script():
 	return _webdav_script
 
 
+const Tuning := preload("res://tuning.gd")
 const WEBDAV_PATH := "res://webdav_sync.gd"
 
 
@@ -141,6 +142,13 @@ const TOOLBAR_CATALOG: Array[Dictionary] = [
 	{"id": "sticker", "label": "Stickers", "icon": "sticker", "cat": "Utilities"},
 	{"id": "image", "label": "Image", "icon": "image", "cat": "Utilities"},
 	{"id": "presets", "label": "Presets", "icon": "grid_large", "cat": "Utilities"},
+	{"id": "aids", "label": "Aids", "icon": "aids", "cat": "Art & Study"},
+	{"id": "pick", "label": "Pick Color", "icon": "pick", "cat": "Art & Study"},
+	{"id": "laser", "label": "Laser", "icon": "laser", "cat": "Art & Study"},
+	{"id": "tape", "label": "Tape", "icon": "tape", "cat": "Art & Study"},
+	{"id": "graph", "label": "Graph", "icon": "graph", "cat": "Art & Study"},
+	{"id": "calc", "label": "Calculator", "icon": "calc", "cat": "Art & Study"},
+	{"id": "timer", "label": "Timer", "icon": "timer", "cat": "Art & Study"},
 	{"id": "undo", "label": "Undo", "icon": "undo", "cat": "Utilities"},
 	{"id": "redo", "label": "Redo", "icon": "redo", "cat": "Utilities"},
 	{"id": "colors", "label": "Colors", "icon": "highlighter", "cat": "Utilities"},
@@ -1134,12 +1142,30 @@ func _get_default_settings() -> Dictionary:
 		"smoothing": 0.2,
 		"stroke_end_catchup": true,
 		"end_catchup_strength": 1.0,
+		"line_cleanup": 0.5,
+		"tuning": {},
+		"aids": {},
+		"graph": {},
+		"calc_degrees": false,
+		"focus_min": 25,
+		"break_min": 5,
+		"keys": {},
+		"simple_settings": false,
+		"tooltips": true,
 		"width_response": 0.5,
 		"stroke_taper_length": 1.0,
 		"ink_effect": 0,
 		"ink_strength": 1.0,
 		"ink_length": 300.0,
 		"ink_color2": "light",
+		"pen_look": {},
+		"hl_look": {},
+		"simple_tools": false,
+		"brush_shape": "",
+		"recent_colors": [],
+		"recent_pens": [],
+		"width_mix": {"pressure": 0.7},
+		"pressure_points": [0.0, 0.25, 0.5, 0.75, 1.0],
 		"grid_shape_rows": 4,
 		"grid_shape_cols": 4,
 		"page_guide_mode": 0,
@@ -1760,6 +1786,7 @@ const GESTURE_ACTIONS := [
 	["", "Nothing"], ["undo", "Undo"], ["redo", "Redo"], ["menu", "Paste Menu"], ["quick_menu", "Quick Menu"],
 	["switch_eraser", "Toggle Eraser"], ["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"],
 	["select", "Lasso"], ["paste", "Paste"], ["sticker", "Stickers"], ["outline", "Outline"],
+	["aids", "Drawing Aids"], ["laser", "Laser Pointer"], ["tape", "Tape"], ["pick", "Pick a Color"], ["graph", "Graph"], ["calc", "Calculator"], ["timer", "Timer"],
 	["finger", "Toggle Finger Drawing"], ["dark", "Toggle Dark Page"], ["zoom", "Zoom to 100%"]
 ]
 
@@ -1833,6 +1860,7 @@ const QUICK_ACTIONS := [
 	["vspace", "vertical_space", "Add Space"], ["screenshot", "screenshot", "Snapshot"],
 	["undo", "undo", "Undo"], ["redo", "redo", "Redo"], ["paste", "paste", "Paste"], ["select_all", "select_all", "Select All"],
 	["sticker", "sticker", "Stickers"], ["image", "image", "Insert Image"], ["presets", "grid_large", "Tool Presets"],
+	["aids", "aids", "Drawing Aids"], ["laser", "laser", "Laser Pointer"], ["tape", "tape", "Tape"], ["pick", "pick", "Pick a Color"], ["graph", "graph", "Graph"], ["calc", "calc", "Calculator"], ["timer", "timer", "Timer"],
 	["outline", "outline", "Outline"], ["finger", "finger_draw", "Draw with Finger"], ["zoom", "search", "Zoom to 100%"]
 ]
 
@@ -1905,6 +1933,7 @@ func _quick_state(id: String) -> Dictionary:
 		"finger": return {"on": c.finger_draw_mode}
 		"sticker": return {"on": c.stamp_tex != null}
 		"image", "presets", "outline", "zoom", "select_all": return {}
+		"aids", "laser", "tape", "pick", "graph", "calc", "timer": return {"on": _tool_window_on(id)}
 	return {"on": _active_tool_preset_id == "" and _is_tool_id_active(c, id)}
 
 
@@ -1925,6 +1954,7 @@ func _on_quick_action(id: String) -> void:
 		"outline": btn_pdf_outline.pressed.emit.call_deferred()
 		"finger": btn_finger_draw.pressed.emit.call_deferred()
 		"zoom": c.reset_view()
+		"aids", "laser", "tape", "pick", "graph", "calc", "timer": toggle_tool_window.call_deferred(id)
 		_:
 			_active_toolbar_group_id = ""
 			if not _active_tool_preset_id.is_empty():
@@ -1969,6 +1999,10 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 	if not (raw_paths is Array) or (raw_paths as Array).is_empty():
 		return
 	var paths: Array = raw_paths as Array
+	if tag == "import_profile":
+		if not paths.is_empty():
+			read_profile_file(paths[0])
+		return
 	if tag == "import_stickers":
 		_import_stickers(PackedStringArray(paths))
 		return
@@ -2121,7 +2155,6 @@ func _quiet_moment() -> void:
 # of buttons. This is one label that is moved around. The texts below the mouse are
 # taken off their controls until it moves on, so the engine finds nothing to show.
 
-const TIP_DELAY := 0.5
 var _tip: PanelContainer
 var _tip_label: Label
 var _tip_style: StyleBoxFlat
@@ -2157,7 +2190,9 @@ func _setup_tips() -> void:
 
 func _tip_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
-		if event.button_mask == 0 and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if not bool(workspace_settings.get("tooltips", true)):
+			_tip_follow.call_deferred(false)
+		elif event.button_mask == 0 and event.device != InputEvent.DEVICE_ID_EMULATION:
 			_tip_follow.call_deferred(event.relative.length() > 5.0)
 	elif event is InputEventMouseButton or event is InputEventKey or event is InputEventScreenTouch or event is InputEventScreenDrag:
 		_hide_tip()
@@ -2171,8 +2206,8 @@ func _tip_follow(far: bool) -> void:
 		_hide_tip()
 		_tip_for = now
 		_take_tip(now)
-		if _tip_text != "":
-			_tip_timer.start(0.12 if reading else TIP_DELAY)
+		if _tip_text != "" and bool(workspace_settings.get("tooltips", true)):
+			_tip_timer.start(0.12 if reading else Tuning.tip_delay)
 	elif far and not _tip_timer.is_stopped():
 		_tip_timer.start(maxf(_tip_timer.time_left, 0.3))
 
@@ -2281,9 +2316,9 @@ func _autosave_tick() -> void:
 	if not bool(workspace_settings.get("autosave_enabled", true)) or notes_manager == null:
 		return
 	var now := Time.get_ticks_msec()
-	if now - _last_activity_msec < 2000 or _is_app_paused:
+	if now - _last_activity_msec < Tuning.save_rest * 1000.0 or _is_app_paused:
 		return
-	var gap := clampi(notes_manager.last_note_write_msec * 25, 12000, 180000)
+	var gap := maxi(int(Tuning.save_gap * 1000.0), mini(notes_manager.last_note_write_msec * 25, 180000))
 	for c in canvases:
 		if is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= gap:
 			c.autosave()
@@ -2341,7 +2376,7 @@ func _update_power_state() -> void:
 			break
 	var idle_saver := bool(workspace_settings.get("battery_saver_idle", true))
 	var idle_ms := Time.get_ticks_msec() - _last_activity_msec
-	var idle_threshold_ms := 8000 if is_mobile else 2500
+	var idle_threshold_ms := int(Tuning.idle_after * 1000.0) if Tuning.idle_after > 0.0 else (8000 if is_mobile else 2500)
 	if idle_saver and not any_busy and idle_ms >= idle_threshold_ms:
 		_is_power_idle = true
 		var idle_hz := clampi(int(workspace_settings.get("idle_fps_limit", 20)), 10, 60)
@@ -2597,11 +2632,8 @@ func _setup_ui() -> void:
 
 # ---------------------------------------------------------------- On-page helpers
 
-const SHORTCUTS := [
-	["Tools", [["B", "Pen"], ["H", "Highlighter"], ["G", "Area highlighter"], ["E", "Eraser / pen"], ["F", "Lasso eraser"], ["S", "Lasso select"], ["L", "Line"], ["T", "Text"], ["K", "Screenshot"], ["V", "Vertical space"], ["[  ]", "Thinner / thicker"], ["1 - 9", "Pick a color"], ["Q", "Quick menu"]]],
-	["Edit", [["Ctrl+Z", "Undo"], ["Ctrl+Y", "Redo"], ["Ctrl+A", "Select all"], ["Esc", "Clear selection"], ["Ctrl+C / X / V", "Copy / cut / paste"], ["Ctrl+Shift+V", "Paste image"], ["Ctrl+D", "Duplicate"], ["Ctrl+R", "Rotate 90°"], ["Arrows", "Nudge selection"], ["Shift+Arrows", "Nudge further"], ["Del", "Delete selection"]]],
-	["View and notes", [["Space+drag", "Pan"], ["Arrows", "Scroll"], ["PgUp / PgDn", "Scroll one screen"], ["Ctrl + / -", "Zoom"], ["Ctrl+0", "Zoom to 100%"], ["Ctrl+9", "Fit everything"], ["Home", "Back to the start"], ["Ctrl+Tab", "Next tab"], ["Ctrl+W", "Close tab"], ["Ctrl+N / O", "New note / all notes"], ["Ctrl+S", "Save now"], ["Ctrl+F", "Fullscreen"], ["F1", "This list"]]]
-]
+const FIXED_KEYS := [["Ctrl+F", "Fullscreen"], ["Space+drag", "Move the page"], ["Arrows", "Scroll, or nudge the selection"], ["PgUp / PgDn", "Scroll one screen"], ["Esc", "Clear selection"], ["Shift", "Straight lines and even shapes"]]
+const Keymap := preload("res://keymap.gd")
 const WorkspaceAssist := preload("res://workspace_assist.gd")
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
@@ -2650,7 +2682,53 @@ func _connect_canvas_assist(c: InkCanvas) -> void:
 
 func _toggle_shortcut_sheet() -> void:
 	_hide_all_popups()
-	_assist.toggle_sheet(SHORTCUTS)
+	var list := []
+	for g: Array in Keymap.GROUPS:
+		var rows := []
+		for a: Array in g[1]:
+			var t := Keymap.keys_of(a[0])
+			if t != "":
+				rows.append([t, a[1]])
+		list.append([g[0], rows])
+	for pr in _get_tool_presets():
+		if pr is Dictionary and Keymap.keys_of("preset:" + str(pr.get("id", ""))) != "":
+			list[1][1].append([Keymap.keys_of("preset:" + str(pr["id"])), str(pr.get("name", ""))])
+	list[0][1].append(["1 - 9", "Pick a color"])
+	list[3][1].append_array(FIXED_KEYS)
+	_assist.close_sheet_quietly()
+	_assist.toggle_sheet(list)
+
+
+# Something chosen with the keyboard.
+func _on_shortcut_action(id: String, c: InkCanvas) -> void:
+	match id:
+		"ruler", "sym", "aids":
+			if id == "aids":
+				toggle_tool_window("aids")
+				return
+			if id == "ruler":
+				PageAids.cfg["ruler"] = not PageAids.value("ruler")
+			else:
+				var on := int(PageAids.value("sym")) != 0
+				if on:
+					workspace_settings["last_sym"] = PageAids.cfg["sym"]
+				PageAids.cfg["sym"] = 0 if on else int(workspace_settings.get("last_sym", 1))
+			workspace_settings["aids"] = PageAids.cfg.duplicate()
+			_save_aids_later()
+			c.overlay.queue_redraw()
+			if _tool_windows.has("aids"):
+				_tool_windows["aids"].ui.sync()
+			_sync_toolbar()
+		"last_tool": _run_pencil_action("switch_previous", c.global_position + c.cursor_pos)
+		"dark": _run_gesture("dark", c, c.cursor_pos)
+		_:
+			if id.begins_with("preset:"):
+				if _find_tool_preset(id.substr(7)) is Dictionary:
+					_hide_all_popups()
+					_activate_tool_preset(id.substr(7))
+			else:
+				_quick_at = c.global_position + c.cursor_pos
+				_on_quick_action(id)
 
 
 # Fades a button that has nothing to do right now. In themes with solid buttons only the icon
@@ -3214,6 +3292,7 @@ func _get_toolbar_items() -> Array[String]:
 			"eraser": true, "lasso_eraser": true, "select": true,
 			"rect_select": true, "vspace": true, "screenshot": true,
 			"text": true, "dashed": true, "insert": true, "sticker": true, "image": true, "presets": true, "undo": true, "redo": true,
+			"aids": true, "pick": true, "laser": true, "tape": true, "graph": true, "calc": true, "timer": true,
 			"colors": true, "sizes": true, "spacer": true
 		}
 		var seen: Dictionary = {}
@@ -3323,7 +3402,7 @@ func _get_tool_id_canvas_tool(tid: String) -> int:
 
 
 func _is_tool_id_active(c: InkCanvas, tid: String) -> bool:
-	if c == null:
+	if c == null or c.aids.special != "":
 		return false
 	if tid.begins_with("shape_"):
 		return c.current_tool == InkCanvas.Tool.LINE and c.line_shape_mode == tid.substr(6)
@@ -3597,7 +3676,7 @@ func _resolve_toolbar_item_control(item_id: String, vert: bool, for_edit: bool) 
 		"text": return btn_text
 		"dashed": return btn_dashed
 		"insert": return btn_insert_plus
-		"sticker", "image", "presets", "undo", "redo": return _extra_tool_btn(item_id)
+		"sticker", "image", "presets", "undo", "redo", "aids", "pick", "laser", "tape", "graph", "calc", "timer": return _extra_tool_btn(item_id)
 	return null
 
 
@@ -6093,8 +6172,6 @@ func _on_toolbox_drag_input(event: InputEvent) -> void:
 
 const DOCK_TURN := 170.0     # the pointer this close to an edge turns the floating bar along it...
 const DOCK_SHOW := 112.0     # ...this close shows where it would go...
-const DOCK_IN := 46.0        # ...and this close it goes there, still under the finger
-const DOCK_OUT := 96.0       # a docked bar has to be pulled this far to come off
 const DOCK_SWITCH := 70.0    # in a corner, the other edge has to be nearer by this much to take over
 const DOCK_REST := 380       # ms before the bar may turn again
 var _dock_preview: Panel
@@ -6118,11 +6195,11 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 	var rested := Time.get_ticks_msec() - _dock_turned_at > DOCK_REST
 	if _toolbox_dock_edge != "":
 		var here := _edge_distance(_toolbox_dock_edge, lp)
-		var next := _nearest_edge(lp, DOCK_IN) if can_dock else ""
+		var next := _nearest_edge(lp, Tuning.dock_in) if can_dock else ""
 		if next != "" and next != _toolbox_dock_edge and rested and here - _edge_distance(next, lp) > DOCK_SWITCH:
 			_snap_toolbox(next)
 			return
-		if here < DOCK_OUT:
+		if here < Tuning.dock_out:
 			_pull_docked(here)
 			return
 		Motion.stop_glide(floating_toolbox)
@@ -6147,7 +6224,7 @@ func _move_toolbox_to(target_pos: Vector2) -> void:
 				_turn_in(lp)
 				_sync_toolbar()
 		var d := _edge_distance(near, lp) if near != "" else INF
-		if d < DOCK_IN and (near != _dock_left or d < DOCK_IN * 0.6):
+		if d < Tuning.dock_in and (near != _dock_left or d < Tuning.dock_in * 0.6):
 			_snap_toolbox(near)
 			return
 		_offer_dock(near if near != _dock_left and d < DOCK_SHOW + (16.0 if _dock_offer == near else 0.0) else "")
@@ -6423,7 +6500,7 @@ func _get_active_theme_def() -> Dictionary:
 	var hex := str((accents as Dictionary).get(tid, "")) if accents is Dictionary else ""
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
-	var key := "%s:%d:%s:%s:%s" % [tid, 1 if dark else 0, hex, decor, own_tabs]
+	var key := "%s:%d:%s:%s:%s:%.2f:%.2f:%.2f" % [tid, 1 if dark else 0, hex, decor, own_tabs, Tuning.ui_round, Tuning.ui_solid, Tuning.ui_shadow]
 	if _cached_theme_key != key or _cached_theme_def.is_empty():
 		_cached_theme_key = key
 		_cached_theme_def = UiThemes.with_accent(_theme_variant(tid, dark), hex)
@@ -6434,6 +6511,17 @@ func _get_active_theme_def() -> Dictionary:
 		if not own_tabs and _cached_theme_def.has("tab_style"):
 			_cached_theme_def = _cached_theme_def.duplicate()
 			_cached_theme_def.erase("tab_style")
+		if Tuning.ui_round != 1.0 or Tuning.ui_solid != 1.0 or Tuning.ui_shadow != 1.0:
+			var d := _cached_theme_def.duplicate()
+			for k in ["hud_radius", "btn_radius"]:
+				# Square themes get round corners too when asked for.
+				var r0 := float(d.get(k, 6))
+				d[k] = roundi(r0 * Tuning.ui_round if Tuning.ui_round <= 1.0 else maxf(r0, 4.0) * Tuning.ui_round)
+			if d.has("hud_corners") and Tuning.ui_round != 1.0:
+				d.erase("hud_corners")
+			d["shadow_size"] = roundi(float(d.get("shadow_size", 0)) * Tuning.ui_shadow)
+			d["hud_bg"] = Color(d["hud_bg"], (d["hud_bg"] as Color).a * Tuning.ui_solid)
+			_cached_theme_def = d
 	return _cached_theme_def
 
 
@@ -6885,6 +6973,22 @@ func _setup_insert_popup() -> void:
 		_open_stamp_popup()
 	)
 	iv.add_child(b_stamps)
+
+	iv.add_child(HSeparator.new())
+	var tg := GridContainer.new()
+	tg.columns = 2
+	tg.add_theme_constant_override("h_separation", 4)
+	tg.add_theme_constant_override("v_separation", 4)
+	iv.add_child(tg)
+	for e in [["aids", "Aids"], ["graph", "Graph"], ["laser", "Laser"], ["calc", "Calculator"], ["tape", "Tape"], ["timer", "Timer"], ["pick", "Pick Color"]]:
+		var tb := Button.new()
+		UiIcons.apply_button_icon(tb, e[0], 16.0, e[1])
+		tb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.flat = true
+		tb.custom_minimum_size = Vector2(126, 40)
+		tb.pressed.connect(toggle_tool_window.bind(e[0]))
+		tg.add_child(tb)
 
 	for row in iv.get_children():
 		if row is Button:
@@ -7553,7 +7657,8 @@ func _sync_palette_to_canvases() -> void:
 
 const SETTINGS_ICONS := {
 	"Appearance": "color_swatch", "Paper": "layout_grid", "Writing & Touch": "finger_draw", "PDF & Images": "file_text",
-	"General": "panel_left", "Performance": "rotate_cw", "Sync & Storage": "cloud_sync"
+	"General": "panel_left", "Shortcuts": "keyboard", "Performance": "rotate_cw", "Sync & Storage": "cloud_sync",
+	"Pen Input": "pen", "Touch & Moving": "finger_draw", "Tools & Editing": "lasso", "Interface": "layout_grid", "Engine": "list"
 }
 const SettingsPages := preload("res://settings_pages.gd")
 var _settings_pages: SettingsPages
@@ -7623,6 +7728,29 @@ func _select_settings_page(idx: int, animate := false) -> void:
 		_show_settings_pane(true)
 	if animate and changed:
 		Motion.fade_in(_settings_scroll, Motion.NORMAL, 0.1)
+	_keep_settings_inside.call_deferred()
+
+
+var _adv_header: Button
+
+
+func _fold_advanced() -> void:
+	var closed := bool(workspace_settings.get("simple_settings", false))
+	UiIcons.apply_button_icon(_adv_header, "chevron_right" if closed else "chevron_down", 13.0, "Advanced")
+	for i in _dropdown_sections.size():
+		if str(_dropdown_sections[i]["title"]) in SettingsPages.ADVANCED:
+			(_dropdown_sections[i]["header"] as Control).visible = not closed
+			if closed and i == _settings_current:
+				_select_settings_page(0)
+
+
+# Pages differ in width; the window must not grow over the edge.
+func _keep_settings_inside() -> void:
+	if settings_popup == null or not settings_popup.visible or not settings_popup.is_inside_tree():
+		return
+	settings_popup.reset_size()
+	var room := canvas_area.size - settings_popup.size - Vector2(8, 8)
+	settings_popup.position = settings_popup.position.min(room).max(Vector2(8, 8).min(settings_popup.position))
 
 
 func _style_settings_list() -> void:
@@ -7657,7 +7785,7 @@ func _detach_collapsed_settings_sections() -> void:
 # Same row height, text size and switch look for every setting, comfortable for a finger.
 func _touch_size_settings(root: Node) -> void:
 	for n in root.get_children():
-		if n.has_meta("tile") or n.has_meta("small") or n is HFlowContainer:
+		if n.has_meta("tile") or n.has_meta("small") or n.has_meta("big") or n is HFlowContainer:
 			continue
 		if n is CheckButton:
 			n.custom_minimum_size.y = 42
@@ -8177,6 +8305,22 @@ func _setup_settings_popup() -> void:
 	sec_sync.add_child(lbl_backup_status)
 
 	_settings_pages.add_storage(_dropdown_sections[-1]["content"])
+	_settings_root_vbox.add_child(HSeparator.new())
+	_adv_header = Button.new()
+	_adv_header.flat = true
+	_adv_header.focus_mode = Control.FOCUS_NONE
+	_adv_header.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	_adv_header.modulate.a = 0.7
+	_adv_header.custom_minimum_size = Vector2(0, 34)
+	_adv_header.add_theme_font_size_override("font_size", 13)
+	_adv_header.pressed.connect(func():
+		workspace_settings["simple_settings"] = not bool(workspace_settings.get("simple_settings", false))
+		_fold_advanced()
+		_save_workspace()
+	)
+	_settings_root_vbox.add_child(_adv_header)
+	_settings_pages.setup_advanced(func(title: String) -> VBoxContainer: return _make_settings_dropdown(_settings_root_vbox, title))
+	_fold_advanced()
 	var b_export_pdf := Button.new()
 	UiIcons.apply_button_icon(b_export_pdf, "export_pdf", 17.0, "Export as PDF...")
 	b_export_pdf.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -8214,12 +8358,17 @@ func _apply_global_setting(key: String, val) -> void:
 			"smoothing": c.smoothing = float(val)
 			"stroke_end_catchup": c.stroke_end_catchup = bool(val)
 			"end_catchup_strength": c.end_catchup_strength = float(val)
+			"line_cleanup": c.line_cleanup = clampf(float(val), 0.0, 1.0)
 			"width_response": c.width_response = float(val)
 			"stroke_taper_length": c.stroke_taper_length = float(val)
 			"ink_effect": c.ink_effect = int(val)
 			"ink_strength": c.ink_strength = float(val)
 			"ink_length": c.ink_length = float(val)
 			"ink_color2": c.ink_color2 = str(val)
+			"pen_look": c.pen_look = InkBrush.tidy(val) if val is Dictionary else {}
+			"hl_look": c.hl_look = InkBrush.tidy(val) if val is Dictionary else {}
+			"width_mix": c.width_mix = (val as Dictionary).duplicate() if val is Dictionary else {}
+			"pressure_points": _use_pressure_points(val)
 			"grid_shape_rows": c.grid_shape_rows = clampi(int(val), 1, 24)
 			"grid_shape_cols": c.grid_shape_cols = clampi(int(val), 1, 24)
 			"page_guide_mode":
@@ -8323,12 +8472,17 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.smoothing = float(s.get("smoothing", 0.2))
 	c.stroke_end_catchup = bool(s.get("stroke_end_catchup", true))
 	c.end_catchup_strength = float(s.get("end_catchup_strength", 1.0)) if c.stroke_end_catchup else 0.0
+	c.line_cleanup = clampf(float(s.get("line_cleanup", 0.5)), 0.0, 1.0)
 	c.width_response = float(s.get("width_response", 0.5))
 	c.stroke_taper_length = float(s.get("stroke_taper_length", 1.0))
 	c.ink_effect = int(s.get("ink_effect", 0))
 	c.ink_strength = float(s.get("ink_strength", 1.0))
 	c.ink_length = float(s.get("ink_length", 300.0))
 	c.ink_color2 = str(s.get("ink_color2", "light"))
+	c.pen_look = InkBrush.tidy(s["pen_look"]) if s.get("pen_look") is Dictionary else {}
+	c.hl_look = InkBrush.tidy(s["hl_look"]) if s.get("hl_look") is Dictionary else {}
+	c.width_mix = (s["width_mix"] as Dictionary).duplicate() if s.get("width_mix") is Dictionary else {}
+	_use_pressure_points(s.get("pressure_points"))
 	c.grid_shape_rows = clampi(int(s.get("grid_shape_rows", 4)), 1, 24)
 	c.grid_shape_cols = clampi(int(s.get("grid_shape_cols", 4)), 1, 24)
 	c.page_guide_mode = clampi(int(s.get("page_guide_mode", 0)), 0, 2)
@@ -8471,6 +8625,113 @@ func _ask_reset_settings() -> void:
 		workspace_settings = before
 		_after_settings_replaced()
 	)
+
+
+# ---------------------------------------------------------------- Settings profiles
+
+const PROFILES_PATH := "user://settings_profiles.json"
+## Things that belong to this device or are no settings at all.
+const NOT_IN_PROFILE := ["window_size", "webdav", "sync", "last_sym", "graph", "ui_scale"]
+var _profile_dialog: FileDialog
+
+
+func load_profiles() -> Dictionary:
+	if not FileAccess.file_exists(PROFILES_PATH):
+		return {}
+	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(PROFILES_PATH))
+	return d if d is Dictionary else {}
+
+
+func _write_profiles(d: Dictionary) -> void:
+	NotesManager.atomic_write_text(PROFILES_PATH, JSON.stringify(d))
+
+
+func settings_for_profile() -> Dictionary:
+	var out := workspace_settings.duplicate(true)
+	for k: String in out.keys():
+		for no: String in NOT_IN_PROFILE:
+			if k == no or no in ["webdav", "sync"] and k.contains(no):
+				out.erase(k)
+	return out
+
+
+func save_profile(pname: String) -> void:
+	var all := load_profiles()
+	all[pname] = settings_for_profile()
+	_write_profiles(all)
+	_settings_pages.sync()
+
+
+func delete_profile(pname: String) -> void:
+	var before := load_profiles()
+	var all := before.duplicate()
+	all.erase(pname)
+	_write_profiles(all)
+	_settings_pages.sync()
+	_assist.notify_user("Deleted", "Undo", func():
+		_write_profiles(before)
+		_settings_pages.sync()
+	)
+
+
+func use_profile(st: Dictionary) -> void:
+	var before := workspace_settings.duplicate(true)
+	var def := _get_default_settings()
+	for k: String in st:
+		# Only what this version knows, and only of the right kind.
+		if def.has(k) and typeof(def[k]) != typeof(st[k]) and not (typeof(def[k]) in [TYPE_INT, TYPE_FLOAT] and typeof(st[k]) in [TYPE_INT, TYPE_FLOAT]):
+			continue
+		if def.has(k) or workspace_settings.has(k):
+			workspace_settings[k] = type_convert(st[k], typeof(def[k])) if def.has(k) else st[k]
+	_after_settings_replaced()
+	_save_workspace()
+	_assist.notify_user("Profile Loaded", "Undo", func():
+		workspace_settings = before
+		_after_settings_replaced()
+		_save_workspace()
+	)
+
+
+func export_profile(pname: String) -> void:
+	var all := load_profiles()
+	if not all.has(pname):
+		return
+	var tmp := OS.get_user_data_dir().path_join("profile_export.json")
+	NotesManager.atomic_write_text(tmp, JSON.stringify({"inknotes_profile": 1, "name": pname, "settings": all[pname]}, "\t"))
+	await _deliver_file(tmp, pname.validate_filename() + ".json", "Exported")
+
+
+func import_profile() -> void:
+	if OS.get_name() == "iOS":
+		IOSBridge.open_file_picker(["public.data"], "import_profile")
+		return
+	if _profile_dialog == null:
+		_profile_dialog = FileDialog.new()
+		_profile_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_profile_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_profile_dialog.use_native_dialog = OS.get_name() == "Android"
+		_profile_dialog.filters = PackedStringArray(["*.json ; Settings Profile"])
+		_profile_dialog.file_selected.connect(read_profile_file)
+		add_child(_profile_dialog)
+	_profile_dialog.popup_file_dialog()
+
+
+func read_profile_file(path: String) -> void:
+	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
+	if not (d is Dictionary and d.has("inknotes_profile") and d.get("settings") is Dictionary):
+		_assist.notify_user("This is not a settings profile")
+		return
+	var all := load_profiles()
+	var pname := str(d.get("name", "Profile")).left(40)
+	var n := 2
+	var free := pname
+	while all.has(free):
+		free = "%s %d" % [pname, n]
+		n += 1
+	all[free] = d["settings"]
+	_write_profiles(all)
+	_settings_pages.sync()
+	_assist.notify_user("Imported")
 
 
 func _cache_dirs() -> Array:
@@ -9659,7 +9920,7 @@ func _on_ui_scale_applied() -> void:
 func _reset_settings_to_defaults() -> void:
 	# The user's own things are not settings: they stay.
 	var keep := {}
-	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets"]:
+	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets", "keys", "brush_shape", "recent_colors", "recent_pens"]:
 		if workspace_settings.has(k):
 			keep[k] = workspace_settings[k]
 	workspace_settings = _get_default_settings()
@@ -9668,6 +9929,9 @@ func _reset_settings_to_defaults() -> void:
 
 
 func _after_settings_replaced() -> void:
+	Tuning.take(workspace_settings.get("tuning"))
+	PageAids.load_cfg(workspace_settings.get("aids"))
+	Keymap.take(workspace_settings.get("keys"))
 	_apply_runtime_performance_settings(true, true)
 	for c in canvases:
 		_apply_all_settings_to_canvas(c, true)
@@ -10779,13 +11043,30 @@ func _tool_panel_key(c: InkCanvas) -> String:
 	return "%d %s %s %s" % [c.current_tool, _active_tool_preset_id, c.line_shape_mode, _active_toolbar_group_id]
 
 
+# The tallest a window can be without covering the toolbar.
+func _room_beside_toolbar() -> float:
+	var h := canvas_area.size.y
+	if floating_toolbox == null or not floating_toolbox.visible or toolbox_vertical:
+		return h - 16.0
+	var bar := floating_toolbox.get_global_rect()
+	var top := bar.position.y - canvas_area.global_position.y
+	return clampf(maxf(top, h - top - bar.size.y) - 16.0, 100.0, h - 16.0)
+
+
 func _feed_tool_panel(c: InkCanvas) -> void:
 	tool_popup.pal = _get_active_theme_def()
 	tool_popup.canvas = c
+	tool_popup.room = _room_beside_toolbar()
 	tool_popup.paper = _sample_paper(c)
 	tool_popup.dark = c.dark_mode
 	tool_popup.swatches = palette_colors.map(func(col: Color) -> String: return col.to_html(false))
 	tool_popup.size_spec = _get_tool_size_spec(c)
+	tool_popup.recent = workspace_settings.get("recent_colors", [])
+	tool_popup.recent_pens = workspace_settings.get("recent_pens", [])
+	tool_popup.simple = bool(workspace_settings.get("simple_tools", false))
+	tool_popup.my_shape = str(workspace_settings.get("brush_shape", ""))
+	tool_popup.own_pens = _get_tool_presets().filter(func(p: Variant) -> bool: return p is Dictionary and p.get("tool_kind", "") == "pen" and p.get("settings") is Dictionary) \
+		.map(func(p: Dictionary) -> Array: return [str(p.get("id", "")), str(p.get("name", "")), p["settings"]])
 	tool_popup.size_value = _get_current_tool_size(c)
 	tool_popup.slot_count = _get_shape_slot_modes().size()
 	tool_popup.separate = {"rect": bool(workspace_settings.get("separate_rect_select_btn", false)), "vspace": bool(workspace_settings.get("separate_vspace_btn", false))}
@@ -10825,8 +11106,18 @@ func _on_tool_setting(key: String, v: Variant) -> void:
 			c.saved_pen_preset_size = v
 		_set_current_tool_size(c, v)
 		c._refresh()
+	elif key == "_color":
+		if c._is_highlighter_tool():
+			c.highlighter_color_index = c.color_index_for_preset(str(v), c.highlighter_color_index, true)
+		else:
+			c.color_index = c.color_index_for_preset(str(v), c.color_index, false)
 	elif key == "_style":
 		var st: Dictionary = PenDynamics.STYLES[int(v)]
+		# Pens that are on the list already stay where they are, so nothing jumps under the finger.
+		var used: Array = workspace_settings.get("recent_pens", [])
+		if not used.has(st["name"]):
+			workspace_settings["recent_pens"] = ([st["name"]] + used).slice(0, 16)
+			tool_popup.recent_pens = workspace_settings["recent_pens"]
 		_set_current_tool_size(c, float(st["brush_size"]))
 		var was := PenDynamics.style_of(c)
 		if st.has("smoothing"):
@@ -10845,11 +11136,19 @@ func _on_tool_setting(key: String, v: Variant) -> void:
 	_sync_toolbar()
 
 
+const InkBrush := preload("res://ink_brush.gd")
+
+
+func _use_pressure_points(v: Variant) -> void:
+	if v is Array and v.size() == 5:
+		PenDynamics.own_points = v.map(func(x: Variant) -> float: return clampf(float(x), 0.0, 1.0))
+
+
 # What a pen style sets, and what it is without one.
 const STYLE_KEYS := {
 	"width_dynamics_mode": 0, "width_dynamics_strength": 1.0, "nib_angle_deg": 45.0, "pressure_curve_mode": 0,
 	"stroke_taper_mode": 0, "stroke_taper_strength": 1.0, "stroke_taper_length": 1.0, "width_response": 0.5,
-	"ink_effect": 0, "ink_strength": 1.0, "ink_length": 300.0, "ink_color2": "light",
+	"ink_effect": 0, "ink_strength": 1.0, "ink_length": 300.0, "ink_color2": "light", "pen_look": {},
 	"line_dashed": false, "pen_fill_enabled": false,
 }
 
@@ -10880,6 +11179,33 @@ func _on_tool_panel_action(id: String) -> void:
 		"size_remove": _on_size_preset_remove_pressed()
 		"size_add": _on_add_size_preset_pressed()
 		"size_done": _hide_all_popups()
+		"mode":
+			workspace_settings["simple_tools"] = not bool(workspace_settings.get("simple_tools", false))
+			_save_workspace()
+			_show_tool_in_panel(tool_popup.kind)
+		"take_shape": _pick_brush_shape()
+		"recent":
+			var last: Array = (workspace_settings.get("recent_colors", []) as Array).filter(func(h: Variant) -> bool: return str(h) != arg)
+			last.push_front(arg)
+			workspace_settings["recent_colors"] = last.slice(0, 12)
+			tool_popup.recent = workspace_settings["recent_colors"]
+			_save_aids_later()
+			tool_popup.sync()
+		"add_color":
+			var hex := c._safe_color(c.color_index).to_html(false)
+			if palette_colors.any(func(p: Color) -> bool: return p.to_html(false) == hex):
+				_assist.notify_user("Already in the palette")
+			else:
+				palette_colors.append(Color.html(hex))
+				_sync_palette_to_canvases()
+				_rebuild_color_buttons(true)
+				c.set_active_color_index(palette_colors.size() - 1)
+				_sync_toolbar()
+				_save_workspace()
+		"own_pen":
+			var pr: Variant = _find_tool_preset(id.substr(8))
+			if pr is Dictionary:
+				_use_pen_settings(c, pr["settings"])
 		"shape": _set_shape_mode(c, arg)
 		"slot_add": _add_shape_slot()
 		"slot_remove": _remove_shape_slot()
@@ -10897,13 +11223,63 @@ func _open_tool_menu() -> void:
 	var room := _sheet_fits_beside(tool_popup)
 	if not room and not tool_popup.pinned:
 		_hide_all_popups()
-	var s := PopupSheet.open(canvas_area, anchor, _get_active_theme_def(), [["save", "star", "Save as Preset"], ["presets", "grid_large", "All Presets"], [], ["reset", "undo", "Reset Settings"]], [], "", "", tool_popup if room else null)
+	var s := PopupSheet.open(canvas_area, anchor, _get_active_theme_def(), [["save", "star", "Save as Preset"], ["presets", "grid_large", "All Presets"]] \
+		+ ([[], ["copy_pen", "copy", "Copy Pen as Text"], ["paste_pen", "paste", "Paste Pen"]] if tool_popup.kind == "pen" else []) + [[], ["reset", "undo", "Reset Settings"]], [], "", "", tool_popup if room else null)
 	s.chosen.connect(func(a: String):
 		match a:
 			"save": _save_preset_and_show()
 			"presets": _open_presets_panel("")
+			"copy_pen": _copy_pen()
+			"paste_pen": _paste_pen()
 			"reset": _reset_tool_settings()
 	)
+
+
+const PEN_TEXT := "InkPen:"
+
+
+# A pen as a line of text, to send to someone.
+func _copy_pen() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var st: Dictionary = _build_preset_dict_from_canvas(c)["settings"].duplicate(true)
+	for k in ["color_index", "color_hex"]:
+		st.erase(k)
+	DisplayServer.clipboard_set(PEN_TEXT + Marshalls.raw_to_base64(JSON.stringify(st).to_utf8_buffer().compress(FileAccess.COMPRESSION_DEFLATE)))
+	_assist.notify_user("Pen Copied")
+
+
+func _paste_pen() -> void:
+	var c := get_active_canvas()
+	var t := DisplayServer.clipboard_get().strip_edges()
+	var st: Variant = null
+	if t.begins_with(PEN_TEXT) and t.length() < 40000:
+		var raw := Marshalls.base64_to_raw(t.substr(PEN_TEXT.length())).decompress_dynamic(200000, FileAccess.COMPRESSION_DEFLATE)
+		st = JSON.parse_string(raw.get_string_from_utf8())
+	if c == null or not st is Dictionary:
+		_assist.notify_user("No pen in the clipboard")
+		return
+	_use_pen_settings(c, st)
+
+
+# Takes over every setting of a pen apart from its color.
+func _use_pen_settings(c: InkCanvas, st: Dictionary) -> void:
+	var known: Dictionary = _build_preset_dict_from_canvas(c)["settings"]
+	for k: String in known:
+		if k in ["color_index", "color_hex", "pressure_points"] or not (st.has(k) or STYLE_KEYS.has(k)):
+			continue
+		var v: Variant = st.get(k, STYLE_KEYS.get(k))
+		if typeof(v) != typeof(known[k]) and not (v is float and known[k] is int or v is int and known[k] is float):
+			continue
+		if k == "brush_size":
+			_set_current_tool_size(c, clampf(float(v), 0.2, 25.0))
+		else:
+			_store_tool_setting(c, k, int(v) if known[k] is int else v)
+	if int(st.get("pressure_curve_mode", 0)) == PenDynamics.PressureCurve.CUSTOM:
+		_use_pressure_points(st.get("pressure_points"))
+	_tool_settings_dirty = true
+	_sync_toolbar()
 
 
 func _sheet_fits_beside(panel: Control) -> bool:
@@ -11725,7 +12101,7 @@ func _sync_toolbar() -> void:
 
 	# Highlight active tool buttons
 	var group_active := (_active_toolbar_group_id != "")
-	var preset_active := not _active_tool_preset_id.is_empty()
+	var preset_active := not _active_tool_preset_id.is_empty() or active_c.aids.special != ""
 	var shape_slots := _get_shape_slot_modes()
 	var shape_cnt := shape_slots.size()
 	if shape_cnt == 1 and not group_active and not preset_active:
@@ -11827,6 +12203,7 @@ func _sync_toolbar() -> void:
 	_mark_choice(btn_dashed, dashed_on)
 	if _extra_tool_btns.has("sticker"):
 		_mark_choice(_extra_tool_btns["sticker"], active_c.stamp_tex != null)
+	_sync_tool_windows(active_c)
 	if active_c.stamp_tex == null and not _stamp_now.is_empty():
 		_disarm_stamp.call_deferred()
 	for eid in ["undo", "redo"]:
@@ -11891,6 +12268,9 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	c.popup_toolbar_edit_requested.connect(_on_canvas_popup_toolbar_edit_requested)
 	c.popup_toolbar_items_changed.connect(_on_canvas_popup_toolbar_items_changed)
 	c.save_sticker_requested.connect(_save_selection_as_sticker)
+	c.brush_shape_requested.connect(_use_selection_as_brush)
+	c.shortcut_action.connect(func(id: String): _on_shortcut_action(id, c))
+	c.color_picked.connect(func(col: Color): _on_color_picked(col, c))
 	c.insert_requested.connect(_on_insert_requested)
 	c.stamp_placed.connect(func(at: Vector2): _on_stamp_placed(at, c))
 	c.send_to_formula_sheet_requested.connect(_on_canvas_send_to_formula_sheet_requested)
@@ -13303,6 +13683,9 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
+		Tuning.take(workspace_settings.get("tuning"))
+		PageAids.load_cfg(workspace_settings.get("aids"))
+		Keymap.take(workspace_settings.get("keys"))
 		if not st_in.has("theme_picture"):
 			# The picture used to go with the other decorations.
 			workspace_settings["theme_picture"] = bool(workspace_settings.get("theme_decorations", true))
@@ -13976,10 +14359,10 @@ func _build_preset_dict_from_canvas(c: InkCanvas, existing_id: String = "", exis
 				"nib_angle_deg": c.nib_angle_deg, "pressure_curve_mode": c.pressure_curve_mode,
 				"stroke_taper_mode": c.stroke_taper_mode, "stroke_taper_strength": c.stroke_taper_strength,
 				"smoothing_algorithm": c.smoothing_algorithm, "smoothing": c.smoothing,
-				"stroke_end_catchup": c.stroke_end_catchup, "end_catchup_strength": c.end_catchup_strength,
+				"stroke_end_catchup": c.stroke_end_catchup, "end_catchup_strength": c.end_catchup_strength, "line_cleanup": c.line_cleanup,
 				"use_pressure": c.use_pressure, "min_pressure_scale": c.min_pressure_scale, "width_response": c.width_response,
 				"stroke_taper_length": c.stroke_taper_length, "ink_effect": c.ink_effect, "ink_strength": c.ink_strength,
-				"ink_length": c.ink_length, "ink_color2": c.ink_color2, "line_dashed": c.line_dashed,
+				"ink_length": c.ink_length, "ink_color2": c.ink_color2, "pen_look": c.pen_look, "width_mix": c.width_mix, "pressure_points": PenDynamics.own_points.duplicate(), "line_dashed": c.line_dashed,
 				"pen_fill_enabled": c.pen_fill_enabled, "fill_opacity": c.fill_opacity
 			}
 		InkCanvas.Tool.HIGHLIGHTER:
@@ -13992,7 +14375,7 @@ func _build_preset_dict_from_canvas(c: InkCanvas, existing_id: String = "", exis
 			default_name = "Highlighter (%d)" % roundi(c.highlighter_size)
 			st = {
 				"highlighter_size": c.highlighter_size, "highlighter_color_index": c.highlighter_color_index,
-				"color_hex": col_hex, "highlighter_opacity": c.highlighter_opacity, "smoothing": c.smoothing
+				"color_hex": col_hex, "highlighter_opacity": c.highlighter_opacity, "smoothing": c.smoothing, "hl_look": c.hl_look
 			}
 		InkCanvas.Tool.HULL_HIGHLIGHTER:
 			kind = "hull_highlighter"
@@ -14368,6 +14751,7 @@ func _apply_tool_settings_dict(c: InkCanvas, kind: String, st: Dictionary, hex :
 			c.smoothing = float(st.get("smoothing", c.smoothing))
 			c.stroke_end_catchup = bool(st.get("stroke_end_catchup", c.stroke_end_catchup))
 			c.end_catchup_strength = float(st.get("end_catchup_strength", c.end_catchup_strength if c.stroke_end_catchup else 0.0))
+			c.line_cleanup = float(st.get("line_cleanup", c.line_cleanup))
 			c.use_pressure = bool(st.get("use_pressure", c.use_pressure))
 			c.min_pressure_scale = float(st.get("min_pressure_scale", c.min_pressure_scale))
 			c.width_response = float(st.get("width_response", 0.5))
@@ -14376,6 +14760,11 @@ func _apply_tool_settings_dict(c: InkCanvas, kind: String, st: Dictionary, hex :
 			c.ink_strength = float(st.get("ink_strength", 1.0))
 			c.ink_length = float(st.get("ink_length", 300.0))
 			c.ink_color2 = str(st.get("ink_color2", "light"))
+			c.pen_look = InkBrush.tidy(st["pen_look"]) if st.get("pen_look") is Dictionary else {}
+			if st.get("width_mix") is Dictionary:
+				c.width_mix = (st["width_mix"] as Dictionary).duplicate()
+			if st.has("pressure_points") and int(st.get("pressure_curve_mode", 0)) == PenDynamics.PressureCurve.CUSTOM:
+				_use_pressure_points(st["pressure_points"])
 			c.line_dashed = bool(st.get("line_dashed", false))
 			c.pen_fill_enabled = bool(st.get("pen_fill_enabled", false))
 			c.fill_opacity = float(st.get("fill_opacity", c.fill_opacity))
@@ -14383,6 +14772,7 @@ func _apply_tool_settings_dict(c: InkCanvas, kind: String, st: Dictionary, hex :
 			c.highlighter_size = clampf(float(st.get("highlighter_size", c.highlighter_size)), 4.0, 50.0)
 			c.highlighter_color_index = c.color_index_for_preset(hex, int(st.get("highlighter_color_index", c.highlighter_color_index)), true)
 			c.highlighter_opacity = float(st.get("highlighter_opacity", c.highlighter_opacity))
+			c.hl_look = InkBrush.tidy(st["hl_look"]) if st.get("hl_look") is Dictionary else {}
 			c.smoothing = float(st.get("smoothing", c.smoothing))
 		"hull_highlighter":
 			c.hull_highlighter_rect_mode = bool(st.get("hull_highlighter_rect_mode", false))
@@ -14709,9 +15099,132 @@ const EXTRA_TOOLS := {
 	"image": ["image", "Insert Image"],
 	"presets": ["grid_large", "Tool Presets"],
 	"undo": ["undo", "Undo"],
-	"redo": ["redo", "Redo"]
+	"redo": ["redo", "Redo"],
+	"aids": ["aids", "Drawing Aids"],
+	"pick": ["pick", "Pick a Color"],
+	"laser": ["laser", "Laser Pointer"],
+	"tape": ["tape", "Tape"],
+	"graph": ["graph", "Graph"],
+	"calc": ["calc", "Calculator"],
+	"timer": ["timer", "Timer"]
 }
 var _extra_tool_btns: Dictionary = {}
+
+
+const ToolWindow := preload("res://tool_windows.gd")
+const PageAids := preload("res://page_aids.gd")
+var _tool_windows := {}
+var _aids_save: Timer
+
+
+func _tool_window_on(id: String) -> bool:
+	var c := get_active_canvas()
+	if id in ["laser", "tape", "pick"]:
+		return c != null and c.aids.special == id
+	if id == "aids" and c != null and c.aids.shown():
+		return true
+	return _tool_windows.has(id) and _tool_windows[id].visible
+
+
+## Opens or closes one of the small windows. Laser and tape are on as long as theirs is open.
+func toggle_tool_window(id: String) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	_hide_all_popups()
+	if id in ["laser", "tape", "pick"]:
+		if not _active_tool_preset_id.is_empty():
+			_exit_tool_preset_mode(c)
+		c.aids.use(id)
+		if id == "pick" or c.aids.special != id:
+			_sync_toolbar()
+			return
+	elif _tool_windows.has(id) and _tool_windows[id].visible:
+		_tool_windows[id].close()
+		return
+	if not _tool_windows.has(id):
+		var w := ToolWindow.new()
+		w.visible = false
+		canvas_area.add_child(w)
+		w.setup(self, id)
+		_style_lazy_popup(w)
+		_touch_size_settings(w)
+		w.closed.connect(func():
+			var ac := get_active_canvas()
+			if ac != null and id in ["laser", "tape"] and ac.aids.special == id:
+				ac.aids.use("")
+			_sync_toolbar()
+		)
+		_tool_windows[id] = w
+	_tool_windows[id].open()
+	_sync_toolbar()
+
+
+func _sync_tool_windows(c: InkCanvas) -> void:
+	for id in ["laser", "tape"]:
+		if _tool_windows.has(id) and _tool_windows[id].visible and c.aids.special != id:
+			_tool_windows[id].visible = false
+	for id: String in ["aids", "laser", "tape", "pick", "graph", "calc", "timer"]:
+		if _extra_tool_btns.has(id):
+			_mark_choice(_extra_tool_btns[id], _tool_window_on(id))
+
+
+# Settings that change with every step of a slider are written once things have calmed down.
+func _save_aids_later() -> void:
+	if _aids_save == null:
+		_aids_save = Timer.new()
+		_aids_save.one_shot = true
+		_aids_save.wait_time = 1.5
+		_aids_save.timeout.connect(_save_workspace)
+		add_child(_aids_save)
+	_aids_save.start()
+
+
+func _on_color_picked(col: Color, c: InkCanvas) -> void:
+	var hex := col.to_html(false)
+	if c._is_highlighter_tool():
+		c.highlighter_color_index = c.color_index_for_preset(hex, c.highlighter_color_index, true)
+	else:
+		c.color_index = c.color_index_for_preset(hex, c.color_index, false)
+	_sync_toolbar()
+	if palette_colors.any(func(p: Color) -> bool: return p.to_html(false) == hex):
+		return
+	_assist.notify_user("Color Picked", "Add to Colors", func():
+		palette_colors.append(Color.html(hex))
+		_sync_palette_to_canvases()
+		_rebuild_color_buttons(true)
+		c.set_active_color_index(palette_colors.size() - 1)
+		_sync_toolbar()
+		_save_workspace()
+	)
+
+
+## Makes the selected drawing the shape of the pen.
+func _use_selection_as_brush() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var art := c.selection_as_shape()
+	if art == "":
+		_assist.notify_user("Nothing selected" if c.selected_strokes.is_empty() else "Too detailed for a brush")
+		return
+	workspace_settings["brush_shape"] = art
+	var look := {"body": 2, "shape": 20, "art": art, "gap": 1.1}
+	c._set_tool(InkCanvas.Tool.PEN)
+	_store_tool_setting(c, "pen_look", InkBrush.tidy(look))
+	if c.brush_size < 14.0:
+		_set_current_tool_size(c, 18.0)
+	_save_workspace()
+	_sync_toolbar()
+	_assist.notify_user("Your drawing is now the pen")
+
+
+func _pick_brush_shape() -> void:
+	var c := get_active_canvas()
+	tool_popup.set_pinned(false)
+	_hide_all_popups()
+	c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+	_assist.notify_user("Select a drawing", "Use It", _use_selection_as_brush, true)
 
 
 func _extra_tool_btn(id: String) -> Button:
@@ -14734,6 +15247,7 @@ func _extra_tool_btn(id: String) -> Button:
 						_open_presets_panel()
 				"undo": if get_active_canvas() != null: get_active_canvas().undo()
 				"redo": if get_active_canvas() != null: get_active_canvas().redo()
+				_: toggle_tool_window(id)
 		)
 		_extra_tool_btns[id] = b
 	var s_tb := _get_effective_toolbar_scale()

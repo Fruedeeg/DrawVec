@@ -9,11 +9,10 @@ signal preset_picked(id: String)
 signal config_changed(cfg: Dictionary)
 signal closed
 
+const Tuning := preload("res://tuning.gd")
 const Motion := preload("res://motion.gd")
 const UiThemes := preload("res://ui_themes.gd")
-const CELL := 48.0
 const GAP := 4.0
-const COLS := 6
 const DEFAULT := {
 	"style": "card", "colors": true, "sizes": false, "presets": true,
 	"items": ["pen", "highlighter", "eraser", "select", "undo", "redo"]
@@ -138,8 +137,8 @@ func _cell(icon: String, tip: String, on: bool, round := false) -> Button:
 	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	b.tooltip_text = tip
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(CELL, CELL)
-	b.size = Vector2(CELL, CELL)
+	b.custom_minimum_size = Vector2(Tuning.quick_cell, Tuning.quick_cell)
+	b.size = Vector2(Tuning.quick_cell, Tuning.quick_cell)
 	var bx := _cell_boxes(round)
 	b.add_theme_stylebox_override("normal", bx["on"] if on else bx["idle"])
 	b.add_theme_stylebox_override("hover", bx["on"] if on else bx["hover"])
@@ -206,7 +205,7 @@ func _all_cells() -> Array:
 func _color_cell(i: int, d := 30.0) -> Button:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(CELL, 40)
+	b.custom_minimum_size = Vector2(Tuning.quick_cell, 40)
 	b.size = Vector2(40, 40)
 	for s in ["normal", "hover", "pressed"]:
 		b.add_theme_stylebox_override(s, StyleBoxEmpty.new())
@@ -261,14 +260,14 @@ func _build_card() -> void:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 7)
 	_panel.add_child(v)
-	var g := _row(COLS)
+	var g := _row(int(Tuning.quick_cols))
 	v.add_child(g)
 	for id in cfg["items"]:
 		var b := _item_cell(str(id))
 		if b != null:
 			g.add_child(b)
 	if bool(cfg["colors"]) and not colors.is_empty():
-		var cg := _row(COLS)
+		var cg := _row(int(Tuning.quick_cols))
 		cg.add_theme_constant_override("v_separation", 0)
 		v.add_child(cg)
 		for i in mini(12, colors.size()):
@@ -279,7 +278,7 @@ func _build_card() -> void:
 		v.add_child(sg)
 		for i in mini(6, sizes.size()):
 			var b := _cell("", "", i == size_on)
-			b.custom_minimum_size = Vector2(CELL, 34)
+			b.custom_minimum_size = Vector2(Tuning.quick_cell, 34)
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			var w: float = clampf(float(sizes[i]), 1.5, 16.0)
 			b.draw.connect(func(): b.draw_line(Vector2(13, b.size.y * 0.5), Vector2(b.size.x - 13, b.size.y * 0.5), Color(_txt(), 0.9), w, true))
@@ -290,7 +289,7 @@ func _build_card() -> void:
 			sg.add_child(b)
 	if bool(cfg["presets"]) and not presets.is_empty():
 		v.add_child(_line())
-		var pg := _row(COLS)
+		var pg := _row(int(Tuning.quick_cols))
 		v.add_child(pg)
 		for p: Dictionary in presets.slice(0, 12):
 			var b := _cell(str(p["icon"]), str(p["name"]), bool(p["on"]))
@@ -356,7 +355,7 @@ func _build_ring() -> void:
 				close()
 			)
 			cells.append(b)
-	var r1 := maxf(62.0, cells.size() * (CELL + 5.0) / TAU)
+	var r1 := maxf(62.0, cells.size() * (Tuning.quick_cell + 5.0) / TAU)
 	var dots := mini(12, colors.size()) if bool(cfg["colors"]) else 0
 	var r2 := r1 + 48.0
 	var outer := (r2 + 21.0) if dots > 0 else r1 + 31.0
@@ -381,7 +380,7 @@ func _build_ring() -> void:
 	)
 	for i in cells.size():
 		var a := -PI * 0.5 + TAU * i / cells.size()
-		cells[i].position = mid + Vector2.from_angle(a) * r1 - Vector2.ONE * CELL * 0.5
+		cells[i].position = mid + Vector2.from_angle(a) * r1 - Vector2.ONE * Tuning.quick_cell * 0.5
 		c.add_child(cells[i])
 	for i in dots:
 		var a := -PI * 0.5 + (i - (dots - 1) * 0.5) * minf(TAU / dots, 40.0 / r2)
@@ -441,7 +440,7 @@ func _build_editor() -> void:
 	_card_style(_editor)
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 8)
-	v.custom_minimum_size.x = COLS * CELL + (COLS - 1) * GAP
+	v.custom_minimum_size.x = int(Tuning.quick_cols) * Tuning.quick_cell + (int(Tuning.quick_cols) - 1) * GAP
 	_editor.add_child(v)
 	var head := HBoxContainer.new()
 	head.add_theme_constant_override("separation", 4)
@@ -467,7 +466,7 @@ func _build_editor() -> void:
 		)
 		head.add_child(b)
 	_note(v, "Drag to reorder, tap to remove")
-	var g := _row(COLS)
+	var g := _row(int(Tuning.quick_cols))
 	v.add_child(g)
 	for id in cfg["items"]:
 		var e := _entry(str(id))
@@ -497,7 +496,7 @@ func _build_editor() -> void:
 		)
 		g.add_child(b)
 	_note(v, "Tap to add")
-	var more := _row(COLS)
+	var more := _row(int(Tuning.quick_cols))
 	v.add_child(more)
 	for e: Array in catalog:
 		if (cfg["items"] as Array).has(e[0]):

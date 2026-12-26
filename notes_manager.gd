@@ -17,6 +17,7 @@ signal backup_requested()
 signal export_requested(folders: Array, note_keys: Array)
 signal zip_import_requested(path: String, parent_folder: String, title: String)
 
+const Tuning := preload("res://tuning.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
@@ -28,7 +29,6 @@ const SORT_LAST_OPENED := "last_opened"
 const SORT_MODIFIED := "modified"
 const SORT_NAME := "name"
 const SORT_MODES := [SORT_CREATED, SORT_LAST_OPENED, SORT_MODIFIED, SORT_NAME]
-const TRASH_KEEP := 100
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 const WorkspaceAssist := preload("res://workspace_assist.gd")
@@ -1143,7 +1143,7 @@ func _move_to_trash(abs_path: String, label: String, is_dir: bool) -> bool:
 			DirAccess.remove_absolute(abs_path)
 			ok = true
 	if ok:
-		_prune_trash(TRASH_KEEP)
+		_prune_trash(int(Tuning.trash_keep))
 	return ok
 
 
@@ -2283,7 +2283,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			var is_da := bool(fd.get("da", false))
 			var fa := float(fd.get("fa", 0.0))
 			var gid_s := str(fd.get("gid", ""))
-			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or fd.has("tn")
+			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or fd.has("tn") or fd.has("lk")
 			var flg := (1 if bool(fd.get("hl", false)) else 0) \
 				| (2 if bool(fd.get("hu", false)) else 0) \
 				| (4 if is_da else 0) \
@@ -2302,6 +2302,13 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 					ex["fa"] = fa
 				if gid_s != "":
 					ex["gid"] = gid_s
+				if fd.has("lk"):
+					ex["lk"] = fd["lk"]
+					ex["lp"] = fd["lp"]
+					for lk in ["ls", "lx"]:
+						if fd.has(lk):
+							ex[lk] = fd[lk]
+					ex["c2"] = fd["c2"]
 				if fd.has("tn"):
 					ex["tn"] = fd["tn"]
 					ex["tk"] = fd["tk"]
@@ -2869,6 +2876,16 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			for gx in range(0, w, g_step):
 				if gx > 0:
 					img.fill_rect(Rect2i(gx, 0, 1, h), gline)
+		else:
+			var soft := paper.lerp(gcol, 0.4)
+			for e: Array in InkCanvas.Papers.lines(grid_type, Rect2(0, 0, w, h), float(g_step)):
+				var g: PackedVector2Array = e[0]
+				for i in range(0, g.size() - 1, 2):
+					var n := maxi(1, ceili(maxf(absf(g[i + 1].x - g[i].x), absf(g[i + 1].y - g[i].y))))
+					for k in n + 1:
+						var q := Vector2i(g[i].lerp(g[i + 1], float(k) / n))
+						if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
+							img.set_pixelv(q, soft)
 
 	var base_dir := note_path.get_base_dir()
 	var img_dicts: Array[Dictionary] = []
@@ -5465,7 +5482,7 @@ func _update_header(notes: int, subs: int) -> void:
 	var trash := _view == VIEW_TRASH and _search == ""
 	if trash:
 		var t := _trash_box.get_child_count()
-		_lbl_count.text = "%d item%s. The oldest are removed once there are more than %d." % [t, "" if t == 1 else "s", TRASH_KEEP]
+		_lbl_count.text = "%d item%s. The oldest are removed once there are more than %d." % [t, "" if t == 1 else "s", int(Tuning.trash_keep)]
 	else:
 		var cnt := _count_text(subs, notes)
 		_lbl_count.text = cnt if cnt != "" else "Empty"

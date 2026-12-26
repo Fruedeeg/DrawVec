@@ -58,6 +58,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var fonts_dict_str := "<< /F1 %d 0 R /F2 %d 0 R /F3 %d 0 R /F4 %d 0 R >>" % [f_reg_id, f_bold_id, f_ital_id, f_bi_id]
 
 	# Shared caches across pages
+	var grain_pics := {}                   # paper grain: see _grain_pattern()
 	var image_xobj_cache: Dictionary = {}  # NoteImage -> {"name": String, "id": int}
 	var img_counter := 0
 	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
@@ -87,6 +88,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var page_gs: Array[String] = []
 		var seen_xobj: Dictionary = {}
 		var seen_gs: Dictionary = {}
+		var grain := {"writer": writer, "pics": grain_pics, "names": {}, "res": [] as Array[String]}
 
 		var parts := PackedStringArray()
 		parts.append("q\n0 0 %.3f %.3f re W n\n" % [page_w, page_h])
@@ -95,6 +97,8 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var m_e := off_x - world_rect.position.x * scale
 		var m_f := page_h - off_y + world_rect.position.y * scale
 		parts.append("%.5f 0 0 %.5f %.3f %.3f cm\n" % [scale, -scale, m_e, m_f])
+
+		grain["at"] = [scale, m_e, m_f]
 
 		if include_bg:
 			_emit_background(parts, canvas, world_rect, scale, force_light)
@@ -162,7 +166,18 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 						parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
 						_emit_tris(parts, ftris)
 						parts.append("Q\n")
-					_emit_solid_stroke(parts, s)
+					if s.is_rich():
+						s.ensure_tris()
+						var alphas := {}
+						for step in range(1, 49):
+							alphas[step] = ""
+						for step: int in alphas:
+							var ags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
+							gs_counter = int(ags["next_counter"])
+							alphas[step] = ags["name"]
+						_emit_rich_stroke(parts, s, alphas, grain)
+					else:
+						_emit_solid_stroke(parts, s)
 			elif item is NoteText:
 				var txt: NoteText = item
 				if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
@@ -192,6 +207,8 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 			res_parts.append(" /XObject << " + " ".join(page_xobjs) + " >>")
 		if not page_gs.is_empty():
 			res_parts.append(" /ExtGState << " + " ".join(page_gs) + " >>")
+		if not grain["res"].is_empty():
+			res_parts.append(" /ColorSpace << /CSp [/Pattern /DeviceRGB] >> /Pattern << " + " ".join(grain["res"]) + " >>")
 		res_parts.append(" >>")
 
 		var page_dict := "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] /Resources %s /Contents %d 0 R >>" % [
@@ -448,7 +465,8 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 		return
 
 	var step := maxf(8.0, canvas.grid_spacing)
-	while (step * scale) < 8.0:
+	var special := canvas.grid_type > InkCanvas.GridType.GRID
+	while (step * scale) < 8.0 and not special:
 		step *= 2.0
 	var gc := canvas.grid_color
 	if force_light and canvas.paper_color.get_luminance() < 0.35:
@@ -458,6 +476,19 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 		lerpf(pc.g, gc.g, gc.a),
 		lerpf(pc.b, gc.b, gc.a)
 	)
+	if special:
+		for e: Array in InkCanvas.Papers.lines(int(canvas.grid_type), view, step):
+			var g: PackedVector2Array = e[0]
+			if g.is_empty():
+				continue
+			var wide := maxf(0.4, canvas.grid_line_scale) * float(e[1])
+			parts.append("q 1 J %.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, wide])
+			for i in range(0, g.size() - 1, 2):
+				parts.append("%.2f %.2f m %.2f %.2f l\n" % [g[i].x, g[i].y, g[i + 1].x, g[i + 1].y])
+				if i % 400 == 398:
+					parts.append("S\n")
+			parts.append("S Q\n")
+		return
 	var start_x := ceilf(view.position.x / step) * step
 	var start_y := ceilf(view.position.y / step) * step
 	var end_x := view.position.x + view.size.x
@@ -528,6 +559,152 @@ static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
 		var ec: Color = e["color"]
 		parts.append("%.3f %.3f %.3f rg\n" % [ec.r, ec.g, ec.b])
 		_emit_tris(parts, e["tris"])
+
+
+# Ink with a color and an opacity for every corner. PDFs only have even areas, so triangles that change
+# are cut into smaller ones. names: opacity in steps of 1/48 -> graphics state.
+static func _emit_rich_stroke(parts: PackedStringArray, s: Stroke, names: Dictionary, grain: Dictionary) -> void:
+	var tris := s.cached_tris
+	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
+	_emit_tris(parts, tris)
+	for e: Dictionary in s.cached_extra_color_tris:
+		if not e.has("cols"):
+			var ec: Color = e["color"]
+			parts.append("%.3f %.3f %.3f rg\n" % [ec.r, ec.g, ec.b])
+			_emit_tris(parts, e["tris"])
+			continue
+		var t: PackedVector2Array = e["tris"]
+		var c: PackedColorArray = e["cols"]
+		var groups := {}
+		var n := 0
+		for i in range(0, t.size() - 2, 3):
+			_cut_rich(groups, t[i], t[i + 1], t[i + 2], c[i], c[i + 1], c[i + 2], 5)
+			n += 1
+			# Not too many at once, or later ink would end up below earlier ink.
+			if n >= 400:
+				_emit_groups(parts, groups, names, e.get("grit", Vector2.ZERO), grain)
+				groups = {}
+				n = 0
+		_emit_groups(parts, groups, names, e.get("grit", Vector2.ZERO), grain)
+
+
+# How different two corners look. top: the most ink around, so that faint ink is judged as closely.
+static func _change(a: Color, b: Color, top: float) -> float:
+	return maxf(absf(a.a - b.a) / top, absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b))
+
+
+static func _cut_rich(groups: Dictionary, a: Vector2, b: Vector2, d: Vector2, ca: Color, cb: Color, cd: Color, deep: int) -> void:
+	if ca.a <= 0.004 and cb.a <= 0.004 and cd.a <= 0.004:
+		return
+	# The side along which the ink changes most is cut in half.
+	var top := maxf(0.05, maxf(ca.a, maxf(cb.a, cd.a)))
+	var x := _change(ca, cb, top) if a.distance_squared_to(b) > 2.5 else 0.0
+	var y := _change(cb, cd, top) if b.distance_squared_to(d) > 2.5 else 0.0
+	var z := _change(cd, ca, top) if d.distance_squared_to(a) > 2.5 else 0.0
+	var off := maxf(x, maxf(y, z))
+	if off > 0.2 and deep > 0:
+		if off == x:
+			_cut_rich(groups, a, (a + b) * 0.5, d, ca, (ca + cb) * 0.5, cd, deep - 1)
+			_cut_rich(groups, (a + b) * 0.5, b, d, (ca + cb) * 0.5, cb, cd, deep - 1)
+		elif off == y:
+			_cut_rich(groups, a, b, (b + d) * 0.5, ca, cb, (cb + cd) * 0.5, deep - 1)
+			_cut_rich(groups, a, (b + d) * 0.5, d, ca, (cb + cd) * 0.5, cd, deep - 1)
+		else:
+			_cut_rich(groups, a, b, (d + a) * 0.5, ca, cb, (cd + ca) * 0.5, deep - 1)
+			_cut_rich(groups, (d + a) * 0.5, b, d, (cd + ca) * 0.5, cb, cd, deep - 1)
+		return
+	var m := (ca + cb + cd) / 3.0
+	var k := Vector4i(roundi(m.r * 40.0), roundi(m.g * 40.0), roundi(m.b * 40.0), roundi(m.a * 48.0))
+	if ca == cb and cb == cd:
+		k = Vector4i(roundi(m.r * 255.0) + 1000, roundi(m.g * 255.0), roundi(m.b * 255.0), roundi(m.a * 48.0))
+	if k.w == 0:
+		return
+	if not groups.has(k):
+		groups[k] = PackedVector2Array()
+	var g: PackedVector2Array = groups[k]
+	g.append(a)
+	g.append(b)
+	g.append(d)
+
+
+static func _emit_groups(parts: PackedStringArray, groups: Dictionary, names: Dictionary, grit := Vector2.ZERO, grain := {}) -> void:
+	for k: Vector4i in groups:
+		if grit != Vector2.ZERO:
+			_emit_grainy(parts, groups[k], k, names, Stroke.PaperGrain.unpack(grit), grain)
+			continue
+		var full: float = 255.0 if k.x >= 1000 else 40.0
+		parts.append("q %s gs %.3f %.3f %.3f rg\n" % [names.get(k.w, _nearest(names, k.w)), (k.x - (1000 if k.x >= 1000 else 0)) / full, k.y / full, k.z / full])
+		_emit_tris(parts, groups[k])
+		parts.append("Q\n")
+
+
+# Ink on rough paper. Like the shader does it, only in steps: areas are filled with a stencil of the
+# places the ink reaches, which stays where the paper is.
+static func _emit_grainy(parts: PackedStringArray, tris: PackedVector2Array, k: Vector4i, names: Dictionary, paper: Array, grain: Dictionary) -> void:
+	var full := 255.0 if k.x >= 1000 else 40.0
+	var rgb := "%.3f %.3f %.3f" % [(k.x - (1000 if k.x >= 1000 else 0)) / full, k.y / full, k.z / full]
+	var ink := k.w / 48.0
+	var tooth: float = paper[1]
+	var settle: float = paper[2]
+	var flat := ink * (1.0 - tooth) * (1.0 - 0.55 * settle)
+	if flat > 0.02:
+		parts.append("q %s gs %s rg\n" % [_nearest(names, maxi(1, roundi(flat * 48.0))), rgb])
+		_emit_tris(parts, tris)
+		parts.append("Q\n")
+	if tooth > 0.02:
+		var level := clampi(roundi((1.0 - ink * (1.0 - 0.3 * tooth)) * 20.0), 1, 19)
+		parts.append("q %s gs /CSp cs %s %s scn\n" % [_nearest(names, maxi(1, roundi(tooth * (0.5 + 0.5 * ink) * 48.0))), rgb, _grain_pattern(grain, paper[0], paper[3], level, false)])
+		_emit_tris(parts, tris)
+		parts.append("Q\n")
+	if settle > 0.02:
+		for level: int in [6, 12]:
+			parts.append("q %s gs /CSp cs %s %s scn\n" % [_nearest(names, maxi(1, roundi(ink * (1.0 - tooth) * settle * 0.6 * 48.0))), rgb, _grain_pattern(grain, paper[0], paper[3], level, true)])
+			_emit_tris(parts, tris)
+			parts.append("Q\n")
+
+
+# A stencil of the paper as a fill for this page. level: how high the paper has to be, in twentieths;
+# with pits: how low.
+static func _grain_pattern(grain: Dictionary, kind: int, size: float, level: int, pits: bool) -> String:
+	var key := "%d %.3f %d %s" % [kind, size, level, pits]
+	if grain["names"].has(key):
+		return grain["names"][key]
+	var writer: _PDFWriter = grain["writer"]
+	var pic := "%d %d %s" % [kind, level, pits]
+	if not grain["pics"].has(pic):
+		var side: int = Stroke.PaperGrain.SIDE
+		var data := Stroke.PaperGrain.picture().get_data()
+		var bits := PackedByteArray()
+		bits.resize(side * side / 8)
+		var line := level * 255 / 20
+		var i := kind
+		for b in bits.size():
+			var x := 0
+			for n in 8:
+				# A zero is painted.
+				x = x << 1 | int((data[i] < line) != pits)
+				i += 4
+			bits[b] = x
+		var packed := bits.compress(FileAccess.COMPRESSION_DEFLATE)
+		grain["pics"][pic] = writer.add_stream_obj("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ImageMask true /BitsPerComponent 1 /Interpolate true /Filter /FlateDecode /Length %d >>" % [side, side, packed.size()], packed)
+	var at: Array = grain["at"]
+	var s: float = at[0] * Stroke.PaperGrain.SPAN * size
+	var body := "1 0 0 -1 0 1 cm /G Do".to_ascii_buffer()
+	var id := writer.add_stream_obj("<< /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [%.4f 0 0 %.4f %.3f %.3f] /Resources << /XObject << /G %d 0 R >> >> /Length %d >>" % [s, -s, at[1], at[2], grain["pics"][pic], body.size()], body)
+	var name := "/Pg%d" % (grain["names"].size() + 1)
+	grain["names"][key] = name
+	grain["res"].append("%s %d 0 R" % [name, id])
+	return name
+
+
+static func _nearest(names: Dictionary, w: int) -> String:
+	var best := ""
+	var far := 99
+	for k: int in names:
+		if k > 0 and absi(k - w) < far:
+			far = absi(k - w)
+			best = names[k]
+	return best
 
 
 static func _emit_middle_highlighters_mixbox(

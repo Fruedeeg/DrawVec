@@ -365,7 +365,7 @@ static func ink_of(p: Dictionary, dark: bool) -> Color:
 	if hex == "":
 		return Color(0.9, 0.92, 0.95) if dark else Color(0.25, 0.28, 0.33)
 	var c := Color.html(hex)
-	if dark and not str(p.get("tool_kind", "")).contains("highlighter"):
+	if dark and not p.has("exact") and not str(p.get("tool_kind", "")).contains("highlighter"):
 		c = InkCanvas.dark_adapt_color(c)
 	return c
 
@@ -395,10 +395,18 @@ static func draw_sample(ci: Control, r: Rect2, p: Dictionary, dark := false, pap
 	var kind := str(p.get("tool_kind", "pen"))
 	var st: Dictionary = p.get("settings", {})
 	var col := ink_of(p, dark)
+	if kind == "pen":
+		var rd := _rich_dark(p, st, dark)
+		if not rd.is_empty():
+			st = rd
+			col = Color.html(str(p["color"]))
 	var faint := Color(0.5, 0.52, 0.56, 0.75)
 	match kind:
 		"pen":
 			_pen(ci, r, st, col)
+		"highlighter" when not (st.get("hl_look", {}) as Dictionary).is_empty():
+			var over := {"brush_size": minf(float(st.get("highlighter_size", 16.0)), r.size.y * 0.5), "width_dynamics_strength": 0.0, "pen_look": st["hl_look"]}
+			_pen(ci, r, over, _marker(col, float(p.get("opacity", 0.5)), dark, paper))
 		"highlighter":
 			var w := clampf(float(st.get("highlighter_size", 16.0)), 2.0, r.size.y)
 			var x := r.get_center().x
@@ -469,7 +477,43 @@ static var _geo_lock := Mutex.new()
 ## Works out the stroke of a pen sample ahead of time. Safe on any thread.
 static func prepare(size: Vector2, p: Dictionary, dark: bool) -> void:
 	if str(p.get("tool_kind", "pen")) == "pen" and not p.is_empty():
-		_pen_geo(size, p.get("settings", {}), ink_of(p, dark))
+		var st: Dictionary = p.get("settings", {})
+		var rd := _rich_dark(p, st, dark)
+		if rd.is_empty():
+			_pen_geo(size, st, ink_of(p, dark))
+		else:
+			_pen_geo(size, rd, Color.html(str(p["color"])))
+
+
+# Brushes with colors of their own turn them around for a dark page themselves.
+static func _rich_dark(p: Dictionary, st: Dictionary, dark: bool) -> Dictionary:
+	var look: Dictionary = st.get("pen_look", {})
+	if not dark or p.has("exact") or str(p.get("color", "")) == "" or not (PenDynamics.Brush.is_rich(look) or look.has("more")):
+		return {}
+	var out := st.duplicate()
+	out["_dark"] = true
+	return out
+
+
+## Strokes someone drew on the try-out pad, made with this pen.
+static func draw_tracks(ci: Control, tracks: Array, p: Dictionary, dark: bool, paper: Color) -> void:
+	var st: Dictionary = p.get("settings", {})
+	var col := ink_of(p, dark)
+	var size := float(st.get("brush_size", 3.0))
+	if str(p.get("tool_kind", "")) == "highlighter":
+		col = _marker(col, float(p.get("opacity", 0.5)), dark, paper)
+		size = float(st.get("highlighter_size", 16.0))
+		st = {"width_dynamics_strength": 0.0, "pen_look": st.get("hl_look", {})}
+	else:
+		var rd := _rich_dark(p, st, dark)
+		if not rd.is_empty():
+			st = rd
+			col = Color.html(str(p["color"]))
+	for t: Dictionary in tracks:
+		var s := stroke_along(t["p"], t["raw"], t["v"], t["tilt"], size, st, col, t["seed"])
+		if s.color == Color.BLACK or not s.has_look():
+			s.color = col
+		_ink(ci, s, col if not st.has("_dark") else InkCanvas.dark_adapt_color(col))
 
 
 static func _pen(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
@@ -480,13 +524,16 @@ static func _pen(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
 	if g["tris"].size() >= 3:
 		_soft_tris(ci, g["tris"], col, g["edges"])
 		for e: Array in g["bands"]:
-			_soft_tris(ci, e[1], e[0], e[2])
+			if e[3] != null:
+				_ink_tris(ci, e[1], e[3], e[4])
+			else:
+				_soft_tris(ci, e[1], e[0], e[2])
 	ci.draw_set_transform(Vector2.ZERO)
 
 
 static func _pen_geo(size: Vector2, st: Dictionary, col: Color) -> Dictionary:
-	var toned := int(st.get("ink_effect", 0)) != 0
-	var key := hash([size, st, min_pressure, pressure_on, dash_scale, gap_scale, col if toned else Color.BLACK])
+	var toned: bool = int(st.get("ink_effect", 0)) != 0 or not (st.get("pen_look", {}) as Dictionary).is_empty()
+	var key := hash([size, st, PenDynamics.own_points, min_pressure, pressure_on, dash_scale, gap_scale, col if toned else Color.BLACK])
 	_geo_lock.lock()
 	var g: Dictionary = _geo.get(key, {})
 	_geo_lock.unlock()
@@ -495,8 +542,8 @@ static func _pen_geo(size: Vector2, st: Dictionary, col: Color) -> Dictionary:
 		for i in s.widths.size():
 			s.widths[i] = maxf(0.25, s.widths[i] - 0.5)
 		s._stale = true
-		g = {"tris": s.ensure_tris(), "edges": _edges(s.ensure_tris()), "fill": s.ensure_fill_tris(), "fill_a": s.fill_alpha,
-			"bands": s.cached_extra_color_tris.map(func(e: Dictionary) -> Array: return [e["color"], e["tris"], _edges(e["tris"])])}
+		g = {"tris": s.ensure_tris(), "edges": _edges(s.ensure_tris()) if s.ensure_tris().size() <= 9000 else PackedVector2Array(), "fill": s.ensure_fill_tris(), "fill_a": s.fill_alpha,
+			"bands": s.cached_extra_color_tris.map(func(e: Dictionary) -> Array: return [e["color"], e["tris"], PackedVector2Array() if e.has("cols") else _edges(e["tris"]), e.get("cols"), e.get("grit", Vector2.ZERO)])}
 		_geo_lock.lock()
 		if _geo.size() > 220:
 			_geo.clear()
@@ -507,23 +554,43 @@ static func _pen_geo(size: Vector2, st: Dictionary, col: Color) -> Dictionary:
 
 static func _pen_stroke(r: Rect2, st: Dictionary, col: Color) -> Stroke:
 	var size := clampf(float(st.get("brush_size", 3.0)), 0.4, r.size.y * 0.7)
-	var mode := int(st.get("width_dynamics_mode", 0))
-	var strength := float(st.get("width_dynamics_strength", 1.0))
-	var curve := int(st.get("pressure_curve_mode", 0))
 	var amp := maxf(3.0, (r.size.y - size * 1.5) * 0.45)
 	var pts := PackedVector2Array()
 	var n := 110
+	var body := int((st.get("pen_look", {}) as Dictionary).get("body", 0))
+	var calm := (body == 2 or body == 3) and r.size.x < 200.0
 	for i in n + 1:
 		var t := i / float(n)
 		# Loops lean over themselves a little, so every direction occurs.
 		var a := t * TAU * 2.5
+		if calm:
+			# Shapes and patterns are easier to see on a quiet line.
+			pts.append(Vector2(r.position.x + size * 0.5 + (r.size.x - size) * t, r.get_center().y - sin(t * TAU) * amp * 0.5))
+			continue
 		pts.append(Vector2(r.position.x + 8.0 + (r.size.x - 22.0) * t + sin(a) * 6.0, r.get_center().y - cos(a) * amp))
+	var raws := PackedFloat32Array()
+	var vs := PackedFloat32Array()
+	var tilts := PackedVector2Array()
+	for i in n + 1:
+		var t := i / float(n)
+		raws.append(0.06 + 0.94 * pow(sin(PI * t), 1.3))
+		vs.append(150.0 + 1250.0 * pow(absf(sin(t * TAU * 2.5)), 1.5) * lerpf(0.5, 1.0, t))
+		tilts.append(Vector2.from_angle(-0.9) * lerpf(0.0, 0.8, t))
+	return stroke_along(pts, raws, vs, tilts, size, st, col)
+
+
+## A stroke as this pen makes it, for a way with pressure, speed and tilt at each point.
+static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: PackedFloat32Array, tilts: PackedVector2Array, size: float, st: Dictionary, col: Color, seed_no := 77) -> Stroke:
+	var n := pts.size() - 1
+	var mode := int(st.get("width_dynamics_mode", 0))
+	var strength := float(st.get("width_dynamics_strength", 1.0))
+	var curve := int(st.get("pressure_curve_mode", 0))
 	var ws := PackedFloat32Array()
 	ws.resize(pts.size())
 	var last_v := 300.0
 	var run := 0.0
 	var curv := 0.0
-	var ang := (pts[1] - pts[0]).angle()
+	var ang := (pts[mini(1, n)] - pts[0]).angle()
 	var w := -1.0
 	var min_p := float(st.get("min_pressure_scale", min_pressure))
 	var use_p := bool(st.get("use_pressure", pressure_on))
@@ -531,21 +598,39 @@ static func _pen_stroke(r: Rect2, st: Dictionary, col: Color) -> Stroke:
 	var fx := int(st.get("ink_effect", 0))
 	var tones := PackedByteArray()
 	var tone := -1.0
+	var sense := {}
+	for k in PenDynamics.Brush.channels(st.get("pen_look", {})):
+		sense[k] = PackedByteArray()
 	for i in pts.size():
-		var t := i / float(n)
-		var raw := 0.06 + 0.94 * pow(sin(PI * t), 1.3)
-		var d := pts[mini(i + 1, n)] - pts[mini(i, n - 1)]
+		var t := i / float(maxi(1, n))
+		var raw := raws[i]
+		var d := pts[mini(i + 1, n)] - pts[clampi(i, 0, maxi(0, n - 1))]
 		var na := d.angle()
 		curv = lerpf(curv, clampf(absf(angle_difference(ang, na)) / maxf(d.length(), 1.0), 0.0, 0.25), 0.4)
 		ang = na
 		run += d.length()
-		var v := 150.0 + 1250.0 * pow(absf(sin(t * TAU * 2.5)), 1.5) * lerpf(0.5, 1.0, t)
-		var tilt := Vector2.from_angle(-0.9) * lerpf(0.0, 0.8, t)
+		var v := vs[i]
+		var tilt := tilts[i]
 		var p := PenDynamics.map_pressure(raw, curve)
-		var tw := PenDynamics.compute_width(size, mode, strength, min_p, use_p, p, true, v, ang, tilt, float(st.get("nib_angle_deg", 45.0)), curv, (v - last_v) * 60.0, run)
+		var tw := PenDynamics.compute_width(size, mode, strength, min_p, use_p, p, true, v, ang, tilt, float(st.get("nib_angle_deg", 45.0)), curv, (v - last_v) * 60.0, run, 0.0, false, st.get("width_mix", {}))
 		last_v = v
 		w = tw if w < 0.0 else clampf(tw, w - slope * d.length(), w + slope * d.length())
 		ws[i] = w
+		for k: String in sense:
+			var x := 0.5
+			match k:
+				"pressure": x = p if use_p else 0.6
+				"speed": x = v / PenDynamics.Tuning.speed_full
+				"tilt": x = tilt.length()
+				"lean", "roll": x = fposmod(t * 0.5 + 0.1, 1.0)
+				"bend": x = curv / 0.06
+				"time": x = t
+				# Picks up some orange on the way.
+				"mix_r": x = lerpf(col.r, 0.96, 0.75 * smoothstep(0.25, 0.8, t))
+				"mix_g": x = lerpf(col.g, 0.55, 0.75 * smoothstep(0.25, 0.8, t))
+				"mix_b": x = lerpf(col.b, 0.2, 0.75 * smoothstep(0.25, 0.8, t))
+				"mix_a": x = 1.0
+			sense[k].append(clampi(roundi(x * 255.0), 0, 255))
 		if fx != 0:
 			var k := PenDynamics.ink_tone(fx, float(st.get("ink_strength", 1.0)), p if use_p else 0.6, v, ang, tilt, run, float(st.get("ink_length", 300.0)))
 			tone = k if tone < 0.0 or fx in [3, 4, 5, 8] else lerpf(tone, k, 0.4)
@@ -559,6 +644,16 @@ static func _pen_stroke(r: Rect2, st: Dictionary, col: Color) -> Stroke:
 		s.tones = tones
 		s.color = col
 		s.color2 = PenDynamics.second_color(col, str(st.get("ink_color2", "light")))
+	var look: Variant = st.get("pen_look")
+	if look is Dictionary and not look.is_empty():
+		s.look = PenDynamics.Brush.tidy(look)
+		s.look_seed = seed_no
+		s.look_full = size
+		s.sense = sense
+		s.color = col
+		s.color2 = PenDynamics.second_color(col, str(st.get("ink_color2", "light")))
+		s.seal_look()
+		s.on_dark = st.has("_dark")
 	s.is_dashed = bool(st.get("line_dashed", false))
 	s.dash_scale = dash_scale
 	s.gap_scale = gap_scale
@@ -627,11 +722,22 @@ static func _ink(ci: Control, s: Stroke, col: Color) -> void:
 		return
 	_soft_tris(ci, tris, col)
 	for e: Dictionary in s.cached_extra_color_tris:
-		_soft_tris(ci, e["tris"], e["color"])
+		if e.has("cols"):
+			_ink_tris(ci, e["tris"], e["cols"], e["grit"])
+		else:
+			_soft_tris(ci, e["tris"], e["color"])
+
+
+# Triangles that bring a color for each corner.
+static func _ink_tris(ci: Control, v: PackedVector2Array, cols: PackedColorArray, grit := Vector2.ZERO) -> void:
+	RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), PackedInt32Array(range(v.size() - v.size() % 3)), v, cols,
+		PackedVector2Array() if grit == Vector2.ZERO else Stroke.PaperGrain.spread(grit, v.size()))
 
 
 static func _soft_tris(ci: Control, tris: PackedVector2Array, col: Color, edges := PackedVector2Array()) -> void:
 	_tris(ci, tris, col)
+	if tris.size() > 9000:
+		return
 	ci.draw_multiline(edges if not edges.is_empty() else _edges(tris), col, 0.5, true)
 
 

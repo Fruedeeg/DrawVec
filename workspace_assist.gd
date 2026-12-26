@@ -160,6 +160,13 @@ func toggle_sheet(sections: Array) -> void:
 	_place_sheet()
 
 
+## So that the list is made anew: keys may have changed.
+func close_sheet_quietly() -> void:
+	if _sheet != null and not _sheet.visible:
+		_sheet.queue_free()
+		_sheet = null
+
+
 func close_sheet() -> void:
 	if _sheet != null:
 		_sheet.visible = false

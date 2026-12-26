@@ -5,6 +5,8 @@ extends RefCounted
 const UiThemes := preload("res://ui_themes.gd")
 const Motion := preload("res://motion.gd")
 const SwatchRow := preload("res://swatch_row.gd")
+const Papers := preload("res://papers.gd")
+const Keymap := preload("res://keymap.gd")
 
 var ws: Control                          # the workspace
 var _sync: Array[Callable] = []
@@ -16,7 +18,7 @@ var _storage: Label
 
 func setup(workspace: Control, page: Callable) -> void:
 	ws = workspace
-	for e in [["Appearance", _appearance], ["Paper", _paper], ["Writing & Touch", _writing], ["PDF & Images", _pdf], ["General", _general], ["Performance", _performance]]:
+	for e in [["Appearance", _appearance], ["Paper", _paper], ["Writing & Touch", _writing], ["PDF & Images", _pdf], ["General", _general], ["Shortcuts", _shortcuts], ["Performance", _performance]]:
 		_todo[e[0]] = [e[1], page.call(e[0])]
 
 
@@ -401,13 +403,62 @@ func _theme_tile(tid: String) -> Button:
 	return b
 
 
+func _patterns(g: VBoxContainer) -> void:
+	var flow := HFlowContainer.new()
+	flow.add_theme_constant_override("h_separation", 8)
+	flow.add_theme_constant_override("v_separation", 8)
+	g.add_child(flow)
+	var tiles: Array[Button] = []
+	for i in Papers.NAMES.size():
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(95, 78)
+		b.tooltip_text = Papers.HINTS[i]
+		for st in ["normal", "hover", "pressed"]:
+			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+		b.draw.connect(func():
+			var now: Dictionary = ws._get_active_theme_def()
+			var on: bool = int(_c().grid_type) == i
+			var acc := Color(now["accent"], 1.0)
+			var r := Rect2(3, 3, b.size.x - 6, b.size.y - 24)
+			var paper: Color = _c().paper_color
+			var ink := Color(_c().grid_color, maxf(0.55, _c().grid_color.a))
+			if _c().dark_mode:
+				paper = InkCanvas.dark_adapt_color(paper) if paper.get_luminance() > 0.45 else paper
+				ink = Color(0.7, 0.74, 0.8, 0.5)
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			sb.bg_color = paper
+			sb.set_corner_radius_all(int(now.get("btn_radius", 6)))
+			b.draw_style_box(sb, r)
+			Papers.paint(b, r.grow(-3.0), i, ink)
+			if on or b.is_hovered():
+				sb = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+				sb.draw_center = false
+				sb.border_color = acc if on else Color(acc, 0.4)
+				sb.set_border_width_all(2)
+				sb.set_corner_radius_all(int(now.get("btn_radius", 6)) + 2)
+				b.draw_style_box(sb, r.grow(2.0))
+			b.draw_string(b.get_theme_font("font", "Label"), Vector2(0, b.size.y - 5.0), Papers.NAMES[i], HORIZONTAL_ALIGNMENT_CENTER, b.size.x, 12, acc if on else Color(now["text"], 0.85))
+		)
+		b.pressed.connect(func():
+			_c().grid_type = i as InkCanvas.GridType
+			_c()._refresh()
+			ws.workspace_settings["grid_type"] = i
+			sync()
+			for t in tiles:
+				t.queue_redraw()
+		)
+		flow.add_child(b)
+		tiles.append(b)
+	_sync.append(func():
+		for t in tiles:
+			t.queue_redraw()
+	)
+
+
 func _paper(p: VBoxContainer) -> void:
 	var g := card(p, "Page")
-	segment(g, "Pattern", [[0, "Blank"], [1, "Dots"], [2, "Lines"], [3, "Grid"]], func() -> int: return int(_c().grid_type), func(v: int):
-		_c().grid_type = v as InkCanvas.GridType
-		_c()._refresh()
-		ws.workspace_settings["grid_type"] = v
-	)
+	_patterns(g)
 	var pr := row(g, "Paper")
 	var colors := ["faf7f0", "ffffff", "f5ecd7", "e6e8ed", "e3efe3", "24292f", "0f1217"]
 	var sw := SwatchRow.new()
@@ -518,6 +569,13 @@ func _writing(p: VBoxContainer) -> void:
 		slider(g, "Wheel Zoom Speed", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v)
 		key_toggle(g, "Show Pen Tip", "show_pen_tip", true)
 
+	var pn := card(p, "Pen")
+	key_toggle(pn, "Pen Pressure", "use_pressure", true)
+	own(pn, "Smoothing", "smoothing", 0.2, 0.0, 1.0, 0.01, _perc)
+	own(pn, "Clean-Up", "line_cleanup", 0.5, 0.0, 1.0, 0.05, _perc, "Evens out small wobbles as you write")
+	key_toggle(pn, "Hold to Snap to Shape", "hold_shape_enabled", true)
+	own(pn, "Hold Time", "hold_shape_delay", 0.45, 0.15, 1.2, 0.05, _sec)
+
 	# The same choices are in the window of the lasso.
 	var sl := card(p, "Selection")
 	for e in [["Size Slider", "selection_size_slider_mode"], ["Opacity Slider", "selection_opacity_slider_mode"]]:
@@ -590,9 +648,134 @@ func _general(p: VBoxContainer) -> void:
 	button(h, "Tab Bar...", func(): ws._open_tabbar_settings_popup(ws.tab_panel.global_position + Vector2(ws.size.x * 0.5, 30)), "folder")
 	hint(w, "Or hold the toolbar grip or an empty part of the tab bar.")
 
-	var o := card(p, "Help & Reset")
-	button(o, "Keyboard Shortcuts (F1)", ws._toggle_shortcut_sheet, "file_text")
+	_profiles(p)
+	var o := card(p, "Reset")
 	button(o, "Reset All Settings", ws._ask_reset_settings, "undo")
+
+
+# All settings under a name, to switch between ways of working or to take them to another device.
+func _profiles(p: VBoxContainer) -> void:
+	var c := card(p, "Profiles")
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 4)
+	c.add_child(list)
+	var shown := [null]
+	_sync.append(func():
+		var names: Array = ws.load_profiles().keys()
+		if shown[0] == names:
+			return
+		shown[0] = names
+		for ch in list.get_children():
+			list.remove_child(ch)
+			ch.queue_free()
+		for n: String in names:
+			var r := row(list, n)
+			(r.get_child(0) as Label).clip_text = true
+			for e in [["Use", func(): ws.use_profile(ws.load_profiles()[n])], ["Replace", func():
+				ws.save_profile(n)
+				ws._assist.notify_user("Saved")], ["Export", func(): ws.export_profile(n)]]:
+				var b := button(r, e[0], e[1])
+				b.size_flags_horizontal = Control.SIZE_SHRINK_END
+			var x := button(r, "", func(): ws.delete_profile(n), "trash")
+			x.size_flags_horizontal = Control.SIZE_SHRINK_END
+			x.tooltip_text = "Delete"
+			ws._touch_size_settings(r)
+	)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	c.add_child(h)
+	var e := LineEdit.new()
+	e.placeholder_text = "Name"
+	e.max_length = 40
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	h.add_child(e)
+	var save := func():
+		var n := e.text.strip_edges()
+		if n == "":
+			n = "Profile %d" % (ws.load_profiles().size() + 1)
+		ws.save_profile(n)
+		e.text = ""
+	e.text_submitted.connect(func(_t: String): save.call())
+	button(h, "Save Settings", save, "plus").size_flags_horizontal = Control.SIZE_SHRINK_END
+	button(h, "Import", ws.import_profile, "folder_open").size_flags_horizontal = Control.SIZE_SHRINK_END
+	hint(c, "Keeps all settings, toolbars and tool presets together.")
+
+
+func _shortcuts(p: VBoxContainer) -> void:
+	hint(p, "Choose one, then press the new keys. Backspace removes them.")
+	for g: Array in Keymap.GROUPS:
+		var c := card(p, g[0])
+		for a: Array in g[1]:
+			_key_row(c, a[0], a[1])
+	var own := card(p, "Tool Presets")
+	var shown := [null]
+	_sync.append(func():
+		var list: Array = ws._get_tool_presets().map(func(pr: Dictionary) -> Array: return [str(pr.get("id", "")), str(pr.get("name", ""))])
+		if shown[0] == list:
+			return
+		shown[0] = list
+		for i in range(own.get_child_count() - 1, 0, -1):
+			own.get_child(i).free()
+		_key_btns = _key_btns.filter(func(e: Array) -> bool: return is_instance_valid(e[1]))
+		for e: Array in list:
+			_key_row(own, "preset:" + e[0], e[1])
+		(own.get_parent() as Control).visible = not list.is_empty()
+		_show_keys()
+		ws._touch_size_settings(own)
+	)
+	button(p, "Reset This Page", func():
+		Keymap.own = {}
+		_keys_changed()
+	, "rotate_ccw")
+	button(p, "Show as a List (F1)", ws._toggle_shortcut_sheet, "list")
+	_sync.append(_show_keys)
+
+
+var _key_btns: Array = []                # [action, button]
+
+
+func _show_keys() -> void:
+	for e: Array in _key_btns:
+		if is_instance_valid(e[1]):
+			var t := Keymap.keys_of(e[0])
+			(e[1] as Button).text = t if t != "" else "–"
+			ws._mark_choice(e[1], Keymap.own.has(e[0]) and t != "")
+
+
+func _keys_changed() -> void:
+	ws.workspace_settings["keys"] = Keymap.own.duplicate()
+	ws._save_aids_later()
+	_show_keys()
+
+
+func _key_row(box: VBoxContainer, id: String, title: String) -> void:
+	var r := row(box, title)
+	r.custom_minimum_size.y = 38
+	var b := Button.new()
+	b.custom_minimum_size.x = 150
+	b.focus_mode = Control.FOCUS_CLICK
+	b.pressed.connect(func():
+		b.text = "Press keys..."
+		b.grab_focus()
+	)
+	b.focus_exited.connect(_show_keys)
+	b.gui_input.connect(func(ev: InputEvent):
+		if not (ev is InputEventKey and ev.pressed and b.text == "Press keys..."):
+			return
+		b.accept_event()
+		var t := Keymap.text(ev)
+		if t == "":
+			return
+		if t != "Escape":
+			var lost := Keymap.put(id, "" if t in ["Backspace", "Delete"] and id != "delete" else t)
+			if lost != "":
+				ws._assist.notify_user("Taken from " + Keymap.name_of(lost))
+			_keys_changed()
+		b.release_focus()
+		_show_keys()
+	)
+	r.add_child(b)
+	_key_btns.append([id, b])
 
 
 func _performance(p: VBoxContainer) -> void:
@@ -607,7 +790,7 @@ func _performance(p: VBoxContainer) -> void:
 	_sync.append(func():
 		about.text = ["Best quality.", "Sharp, up to 60 fps.", "Saves power. Slightly softer.", "For older devices.", "For very old devices. Softer, but light on memory.", "Custom."][clampi(ws._detect_performance_preset() if ws._detect_performance_preset() >= 0 else 5, 0, 5)]
 	)
-	var d := card(p, "Advanced")
+	var d := card(p, "Quality and Speed")
 	segment(d, "Ink Sharpness", [[1, "Normal"], [2, "Extra"]], func() -> int: return int(_v("supersample", 1)), func(v: int):
 		var ms := int(Viewport.MSAA_4X) if v >= 2 else int(Viewport.MSAA_2X)
 		ws.workspace_settings["supersample"] = v
@@ -638,6 +821,258 @@ func _performance(p: VBoxContainer) -> void:
 			ws._apply_vsync_setting()
 			ws._apply_active_fps_and_sleep()
 		, "Turn off if the pen lags")
+
+
+# ---------------------------------------------------------------- Advanced
+
+const Tuning := preload("res://tuning.gd")
+
+## The pages for those who want to set everything. Built when looked at, like the others.
+const ADVANCED := ["Pen Input", "Touch & Moving", "Tools & Editing", "Interface", "Engine"]
+
+
+func setup_advanced(page: Callable) -> void:
+	var make := [_adv_pen, _adv_touch, _adv_tools, _adv_interface, _adv_engine]
+	for i in ADVANCED.size():
+		_todo[ADVANCED[i]] = [make[i], page.call(ADVANCED[i])]
+
+
+# One value from tuning.gd. The arrow puts it back and is only there when there is a reason to.
+func tune(box: VBoxContainer, key: String) -> void:
+	var t: Array = Tuning.ALL[key]
+	var r := slider(box, t[4], t[1], t[2], t[3], func() -> float: return Tuning.now(key), func(v: float): _set_tune(key, v), func(v: float) -> String: return Tuning.text(key, v))
+	var line: Control = r["slider"].get_parent()
+	line.tooltip_text = t[6]
+	(r["slider"] as Control).tooltip_text = t[6]
+	var back := Button.new()
+	back.flat = true
+	back.focus_mode = Control.FOCUS_NONE
+	back.tooltip_text = "Usual: " + Tuning.text(key, Tuning.usual(key))
+	UiIcons.apply_button_icon(back, "rotate_ccw", 13.0)
+	back.custom_minimum_size.x = 26
+	back.pressed.connect(func():
+		_set_tune(key, Tuning.usual(key))
+		sync()
+	)
+	line.add_child(back)
+	var show_back := func(): 
+		back.modulate.a = 0.0 if is_equal_approx(Tuning.now(key), Tuning.usual(key)) else 0.8
+		back.disabled = back.modulate.a == 0.0
+	_sync.append(show_back)
+	(r["slider"] as HSlider).value_changed.connect(func(_v2: float): show_back.call())
+
+
+func tunes(p: VBoxContainer, title: String, keys: Array) -> VBoxContainer:
+	var c := card(p, title)
+	for k: String in keys:
+		tune(c, k)
+	return c
+
+
+func _set_tune(key: String, v: float) -> void:
+	Tuning.put(key, v)
+	var stored: Dictionary = (_v("tuning", {}) as Dictionary).duplicate()
+	if is_equal_approx(v, Tuning.usual(key)):
+		stored.erase(key)
+	else:
+		stored[key] = snappedf(v, 0.001)
+	ws.workspace_settings["tuning"] = stored
+	if key.begins_with("ui_"):
+		_later("look", ws._apply_ui_theme_and_icons)
+	elif key.begins_with("quick_") and ws._quick_menu != null:
+		_later("quick", ws._quick_menu.rebuild)
+
+
+var _waiting := {}
+
+
+# Runs what is too slow for every step of a slider once it has come to rest.
+func _later(id: String, what: Callable) -> void:
+	if not _waiting.has(id):
+		var t := Timer.new()
+		t.one_shot = true
+		t.wait_time = 0.25
+		t.timeout.connect(what)
+		ws.add_child(t)
+		_waiting[id] = t
+	(_waiting[id] as Timer).start()
+
+
+# A setting that is stored under its own name and taken over by every open note.
+func own(box: VBoxContainer, text: String, key: String, def: float, lo: float, hi: float, step: float, fmt: Callable, tip := "") -> void:
+	var r := slider(box, text, lo, hi, step, func() -> float: return float(_v(key, def)), func(v: float): _set_own(key, v), fmt)
+	(r["slider"] as Control).tooltip_text = tip
+
+
+func own_toggle(box: VBoxContainer, text: String, key: String, def: bool, tip := "") -> void:
+	toggle(box, text, func() -> bool: return bool(_v(key, def)), func(on: bool): _set_own(key, on), tip)
+
+
+func _set_own(key: String, v: Variant) -> void:
+	ws.workspace_settings[key] = v
+	for cv in ws.canvases:
+		if cv != null:
+			if cv.has_method("set_" + key):
+				cv.call("set_" + key, v)
+			elif key in cv:
+				cv.set(key, v)
+
+
+# Settings of the engine are taken over together.
+func engine(box: VBoxContainer, text: String, key: String, def: float, lo: float, hi: float, step: float, fmt: Callable, tip := "") -> void:
+	var r := slider(box, text, lo, hi, step, func() -> float: return float(_v(key, def)), func(v: float):
+		ws.workspace_settings[key] = int(v) if step >= 1.0 else v
+		_later("engine", func(): ws._apply_runtime_performance_settings(true, false))
+	, fmt)
+	(r["slider"] as Control).tooltip_text = tip
+
+
+func engine_toggle(box: VBoxContainer, text: String, key: String, def: bool, tip := "") -> void:
+	toggle(box, text, func() -> bool: return bool(_v(key, def)), func(on: bool):
+		ws.workspace_settings[key] = on
+		ws._apply_runtime_performance_settings(true, false)
+	, tip)
+
+
+func _reset_row(p: VBoxContainer, keys: Array, more := Callable()) -> void:
+	button(p, "Reset This Page", func():
+		for k: String in keys:
+			_set_tune(k, Tuning.usual(k))
+		if more.is_valid():
+			more.call()
+		sync()
+	, "rotate_ccw")
+
+
+func _back_to_usual(keys: Array) -> void:
+	var def: Dictionary = ws._get_default_settings()
+	for k: String in keys:
+		_set_own(k, def[k])
+
+
+static func _px(v: float) -> String:
+	return "%d px" % roundi(v)
+
+
+static func _ms(v: float) -> String:
+	return "%d ms" % roundi(v)
+
+
+static func _sec(v: float) -> String:
+	return "%.2f s" % v
+
+
+static func _times(v: float) -> String:
+	return "%.2fx" % v
+
+
+static func _num(v: float) -> String:
+	return str(roundi(v))
+
+
+static func _perc(v: float) -> String:
+	return "%d%%" % roundi(v * 100.0)
+
+
+func _adv_pen(p: VBoxContainer) -> void:
+	tunes(p, "Pressure", ["pressure_from", "pressure_to", "pressure_smooth"])
+	tunes(p, "Speed and Tilt", ["speed_full", "tilt_gain"])
+	var l := tunes(p, "Line", ["point_dist", "curve_step"])
+	own_toggle(l, "Raw Pen Input", "raw_stylus_input", true, "Uses every position the pen reports, not one per frame")
+	tunes(p, "Hold to Snap to Shape", ["shape_still", "shape_loose", "straighten"])
+	hint(p, "Everything else about the pen is in its own window: tap the pen twice.")
+	_reset_row(p, ["pressure_from", "pressure_to", "pressure_smooth", "speed_full", "tilt_gain", "point_dist", "curve_step", "shape_still", "shape_loose", "straighten"])
+
+
+func _adv_touch(p: VBoxContainer) -> void:
+	var t := tunes(p, "Taps and Holds", ["tap_ms", "tap_move", "hold_slop", "drag_start"])
+	own(t, "Ignore Fingers After Pen", "palm_rejection_ms", 400, 0, 1500, 10, _ms, "How long touches are ignored after the pen was used")
+	own(t, "Hold Before Dragging Tabs", "tab_hold_delay", 0.25, 0.1, 0.6, 0.01, _sec)
+	var g := card(p, "Scrolling")
+	own(g, "Glide Friction", "pan_inertia_decay", 2.6, 0.6, 8.0, 0.1, _times, "Low glides far")
+	tune(g, "glide_start")
+	tune(g, "glide_max")
+	own(g, "Straight Within", "vertical_scroll_lock_angle", 22.0, 5.0, 60.0, 1.0, func(v: float) -> String: return "%d°" % roundi(v), "How slanted a swipe may be and still go straight")
+	tune(g, "list_friction")
+	tune(g, "list_start")
+	tunes(p, "Zoom", ["pinch_gain", "zoom_min", "zoom_max"])
+	if _desktop():
+		tunes(p, "Mouse and Keyboard", ["wheel_px", "key_px", "page_part"])
+	_reset_row(p, ["tap_ms", "tap_move", "hold_slop", "drag_start", "glide_start", "glide_max", "list_friction", "list_start", "pinch_gain", "zoom_min", "zoom_max", "wheel_px", "key_px", "page_part"],
+		func(): _back_to_usual(["palm_rejection_ms", "tab_hold_delay", "pan_inertia_decay", "vertical_scroll_lock_angle"]))
+
+
+func _adv_tools(p: VBoxContainer) -> void:
+	var s := card(p, "Selection")
+	own(s, "Smallest Box", "min_selection_box_px", 60.0, 20.0, 200.0, 5.0, _px, "Small things get a bigger box, so their handles stay easy to grab")
+	own(s, "Rotation Handle", "rotate_zone_px", 28.0, 10.0, 90.0, 2.0, _px, "How far it stands off the box")
+	own_toggle(s, "Handles in Theme Colors", "theme_selection_handles", true)
+	tune(s, "nudge")
+	tune(s, "nudge_big")
+	var d := card(p, "What the Lasso Picks Up")
+	for e in [["Ink", "select_strokes"], ["Highlights", "select_highlights"], ["Images", "select_images"], ["PDF Pages", "select_pdfs"]]:
+		own_toggle(d, e[0], e[1], true)
+	tunes(p, "Shapes", ["snap_deg"])
+	var e := card(p, "Eraser")
+	own(e, "Size", "eraser_radius_px", 14.0, 4.0, 60.0, 1.0, _px)
+	own_toggle(e, "Highlights Too", "eraser_affects_highlighters", true)
+	own_toggle(e, "Only What It Touches", "eraser_partial", true, "Off, whole strokes go")
+	tunes(p, "Undo, Images and Trash", ["undo_steps", "image_max", "trash_keep"])
+	tunes(p, "Autosave", ["save_rest", "save_gap"])
+	_reset_row(p, ["nudge", "nudge_big", "snap_deg", "undo_steps", "image_max", "trash_keep", "save_rest", "save_gap"],
+		func(): _back_to_usual(["min_selection_box_px", "rotate_zone_px", "theme_selection_handles", "select_strokes", "select_highlights", "select_images", "select_pdfs", "eraser_radius_px", "eraser_affects_highlighters", "eraser_partial"]))
+
+
+func _adv_interface(p: VBoxContainer) -> void:
+	tunes(p, "Windows and Buttons", ["ui_round", "ui_solid", "ui_shadow"])
+	var b := card(p, "Toolbar")
+	slider(b, "Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("toolbar_scale", 1.0)), func(v: float): _later("bar", func(): ws._apply_toolbar_scale(v)), _perc)
+	tune(b, "dock_in")
+	tune(b, "dock_out")
+	tunes(p, "Quick Menu", ["quick_cell", "quick_cols"])
+	var o := card(p, "Outline")
+	slider(o, "Text Size", 10, 22, 1, func() -> float: return float(_v("outline_font_size", 13)), func(v: float):
+		ws.workspace_settings["outline_font_size"] = int(v)
+		if ws.pdf_outline_popup != null:
+			ws.pdf_outline_popup.apply_look(ws._get_active_theme_def(), int(v))
+	, _px)
+	if _desktop():
+		var t := card(p, "Tooltips and Cursor")
+		toggle(t, "Show Tooltips", func() -> bool: return bool(_v("tooltips", true)), func(on: bool): ws.workspace_settings["tooltips"] = on)
+		tune(t, "tip_delay")
+		own_toggle(t, "Hide the Mouse Pointer over Notes", "hide_os_cursor", true)
+	_reset_row(p, ["ui_round", "ui_solid", "ui_shadow", "dock_in", "dock_out", "quick_cell", "quick_cols", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
+
+
+func _adv_engine(p: VBoxContainer) -> void:
+	hint(p, "Choosing a preset under Performance replaces most of these.")
+	var d := card(p, "Drawing")
+	engine(d, "Render Scale", "canvas_render_scale", 1.0, 0.5, 1.0, 0.05, _perc, "Lower is faster and softer")
+	segment(d, "Curve Quality", [[0, "Low"], [1, "Medium"], [2, "High"]], func() -> int: return int(_v("stroke_detail", 2)), func(v: int):
+		ws.workspace_settings["stroke_detail"] = v
+		ws._apply_runtime_performance_settings(true, false)
+	)
+	engine_toggle(d, "Simpler While Moving", "adaptive_nav_quality", true, "Draws less sharply while you scroll and zoom, if needed")
+	engine_toggle(d, "Smooth Interface Corners", "smooth_ui_corners", true)
+	engine_toggle(d, "Simple Effects", "low_end_shaders", false, "For weak graphics chips")
+	tune(d, "build_ms")
+	var f := card(p, "PDFs")
+	engine(f, "Resolution", "pdf_scale_mult", 1.0, 0.5, 1.5, 0.05, _perc)
+	engine(f, "Sharp up to Zoom", "pdf_max_zoom_scale", 8.0, 2.0, 16.0, 1.0, func(v: float) -> String: return "%dx" % roundi(v))
+	engine(f, "Largest Picture", "pdf_max_tex_side", 3072, 1024, 8192, 512, _px)
+	engine(f, "Pages Loaded Ahead", "pdf_preload_pages", 1, 0, 6, 1, _num)
+	engine(f, "Threads", "pdf_worker_threads", 2, 1, 4, 1, _num)
+	engine(f, "Sharpen After", "pdf_zoom_debounce_ms", 140, 40, 600, 10, _ms, "How long to wait after zooming")
+	engine_toggle(f, "Extra Sharp Close Up", "pdf_deep_tiles_enabled", true)
+	var m := card(p, "Memory")
+	engine(m, "PDF Cache", "pdf_cache_mb", 160, 32, 1024, 16, func(v: float) -> String: return "%d MB" % roundi(v))
+	engine_toggle(m, "Unload PDFs of Hidden Tabs", "unload_inactive_tab_pdfs", true)
+	engine_toggle(m, "Save Memory", "low_ram_mode", false, "Keeps fewer things ready")
+	var b := card(p, "Battery")
+	engine_toggle(b, "Rest When Idle", "battery_saver_idle", true)
+	engine(b, "Frames While Resting", "idle_fps_limit", 20, 10, 60, 1, func(v: float) -> String: return "%d fps" % roundi(v))
+	tune(b, "idle_after")
+	_reset_row(p, ["build_ms", "idle_after"])
 
 
 ## What the notes take up, and the way to throw away what can be made again.

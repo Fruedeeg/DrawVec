@@ -5,7 +5,8 @@ enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER
 
 enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
-enum GridType { NONE, DOTS, LINES, GRID }
+enum GridType { NONE, DOTS, LINES, GRID, ISO, ISO_DOTS, HEX, ENGINEERING, MILLIMETER, SEMI_LOG, LOG_LOG, MUSIC, NOTEBOOK, HANDWRITING, STORYBOARD, POLAR }
+const Papers := preload("res://papers.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
@@ -60,6 +61,14 @@ var _last_reported_outline_sel: bool = false
 @export var smoothing_algorithm: int = StrokeSmoother.Algorithm.ONE_EURO
 @export var stroke_end_catchup: bool = true
 @export var end_catchup_strength: float = 1.0
+## What the pen leaves behind, see ink_brush.gd. Replaced as a whole, never changed in place.
+const InkBrush := preload("res://ink_brush.gd")
+const PaperGrain := preload("res://paper_grain.gd")
+var pen_look := {}
+var hl_look := {}
+## What changes the width in the Own Mix, see PenDynamics.MIX.
+var width_mix := {"pressure": 0.7}
+@export var line_cleanup: float = 0.5        # evens out small wobbles, 0 = off, 0.5 = usual
 @export var width_response: float = 0.5      # how quickly the width follows, 0 = lazy, 1 = at once
 @export var stroke_taper_length: float = 1.0
 @export var ink_effect: int = PenDynamics.Ink.SOLID
@@ -180,18 +189,11 @@ var selection_top_bar_y: float = 14.0
 	Color.BLACK, Color("1f4fd8"), Color("d12f2f"), Color("1c8a3a"), Color("e6a700")
 ]
 
-const MIN_POINT_DIST_PX := 0.8
-const SPACING_PX := 1.2
+const Tuning := preload("res://tuning.gd")
 const MIN_SPACING := 0.08
 const MAX_SPACING := 1.5
 const WIDTH_SLOPE := 0.08
-const PRESSURE_SMOOTH := 0.25
-const CLICK_DRAG_THRESHOLD := 6.0
-const HOLD_SLOP := 14.0             # how far a resting finger may wander and still open the menu
-const MULTI_TAP_MAX_MS := 360
-const MULTI_TAP_MAX_MOVE_PX := 26.0
 const HOLD_SHAPE_DELAY := 0.45
-const HOLD_MOVE_TOLERANCE_PX := 8.0
 
 var current_tool := Tool.PEN
 var color_index := 0                # Pen color (default: Black)
@@ -214,6 +216,9 @@ signal pdf_view_changed
 signal popup_toolbar_edit_requested(kind: String)
 signal popup_toolbar_items_changed(kind: String, items: Array)
 signal stamp_placed(world_pos: Vector2)
+signal color_picked(col: Color)
+signal shortcut_action(id: String)
+signal brush_shape_requested
 signal save_sticker_requested
 signal insert_requested(kind: String, world_pos: Vector2)   # "image" or "sticker"
 signal send_to_formula_sheet_requested(bundle: Dictionary)
@@ -241,9 +246,18 @@ var live_tip := Vector2.ZERO
 var _kin_dist := 0.0
 var _kin_dt := 0.0
 var _w_low := -1.0                    # first stage of the width filter
-var _raw_ws := PackedFloat32Array()   # widths of the live stroke before its start taper
+# The live stroke as it was sampled. What is drawn is this, evened out (PenDynamics.fair_tail):
+# live.points holds the part that is final, the last few points go into its preview.
+var _raw_p := PackedVector2Array()
+var _raw_w := PackedFloat32Array()
+var _raw_tones := PackedByteArray()
+var _raw_sense := {}                   # input -> a byte per point of _raw_p
+var _sense_now := {}
+var _fair_w := PackedFloat32Array()    # widths of live.points before the start taper
+var _fair_r := -1
 var _live_len_px := 0.0
 var _tone := 0.0
+var _stroke_began := 0
 var start_screen := Vector2.ZERO
 var pen_stroke := false
 var pressure := 1.0
@@ -370,6 +384,7 @@ var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
+var btn_sel_use_brush: Button = null
 var btn_sel_add_outline: Button
 var btn_sel_color: Button
 var _sel_color_swatch_style: StyleBoxFlat
@@ -428,7 +443,7 @@ var _outline_jump_flash_until_msec: int = 0
 const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b", "#22c55e", "#a855f7", "#ec4899"]
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
-	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp",
+	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp", "use_brush",
 	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
@@ -469,6 +484,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "save_stamp", "label": "Sticker", "icon": "sticker", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "use_brush", "label": "Use as Brush", "icon": "pen", "scopes": ["stroke"]},
 	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
 const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike"]
@@ -519,7 +535,6 @@ var _last_sel_popup_layout_key: String = ""
 var text_popup_items: Array[String] = DEFAULT_TEXT_POPUP_ITEMS.duplicate()
 var text_popup_show_size: bool = true
 var touch_menu_items: Array[String] = DEFAULT_TOUCH_MENU_ITEMS.duplicate()
-const MAX_IMPORT_IMAGE_DIM := 2048
 var _last_text_size_undo_msec := -10000
 var _last_select_text_tap_item: NoteText = null
 var _last_select_text_tap_msec: int = -10000
@@ -614,7 +629,7 @@ var _touch_gesture_moved := false
 var _touch_hold_timer: Timer
 var _touch_hold_pos := Vector2.ZERO
 var _touch_hold_fired := false
-var _hold_slop := HOLD_SLOP
+var _hold_slop := Tuning.hold_slop
 var _finger_drawing := false
 var _finger_draw_touch_idx := -1
 var _finger_erase_pending := false
@@ -633,9 +648,7 @@ var panning := false
 var space_down := false
 const PAN_VEL_WINDOW_USEC := 95000
 const PAN_PAUSE_CUTOFF_USEC := 75000
-const PAN_INERTIA_MIN_START_PX := 85.0
 const PAN_INERTIA_STOP_PX := 12.0
-const PAN_INERTIA_MAX_SPEED_PX := 14000.0
 var _pan_samples: Array[Dictionary] = []
 var _pan_last_sample_usec: int = 0
 var _pan_axis_accum := Vector2.ZERO
@@ -783,7 +796,6 @@ const CHUNK_SPLIT_VERTS := 1500      # a chunk may be closed early from here on.
 const CHUNK_SPLIT_DIST := 1600.0     # ...when the next stroke would stretch it past this
 # [use below this zoom (physical px per unit), drop points closer than this (units)]
 const LOD_LEVELS := [[1e9, 0.0], [0.5, 1.2], [0.2, 3.0], [0.08, 7.5]]
-const SYNC_BUILD_BUDGET_USEC := 5000.0
 const COLD_STROKES_SYNC_MAX := 6
 var _usec_per_vert := 0.6            # measured triangulation cost on this device
 var _chunk_draw_serial := 0
@@ -907,10 +919,13 @@ uniform float line_scale = 1.0;
 uniform vec2 view_origin = vec2(0.0);
 uniform float view_zoom = 1.0;
 uniform vec2 view_size = vec2(1280.0, 800.0);
-
+""" + Papers.SHADER + """
 void fragment() {
 	if (grid_type_u == 0) {
 		COLOR = vec4(paper_col.rgb, 1.0);
+	} else if (grid_type_u > 3) {
+		vec2 wp = UV * view_size / max(0.001, view_zoom) + view_origin;
+		COLOR = vec4(mix(paper_col.rgb, grid_col.rgb, grid_col.a * paper_pattern(grid_type_u, wp, step_world, view_zoom, line_scale)), 1.0);
 	} else {
 		vec2 screen_px = UV * view_size;
 		vec2 world_p = screen_px / max(0.001, view_zoom) + view_origin;
@@ -1098,14 +1113,14 @@ vec3 _dark_adapt_pdf_rgb(vec3 rgb, float gamma_exp) {
 
 	if _shared_dark_adapt_shader == null:
 		_shared_dark_adapt_shader = Shader.new()
-		_shared_dark_adapt_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
-void fragment() {
+		_shared_dark_adapt_shader.code = "shader_type canvas_item;\n" + PaperGrain.CODE_VERTEX + DARK_ADAPT_GLSL + "void fragment() {\n" + PaperGrain.CODE_FRAGMENT + """
 	vec4 tex = COLOR;
 	COLOR = vec4(_dark_adapt_rgb(tex.rgb), tex.a);
 }
 """
 	_dark_adapt_mat = ShaderMaterial.new()
 	_dark_adapt_mat.shader = _shared_dark_adapt_shader
+	_dark_adapt_mat.set_shader_parameter("paper", PaperGrain.texture())
 	# Pictures share one layer, but not all of them change with a dark page. The ones that do
 	# are drawn with a tint no color can have.
 	if _shared_dark_img_shader == null:
@@ -1345,6 +1360,7 @@ void fragment() {
 
 	ink_layer = Node2D.new()
 	ink_layer.draw.connect(_draw_ink)
+	ink_layer.material = PaperGrain.material()
 	ink_viewport.add_child(ink_layer)
 
 	ink_shown = TextureRect.new()
@@ -1402,11 +1418,13 @@ void fragment() {
 
 	live_ink_layer = Node2D.new()
 	live_ink_layer.draw.connect(_draw_live_ink)
+	live_ink_layer.material = PaperGrain.material()
 	live_ink_viewport.add_child(live_ink_layer)
 
 	_sel_live_aa_ink_node = Node2D.new()
 	_sel_live_aa_ink_node.visible = false
 	_sel_live_aa_ink_node.draw.connect(_draw_sel_live_aa_ink)
+	_sel_live_aa_ink_node.material = PaperGrain.material()
 	live_ink_viewport.add_child(_sel_live_aa_ink_node)
 
 	live_ink_shown = TextureRect.new()
@@ -2064,7 +2082,7 @@ func _sync_sel_live_materials() -> void:
 	if _sel_live_pdf_node != null:
 		_sel_live_pdf_node.material = _pdf_dark_mat if dark_mode else _pdf_light_mat
 	if _sel_live_ink_node != null:
-		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else null
+		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else PaperGrain.material()
 	if _sel_live_img_node != null:
 		_sel_live_img_node.material = _dark_img_mat if dark_mode else null
 	if _sel_live_bg_node != null:
@@ -2346,6 +2364,9 @@ func set_dark_mode(enabled: bool) -> void:
 	if dark_mode == enabled:
 		return
 	dark_mode = enabled
+	for s: Stroke in strokes:
+		if s.has_own_colors():
+			_mark_stroke_chunk_dirty(s)
 	_apply_dark_mode_materials()
 	_refresh_dark_mode_only()
 
@@ -2636,8 +2657,11 @@ func _draw_live_ink() -> void:
 	var disp_col := _display_color(live.color)
 	if live.has_fill_geometry():
 		live_ink_layer.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
-	for e in live.live_draw_list():
-		live_ink_layer.draw_mesh(e[0], null, Transform2D.IDENTITY, _display_color(e[1]))
+	for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
+		if live.has_fill_geometry() and m != Transform2D.IDENTITY:
+			live_ink_layer.draw_mesh(live.fill_mesh, null, m, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+		for e in live.live_draw_list():
+			live_ink_layer.draw_mesh(e[0], null, m, e[1] if e.size() > 2 and e[2] else _display_color(e[1]))
 	live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -2745,7 +2769,7 @@ var _off_content := false
 # session from growing without end.
 func _check_history() -> void:
 	_history_check_queued = false
-	var cap := 300 if low_ram_mode else 3000
+	var cap := mini(300, int(Tuning.undo_steps)) if low_ram_mode else int(Tuning.undo_steps)
 	while undo_stack.size() > cap:
 		undo_stack.pop_front()
 	var state := (0 if undo_stack.is_empty() else 1) | (0 if redo_stack.is_empty() else 2)
@@ -2862,7 +2886,7 @@ func fit_content() -> void:
 
 
 func set_zoom_centered(z: float) -> void:
-	var nz := clampf(z, 0.05, 90.0)
+	var nz := clampf(z, 0.02, 90.0)
 	_center_view_on(origin + size * 0.5 / zoom, nz)
 	zoom_shown.emit(nz)
 
@@ -3284,7 +3308,7 @@ func _begin_chunk_draw() -> void:
 
 
 func _sync_build_affordable(verts: int) -> bool:
-	return _chunk_force_sync or Time.get_ticks_usec() - _chunk_draw_t0 + verts * _usec_per_vert < SYNC_BUILD_BUDGET_USEC
+	return _chunk_force_sync or Time.get_ticks_usec() - _chunk_draw_t0 + verts * _usec_per_vert < (Tuning.build_ms * 1000.0)
 
 
 # Returns the mesh to draw for a chunk right now, or null. Anything edited is brought up
@@ -3297,7 +3321,7 @@ func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
 		if e != null and e[1] == ch["ver"]:
 			return e[0]
 		if e != null or _sync_build_affordable(int(ch["vert_count"]) / 12):
-			lods[level] = [_mesh_from_job(_run_chunk_build(ch["strokes"], level, ch["use_opacity_rgb"])), ch["ver"]]
+			lods[level] = [_mesh_from_job(_run_chunk_build(ch["strokes"], level, ch["use_opacity_rgb"], dark_mode)), ch["ver"]]
 			return lods[level][0]
 		_want_chunk(ch, level)
 		if not ch["dirty"]:
@@ -3391,10 +3415,11 @@ func _pump_chunk_jobs() -> void:
 		if entries.is_empty():
 			break
 		var job := {"entries": entries, "usec": 0}
+		var dark := dark_mode
 		var tid := WorkerThreadPool.add_task(func():
 			var t0 := Time.get_ticks_usec()
 			for e: Dictionary in entries:
-				e["out"] = InkCanvas._run_chunk_build(e["clones"], e["level"], e["op"])
+				e["out"] = InkCanvas._run_chunk_build(e["clones"], e["level"], e["op"], dark)
 			job["usec"] = Time.get_ticks_usec() - t0
 			_on_chunk_job_done.call_deferred(job)
 		, false, "ink_chunks")
@@ -3410,10 +3435,11 @@ func _chunk_lookahead_rect(view: Rect2) -> Rect2:
 
 # Merges strokes into vertex/colour arrays. Runs on worker threads with clones, or on the
 # main thread with the strokes themselves.
-static func _run_chunk_build(list: Array, level: int, use_op: bool) -> Dictionary:
+static func _run_chunk_build(list: Array, level: int, use_op: bool, dark := false) -> Dictionary:
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
 	var col_buf := PackedColorArray()
+	var uvs := PackedVector2Array()
 	var bounds := Rect2()
 	var has_b := false
 	var min_step: float = LOD_LEVELS[level][1]
@@ -3426,7 +3452,7 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool) -> Dictionar
 				s.append_lod_cols(cols, min_step)
 			else:
 				col_buf.resize(verts.size() - from)
-				col_buf.fill(col)
+				col_buf.fill(col if use_op else s.far_color(dark))
 				cols.append_array(col_buf)
 		else:
 			var tris := s.ensure_tris()
@@ -3446,16 +3472,20 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool) -> Dictionar
 				for extra_e in s.cached_extra_color_tris:
 					var etris: PackedVector2Array = extra_e["tris"]
 					verts.append_array(etris)
+					if extra_e.has("cols"):
+						cols.append_array(Stroke.dark_inks(extra_e, true) if dark else extra_e["cols"])
+						_grit_into(uvs, extra_e, verts.size())
+						continue
 					col_buf.resize(etris.size())
 					col_buf.fill(extra_e["color"] as Color)
 					cols.append_array(col_buf)
 		bounds = bounds.merge(s.bounds) if has_b else s.bounds
 		has_b = true
-	return {"verts": verts, "cols": cols, "bounds": bounds}
+	return {"verts": verts, "cols": cols, "uvs": uvs, "bounds": bounds}
 
 
 func _mesh_from_job(out: Dictionary) -> ArrayMesh:
-	return _make_colored_batch_mesh(out["verts"], out["cols"])
+	return _make_colored_batch_mesh(out["verts"], out["cols"], out["uvs"])
 
 
 func _on_chunk_job_done(job: Dictionary) -> void:
@@ -5106,11 +5136,11 @@ func _launch_pan_inertia() -> void:
 		total_dp += s["dp"] as Vector2
 	var vel := total_dp / span_sec
 	var speed := vel.length()
-	if speed > PAN_INERTIA_MAX_SPEED_PX:
-		vel = vel * (PAN_INERTIA_MAX_SPEED_PX / speed)
-		speed = PAN_INERTIA_MAX_SPEED_PX
+	if speed > Tuning.glide_max:
+		vel = vel * (Tuning.glide_max / speed)
+		speed = Tuning.glide_max
 	_reset_pan_samples()
-	if speed >= PAN_INERTIA_MIN_START_PX:
+	if speed >= Tuning.glide_start:
 		_pan_vel_px = vel
 		_pan_inertia_active = true
 		_update_process_state()
@@ -5433,12 +5463,14 @@ func to_screen(p: Vector2) -> Vector2:
 func _zoom_at(screen_p: Vector2, factor: float) -> void:
 	_stop_pan_inertia(true)
 	var before := to_world(screen_p)
-	zoom = clampf(zoom * factor, 0.05, 90.0)
+	zoom = clampf(zoom * factor, minf(Tuning.zoom_min, zoom), maxf(Tuning.zoom_max, zoom))
 	origin = before - screen_p / zoom
 	_refresh_navigation()
 
 
 func _target_width() -> float:
+	if aids.special == "laser":
+		return float(aids.value("laser_size")) / zoom
 	if current_tool == Tool.HIGHLIGHTER:
 		if not use_pressure or not pen_stroke or not _stylus_has_pressure:
 			return highlighter_size
@@ -5461,7 +5493,8 @@ func _target_width() -> float:
 		_stroke_accel_px,
 		_stroke_distance_px,
 		_stroke_roll,
-		_stroke_has_roll
+		_stroke_has_roll,
+		width_mix
 	)
 
 
@@ -5506,6 +5539,16 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 	if IOSBridge.pencil_active and IOSBridge.pencil_has_roll:
 		_stroke_roll = lerp_angle(_stroke_roll, IOSBridge.pencil_roll, 0.45) if _stroke_has_roll else IOSBridge.pencil_roll
 		_stroke_has_roll = true
+	if live != null:
+		if _sense_now.has("mix_r"):
+			_pick_up_color(to_world(raw_screen))
+		for k: String in _sense_now:
+			var x := _sensed(k)
+			if k.begins_with("mix_"):
+				_sense_now[k] = x
+				continue
+			var was: float = _sense_now[k]
+			_sense_now[k] = x if was < 0.0 or k in ["lean", "roll"] and absf(x - was) > 0.5 else lerpf(was, x, 0.35)
 	if live != null and live.tone_kind != 0:
 		var p_tone := pressure if (_stylus_has_pressure and use_pressure) else 0.6
 		var want := PenDynamics.ink_tone(ink_effect, ink_strength, p_tone, _stroke_speed_px, _stroke_angle, _stroke_tilt, _stroke_distance_px, ink_length)
@@ -5513,21 +5556,121 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 		_tone = want if by_length else lerpf(_tone, want, 0.3)
 
 
+# What an input for brushes says right now, 0 to 1.
+func _sensed(what: String) -> float:
+	match what:
+		"pressure":
+			return clampf(pressure, 0.0, 1.0) if _stylus_has_pressure and use_pressure else 0.6
+		"speed":
+			return clampf(_stroke_speed_px / Tuning.speed_full, 0.0, 1.0)
+		"tilt":
+			return clampf(_stroke_tilt.length() * Tuning.tilt_gain, 0.0, 1.0)
+		"lean":
+			return fposmod(_stroke_tilt.angle() / TAU, 1.0) if _stroke_tilt.length() > 0.02 else 0.0
+		"roll":
+			return fposmod(_stroke_roll / TAU, 1.0)
+		"bend":
+			return clampf(_stroke_curvature / 0.06, 0.0, 1.0)
+		"time":
+			return clampf((Time.get_ticks_msec() - _stroke_began) / 3000.0, 0.0, 1.0)
+		"mix_r":
+			return _on_brush.r
+		"mix_g":
+			return _on_brush.g
+		"mix_b":
+			return _on_brush.b
+		"mix_a":
+			return _on_brush.a
+	return 0.5
+
+
+# What a brush that takes color along carries, and the ink it can cross.
+var _on_brush := Color.BLACK
+var _on_brush_at := Vector2.INF
+var _under_brush: Array[Stroke] = []
+
+
+func _load_brush(own: Color, paint: float) -> void:
+	_on_brush = Color(own, 1.0 if paint > 0.0 else 0.0)
+	_on_brush_at = Vector2.INF
+	_under_brush.clear()
+	var view := _visible_world_rect().grow(brush_size)
+	for i in range(strokes.size() - 1, -1, -1):
+		var s := strokes[i]
+		if not s.is_highlighter and view.intersects(s.bounds):
+			_under_brush.append(s)
+
+
+# The brush moved on: it takes some of the ink below it and gives away some of what it had.
+func _pick_up_color(p: Vector2) -> void:
+	var look := pen_look
+	var pick := InkBrush.value(look, "pick")
+	var paint := InkBrush.value(look, "paint")
+	var far := maxf(0.5, InkBrush.value(look, "drag") * brush_size)
+	var way := 0.0 if _on_brush_at == Vector2.INF else p.distance_to(_on_brush_at)
+	var first := _on_brush_at == Vector2.INF
+	if not first and way < 0.3:
+		return
+	var dir := Vector2.RIGHT if first else (p - _on_brush_at) / way
+	_on_brush_at = p
+	var t := 1.0 - exp(-way * 3.0 / far)
+	if first and paint <= 0.0:
+		t = 1.0
+	var a := 0.0
+	var ink := Color(0, 0, 0, 0)
+	for side: float in [-0.3, 0.0, 0.3]:
+		var c := _ink_below(p + dir.orthogonal() * (side * brush_size))
+		if c.a > 0.0:
+			ink = c if ink.a <= 0.0 else InkBrush.mix_paint(ink, c, 0.4)
+			ink.a = 1.0
+			a += c.a / 3.0
+	if a > 0.0:
+		var k := t * pick
+		var left := lerpf(_on_brush.a, a, k)
+		var c := InkBrush.mix_paint(_on_brush, ink, clampf(k * a / maxf(left, 0.001), 0.0, 1.0))
+		_on_brush = Color(c, left)
+	elif paint <= 0.0:
+		_on_brush.a *= 1.0 - 0.45 * t
+	# Its own paint keeps flowing.
+	if paint > 0.0:
+		var k := t * paint * 0.5
+		_on_brush = Color(InkBrush.mix_paint(_on_brush, live.color, k), lerpf(_on_brush.a, 1.0, k))
+
+
+func _ink_below(p: Vector2) -> Color:
+	for s in _under_brush:
+		if s.bounds.has_point(p):
+			var c := s.ink_at(p)
+			if c.a > 0.02:
+				return c
+	return Color(0, 0, 0, 0)
+
+
 # Gives points added since the last call their tone. Tiny changes are dropped so the stroke
 # doesn't fall apart into hundreds of stretches.
 func _fill_tones() -> void:
-	var have := live.tones.size()
-	var n := live.points.size()
+	for k: String in _raw_sense:
+		var row: PackedByteArray = _raw_sense[k]
+		var had := row.size()
+		var all := _raw_p.size()
+		var v := clampi(roundi(maxf(0.0, float(_sense_now[k]) if float(_sense_now[k]) >= 0.0 else _sensed(k)) * 255.0), 0, 255)
+		var last := int(row[had - 1]) if had > 0 else v
+		row.resize(all)
+		for i in range(had, all):
+			row[i] = roundi(lerpf(last, v, float(i - had + 1) / (all - had)))
+		_raw_sense[k] = row
+	var have := _raw_tones.size()
+	var n := _raw_p.size()
 	if live.tone_kind == 0 or have >= n:
 		return
 	var to := clampi(roundi(_tone * 255.0), 0, 255)
-	var from := int(live.tones[have - 1]) if have > 0 else to
+	var from := int(_raw_tones[have - 1]) if have > 0 else to
 	if absi(to - from) < 6:
 		to = from
 	var wraps := live.tone_kind == Stroke.TONE_HUE and absi(to - from) > 128
-	live.tones.resize(n)
+	_raw_tones.resize(n)
 	for i in range(have, n):
-		live.tones[i] = to if wraps else roundi(lerpf(from, to, float(i - have + 1) / (n - have)))
+		_raw_tones[i] = to if wraps else roundi(lerpf(from, to, float(i - have + 1) / (n - have)))
 
 
 func _is_standard_erasing() -> bool:
@@ -5622,6 +5765,7 @@ func _cancel_live_drawing() -> void:
 		_end_selection_live_proxy()
 	if live_erasing:
 		_end_erase()
+	aids.done()
 	lasso_active = false
 	_lasso_pending_erase_mask = 0
 	_lasso_erase_flush_pending = false
@@ -6033,7 +6177,7 @@ func load_notes() -> void:
 	var pdf_pages_list: Array[NoteImage] = []
 
 	if cache_ver == 2:
-		grid_type = int(cached_snap.get("grid_type", GridType.NONE)) as GridType
+		grid_type = clampi(int(cached_snap.get("grid_type", GridType.NONE)), 0, GridType.size() - 1) as GridType
 		grid_spacing = clampf(float(cached_snap.get("grid_spacing", 32.0)), 10.0, 120.0)
 		var gc_val = cached_snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
 		grid_color = gc_val if gc_val is Color else Color.html(str(gc_val))
@@ -6051,7 +6195,7 @@ func load_notes() -> void:
 		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
 		_load_custom_outline(cached_snap.get("custom_outline", []))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
-		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.05, 30.0)
+		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.02, 90.0)
 
 		var s_pts: PackedVector2Array = cached_snap.get("s_pts", PackedVector2Array())
 		var s_ws: PackedFloat32Array = cached_snap.get("s_ws", PackedFloat32Array())
@@ -6164,7 +6308,7 @@ func load_notes() -> void:
 						draw_order.append(txt)
 				ti_cur += 1
 	else:
-		grid_type = int(parsed.get("grid_type", GridType.NONE)) as GridType
+		grid_type = clampi(int(parsed.get("grid_type", GridType.NONE)), 0, GridType.size() - 1) as GridType
 		grid_spacing = clampf(float(parsed.get("grid_spacing", 32.0)), 10.0, 120.0)
 		if parsed.has("grid_color"):
 			grid_color = Color.html(str(parsed.get("grid_color")))
@@ -6187,7 +6331,7 @@ func load_notes() -> void:
 		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
 			var v: Dictionary = parsed["view"]
 			origin = Vector2(NotesManager.num(v.get("origin_x"), 0.0), NotesManager.num(v.get("origin_y"), 0.0))
-			zoom = clampf(NotesManager.num(v.get("zoom"), 1.0), 0.05, 30.0)
+			zoom = clampf(NotesManager.num(v.get("zoom"), 1.0), 0.02, 90.0)
 
 		if parsed.has("items"):
 			var items_arr: Array = parsed["items"]
@@ -6238,7 +6382,7 @@ func load_notes() -> void:
 	var saved_view := notes_manager.get_note_view(current_notebook, current_note)
 	if not saved_view.is_empty():
 		origin = Vector2(float(saved_view.get("x", origin.x)), float(saved_view.get("y", origin.y)))
-		zoom = clampf(float(saved_view.get("z", zoom)), 0.05, 30.0)
+		zoom = clampf(float(saved_view.get("z", zoom)), 0.02, 90.0)
 
 	var init_view := _visible_world_rect().grow(600.0)
 
@@ -6489,6 +6633,9 @@ func _gui_input(event: InputEvent) -> void:
 	if stamp_tex != null and _stamp_input(event):
 		accept_event()
 		return
+	if aids.input(event):
+		accept_event()
+		return
 
 	if event is InputEventScreenTouch:
 		_handle_screen_touch(event)
@@ -6516,6 +6663,119 @@ func _gui_input(event: InputEvent) -> void:
 		_on_motion(event)
 	elif event is InputEventMouseButton:
 		_on_button(event)
+
+
+const Keymap := preload("res://keymap.gd")
+const PageAids := preload("res://page_aids.gd")
+var aids := PageAids.new(self)
+
+
+## Gives strokes other looks, as one step to undo. list: [[stroke, old look, new look], ...]
+func change_looks(list: Array) -> void:
+	if list.is_empty():
+		return
+	undo_stack.append({"type": "look_change", "list": list})
+	redo_stack.clear()
+	_refresh_erase_mask(_set_looks(list, 2))
+
+
+func _set_looks(list: Array, which: int) -> int:
+	var mask := 0
+	for e: Array in list:
+		var s: Stroke = e[0]
+		s.look = e[which]
+		s._stale = true
+		s._reset_incremental_bake()
+		mask |= _mark_stroke_chunk_dirty(s)
+	return mask
+
+
+## Puts finished things on the page and selects them. at is added to their places.
+func insert_items(new_strokes: Array, new_texts: Array, at: Vector2) -> void:
+	_clear_selection()
+	var gid := "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000] if new_strokes.size() + new_texts.size() > 1 else ""
+	selected_strokes = []
+	selected_texts = []
+	selected_images = []
+	for s: Stroke in new_strokes:
+		s.group_id = gid
+		s.translate(at)
+		s.finalize()
+		strokes.append(s)
+		draw_order.append(s)
+		selected_strokes.append(s)
+	for t: NoteText in new_texts:
+		t.group_id = gid
+		t.position += at
+		texts.append(t)
+		draw_order.append(t)
+		selected_texts.append(t)
+	_set_tool_quietly(Tool.LASSO_SELECT)
+	_recalculate_selection_bounds()
+	undo_stack.append({"type": "paste_selection", "strokes": new_strokes.duplicate(), "images": [], "texts": new_texts.duplicate()})
+	redo_stack.clear()
+	_invalidate_render_batches()
+	_refresh()
+	tool_changed.emit()
+
+
+func _set_tool_quietly(t: Tool) -> void:
+	aids.special = ""
+	current_tool = t
+
+
+## The selected ink as the shape of a brush, or "" if it can't be one.
+func selection_as_shape() -> String:
+	var all := PackedVector2Array()
+	for detail in [0.0, 0.5, 1.5]:
+		all.clear()
+		for s in selected_strokes:
+			if s.is_highlighter:
+				continue
+			var n := _clone_stroke(s)
+			if n.shape_type == "" and detail > 0.0:
+				var ps := PackedVector2Array()
+				var ws := PackedFloat32Array()
+				for i in _rdp_simplify_indices(n.points, detail * n.widths[0] * 0.3):
+					ps.append(n.points[i])
+					ws.append(n.widths[i])
+				n.points = ps
+				n.widths = ws
+				n._stale = true
+			all.append_array(n.ensure_tris())
+			for e in n.cached_extra_color_tris:
+				all.append_array(e["tris"])
+			if n.fill_alpha > 0.001:
+				all.append_array(n.ensure_fill_tris())
+		if all.size() <= 1800:
+			break
+	return InkBrush.pack_art(all)
+
+
+## The topmost ink at a place.
+func stroke_at(wp: Vector2) -> Stroke:
+	var near := _items_near(wp, 12.0 / zoom)
+	for i in range(near.size() - 1, -1, -1):
+		if near[i] is Stroke and not near[i].is_highlighter and near[i].hit_select_click(wp, 2.0 / zoom):
+			return near[i]
+	return null
+
+
+# The copies that symmetry makes of a finished stroke. They belong to it when undoing.
+func _add_copies(s: Stroke) -> int:
+	var extra := aids.mirrored(s)
+	if extra.is_empty():
+		return 0
+	undo_stack[-1] = {"type": "paste_selection", "quiet": true, "strokes": [s] + extra, "images": [], "texts": []}
+	var mask := 0
+	for n: Stroke in extra:
+		strokes.append(n)
+		if n.is_highlighter:
+			_insert_highlight_in_draw_order(n)
+		else:
+			draw_order.append(n)
+		mask |= _append_stroke_to_batches(n)
+	return mask
 
 
 # ---- Stamping: while a sticker is ready, each tap puts one down where the finger lets go.
@@ -6815,7 +7075,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 						_update_selection_menu()
 
 			if touch_drag_handle == -1 and _touch_hold_timer != null:
-				_hold_slop = HOLD_SLOP if not touch_drag_selection else CLICK_DRAG_THRESHOLD + 2.0
+				_hold_slop = Tuning.hold_slop if not touch_drag_selection else Tuning.drag_start + 2.0
 				_touch_hold_timer.start(touch_hold_menu_delay if not touch_drag_selection else 0.45)
 
 		elif active_touches.size() >= 2:
@@ -6851,7 +7111,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 	else:
 		_cancel_touch_hold()
 		var was_dragging := single_touch_dragging
-		if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > MULTI_TAP_MAX_MOVE_PX:
+		if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > Tuning.tap_move:
 			_touch_gesture_moved = true
 		active_touches.erase(e.index)
 		touch_last_seen.erase(e.index)
@@ -6863,7 +7123,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 		if touch_drag_selection or touch_drag_handle != -1:
 			var tap_edit_txt: NoteText = null
-			if touch_drag_selection and selection_drag_mode == 1 and not _text_live_reflow_active and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD and _is_only_texts_selected() and selected_texts.size() == 1:
+			if touch_drag_selection and selection_drag_mode == 1 and not _text_live_reflow_active and e.position.distance_to(single_touch_start_pos) <= Tuning.drag_start and _is_only_texts_selected() and selected_texts.size() == 1:
 				selection_transform = Transform2D.IDENTITY
 				tap_edit_txt = selected_texts[0]
 			if _text_live_reflow_active:
@@ -6908,9 +7168,9 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 					origin = _stylus_pre_pan_origin
 					_refresh_navigation()
 				return
-			if max_f >= 2 and not moved and elapsed <= MULTI_TAP_MAX_MS and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
 				return
-			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= CLICK_DRAG_THRESHOLD:
+			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= Tuning.drag_start:
 				_handle_touch_tap(e.position)
 			elif was_dragging and max_f == 1:
 				_launch_pan_inertia()
@@ -6998,7 +7258,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 	var now := Time.get_ticks_msec()
 	active_touches[e.index] = e.position
 	touch_last_seen[e.index] = now
-	if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > MULTI_TAP_MAX_MOVE_PX:
+	if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > Tuning.tap_move:
 		_touch_gesture_moved = true
 	if _touch_hold_pos.distance_to(e.position) > _hold_slop:
 		_cancel_touch_hold()
@@ -7062,7 +7322,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
+			zoom = clampf(gesture_initial_zoom * pow(current_dist / gesture_initial_dist, Tuning.pinch_gain), minf(Tuning.zoom_min, gesture_initial_zoom), maxf(minf(30.0, Tuning.zoom_max), gesture_initial_zoom))
 			origin = gesture_initial_world_center - current_mid / zoom
 			_stop_pan_inertia(true)
 			_refresh_navigation()
@@ -7103,7 +7363,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			cursor_pos = e.position
 			if _touch_hold_timer != null and current_tool != Tool.SCREENSHOT and current_tool != Tool.VERTICAL_SPACE and current_tool != Tool.TEXT:
 				# While the finger draws, only one that truly rests opens the menu, a little later.
-				_hold_slop = CLICK_DRAG_THRESHOLD + 2.0
+				_hold_slop = Tuning.drag_start + 2.0
 				_touch_hold_timer.start(maxf(0.5, touch_hold_menu_delay * 1.6))
 
 			if current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
@@ -7120,7 +7380,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			elif current_tool == Tool.LASSO_SELECT:
 				_handle_lasso_select_press(e.position)
 				if _touch_hold_timer != null:
-					_hold_slop = HOLD_SLOP
+					_hold_slop = Tuning.hold_slop
 					if selection_drag_mode == 0 or selection_drag_mode == 1:
 						_touch_hold_timer.start(touch_hold_menu_delay if selection_drag_mode == 0 else 0.45)
 					else:
@@ -7137,7 +7397,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				_begin_stroke(e.position)
 				pen_stroke = true
 				pressure = 0.75
-				_add_control(to_world(e.position), _target_width())
+				_add_control(to_world(start_screen), _target_width())
 				_hold_anchor_screen = e.position
 				if hold_shape_enabled and _hold_shape_timer != null:
 					_hold_shape_timer.start()
@@ -7176,7 +7436,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_refresh()
 	else:
 		_cancel_touch_hold()
-		if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > MULTI_TAP_MAX_MOVE_PX:
+		if _touch_gesture_start_pos.has(e.index) and e.position.distance_to(_touch_gesture_start_pos[e.index]) > Tuning.tap_move:
 			_touch_gesture_moved = true
 		active_touches.erase(e.index)
 		touch_last_seen.erase(e.index)
@@ -7203,7 +7463,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
 			_reset_pan_samples()
-			if max_f >= 2 and not moved and elapsed <= MULTI_TAP_MAX_MS and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
 				return
 		elif active_touches.size() >= 2:
 			var keys = active_touches.keys()
@@ -7274,7 +7534,7 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			zoom = clampf(gesture_initial_zoom * (current_dist / gesture_initial_dist), 0.05, 30.0)
+			zoom = clampf(gesture_initial_zoom * pow(current_dist / gesture_initial_dist, Tuning.pinch_gain), minf(Tuning.zoom_min, gesture_initial_zoom), maxf(minf(30.0, Tuning.zoom_max), gesture_initial_zoom))
 			origin = gesture_initial_world_center - current_mid / zoom
 			_stop_pan_inertia(true)
 			_refresh_navigation()
@@ -7351,7 +7611,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 				)
 			else:
 				w0 = _target_width()
-		_add_control(to_world(screen_p), w0)
+		_add_control(to_world(start_screen), w0 if aids.special != "laser" else _target_width())
 		_hold_anchor_screen = screen_p
 		if hold_shape_enabled and _hold_shape_timer != null:
 			_hold_shape_timer.start()
@@ -7560,6 +7820,7 @@ func _full_tail_screen(tip_screen: Vector2, raw_end_screen: Vector2) -> PackedVe
 
 
 func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_tilt: Vector2 = Vector2.ZERO) -> void:
+	raw = aids.along(raw)
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
@@ -7572,9 +7833,9 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 			pressure = norm_p
 			_stylus_has_pressure = true
 		else:
-			pressure = lerpf(pressure, norm_p, PRESSURE_SMOOTH)
+			pressure = lerpf(pressure, norm_p, Tuning.pressure_smooth)
 	if hold_shape_enabled and _hold_shape_timer != null:
-		if raw.distance_to(_hold_anchor_screen) > HOLD_MOVE_TOLERANCE_PX:
+		if raw.distance_to(_hold_anchor_screen) > Tuning.shape_still:
 			_hold_anchor_screen = raw
 			_hold_shape_timer.start()
 		elif _hold_shape_timer.is_stopped():
@@ -7586,44 +7847,29 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 	live_tip = to_world(p)
 
 	var got_first_pressure := (not had_pressure_before and _stylus_has_pressure)
-	var ready_for_cp1 := (sampler.cp.size() == 1 and to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX)
+	var ready_for_cp1 := (sampler.cp.size() == 1 and to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist)
 	if _stylus_start_width_provisional and (got_first_pressure or ready_for_cp1):
 		if _stylus_has_pressure or not use_pressure:
-			if sampler.cp.size() <= 2 and live.points.size() <= 4:
+			if sampler.cp.size() <= 2 and _raw_p.size() <= 4:
 				var real_w0 := _target_width()
 				_w_low = -1.0
 				for i in range(sampler.cw.size()):
 					sampler.cw[i] = real_w0
 				sampler._prev_w = real_w0
-				for i in range(live.widths.size()):
-					live.widths[i] = real_w0 * (PenDynamics.live_start_taper(stroke_taper_mode, stroke_taper_strength, stroke_taper_length, 0.0) if not _raw_ws.is_empty() else 1.0)
-				_raw_ws.fill(real_w0)
+				live.widths.fill(real_w0 * (_start_taper(0.0) if _live_tapers() else 1.0))
+				_raw_w.fill(real_w0)
+				_fair_w.fill(real_w0)
 				live._reset_incremental_bake()
 				live._dirty = true
 			_stylus_start_width_provisional = false
 		elif sampler.cp.size() >= 3:
 			_stylus_start_width_provisional = false
 
-	if not sampler.cp.is_empty() and to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX:
+	if not sampler.cp.is_empty() and to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist:
 		var pw := to_world(p)
 		_add_control(pw, _next_width(sampler.last_control().distance_to(pw)))
 
-	out_p.clear()
-	out_w.clear()
-	sampler.preview(out_p, out_w)
-	if not sampler.cp.is_empty():
-		var tip_w := sampler.last_width()
-		if live_tip.distance_to(sampler.last_control()) > 0.0001:
-			out_p.append(live_tip)
-			out_w.append(tip_w)
-		if stroke_end_catchup and end_catchup_strength > 0.01 and smoothing > 0.01 and filter.uses_end_catchup():
-			var tail_scr := _build_curved_tail_screen(p, raw)
-			for tp in tail_scr:
-				var tw := to_world(tp)
-				if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
-					out_p.append(tw)
-					out_w.append(tip_w)
-	live.set_preview(out_p, out_w)
+	_show_live_end(p, raw)
 
 
 func _hide_touch_context_menu(keep_color_popup: bool = false) -> void:
@@ -7740,6 +7986,8 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
+		return
+	if aids.flip_tape(to_world(screen_p)):
 		return
 
 	if current_tool == Tool.TEXT:
@@ -7872,10 +8120,10 @@ func _wheel(e: InputEventMouseButton, dir: float) -> void:
 	if e.is_command_or_control_pressed():
 		_zoom_at(e.position, zoom_step_factor if dir > 0.0 else 1.0 / maxf(1.01, zoom_step_factor))
 	elif e.shift_pressed:
-		origin.x -= dir * 60.0 / zoom
+		origin.x -= dir * Tuning.wheel_px / zoom
 		_refresh_navigation()
 	else:
-		origin.y -= dir * 60.0 / zoom
+		origin.y -= dir * Tuning.wheel_px / zoom
 		_refresh_navigation()
 
 
@@ -8007,6 +8255,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	if not k.pressed:
 		return
+	var means := Keymap.read(k)
+	if means[0] != "":
+		if not k.echo:
+			shortcut_action.emit(means[0])
+		get_viewport().set_input_as_handled()
+		return
+	k = means[1]
+	if k == null:
+		return
 
 	if k.keycode == KEY_ESCAPE:
 		if touch_context_menu != null and touch_context_menu.visible:
@@ -8121,13 +8378,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN:
 			var dir := Vector2(int(k.keycode == KEY_RIGHT) - int(k.keycode == KEY_LEFT), int(k.keycode == KEY_DOWN) - int(k.keycode == KEY_UP))
 			if _has_selection():
-				nudge_selection(dir * (10.0 if k.shift_pressed else 1.0) / zoom)
+				nudge_selection(dir * (Tuning.nudge_big if k.shift_pressed else Tuning.nudge) / zoom)
 			else:
-				pan_by_pixels(dir * 80.0)
+				pan_by_pixels(dir * Tuning.key_px)
 			get_viewport().set_input_as_handled()
 			return
 		KEY_PAGEUP, KEY_PAGEDOWN:
-			pan_by_pixels(Vector2(0, size.y * (0.85 if k.keycode == KEY_PAGEDOWN else -0.85)))
+			pan_by_pixels(Vector2(0, size.y * Tuning.page_part * (1.0 if k.keycode == KEY_PAGEDOWN else -1.0)))
 			get_viewport().set_input_as_handled()
 			return
 		KEY_Q:
@@ -8210,6 +8467,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- Strokes
 
 func _begin_stroke(screen_p: Vector2) -> void:
+	screen_p = aids.start(screen_p)
 	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(true)
 	if _has_selection():
@@ -8223,7 +8481,13 @@ func _begin_stroke(screen_p: Vector2) -> void:
 
 	if live.is_highlighter:
 		live.opacity = highlighter_opacity
-	_raw_ws.clear()
+	_raw_p.clear()
+	_raw_w.clear()
+	_raw_tones.clear()
+	_raw_sense = {}
+	_sense_now = {}
+	_fair_w.clear()
+	_fair_r = -1
 	_live_len_px = 0.0
 	_tone = 0.0
 
@@ -8231,6 +8495,26 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	if not live.is_highlighter and ink_effect != PenDynamics.Ink.SOLID and ink_strength > 0.01:
 		live.tone_kind = Stroke.TONE_HUE if ink_effect == PenDynamics.Ink.RAINBOW else Stroke.TONE_BLEND
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
+	var look: Dictionary = hl_look if live.is_highlighter else pen_look
+	if not look.is_empty():
+		live.look = look
+		live.look_seed = randi() & 1023
+		live.look_full = highlighter_size if live.is_highlighter else brush_size
+		live.on_dark = dark_mode
+		live.color2 = PenDynamics.second_color(live.color, ink_color2)
+		if overlay != null:
+			# Without a layer of its own the line is drawn there.
+			overlay.material = PaperGrain.material() if live.has_grit() and not _uses_live_ink_viewport() else null
+		for k in InkBrush.channels(look):
+			live.sense[k] = PackedByteArray()
+			_raw_sense[k] = PackedByteArray()
+			_sense_now[k] = -1.0
+		if _sense_now.has("mix_r"):
+			_load_brush(live.color, InkBrush.value(look, "paint"))
+	if aids.special == "laser":
+		aids.dress_laser(live)
+		_raw_sense = {}
+		_sense_now = {}
 	start_screen = screen_p
 	live_tip = to_world(screen_p)
 	pen_stroke = finger_draw_mode or (Time.get_ticks_msec() - _android_stylus_hover_msec <= 350 and screen_p.distance_to(_android_stylus_hover_pos) <= 32.0)
@@ -8253,13 +8537,14 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	_stroke_has_roll = false
 	_last_motion_screen = screen_p
 	_last_motion_usec = Time.get_ticks_usec()
+	_stroke_began = Time.get_ticks_msec()
 	_shape_snapped = false
 	_shape_kind = ""
 	_hold_anchor_screen = screen_p
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
 
-	var adaptive_spacing := clampf(SPACING_PX / zoom, MIN_SPACING, MAX_SPACING)
+	var adaptive_spacing := clampf(Tuning.curve_step / zoom, MIN_SPACING, MAX_SPACING)
 	sampler.reset(adaptive_spacing)
 
 	filter.configure(smoothing_algorithm, smoothing)
@@ -8297,24 +8582,105 @@ func _add_control(p: Vector2, w: float) -> void:
 	_add_live_points()
 
 
-# Appends out_p/out_w to the live stroke, with the start taper already showing.
+# Takes over out_p/out_w. Everything that can no longer change goes into the live stroke, so the
+# line on screen is already the finished one and nothing moves when the pen is lifted.
 func _add_live_points() -> void:
-	var tapers := not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01
-	for i in out_p.size():
-		var w := out_w[i]
-		if tapers:
-			if not live.points.is_empty():
-				_live_len_px += live.last_point().distance_to(out_p[i]) * zoom
-			w *= PenDynamics.live_start_taper(stroke_taper_mode, stroke_taper_strength, stroke_taper_length, _live_len_px)
-		var before := live.points.size()
-		live.add_point(out_p[i], w)
-		if tapers and live.points.size() > before:
-			_raw_ws.append(out_w[i])
+	_append_raw(_raw_p, _raw_w)
 	_fill_tones()
+	if _fair_r < 0 and _raw_p.size() >= 7:
+		_fair_r = PenDynamics.fair_radius(_raw_p, _width_reach() * line_cleanup * 2.0, 1.0 / maxf(zoom, 0.01))
+	var ready := 1 if _fair_r < 0 else _raw_p.size() - PenDynamics.fair_lag(_fair_r, _fair_passes())
+	_settle_live(maxi(1, ready))
+
+
+func _append_raw(ps: PackedVector2Array, ws: PackedFloat32Array) -> void:
+	for i in out_p.size():
+		if ps.is_empty() or out_p[i].distance_squared_to(ps[ps.size() - 1]) >= Stroke.MIN_SEG * Stroke.MIN_SEG:
+			ps.append(out_p[i])
+			ws.append(out_w[i])
+
+
+# The stroke from its first open point to the end, evened out. extra: with out_p/out_w after it.
+func _fair_rest(extra: bool) -> Array:
+	var from := live.points.size()
+	var rad := maxi(_fair_r, 0)
+	var passes := _fair_passes()
+	var first := maxi(0, from - 2 * maxi(rad, passes))
+	var ps := _raw_p.slice(first)
+	var ws := _raw_w.slice(first)
+	if extra:
+		_append_raw(ps, ws)
+	if _fair_r < 0 and first == 0:
+		rad = PenDynamics.fair_radius(ps, _width_reach() * line_cleanup * 2.0, 1.0 / maxf(zoom, 0.01))
+	return PenDynamics.fair_tail(ps, ws, first, from, rad, passes, 3.0 * line_cleanup * line_cleanup / maxf(zoom, 0.01))
+
+
+# Without smoothing the line stays exactly where the pen was.
+func _fair_passes() -> int:
+	return PenDynamics.fair_passes(line_cleanup) if smoothing > 0.01 else 0
+
+
+# Makes the first `count` points of the live stroke final.
+func _settle_live(count: int) -> void:
+	var from := live.points.size()
+	count = mini(count, _raw_p.size())
+	if count <= from:
+		return
+	var t := _fair_rest(false)
+	var ps: PackedVector2Array = t[0]
+	var ws: PackedFloat32Array = t[1]
+	var tapers := _live_tapers()
+	for i in count - from:
+		if tapers and not live.points.is_empty():
+			_live_len_px += live.last_point().distance_to(ps[i]) * zoom
+		live.points.append(ps[i])
+		live.widths.append(ws[i] * (_start_taper(_live_len_px) if tapers else 1.0))
+		_fair_w.append(ws[i])
+	if live.tone_kind != 0:
+		live.tones.append_array(_raw_tones.slice(from, count))
+	for k: String in _raw_sense:
+		live.sense[k].append_array((_raw_sense[k] as PackedByteArray).slice(from, count))
+	live._dirty = true
+
+
+func _live_tapers() -> bool:
+	return aids.special != "laser" and not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01
+
+
+func _start_taper(len_px: float) -> float:
+	return PenDynamics.live_start_taper(stroke_taper_mode, stroke_taper_strength, stroke_taper_length, len_px)
+
+
+# Shows the open end of the stroke: up to the smoothed pen position p and on to the real one.
+func _show_live_end(p: Vector2, raw: Vector2) -> void:
+	out_p.clear()
+	out_w.clear()
+	sampler.preview(out_p, out_w)
+	if not sampler.cp.is_empty():
+		var tip_w := sampler.last_width()
+		if live_tip.distance_to(sampler.last_control()) > 0.0001:
+			out_p.append(live_tip)
+			out_w.append(tip_w)
+		if stroke_end_catchup and end_catchup_strength > 0.01 and smoothing > 0.01 and filter.uses_end_catchup():
+			for tp in _build_curved_tail_screen(p, raw):
+				var tw := to_world(tp)
+				if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
+					out_p.append(tw)
+					out_w.append(tip_w)
+	var t := _fair_rest(true)
+	var ws: PackedFloat32Array = t[1]
+	if _live_tapers():
+		var ps: PackedVector2Array = t[0]
+		var len_px := _live_len_px
+		for i in ws.size():
+			if i > 0:
+				len_px += ps[i - 1].distance_to(ps[i]) * zoom
+			ws[i] *= _start_taper(len_px)
+	live.set_preview(t[0], ws)
 
 
 func _extend_stroke(e: InputEventMouseMotion) -> void:
-	var raw := e.position
+	var raw := aids.along(e.position)
 	if _shape_snapped:
 		_update_snapped_shape(raw)
 		return
@@ -8341,9 +8707,9 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		if e.pressure > 0.0:
 			if _is_pen_pressure(e.pressure):
 				_stylus_has_pressure = true
-			pressure = lerpf(pressure, PenDynamics.map_pressure(e.pressure, pressure_curve_mode), PRESSURE_SMOOTH)
+			pressure = lerpf(pressure, PenDynamics.map_pressure(e.pressure, pressure_curve_mode), Tuning.pressure_smooth)
 		if hold_shape_enabled and _hold_shape_timer != null:
-			if raw.distance_to(_hold_anchor_screen) > HOLD_MOVE_TOLERANCE_PX:
+			if raw.distance_to(_hold_anchor_screen) > Tuning.shape_still:
 				_hold_anchor_screen = raw
 				_hold_shape_timer.start()
 			elif _hold_shape_timer.is_stopped():
@@ -8354,28 +8720,15 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		p = filter.filter(raw)
 	live_tip = to_world(p)
 
-	if to_screen(sampler.last_control()).distance_to(p) >= MIN_POINT_DIST_PX:
+	if to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist:
 		var pw := to_world(p)
 		_add_control(pw, _next_width(sampler.last_control().distance_to(pw)))
 
-	out_p.clear()
-	out_w.clear()
-	sampler.preview(out_p, out_w)
-	var tip_w := sampler.last_width()
-	if live_tip.distance_to(sampler.last_control()) > 0.0001:
-		out_p.append(live_tip)
-		out_w.append(tip_w)
-	if stroke_end_catchup and end_catchup_strength > 0.01 and smoothing > 0.01 and filter.uses_end_catchup():
-		var tail_scr := _build_curved_tail_screen(p, raw)
-		for tp in tail_scr:
-			var tw := to_world(tp)
-			if out_p.is_empty() or tw.distance_to(out_p[out_p.size() - 1]) > 0.0001:
-				out_p.append(tw)
-				out_w.append(tip_w)
-	live.set_preview(out_p, out_w)
+	_show_live_end(p, raw)
 
 
 func _end_stroke(screen_p: Vector2) -> int:
+	screen_p = aids.along(screen_p)
 	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(false)
 	if _hold_shape_timer != null:
@@ -8389,6 +8742,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 
 	if _shape_snapped:
 		live.clear_preview()
+		live.seal_look()
 		live.finalize()
 		_shape_snapped = false
 		_shape_kind = ""
@@ -8407,16 +8761,17 @@ func _end_stroke(screen_p: Vector2) -> int:
 				for ti in tail_scr.size():
 					var tp := tail_scr[ti]
 					var tw := to_world(tp)
-					if to_screen(sampler.last_control()).distance_to(tp) >= MIN_POINT_DIST_PX * 0.6:
+					if to_screen(sampler.last_control()).distance_to(tp) >= Tuning.point_dist * 0.6:
 						_add_control(tw, lerpf(end_w, to_w, float(ti + 1) / tail_scr.size()))
 			out_p.clear()
 			out_w.clear()
 			sampler.finish(out_p, out_w)
-			_add_live_points()
+			_append_raw(_raw_p, _raw_w)
+			_fill_tones()
+			_settle_live(_raw_p.size())
 			# From here the whole stroke is known: drop the provisional start taper.
-			if _raw_ws.size() == live.widths.size():
-				live.widths = _raw_ws.duplicate()
-			PenDynamics.fair(live, _width_reach(), 1.0 / maxf(zoom, 0.01), smoothing > 0.01)
+			live.widths = _fair_w.duplicate()
+			PenDynamics.fair_tones(live, _width_reach(), 1.0 / maxf(zoom, 0.01))
 			if filter.is_post_algorithm() and smoothing > 0.01 and live.points.size() >= 3:
 				var smoothed := filter.post_smooth(live.points, live.widths, 1.0 / maxf(zoom, 0.01))
 				live.points = smoothed["points"]
@@ -8426,7 +8781,14 @@ func _end_stroke(screen_p: Vector2) -> int:
 			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01:
 				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01), stroke_taper_length)
 				live._dirty = true
+		live.seal_look()
 		live.finalize()
+	aids.done()
+	if aids.special == "laser":
+		aids.keep_laser(live)
+		live = null
+		_sync_live_ink_viewport()
+		return 0
 	var committed := live
 	strokes.append(committed)
 	if committed.is_highlighter:
@@ -8439,7 +8801,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 	redo_stack.clear()
 	live = null
 	_sync_live_ink_viewport()
-	return _append_stroke_to_batches(committed)
+	return _append_stroke_to_batches(committed) | _add_copies(committed)
 
 
 # ---------------------------------------------------------------- Hold-to-Shape (QuickShape)
@@ -8516,6 +8878,7 @@ func _apply_snapped_shape_points(origin_w: Vector2, rel_pts: PackedVector2Array,
 	live.points = world_pts
 	live.widths = ws
 	live.clear_tones()
+	live.flatten_sense()
 	live._dirty = true
 
 
@@ -8712,7 +9075,7 @@ func _recognize_and_snap_shape() -> void:
 		var shaft_len := d_a.length()
 		var ang_a := d_a.angle()
 		var snapped_card_a := snappedf(ang_a, PI * 0.5)
-		if shaft_len * zoom >= 24.0 and absf(wrapf(ang_a - snapped_card_a, -PI, PI)) <= deg_to_rad(1.8):
+		if shaft_len * zoom >= 24.0 and absf(wrapf(ang_a - snapped_card_a, -PI, PI)) <= deg_to_rad(Tuning.straighten):
 			tip_pt = tail_pt + Vector2.from_angle(snapped_card_a) * shaft_len
 		_shape_snapped = true
 		_shape_kind = "arrow"
@@ -8742,11 +9105,11 @@ func _recognize_and_snap_shape() -> void:
 		var cp := Geometry2D.get_closest_point_to_segment(p, p0, p1)
 		max_dev = maxf(max_dev, cp.distance_to(p))
 
-	if chord >= maxf(20.0 / zoom, path_len * 0.86) and max_dev <= maxf(chord * 0.12, 12.0 / zoom):
+	if chord >= maxf(20.0 / zoom, path_len * (1.0 - 0.14 * Tuning.shape_loose)) and max_dev <= maxf(chord * 0.12, 12.0 / zoom) * Tuning.shape_loose:
 		var d := p1 - p0
 		var ang := d.angle()
 		var snapped_card := snappedf(ang, PI * 0.5)
-		if chord * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(1.8):
+		if chord * zoom >= 24.0 and absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(Tuning.straighten):
 			p1 = p0 + Vector2.from_angle(snapped_card) * chord
 		_shape_snapped = true
 		_shape_kind = "line"
@@ -9535,7 +9898,7 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 		var len_d := d.length()
 		if len_d > 0.001 and _is_shape_snap_active():
 			var ang := d.angle()
-			p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
+			p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(Tuning.snap_deg))) * len_d
 		if _shape_kind == "arrow":
 			live.shape_control_points = PackedVector2Array([_shape_origin, p1])
 			live.clear_preview()
@@ -9554,7 +9917,7 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 			var rot_diff := _shape_ref_vec.angle_to(cur_vec)
 			var target_rot := wrapf(_shape_init_rot + rot_diff, -PI, PI)
 			if _is_shape_snap_active():
-				target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+				target_rot = wrapf(snappedf(target_rot, deg_to_rad(Tuning.snap_deg)), -PI, PI)
 				rot_diff = wrapf(target_rot - _shape_init_rot, -PI, PI)
 			live.shape_rotation = target_rot
 			if _shape_kind == "triangle" or _shape_kind == "curve":
@@ -9601,7 +9964,7 @@ func _compute_line_end(raw_world: Vector2) -> Vector2:
 	var len_d := d.length()
 	if len_d < 0.001:
 		return raw_world
-	var snapped_ang := snappedf(d.angle(), deg_to_rad(15.0))
+	var snapped_ang := snappedf(d.angle(), deg_to_rad(Tuning.snap_deg))
 	return line_start + Vector2.from_angle(snapped_ang) * len_d
 
 
@@ -9694,6 +10057,7 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 
 
 func _begin_line(screen_p: Vector2) -> void:
+	screen_p = aids.start(screen_p)
 	if _has_selection():
 		_clear_selection()
 	line_active = true
@@ -9701,7 +10065,10 @@ func _begin_line(screen_p: Vector2) -> void:
 	line_end = line_start
 	live = Stroke.new()
 	var is_rect_hl := (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode)
-	if is_rect_hl:
+	if aids.special == "tape":
+		aids.dress_tape(live)
+		_apply_direct_shape_geometry(live, line_start, line_end, "line", float(aids.value("tape_size")))
+	elif is_rect_hl:
 		live.is_highlighter = true
 		live.is_hull = true
 		live.is_dashed = false
@@ -9724,12 +10091,12 @@ func _begin_line(screen_p: Vector2) -> void:
 
 
 func _update_line(screen_p: Vector2) -> void:
-	var raw_w := to_world(screen_p)
+	var raw_w := to_world(aids.along(screen_p))
 	var is_rect_hl := (live != null and live.is_highlighter and live.is_hull)
-	var eff_mode := "rect" if is_rect_hl else line_shape_mode
+	var eff_mode := "rect" if is_rect_hl else ("line" if aids.special == "tape" else line_shape_mode)
 	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
 	if live != null:
-		_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else brush_size)
+		_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else (float(aids.value("tape_size")) if aids.special == "tape" else brush_size))
 		if is_rect_hl:
 			_refresh_live_stroke()
 
@@ -9740,17 +10107,20 @@ func _end_line(screen_p: Vector2) -> int:
 		live = null
 		return 0
 	var is_rect_hl := (live.is_highlighter and live.is_hull)
-	var eff_mode := "rect" if is_rect_hl else line_shape_mode
-	var raw_w := to_world(screen_p)
+	var eff_mode := "rect" if is_rect_hl else ("line" if aids.special == "tape" else line_shape_mode)
+	var raw_w := to_world(aids.along(screen_p))
+	aids.done()
 	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
 	line_active = false
-	if to_screen(line_start).distance_to(to_screen(line_end)) < 1.5:
+	if to_screen(line_start).distance_to(to_screen(line_end)) < (6.0 if aids.special == "tape" else 1.5):
 		live = null
 		_sync_live_ink_viewport()
+		if aids.special == "tape":
+			aids.flip_tape(to_world(screen_p))
 		if is_rect_hl:
 			_refresh_highlighters()
 		return 0
-	_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else brush_size)
+	_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else (float(aids.value("tape_size")) if aids.special == "tape" else brush_size))
 	live.finalize()
 	var committed := live
 	strokes.append(committed)
@@ -9762,7 +10132,7 @@ func _end_line(screen_p: Vector2) -> int:
 	redo_stack.clear()
 	live = null
 	_sync_live_ink_viewport()
-	var mask := _append_stroke_to_batches(committed)
+	var mask := _append_stroke_to_batches(committed) | _add_copies(committed)
 	if not committed.is_highlighter and committed.shape_type == "curve":
 		selected_strokes = [committed]
 		selected_images.clear()
@@ -9787,7 +10157,7 @@ func _end_text_drag(screen_p: Vector2) -> void:
 		return
 	text_drag_active = false
 	text_drag_cur_world = to_world(screen_p)
-	if screen_p.distance_to(text_drag_start_screen) <= CLICK_DRAG_THRESHOLD:
+	if screen_p.distance_to(text_drag_start_screen) <= Tuning.drag_start:
 		var existing := _find_text_at(text_drag_start_world)
 		if existing != null:
 			_begin_edit_text(existing, text_drag_start_world)
@@ -10196,7 +10566,7 @@ func _begin_lasso(screen_p: Vector2) -> void:
 
 
 func _update_lasso_point(screen_p: Vector2) -> void:
-	if not lasso_dragged and screen_p.distance_to(lasso_press_screen_pos) > CLICK_DRAG_THRESHOLD:
+	if not lasso_dragged and screen_p.distance_to(lasso_press_screen_pos) > Tuning.drag_start:
 		lasso_dragged = true
 	var wp := to_world(screen_p)
 	if (current_tool == Tool.LASSO_SELECT and selection_rect_mode) or (current_tool == Tool.LASSO_ERASER and lasso_eraser_rect_mode):
@@ -11107,7 +11477,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				var snap_on := _is_shape_snap_active()
 				if len_d > 0.001 and snap_on:
 					var ang := d.angle()
-					end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(15.0))) * len_d
+					end_pt = opp_pt + Vector2.from_angle(snappedf(ang, deg_to_rad(Tuning.snap_deg))) * len_d
 				if sh.shape_type == "arrow":
 					if sh.shape_control_points.size() < 2:
 						sh.shape_control_points = PackedVector2Array([sh.points[0], sh.points[1]])
@@ -11181,7 +11551,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				var diff := (wp - c0).angle() - start_ang
 				var target_rot := wrapf(rot + diff, -PI, PI)
 				if snap_on:
-					target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+					target_rot = wrapf(snappedf(target_rot, deg_to_rad(Tuning.snap_deg)), -PI, PI)
 				sh.shape_rotation = target_rot
 			else:
 				var lp := (wp - c0).rotated(-rot)
@@ -11256,7 +11626,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				var diff := (wp - c0).angle() - start_ang
 				var target_rot := wrapf(rot + diff, -PI, PI)
 				if snap_on:
-					target_rot = wrapf(snappedf(target_rot, deg_to_rad(15.0)), -PI, PI)
+					target_rot = wrapf(snappedf(target_rot, deg_to_rad(Tuning.snap_deg)), -PI, PI)
 				sh.shape_rotation = target_rot
 			elif selection_drag_handle == 4:
 				var r0_dist := maxf(4.0, selection_drag_start.distance_to(c0))
@@ -11284,7 +11654,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 				var start_ang := (selection_drag_start - c0).angle()
 				var diff := (wp - c0).angle() - start_ang
 				if _is_shape_snap_active():
-					diff = snappedf(diff, deg_to_rad(15.0))
+					diff = snappedf(diff, deg_to_rad(Tuning.snap_deg))
 				for k in range(3):
 					sh.shape_control_points[k] = c0 + (cps0[k] - c0).rotated(diff)
 			elif selection_drag_handle == 4 and cps0.size() >= 3:
@@ -11420,10 +11790,10 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			if _is_shape_snap_active():
 				if selected_strokes.size() == 1 and selected_images.is_empty() and selected_texts.is_empty() and (selected_strokes[0].shape_type == "rect" or selected_strokes[0].shape_type == "circle"):
 					var sh_r := selected_strokes[0]
-					var snapped_abs := snappedf(wrapf(sh_r.shape_rotation + angle_diff, -PI, PI), deg_to_rad(15.0))
+					var snapped_abs := snappedf(wrapf(sh_r.shape_rotation + angle_diff, -PI, PI), deg_to_rad(Tuning.snap_deg))
 					angle_diff = wrapf(snapped_abs - sh_r.shape_rotation, -PI, PI)
 				else:
-					angle_diff = snappedf(angle_diff, deg_to_rad(15.0))
+					angle_diff = snappedf(angle_diff, deg_to_rad(Tuning.snap_deg))
 
 			selection_rot_pivot = pivot
 			selection_rot_angle = angle_diff
@@ -11763,7 +12133,7 @@ func _record_transform_undo() -> void:
 
 func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	if selection_drag_mode != 0:
-		if selection_drag_mode == 3 and selection_drag_handle == -2 and selection_transform == Transform2D.IDENTITY and screen_p.distance_to(_prox_rotate_press_screen) <= CLICK_DRAG_THRESHOLD:
+		if selection_drag_mode == 3 and selection_drag_handle == -2 and selection_transform == Transform2D.IDENTITY and screen_p.distance_to(_prox_rotate_press_screen) <= Tuning.drag_start:
 			selection_drag_mode = 0
 			selection_drag_handle = -1
 			selection_orig_strokes_data.clear()
@@ -11774,7 +12144,7 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 			overlay.queue_redraw()
 			return
 		var tap_edit_txt: NoteText = null
-		if selection_drag_mode == 1 and not _text_live_reflow_active and _is_only_texts_selected() and selected_texts.size() == 1 and screen_p.distance_to(to_screen(selection_drag_start)) <= CLICK_DRAG_THRESHOLD:
+		if selection_drag_mode == 1 and not _text_live_reflow_active and _is_only_texts_selected() and selected_texts.size() == 1 and screen_p.distance_to(to_screen(selection_drag_start)) <= Tuning.drag_start:
 			selection_transform = Transform2D.IDENTITY
 			tap_edit_txt = selected_texts[0]
 		if _text_live_reflow_active:
@@ -11809,7 +12179,7 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	_set_raw_input_active(false)
 
 	# 1. Stationary click
-	if not lasso_dragged or screen_p.distance_to(lasso_press_screen_pos) <= CLICK_DRAG_THRESHOLD:
+	if not lasso_dragged or screen_p.distance_to(lasso_press_screen_pos) <= Tuning.drag_start:
 		lasso_points.clear()
 		_select_at_click(lasso_press_world_pos)
 		overlay.queue_redraw()
@@ -12522,7 +12892,7 @@ func _change_selected_strokes_color(new_col: Color, coalesce: bool = false) -> v
 		if not can_coalesce:
 			old_colors.append({"stroke": s, "color": s.color})
 		s.color = new_col
-		if s.has_tones():
+		if s.has_tones() or s.has_look():
 			s._stale = true
 	for txt in selected_texts:
 		if not can_coalesce:
@@ -13096,7 +13466,7 @@ func _finish_drag_duplicate() -> void:
 
 # ---------------------------------------------------------------- Copy, Paste, Duplicate
 func cycle_grid_type() -> void:
-	grid_type = ((int(grid_type) + 1) % 4) as GridType
+	grid_type = ((int(grid_type) + 1) % GridType.size()) as GridType
 	_refresh()
 	tool_changed.emit()
 	
@@ -13136,6 +13506,7 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
 	cloned.copy_tones_from(s)
+	cloned.copy_look_from(s)
 	if not s._stale and not s._dirty and not s.cached_tris.is_empty() and s.cached_extra_color_tris.is_empty():
 		# Reuse the source's triangulation; copy packed arrays so transforms on the clone
 		# cannot mutate the original stroke's cached geometry (packed arrays alias on assign).
@@ -14623,8 +14994,8 @@ static func _resize_and_mipmap_image(img: Image) -> bool:
 		var w := img.get_width()
 		var h := img.get_height()
 		var max_d := maxi(w, h)
-		if max_d > MAX_IMPORT_IMAGE_DIM:
-			var sc := float(MAX_IMPORT_IMAGE_DIM) / float(max_d)
+		if max_d > int(Tuning.image_max):
+			var sc := float(int(Tuning.image_max)) / float(max_d)
 			img.resize(maxi(1, roundi(float(w) * sc)), maxi(1, roundi(float(h) * sc)), Image.INTERPOLATE_BILINEAR)
 			resized = true
 		if not img.has_mipmaps():
@@ -15863,7 +16234,7 @@ func undo() -> void:
 			for item in a["old_colors"]:
 				var s: Stroke = item["stroke"]
 				s.color = item["color"]
-				if s.has_tones():
+				if s.has_tones() or s.has_look():
 					s._stale = true
 				if s.is_highlighter and s.hl_layer == 0:
 					need_full_rebuild = true
@@ -15898,6 +16269,8 @@ func undo() -> void:
 					txt.recalculate_size()
 			_recalculate_selection_bounds()
 			mask |= 4
+		"look_change":
+			mask |= _set_looks(a["list"], 1)
 		"opacity_change":
 			for item in a["old_ops"]:
 				item["stroke"].opacity = item["opacity"]
@@ -16138,10 +16511,11 @@ func redo() -> void:
 				if not _batches_dirty:
 					_ink_batches.append({"kind": "text", "text": txt})
 				mask |= 4
-			selected_strokes.assign(a["strokes"])
-			selected_images.assign(a["images"])
-			selected_texts.assign(a.get("texts", []))
-			_recalculate_selection_bounds()
+			if not a.has("quiet"):
+				selected_strokes.assign(a["strokes"])
+				selected_images.assign(a["images"])
+				selected_texts.assign(a.get("texts", []))
+				_recalculate_selection_bounds()
 		"reorder":
 			draw_order = (a["new_order"] as Array).duplicate()
 			strokes.clear()
@@ -16163,7 +16537,7 @@ func redo() -> void:
 			for item in a["old_colors"]:
 				var s: Stroke = item["stroke"]
 				s.color = new_col
-				if s.has_tones():
+				if s.has_tones() or s.has_look():
 					s._stale = true
 				if s.is_highlighter and s.hl_layer == 0:
 					need_full_rebuild = true
@@ -16194,6 +16568,8 @@ func redo() -> void:
 				txt.apply_format_to_range(0, txt.text.length(), {"size": a["new_size"]})
 			_recalculate_selection_bounds()
 			mask |= 4
+		"look_change":
+			mask |= _set_looks(a["list"], 2)
 		"opacity_change":
 			for item in a["old_ops"]:
 				item["stroke"].opacity = a["new_opacity"]
@@ -16273,7 +16649,7 @@ func redo() -> void:
 
 
 # ---------------------------------------------------------------- Rendering
-func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray) -> ArrayMesh:
+func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray, uvs := PackedVector2Array()) -> ArrayMesh:
 	var m := ArrayMesh.new()
 	if verts.is_empty():
 		return m
@@ -16281,8 +16657,22 @@ func _make_colored_batch_mesh(verts: PackedVector2Array, cols: PackedColorArray)
 	arrays.resize(Mesh.ARRAY_MAX)
 	arrays[Mesh.ARRAY_VERTEX] = verts
 	arrays[Mesh.ARRAY_COLOR] = cols
+	if not uvs.is_empty():
+		uvs.resize(verts.size())
+		arrays[Mesh.ARRAY_TEX_UV] = uvs
 	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return m
+
+
+## Paper grain for the ink of a batch, one entry per corner. Empty as long as nothing in it needs one.
+static func _grit_into(uvs: PackedVector2Array, e: Dictionary, total: int) -> void:
+	# total: corners in the batch so far, those of this part included.
+	var grit: Vector2 = e.get("grit", Vector2.ZERO)
+	if grit == Vector2.ZERO:
+		return
+	var n := (e["tris"] as PackedVector2Array).size()
+	uvs.resize(total - n)
+	uvs.append_array(PaperGrain.spread(grit, n))
 
 
 func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opacity_rgb: bool, max_verts: int = CHUNK_MAX_VERTS) -> Rect2:
@@ -16394,6 +16784,7 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
 	var col_buf := PackedColorArray()
+	var uvs := PackedVector2Array()
 	var u_bounds := Rect2()
 	var has_b := false
 	for s_var in st_list:
@@ -16426,6 +16817,10 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 				if etris.is_empty():
 					continue
 				verts.append_array(etris)
+				if extra_e.has("cols"):
+					cols.append_array(Stroke.dark_inks(extra_e, true) if dark_mode else extra_e["cols"])
+					_grit_into(uvs, extra_e, verts.size())
+					continue
 				col_buf.resize(etris.size())
 				col_buf.fill(extra_e["color"] as Color)
 				cols.append_array(col_buf)
@@ -16435,7 +16830,7 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 			has_b = true
 		else:
 			u_bounds = u_bounds.merge(s.bounds)
-	chunk["mesh"] = _make_colored_batch_mesh(verts, cols) if not verts.is_empty() else null
+	chunk["mesh"] = _make_colored_batch_mesh(verts, cols, uvs) if not verts.is_empty() else null
 	chunk["bounds"] = u_bounds
 	chunk["vert_count"] = verts.size()
 	for s_var in st_list:
@@ -16737,10 +17132,14 @@ func _draw_sel_live_img() -> void:
 			_sel_live_img_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 
 
-func _draw_stroke_extra_colors(ci: CanvasItem, s: Stroke, xform: Transform2D, adapt_dark: bool = false) -> void:
+func _draw_stroke_extra_colors(ci: CanvasItem, s: Stroke, xform: Transform2D, adapt_dark: bool = false, as_is := false) -> void:
 	if s.extra_color_meshes.is_empty():
 		return
 	for em in s.extra_color_meshes:
+		if em.has("from"):
+			var turned: bool = not adapt_dark and em["from"].get("lift", false)
+			ci.draw_mesh(Stroke.dark_mesh(em, turned) if dark_mode and not as_is and (adapt_dark or turned) else em["mesh"], null, xform, Color.WHITE)
+			continue
 		var ec: Color = _display_color(em["color"]) if adapt_dark else (em["color"] as Color)
 		ci.draw_mesh(em["mesh"], null, xform, ec)
 
@@ -17147,13 +17546,7 @@ func _draw_hl_slot(slot: int) -> void:
 			continue
 		var op_col := Color(s.opacity, s.opacity, s.opacity, 1.0)
 		if s == live:
-			live.update_mesh()
-			for fm in live.get_frozen_meshes():
-				lyr.draw_mesh(fm, null, Transform2D.IDENTITY, op_col)
-			if live.mesh != null and live.mesh.get_surface_count() > 0:
-				lyr.draw_mesh(live.mesh, null, Transform2D.IDENTITY, op_col)
-			if live.preview_mesh != null and live.preview_mesh.get_surface_count() > 0:
-				lyr.draw_mesh(live.preview_mesh, null, Transform2D.IDENTITY, op_col)
+			_draw_live_hl(lyr, live)
 		else:
 			s.ensure_mesh()
 			if s.has_geometry():
@@ -17164,15 +17557,17 @@ func _draw_hl_slot(slot: int) -> void:
 	var live_hl: Variant = entry.get("live", null)
 	if live_hl != null and live_hl is Stroke:
 		var ls: Stroke = live_hl
-		ls.update_mesh()
-		if ls.has_geometry():
-			var op_col := Color(ls.opacity, ls.opacity, ls.opacity, 1.0)
-			for fm in ls.get_frozen_meshes():
-				lyr.draw_mesh(fm, null, Transform2D.IDENTITY, op_col)
-			if ls.mesh != null and ls.mesh.get_surface_count() > 0:
-				lyr.draw_mesh(ls.mesh, null, Transform2D.IDENTITY, op_col)
-			if ls.preview_mesh != null and ls.preview_mesh.get_surface_count() > 0:
-				lyr.draw_mesh(ls.preview_mesh, null, Transform2D.IDENTITY, op_col)
+		_draw_live_hl(lyr, ls)
+
+
+func _draw_live_hl(lyr: Node2D, s: Stroke) -> void:
+	var op_col := Color(s.opacity, s.opacity, s.opacity, 1.0)
+	s.update_mesh()
+	for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
+		for e in s.live_draw_list():
+			if (e[1] as Color).a > 0.01:
+				lyr.draw_mesh(e[0], null, m, op_col)
+
 
 func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
 	var key := "%d_%d" % [f.get_instance_id(), fsz]
@@ -17199,6 +17594,7 @@ func _draw_overlay() -> void:
 	if stamp_tex != null and _stamp_at != Vector2.INF:
 		var ss := stamp_size * zoom
 		overlay.draw_texture_rect(stamp_tex, Rect2(_stamp_at - ss * 0.5, ss), false, Color(1, 1, 1, 0.75))
+	aids.draw(overlay)
 	if _last_pdf_stats_origin != origin or _last_pdf_stats_zoom != zoom or _last_pdf_stats_size != size or _last_pdf_stats_img_count != images.size():
 		_last_pdf_stats_origin = origin
 		_last_pdf_stats_zoom = zoom
@@ -17318,8 +17714,11 @@ func _draw_overlay() -> void:
 			var disp_col := _display_color(live.color)
 			if live.has_fill_geometry():
 				overlay.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
-			for e in live.live_draw_list():
-				overlay.draw_mesh(e[0], null, Transform2D.IDENTITY, _display_color(e[1]))
+			for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
+				if live.has_fill_geometry() and m != Transform2D.IDENTITY:
+					overlay.draw_mesh(live.fill_mesh, null, m, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+				for e in live.live_draw_list():
+					overlay.draw_mesh(e[0], null, m, e[1] if e.size() > 2 and e[2] else _display_color(e[1]))
 			overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	if live != null and not _shape_snapped and smoothing > 0.01 and (smoothing_algorithm == StrokeSmoother.Algorithm.PULLED_STRING or smoothing_algorithm == StrokeSmoother.Algorithm.ADAPTIVE_STRING):
@@ -17360,7 +17759,7 @@ func _draw_overlay() -> void:
 	if text_drag_active:
 		var s0 := to_screen(text_drag_start_world)
 		var s1 := to_screen(text_drag_cur_world)
-		if s0.distance_to(s1) > CLICK_DRAG_THRESHOLD:
+		if s0.distance_to(s1) > Tuning.drag_start:
 			var drag_r := Rect2(s0.min(s1), (s1 - s0).abs())
 			overlay.draw_rect(drag_r, _get_sel_accent(0.08), true)
 			overlay.draw_rect(drag_r, _get_sel_accent(0.85), false, 1.5)
@@ -17716,6 +18115,7 @@ func _set_tool(t: Tool) -> void:
 	_hide_touch_context_menu()
 	#canvas_activated.emit()
 	current_tool = t
+	aids.special = ""
 	if stamp_tex != null:
 		set_stamp(null)
 	_clear_selection()
@@ -17939,6 +18339,8 @@ func _update_selection_menu() -> void:
 	if btn_sel_same_color != null:
 		btn_sel_same_color.visible = active_items.has("select_same_color") and (not selected_strokes.is_empty() or not selected_texts.is_empty())
 	var sel_count := selected_strokes.size() + selected_images.size() + selected_texts.size()
+	if btn_sel_use_brush != null:
+		btn_sel_use_brush.visible = active_items.has("use_brush") and not selected_strokes.is_empty() and selected_images.is_empty() and selected_texts.is_empty()
 	if btn_sel_align_h != null:
 		btn_sel_align_h.visible = active_items.has("align_h") and sel_count >= 2
 	if btn_sel_align_v != null:
@@ -18876,6 +19278,13 @@ func _setup_gui() -> void:
 	btn_sel_save_stamp.tooltip_text = "Save as Sticker"
 	btn_sel_save_stamp.pressed.connect(func(): save_sticker_requested.emit())
 
+	btn_sel_use_brush = Button.new()
+	btn_sel_use_brush.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_use_brush, "pen", 18.0)
+	btn_sel_use_brush.focus_mode = Control.FOCUS_NONE
+	btn_sel_use_brush.tooltip_text = "Use as Brush"
+	btn_sel_use_brush.pressed.connect(func(): brush_shape_requested.emit())
+
 	btn_sel_group = Button.new()
 	btn_sel_group.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_group, "group", 18.0)
@@ -18926,6 +19335,7 @@ func _setup_gui() -> void:
 		"group": btn_sel_group,
 		"add_outline": btn_sel_add_outline,
 		"save_stamp": btn_sel_save_stamp,
+		"use_brush": btn_sel_use_brush,
 		"to_formula": btn_sel_to_formula
 	}
 
@@ -20532,6 +20942,7 @@ func render_sticker_thumb(st: Dictionary, px := 176) -> Image:
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 	var n := Node2D.new()
 	n.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	n.material = PaperGrain.material()
 	n.draw.connect(func():
 		var xf := Transform2D(Vector2(z, 0), Vector2(0, z), off)
 		for img: NoteImage in c["images"]:
@@ -20548,7 +20959,7 @@ func render_sticker_thumb(st: Dictionary, px := 176) -> Image:
 				if s.has_fill_geometry():
 					n.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color, s.fill_alpha))
 				n.draw_mesh(s.mesh, null, Transform2D.IDENTITY, Color(s.color, s.opacity if hl else 1.0))
-				_draw_stroke_extra_colors(n, s, Transform2D.IDENTITY, false)
+				_draw_stroke_extra_colors(n, s, Transform2D.IDENTITY, false, true)
 		for t: NoteText in c["texts"]:
 			_draw_note_text(t, xf, false, n)
 	)
