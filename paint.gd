@@ -9,9 +9,10 @@ extends RefCounted
 ## stroke can fold and cross as it likes without a seam. Watercolor and everything see-through is
 ## made of fields.
 
+const Pigment := preload("res://pigment.gd")
 const PaperGrain := preload("res://paper_grain.gd")
 
-const TEXELS := 11                       # colors per row of the book
+const TEXELS := 12                       # colors per row of the book
 const ROWS := 1024
 const SIDE := 9                          # corners along a side of a tile of a field
 const CORNERS := SIDE * SIDE
@@ -22,7 +23,8 @@ const KEYS := ["rough", "edge_len", "bleed", "soft", "wet", "cloud", "bloom", "s
 	"streak", "hairs", "parch", "load", "side", "relief", "feather", "glaze", "lift", "inky", "full", "margin",
 	"knife", "lip", "skin", "gloss", "marble", "tear", "weave", "spare",
 	"rail", "seep", "foil", "glitter", "skip", "craft", "sheen", "pool",
-	"tipped", "felt", "hard", "spare2"]
+	"tipped", "felt", "hard", "thin",
+	"flows", "split", "hair_tint", "smear"]
 
 const CODE_VERTEX := """
 uniform sampler2D marks : repeat_enable, filter_linear_mipmap;
@@ -31,6 +33,8 @@ uniform bool turned = false;             // the picture gets its dark version af
 uniform sampler2D thick : repeat_enable, filter_linear_mipmap;
 uniform sampler2D skin : repeat_enable, filter_linear_mipmap;
 uniform sampler2DArray tips : repeat_disable, filter_linear_mipmap;
+uniform float damp = 0.0;                // how wet watercolor still is, while it is being drawn and just after
+uniform float detail = 1.0;              // 1: light on every ridge, 0: paint only gets lighter and darker
 varying flat vec4 b0;
 varying flat vec4 b1;
 varying flat vec4 b2;
@@ -144,6 +148,9 @@ const CODE_VERTEX_BODY := """
 const CODE_FRAGMENT := """
 	bool is_glaze = false;
 	vec3 through = vec3(1.0);
+	vec4 laid = vec4(COLOR.rgb, COLOR.a);    // for clear ink: its color, and how much of it
+	float deep = 1.0;
+	float laid_cover = 1.0;
 	if (who.x != 0.0) {
 		float r = max(way.z, 0.25);
 		// Patterns keep their size where the stroke gets thinner, or they would smear.
@@ -153,9 +160,33 @@ const CODE_FRAGMENT := """
 		float v = clamp(way.y, -1.0, 1.0);
 		vec2 home = vec2(who.y * 0.377, who.y * 0.713);
 		float px = max(length(dFdx(page)), length(dFdy(page)));
-		vec4 broad = texture(marks, own / (whole * 9.0) + home);
-		vec4 middle = texture(marks, own / (max(whole, 2.0) * 5.0 * max(b0.y, 0.1)) + home.yx);
-		float fine = texture(marks, own / 190.0 + home).a;
+		vec4 b8 = vec4(0.0);
+		vec4 b9 = vec4(0.0);
+		vec4 b10 = vec4(0.0);
+		vec4 b11 = vec4(0.0);
+		float moist = 0.0;
+		int row = int(abs(who.x) + 0.5) - 1;
+		if (b5.y > 0.5) {
+			b8 = texelFetch(book, ivec2(8, row), 0);
+			b9 = texelFetch(book, ivec2(9, row), 0);
+			b10 = texelFetch(book, ivec2(10, row), 0);
+			b11 = texelFetch(book, ivec2(11, row), 0);
+			moist = b11.x > 0.95 ? damp : 0.0;
+		}
+		// Most of what is drawn around a stroke stays empty. The farthest that any of the edges below
+		// can reach, and nothing beyond needs to be worked out.
+		if (b10.x < 0.5 && b9.y < 0.5 && (who.x < 0.0 || way.w == 0.0)) {
+			float reach = 2.5 * px + (b0.x * 1.3 * min(r, 4.0 + 0.45 * r) + b4.z * min(r, 14.0)) + 0.55 * b0.z * r + 1.4 * b10.y
+				+ (b0.x > 0.6 ? 0.5 * whole : 0.0) + b8.y * 1.75 * min(r, 3.0 + 0.35 * r) + (b4.y > 0.0 ? min(r * 0.16, 4.5) : 0.0);
+			if (inner < -reach) discard;
+		}
+		// Pictures are only looked up by the brushes that use them.
+		vec4 broad = vec4(0.5);
+		vec4 middle = vec4(0.5);
+		float fine = 0.5;
+		if (b0.z + b1.y + b10.y + b11.x + b11.y > 0.0) broad = texture(marks, own / (whole * 9.0) + home);
+		if (b0.x + b0.z + b4.z + b1.z + b8.y + b9.z + b10.y + b11.x > 0.0) middle = texture(marks, own / (max(whole, 2.0) * 5.0 * max(b0.y, 0.1)) + home.yx);
+		if (b0.x + b4.z + b2.x + b3.z + b3.w + b8.x + b8.y + b8.z + b9.x + b10.y + b11.x * b1.w + b11.y > 0.0) fine = texture(marks, own / 190.0 + home).a;
 
 		// Edges
 		if (b0.x > 0.0) {
@@ -170,19 +201,12 @@ const CODE_FRAGMENT := """
 		if (b4.z > 0.0) inner += (pow(fine, 3.0) * 0.5 + pow(middle.a, 4.0) * 0.6) * b4.z * min(r, 14.0) * 0.8 - 0.1 * b4.z * min(r, 14.0);
 		vec4 b6 = vec4(0.0);
 		vec4 b7 = vec4(0.0);
+		// Still wet, it has not yet run out to where it will dry.
+		if (b11.x > 0.0) inner -= moist * min(r * 0.12, 3.5) * (0.5 + middle.g);
 		bool is_thick = b4.y > 0.0;
 		float rows = max(b3.y, 2.0) / 60.0;
 		vec2 along = vec2(way.x / (whole * 13.0), (way.y * 0.5 + 0.5) * rows) + home;
 		// Ink and threads
-		vec4 b8 = vec4(0.0);
-		vec4 b9 = vec4(0.0);
-		vec4 b10 = vec4(0.0);
-		if (b5.y > 0.5) {
-			int row = int(abs(who.x) + 0.5) - 1;
-			b8 = texelFetch(book, ivec2(8, row), 0);
-			b9 = texelFetch(book, ivec2(9, row), 0);
-			b10 = texelFetch(book, ivec2(10, row), 0);
-		}
 		// The print of a real tip. How dark it is there also says how high the paint stands.
 		bool printed = b10.x > 0.5;
 		float mark = 0.0;
@@ -205,11 +229,10 @@ const CODE_FRAGMENT := """
 		vec4 ridges = vec4(0.5);
 		vec4 surface = vec4(0.5);
 		if (is_thick) {
-			int row = int(abs(who.x) + 0.5) - 1;
 			b6 = texelFetch(book, ivec2(6, row), 0);
 			b7 = texelFetch(book, ivec2(7, row), 0);
 			ridges = texture(thick, along);
-			surface = texture(skin, own / (46.0 + whole * 1.6) + home);
+			if (b6.x + b6.z + b6.y > 0.0) surface = texture(skin, own / (46.0 + whole * 1.6) + home);
 		}
 		float lumps = b6.x + b7.y > 0.0 ? texture(skin, own / (whole * 14.0) + home.yx).a : 0.5;
 		if (who.x > 0.0 && way.w != 0.0 && b3.x + b3.z + b3.w + b6.x > 0.0) {
@@ -233,13 +256,17 @@ const CODE_FRAGMENT := """
 			float s = clamp(inner / (b0.w * r), 0.0, 1.0);
 			cover *= s * s * (3.0 - 2.0 * s);
 		}
+		if (moist > 0.0) {
+			float s = clamp(inner / max(moist * min(r * 0.3, 6.0), 0.01), 0.0, 1.0);
+			cover *= mix(1.0, s * (2.0 - s), moist);
+		}
 		if (printed) {
 			float wide = mix(1.0, max(fwidth(mark) * 1.2, 0.05), b10.z);
 			cover = smoothstep(0.5 - 0.5 * wide, 0.5 + 0.5 * wide, mark) * step(0.004, mark);
 		}
 		if (b5.y > 0.5) {
-			float flow = texture(marks, vec2(way.x / (whole * 80.0) + home.x, home.y)).r;
 			if (b8.x > 0.0) {
+				float flow = texture(marks, vec2(way.x / (whole * 80.0) + home.x, home.y)).r;
 				// The tines part under pressure. When the ink can't keep up, only their two lines are left.
 				float part = smoothstep(0.5, 0.85, push) * b8.x;
 				float gap = 0.74 * smoothstep(0.62 - 0.5 * part, 0.8 - 0.4 * part, flow + 0.1 * (fine - 0.5)) * smoothstep(0.0, 0.3, part);
@@ -253,26 +280,58 @@ const CODE_FRAGMENT := """
 		}
 		if (b4.x > 0.0) cover *= mix(1.0, pow(0.5 - 0.5 * v, 1.5), b4.x);
 
+		// Where wet colors meet, they reach into each other in fingers.
+		if (b11.x > 0.0 && who.x < 0.0) {
+			vec2 off = (vec2(middle.r, middle.b) - 0.5) * (0.34 * whole * b11.x / max(px, 0.0001)) * smoothstep(0.0, 0.5 * r, inner);
+			COLOR = clamp(COLOR + clamp(dFdx(COLOR) * off.x + dFdy(COLOR) * off.y, vec4(-0.14), vec4(0.14)), 0.0, 1.0);
+		}
 		// Pigment
 		float ink = COLOR.a;
 		float shade = 0.0;
 		float paper_no = b2.z;
-		vec4 paper_at;
-		if (paper_no > 3.5) {
-			paper_no -= 4.0;
-			paper_at = texture(paper_b, page / (256.0 * max(b2.w, 0.1)));
-		} else {
-			paper_at = texture(paper, page / (256.0 * max(b2.w, 0.1)));
+		vec4 paper_at = vec4(0.5);
+		vec4 before_at = vec4(0.5);
+		if (b1.w + b2.x + b11.y > 0.0 || (is_thick && b7.z > 0.0)) {
+			vec2 on_it = page / (256.0 * max(b2.w, 0.1));
+			// Where the brush came from: what stands there has shielded this place, or let paint pile up.
+			vec2 behind = vec2(0.0);
+			if (b11.w > 0.0) {
+				vec2 to = vec2(dFdx(way.x), dFdy(way.x) * sign(dFdy(page.y)));
+				behind = to / max(length(to), 1e-6) * (0.012 + 0.02 * push);
+			}
+			if (paper_no > 3.5) {
+				paper_no -= 4.0;
+				paper_at = texture(paper_b, on_it);
+				if (b11.w > 0.0) before_at = texture(paper_b, on_it + behind);
+			} else {
+				paper_at = texture(paper, on_it);
+				if (b11.w > 0.0) before_at = texture(paper, on_it + behind);
+			}
 		}
 		float high = paper_no < 0.5 ? paper_at.r : (paper_no < 1.5 ? paper_at.g : (paper_no < 2.5 ? paper_at.b : paper_at.a));
+		if (b11.w > 0.0) {
+			float before = paper_no < 0.5 ? before_at.r : (paper_no < 1.5 ? before_at.g : (paper_no < 2.5 ? before_at.b : before_at.a));
+			high = clamp(high + (before - high) * 0.5 * b11.w + (before - high) * abs(before - high) * b11.w, 0.0, 1.0);
+		}
 		if (b1.y > 0.0) {
 			float cloud = texture(marks, own / (whole * 15.0) + home.yx).r;
 			ink *= 1.0 + b1.y * ((cloud - 0.5) * 1.5 + (broad.g - 0.5) * 0.5);
 		}
 		if (b1.x > 0.0) {
 			float rim = max(inner, 0.0) / max(r * 0.075, 1.1 * px);
-			ink *= mix(1.0, 0.74 + 1.15 * exp(-rim * rim) + 0.16 * exp(-rim * 0.35), b1.x);
+			float edge = 1.15 * exp(-rim * rim) + 0.16 * exp(-rim * 0.35);
+			if (b11.x > 0.0) {
+				// No rim is the same all around: the water leaves faster here than there, and where the
+				// paper slopes down, more of it gathers.
+				float down = dFdy(page.y);
+				float falls = dFdy(inner) / (abs(down) > 1e-6 ? down : 1.0);
+				edge *= mix(1.0, (0.7 + 2.1 * smoothstep(0.3, 0.7, broad.g)) * (1.0 + 0.4 * clamp(-falls, -1.0, 1.0)), b11.x) * (1.0 - moist);
+			}
+			ink *= mix(1.0, mix(0.74, 0.92, moist) + edge, b1.x);
 		}
+		// Wet color is deeper than dry color.
+		ink *= 1.0 + 0.16 * moist;
+		if (b11.x > 0.0) ink = min(ink, 1.0 + 0.25 * min(COLOR.a, 1.0));
 		float amount = COLOR.a;
 		if (b9.w > 0.0) {
 			// Where ink stood longest it dries darkest: in lakes along the line, and a little at its rim.
@@ -293,16 +352,21 @@ const CODE_FRAGMENT := """
 			float line = (drop - 0.7) / 0.022;
 			ink *= 1.0 - 0.4 * b1.z * smoothstep(0.68, 0.76, drop) + 0.8 * b1.z * exp(-line * line);
 		}
-		if (b1.w > 0.0) ink *= 1.0 + b1.w * (0.5 - high) * 1.7;
+		if (b1.w > 0.0) {
+			float grains = (0.5 - high) * 1.7;
+			// Heavy pigment clumps together in the pits.
+			if (b11.x > 0.0) grains = (grains * 0.55 + 0.75 * smoothstep(0.5, 0.85, fine + (0.5 - high) * 0.6) * (0.35 + 1.3 * broad.b) - 0.08) * (1.0 - 0.8 * moist);
+			ink *= 1.0 + b1.w * grains;
+		}
 
 		// Bristles
-		if (b3.x > 0.0 || b3.z > 0.0 || b3.w > 0.0 || b5.x > 0.0) {
+		if (b3.x > 0.0 || b3.z > 0.0 || b3.w > 0.0 || b5.x > 0.0 || b10.w > 0.0) {
 			float hair = is_thick ? mix(ridges.w, ridges.y * 0.45 + surface.w * 0.55, b6.x) : texture(marks, along).b;
 			float thirst = b3.z * (1.45 - 0.75 * push);
 			if (b3.w > 0.0) thirst += 1.25 * smoothstep(0.45, 1.25, way.x / (b3.w * r * 2.0 * (0.55 + 0.9 * texture(marks, vec2(home.x, along.y)).b)));
 			if (thirst > 0.0) cover *= smoothstep(thirst - 0.13, thirst + 0.13, hair * 0.86 + fine * 0.2);
 			if (b5.x > 0.0) cover *= 1.0 - smoothstep(-0.1, 0.1, abs(v) * 0.95 + 0.4 * hair - 0.15 - mix(1.4, 1.2 * push, b5.x));
-			float tone = texture(marks, along * vec2(0.7, 1.0) + 0.37).b - 0.5;
+			float tone = b3.x > 0.0 ? texture(marks, along * vec2(0.7, 1.0) + 0.37).b - 0.5 : 0.0;
 			shade += b3.x * tone * 0.5;
 			if (b2.x > 0.0) {
 				// Lead leaves streaks along the way.
@@ -311,11 +375,25 @@ const CODE_FRAGMENT := """
 			} else {
 				ink *= 1.0 + b3.x * tone * 0.7 * (1.0 - step(0.98, COLOR.a));
 			}
+			if (b10.w > 0.0) {
+				// Runny paint hardly covers in the furrows, and gathers on the ridges and at the rim.
+				float body = is_thick ? mix(ridges.w, ridges.y, b6.x) : hair;
+				float rim = max(inner, 0.0) / max(min(r * 0.14, 4.0), 1.1 * px);
+				ink *= 1.0 - b10.w * (0.3 + 0.5 * (1.0 - smoothstep(0.2, 0.8, body)) - 0.25 * exp(-rim * rim));
+			}
 		}
 		vec3 light = vec3(1.0);              // how bright, shine, and how dark the shadow beside it is
 		float swap = 0.0;                    // how far to go toward the other color
 		bool is_lit = is_thick || b8.z > 0.0 || (craft > 0 && (craft < 6 || craft > 8));
-		if (is_lit) {
+		if (detail < 0.5 && is_thick && b8.z <= 0.0 && craft == 0 && !printed) {
+			// Simple paint: ridges are lighter, the furrows between them and the far side darker.
+			light = vec3(1.0, 0.0, 0.0);
+			float high_up = mix(ridges.z, ridges.x, b6.x) - 0.5;
+			float deep = mix(ridges.w, ridges.y, b6.x) - 0.5;
+			float rim = (1.0 - smoothstep(0.0, max(min(r * 0.17, 5.0), 0.8) * 1.6, inner)) * b6.y;
+			light.x = 1.0 + b4.y * ((high_up * 0.7 + deep * 0.65) * clamp(b3.x * 1.7 + b6.x, 0.0, 1.0) + (surface.w - 0.5) * 0.5 * b6.z + rim * 0.12 - (high - 0.5) * b7.z * 0.3);
+			if (b7.x > 0.0) swap = b7.w > 0.5 ? smoothstep(0.98 - b7.x * 0.95, 1.12 - b7.x * 0.62, deep + 0.5) * min(b7.x * 1.6, 1.0) : deep * 2.4 * b7.x;
+		} else if (is_lit) {
 			// Which way things rise on the page, whatever way the picture is up.
 			vec2 px_x = dFdx(page);
 			vec2 px_y = dFdy(page);
@@ -354,7 +432,22 @@ const CODE_FRAGMENT := """
 			float shine = pow(max(dot(stands, normalize(sun + vec3(0.0, 0.0, 1.0))), 0.0), 36.0);
 			float deep = mix(ridges.w, ridges.y, b6.x);
 			light.x = mix(1.0, clamp(lit, 0.18, 1.7), 0.8) * (1.0 - 0.22 * b4.y * (0.5 - deep) - weave * 0.25);
+			if (craft == 0 && !printed && b3.x + b6.x > 0.0) {
+				// The next ridge toward the light throws a soft shadow over this place.
+				float near_by = sign(dot(across_way, sun.xy)) * (0.007 + 0.012 * b6.x);
+				vec4 next = texture(thick, along + vec2(0.0, near_by));
+				vec4 after = texture(thick, along + vec2(0.0, near_by * 2.3));
+				float hides = max(mix(next.w, next.y, b6.x) - deep, (mix(after.w, after.y, b6.x) - deep) * 0.7);
+				light.x *= 1.0 - 0.3 * b4.y * smoothstep(0.03, 0.45, hides) * clamp(b3.x * 1.7 + b6.x, 0.0, 1.0);
+			}
 			light.y = max(shine - 0.03, 0.0) * b6.w * (0.4 + 0.6 * b4.y);
+			if (b6.w > 0.0) {
+				// Wet oil mirrors the room: a tall window to the left and the pale sky above.
+				vec3 mirrored = reflect(vec3(0.0, 0.0, -1.0), stands);
+				float window = smoothstep(0.3, 0.12, abs(mirrored.x + 0.42)) * smoothstep(0.42, 0.2, abs(mirrored.y + 0.46));
+				float sky = smoothstep(0.1, 0.95, -mirrored.y) * 0.22;
+				light.y += b6.w * b4.y * (window * 0.34 + sky * 0.4);
+			}
 			if (craft > 0) {
 				light.x *= mix(1.0, 0.42 + 0.58 * threads.w, near);
 				light.y = max(shine - 0.03, 0.0) * (craft == 4 ? 0.95 : (craft == 5 ? 0.8 : (craft == 1 ? 0.4 : (craft == 10 && other < 0.5 ? 0.6 : 0.1)))) * near;
@@ -397,7 +490,8 @@ const CODE_FRAGMENT := """
 			other = clamp(b9.z * 1.25 * smoothstep(0.66, 1.02, amount) * (0.12 + 0.95 * exp(-rim * rim) + 0.5 * (middle.r - 0.45)), 0.0, 1.0);
 		}
 		bool is_two = b9.z > 0.0 || (craft >= 6 && craft <= 8) || craft == 10;
-		if (is_two || (is_thick && (b7.x > 0.0 || b7.w < 0.5))) {
+		// In an even area the colors of both sides are already laid next to each other.
+		if (is_two || (is_thick && (who.x > 0.0 || b7.w > 0.5) && (b7.x > 0.0 || b7.w < 0.5))) {
 			if (is_two) swap = other;
 			// The corners only bring an even change from one side to the other. How fast it changes
 			// tells both colors, and those then run into each other in streaks.
@@ -409,6 +503,15 @@ const CODE_FRAGMENT := """
 			vec3 two = clamp(rgb + by_v * (b5.w - where), 0.02, 1.0);
 			// Between them they mix like pigments: each takes away its share of the light.
 			rgb = mix(mix(one, two, part), exp(mix(log(one), log(two), part)), 0.75);
+		}
+		if (b11.y > 0.0) {
+			// Two pigments in one color: the heavy one sinks into the pits, the light one runs further.
+			float apart = b11.y * clamp((0.5 - high) * 0.55 + (broad.r - 0.5) * 2.4 + (middle.r - 0.5) * 1.1 + (fine - 0.5) * 0.4, -1.0, 1.0) * (1.0 - 0.6 * moist);
+			rgb = clamp(rgb * (vec3(1.0) + apart * vec3(-0.34, -0.02, 0.28)) + apart * vec3(-0.05, 0.0, 0.05), 0.0, 1.0);
+		}
+		if (b11.z > 0.0) {
+			vec3 one_hair = texture(marks, vec2(way.x / (whole * 70.0) + home.y, along.y) + 0.13).rgb - 0.5;
+			rgb = clamp(rgb * (1.0 + b11.z * (0.6 * one_hair.b + 0.45 * vec3(one_hair.r, 0.3 * one_hair.g, -one_hair.r))) + b11.z * 0.08 * one_hair.b, 0.0, 1.0);
 		}
 		rgb = shade > 0.0 ? mix(rgb, vec3(1.0), min(shade, 0.8)) : rgb * (1.0 + max(shade, -0.75));
 		if (is_lit) {
@@ -439,17 +542,22 @@ const CODE_FRAGMENT := """
 		}
 		if (b4.w > 0.5) {
 			is_glaze = true;
-			// Thin paint lets the neighbors of its own color through more easily, as pigments do. That
-			// is why yellow over blue turns green and not brown.
+			// Thin paint lets the neighbors of its own color through a little more easily, as pigments do.
 			vec3 stops = -log(max(rgb, vec3(0.04)));
 			float most = max(max(stops.r, stops.g), max(stops.b, 0.05));
-			float cool = 0.05 + clamp((rgb.b - rgb.r) * 1.2, 0.0, 0.7);
+			float cool = 0.04 + clamp((rgb.b - rgb.r) * 0.7, 0.0, 0.4);
+			// Bright pigments are laid on more thickly, or yellow would get lost next to blue.
+			float bright = dot(rgb, vec3(0.3, 0.5, 0.2));
+			float thins = 1.22 - 0.36 * bright * bright;
 			if (b8.y > 0.0) {
 				// Thin ink creeps on along the fibers.
 				float far = b8.y * (min(r, 3.0 + r * 0.35)) * (0.35 + 1.1 * middle.r + 0.5 * (fine - 0.5));
 				cover = max(cover, 0.5 * min(b8.y * 1.5, 1.0) * pow(clamp(1.0 + min(dry, 0.0) / max(far, 0.01), 0.0, 1.0), 1.6));
 			}
-			through = mix(vec3(1.0), exp(-stops * pow(vec3(max(ink, 0.0001)), 1.22 + cool * (1.0 - stops / most))), cover);
+			laid = vec4(rgb, ink);
+			laid_cover = cover;
+			deep = b4.w;
+			through = mix(vec3(1.0), exp(-stops * pow(vec3(max(ink, 0.0001)), thins + cool * (1.0 - stops / most))), cover);
 		} else {
 			float solid = clamp(ink, 0.0, 1.0) * cover;
 			if (b8.y > 0.0) {
@@ -469,6 +577,17 @@ const CODE_OVER := """
 		COLOR = vec4((through - least) / max(1.0 - least, 0.0001), 1.0 - least);
 	}
 """
+## Turns the color into pigment for the ink picture of a page, see pigment.gd.
+const CODE_STORED := """
+	COLOR.rgb = pigment(COLOR.rgb);
+"""
+## Paint on top of clear ink hides it. For the picture of the clear ink, see pigment.gd.
+const CODE_COVER := """
+	COLOR = vec4(1.0 - COLOR.a);
+"""
+const CODE_STORED_CLEAR := """
+	COLOR = clear_laid(laid.rgb, laid.a, deep, laid_cover);
+"""
 ## Multiplied with what is below, like light that passes through both colors.
 const CODE_THROUGH := """
 	COLOR = vec4(is_glaze ? through : mix(vec3(1.0), COLOR.rgb, COLOR.a), 1.0);
@@ -482,10 +601,19 @@ static var _skin: ImageTexture
 static var _tips: Texture2DArray
 static var _rows := {}
 static var _changed := false
+static var _detail := 1.0
 static var _lock := Mutex.new()
 static var _over: ShaderMaterial
 static var _over_turned: ShaderMaterial
 static var _mul: ShaderMaterial
+static var _stored: ShaderMaterial
+static var _stored_turned: ShaderMaterial
+static var _stored_clear: ShaderMaterial
+static var _stored_plain: ShaderMaterial
+static var _wet: ShaderMaterial
+static var _cover: ShaderMaterial
+static var _cover_plain: ShaderMaterial
+static var _drying: ShaderMaterial
 
 
 static func marks_picture() -> Image:
@@ -531,6 +659,7 @@ static func dress(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("skin", _skin)
 	m.set_shader_parameter("tips", _tips)
 	m.set_shader_parameter("book", _book)
+	m.set_shader_parameter("detail", _detail)
 
 
 ## For everything that draws ink. turned: for pictures that become their dark version as a whole.
@@ -544,6 +673,73 @@ static func material(turned := false) -> ShaderMaterial:
 		_over_turned.set_shader_parameter("turned", true)
 	turn_page()
 	return _over_turned if turned else _over
+
+
+## For the ink picture of a page, which holds pigment and not light, see pigment.gd. clear: for
+## glazes, which have a picture of their own.
+static func stored_material(clear := false, turned := false) -> ShaderMaterial:
+	if _stored == null:
+		_stored = ShaderMaterial.new()
+		_stored.shader = Shader.new()
+		_stored.shader.code = "shader_type canvas_item;\n" + Pigment.CODE + code_head() + "void fragment() {\n" + PaperGrain.CODE_FRAGMENT + CODE_FRAGMENT + CODE_OVER + CODE_STORED + "}\n"
+		dress(_stored)
+		_stored_turned = _stored.duplicate()
+		_stored_turned.set_shader_parameter("turned", true)
+		_stored_clear = ShaderMaterial.new()
+		_stored_clear.shader = Shader.new()
+		_stored_clear.shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + Pigment.CODE + "uniform bool from_linear = false;\n" + code_head() + "void fragment() {\n	if (from_linear) COLOR.rgb = mix(COLOR.rgb * 12.92, 1.055 * pow(max(COLOR.rgb, vec3(0.0)), vec3(0.4166667)) - 0.055, step(0.0031308, COLOR.rgb));\n" + PaperGrain.CODE_FRAGMENT + CODE_FRAGMENT + CODE_STORED_CLEAR + "}\n"
+		dress(_stored_clear)
+		# It is drawn into pictures with fine steps, for which the renderer changes all colors.
+		_stored_clear.set_shader_parameter("from_linear", RenderingServer.get_rendering_device() != null)
+	turn_page()
+	return _stored_clear if clear else (_stored_turned if turned else _stored)
+
+
+## Paint and other ink that lies on glazes, for the picture of the glazes: it hides them.
+static func cover_material(plain := false) -> ShaderMaterial:
+	if _cover == null:
+		_cover = ShaderMaterial.new()
+		_cover.shader = Shader.new()
+		_cover.shader.code = "shader_type canvas_item;\nrender_mode blend_mul;\n" + code_head() + "void fragment() {\n" + PaperGrain.CODE_FRAGMENT + CODE_FRAGMENT + CODE_OVER + CODE_COVER + "}\n"
+		dress(_cover)
+		_cover_plain = ShaderMaterial.new()
+		_cover_plain.shader = Shader.new()
+		_cover_plain.shader.code = "shader_type canvas_item;\nrender_mode blend_mul;\nvoid fragment() {\n" + CODE_COVER + "}\n"
+	turn_page()
+	return _cover_plain if plain else _cover
+
+
+## The same for watercolor being drawn right now, and for strokes that are drying (see dry_to()).
+static func wet_material(drying := false) -> ShaderMaterial:
+	if _wet == null:
+		_wet = stored_material(true).duplicate()
+		_wet.set_shader_parameter("damp", 1.0)
+		_drying = _wet.duplicate()
+	turn_page()
+	return _drying if drying else _wet
+
+
+static func dry_to(damp: float) -> void:
+	wet_material(true).set_shader_parameter("damp", damp)
+
+
+## The same for ink without any paint in it, which is most of what people write. Costs next to nothing.
+static func stored_plain_material() -> ShaderMaterial:
+	if _stored_plain == null:
+		_stored_plain = ShaderMaterial.new()
+		_stored_plain.shader = Shader.new()
+		_stored_plain.shader.code = "shader_type canvas_item;\n" + Pigment.CODE + "void fragment() {\n" + CODE_STORED + "}\n"
+	return _stored_plain
+
+
+## How much of the paint is worked out: 1 with light on every ridge, 0 without. For all pages.
+static func set_detail(d: float) -> void:
+	if is_equal_approx(d, _detail):
+		return
+	_detail = d
+	for m: ShaderMaterial in [_over, _over_turned, _mul, _stored, _stored_turned, _stored_clear, _wet, _drying, _cover]:
+		if m != null:
+			m.set_shader_parameter("detail", d)
 
 
 ## For glazes that lie on a picture without transparency.
@@ -562,8 +758,10 @@ static func through(c: Color, ink: float) -> Color:
 	var stops := Vector3(-log(maxf(c.r, 0.04)), -log(maxf(c.g, 0.04)), -log(maxf(c.b, 0.04)))
 	var most := maxf(maxf(stops.x, stops.y), maxf(stops.z, 0.05))
 	var d := maxf(ink, 0.0001)
-	var cool := 0.05 + clampf((c.b - c.r) * 1.2, 0.0, 0.7)
-	return Color(exp(-stops.x * pow(d, 1.22 + cool * (1.0 - stops.x / most))), exp(-stops.y * pow(d, 1.22 + cool * (1.0 - stops.y / most))), exp(-stops.z * pow(d, 1.22 + cool * (1.0 - stops.z / most))))
+	var cool := 0.04 + clampf((c.b - c.r) * 0.7, 0.0, 0.4)
+	var bright := c.r * 0.3 + c.g * 0.5 + c.b * 0.2
+	var thins := 1.22 - 0.36 * bright * bright
+	return Color(exp(-stops.x * pow(d, thins + cool * (1.0 - stops.x / most))), exp(-stops.y * pow(d, thins + cool * (1.0 - stops.y / most))), exp(-stops.z * pow(d, thins + cool * (1.0 - stops.z / most))))
 
 
 # ---------------------------------------------------------------- The book of looks
@@ -614,6 +812,11 @@ class Painter:
 	var thick := 0.0                     # half as thick as the edge is
 	var _wait: Array = []                # the last piece of a nib, until it is known whether more follows
 	var _opens := true
+	var flows := false                   # colors that meet in it mix, as they do while they are wet
+	var runs := false                    # there is wet paint of an earlier stroke that this one can run into
+	var strongest := 0.0                 # the most ink any stroke of it brought
+	var _base2 := {}                     # and the ones that one went on from
+	var _mid: Array = []                 # places inside that piece that were left out: [place, half width, colors, pressure, way]
 	# A band: triangles with everything the shader needs for each corner
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
@@ -648,8 +851,13 @@ class Painter:
 		c.thick = thick
 		c._wait = _wait
 		c._opens = _opens
+		c._mid = _mid
 		c.cell = cell
 		c._base = tiles
+		c._base2 = _base
+		c.flows = flows
+		c.runs = runs
+		c.strongest = strongest
 		c.on = on
 		c.p0 = p0
 		c.n0 = n0
@@ -672,15 +880,22 @@ class Painter:
 	func to(p: Vector2, n: Vector2, r: float, u: float, push: float, ca: Color, cb: Color, row_no: int, draw: bool) -> void:
 		if field and edge != Vector2.ZERO:
 			if draw and on:
-				if not _wait.is_empty():
-					_sweep(_wait, _opens, false)
-					_opens = false
-				_wait = [p0, p, r0, r, u0, u, push0, push, c0, ca, c0b, cb, row_no]
+				if not _join(p, r, u, push, ca, cb, row_no, minf(thick * 0.12, cell * 0.2)):
+					if not _wait.is_empty():
+						_sweep(_wait, _opens, false)
+						_opens = false
+					_wait = [p0, p, r0, r, u0, u, push0, push, c0, ca, c0b, cb, row_no]
+					_mid = []
 			else:
 				lift()
+		elif field and not draw or field and not on:
+			lift()
 		elif draw and on and ca.a + c0.a + cb.a > 0.006:
 			if field:
-				_capsule(p0, p, r0, r, u0, u, push0, push, c0, ca, c0b, cb, row_no)
+				if not _join(p, r, u, push, ca, cb, row_no, minf(r * 0.03, cell * 0.12)):
+					lift()
+					_wait = [p0, p, r0, r, u0, u, push0, push, c0, ca, c0b, cb, row_no]
+					_mid = []
 			elif nib:
 				_band(p, n, r, u, push, ca, cb, row_no)
 			elif n.dot(n0) < 0.55 and r > 1.5:
@@ -734,18 +949,49 @@ class Painter:
 		c0b = cb
 		row0 = row_no
 
-	## The nib leaves the paper.
+	## The nib leaves the paper, or nothing may be left waiting.
 	func lift() -> void:
 		if not _wait.is_empty():
-			_sweep(_wait, _opens, true)
+			if edge != Vector2.ZERO:
+				_sweep(_wait, _opens, true)
+			else:
+				_capsule(_wait[0], _wait[1], _wait[2], _wait[3], _wait[4], _wait[5], _wait[6], _wait[7], _wait[8], _wait[9], _wait[10], _wait[11], _wait[12])
 		_wait = []
 		_opens = true
+
+	# Pens send many places close together. Where the stroke runs straight and even, one long piece
+	# looks the same as many short ones and takes a fraction of the time.
+	func _join(p: Vector2, r: float, u: float, push: float, ca: Color, cb: Color, row_no: int, off: float) -> bool:
+		if _wait.is_empty() or _wait[12] != row_no or _wait[1] != p0:
+			return false
+		var a: Vector2 = _wait[0]
+		var way := p - a
+		var long := way.length()
+		if long > maxf(maxf(r, _wait[2]) * 1.5, cell * 3.0) or long < 0.0001:
+			return false
+		var mid := _mid + [[_wait[1], _wait[3], _wait[9], _wait[11], _wait[7], _wait[5]]]
+		if mid.size() > 8:
+			return false
+		way /= long
+		for m: Array in mid:
+			var q: Vector2 = m[0] - a
+			var t := q.dot(way) / long
+			if absf(q.cross(way)) > off or t < 0.0 or t > 1.0 or absf(lerpf(_wait[2], r, t) - m[1]) > r * 0.04 or absf(lerpf(_wait[6], push, t) - m[4]) > 0.05 \
+					or absf(lerpf(_wait[4], u, t) - m[5]) > r * 0.1 or _unlike((_wait[8] as Color).lerp(ca, t), m[2]) or _unlike((_wait[10] as Color).lerp(cb, t), m[3]):
+				return false
+		_wait = [a, p, _wait[2], r, _wait[4], u, _wait[6], push, _wait[8], ca, _wait[10], cb, row_no]
+		_mid = mid
+		return true
+
+	static func _unlike(a: Color, b: Color) -> bool:
+		return absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b) + absf(a.a - b.a) > 0.03
 
 	## The end of a band, or a dot. dir points away from the stroke.
 	func cap(dir: Vector2, flat: bool, last := false) -> void:
 		if not on:
 			return
 		if field:
+			lift()
 			_capsule(p0, p0, r0, r0, u0, u0, push0, push0, c0, c0, c0b, c0b, row0)
 			return
 		if flat:
@@ -878,7 +1124,7 @@ class Painter:
 						continue
 				var t: Tile = tiles.get(key)
 				if t == null:
-					var old: Tile = _base.get(key)
+					var old: Tile = _base.get(key, _base2.get(key))
 					t = old.copy() if old != null else Tile.new(corner, cell, build > 0.0, -beyond)
 					tiles[key] = t
 				t.changed = true
@@ -886,14 +1132,13 @@ class Painter:
 				var uv := t.uvs
 				var cu := t.cust
 				var we := t.weight
-				var k := -1
-				var ry := corner.y - a.y - cell
-				for j in SIDE:
-					ry += cell
-					var rx := corner.x - a.x - cell
-					for i in SIDE:
-						k += 1
-						rx += cell
+				var i0 := maxi(0, ceili((lo.x - corner.x) / cell))
+				var i1 := mini(SIDE - 1, floori((hi.x - corner.x) / cell))
+				for j in range(maxi(0, ceili((lo.y - corner.y) / cell)), mini(SIDE - 1, floori((hi.y - corner.y) / cell)) + 1):
+					var ry := corner.y + j * cell - a.y
+					for i in range(i0, i1 + 1):
+						var k := j * SIDE + i
+						var rx := corner.x + i * cell - a.x
 						var f := 0.0
 						var q := 0.0
 						if flat:
@@ -968,6 +1213,16 @@ class Painter:
 		var most := maxf(ra, rb)
 		var beyond := maxf(most * margin, cell * 1.6)
 		var reach := most + beyond
+		if flows:
+			beyond += cell * 0.8
+			reach += cell * 0.8
+		var edge_of := -beyond
+		if flows:
+			strongest = maxf(strongest, ca.a)
+			if runs:
+				# In wet paint, color goes on beyond the brush.
+				reach += most * 1.25
+				edge_of = most - reach
 		var size := cell * (SIDE - 1)
 		var from := ((a.min(b) - Vector2(reach, reach)) / size).floor()
 		var till := ((a.max(b) + Vector2(reach, reach)) / size).floor()
@@ -980,7 +1235,9 @@ class Painter:
 		var leans := lean != Vector2.ZERO
 		var x_row := -(row_no + 1.0)
 		# Later paint keeps some say, however long a place was painted on.
-		var lid := 8.0 * reach * reach
+		# How much it says must not depend on how many pieces the way is cut into.
+		var part := clampf(a.distance_to(b) / most, 0.02, 1.5) if a != b else 0.6
+		var lid := (1.8 if flows else 8.0) * (most + beyond) * (most + beyond)
 		for ty in range(int(from.y), int(till.y) + 1):
 			for tx in range(int(from.x), int(till.x) + 1):
 				var key := Vector2i(tx, ty)
@@ -992,7 +1249,7 @@ class Painter:
 					continue
 				var t: Tile = tiles.get(key)
 				if t == null:
-					var old: Tile = _base.get(key)
+					var old: Tile = _base.get(key, _base2.get(key))
 					t = old.copy() if old != null else Tile.new(corner, cell, build > 0.0, -beyond)
 					tiles[key] = t
 				t.changed = true
@@ -1000,11 +1257,12 @@ class Painter:
 				var uv := t.uvs
 				var cu := t.cust
 				var we := t.weight
-				var k := -1
-				for j in SIDE:
+				var i0 := maxi(0, ceili((minf(a.x, b.x) - reach - corner.x) / cell))
+				var i1 := mini(SIDE - 1, floori((maxf(a.x, b.x) + reach - corner.x) / cell))
+				for j in range(maxi(0, ceili((minf(a.y, b.y) - reach - corner.y) / cell)), mini(SIDE - 1, floori((maxf(a.y, b.y) + reach - corner.y) / cell)) + 1):
 					var y := corner.y + j * cell - a.y
-					for i in SIDE:
-						k += 1
+					for i in range(i0, i1 + 1):
+						var k := j * SIDE + i
 						var x := corner.x + i * cell - a.x
 						var f := clampf((x * ab.x + y * ab.y) / l2, 0.0, 1.0)
 						var ex := x - ab.x * f
@@ -1012,9 +1270,17 @@ class Painter:
 						var r := ra + (rb - ra) * f
 						var inner := r - sqrt(ex * ex + ey * ey)
 						if inner < -beyond:
+							if runs and inner > edge_of and cu[k * 4 + 3] > cell * 0.5:
+								_run_on(t, k, (inner - edge_of) / (-beyond - edge_of), beyond, ca.lerp(ca2, f), lid, part)
 							continue
 						var w := inner + beyond
 						w *= w
+						if flows:
+							w *= part
+						if flows and we[k] > 0.0 and cu[k * 4 + 3] > -beyond:
+							# One color gets further here, the other there.
+							var at := t.verts[k] / cell
+							w *= 0.3 + 1.4 * (0.5 + 0.5 * sin(at.x * 0.83 + 2.3 * sin(at.y * 0.61 + number)))
 						var all := we[k] + w
 						var share := w / all if all > 0.0 else 1.0
 						var side := (dir.y * ex - dir.x * ey) / r if not leans else (lean.x * ex + lean.y * ey) / r
@@ -1040,7 +1306,13 @@ class Painter:
 							base.a = 1.0 - pow(1.0 - minf(base.a, 0.99), 1.0 + build * maxf(0.0, t.passes[k] + t.passing[k] - 1.0))
 							c[k] = base
 						else:
-							c[k] = c[k].lerp(ink, share)
+							var had := c[k]
+							if flows and we[k] > w and absf(had.r - ink.r) + absf(had.g - ink.g) + absf(had.b - ink.b) > 0.04 and had.a > 0.0:
+								# Clear water thins the color, but has none of its own to give.
+								var much := share * ink.a
+								c[k] = Color(Pigment.mix(had, ink, much / maxf(much + (1.0 - share) * had.a, 0.0001)), lerpf(had.a, ink.a, share))
+							else:
+								c[k] = had.lerp(ink, share)
 						var o := k * 4
 						if inner > cu[o + 3]:
 							uv[k] = Vector2(ua + (ub - ua) * f, side)
@@ -1048,6 +1320,31 @@ class Painter:
 							cu[o + 1] = r
 							cu[o + 2] = number + clampf(pa + (pb - pa) * f, 0.0, 1.0) * 0.99
 							cu[o + 3] = inner
+
+	# What reaches a wet place next to the brush. near: 1 at the brush, 0 where it ends.
+	func _run_on(t: Tile, k: int, near: float, beyond: float, ink: Color, lid: float, part: float) -> void:
+		var had := t.cols[k]
+		var other := absf(had.r - ink.r) + absf(had.g - ink.g) + absf(had.b - ink.b)
+		var water := had.a > ink.a * 1.6
+		if had.a <= 0.0 or (other < 0.05 and not water):
+			return
+		# It gets much further at some places than at others.
+		var at := t.verts[k] / cell
+		var far := 0.5 + 0.5 * sin(at.x * 0.71 + 2.6 * sin(at.y * 0.53 + number) + 1.7 * sin((at.x + at.y) * 0.29))
+		var got := clampf((near - 0.75 * far) / (1.0 - 0.75 * far), 0.0, 1.0)
+		if got <= 0.0:
+			return
+		if water:
+			# Water pushes the color away, and it piles up around it.
+			t.cols[k].a = minf(had.a + 0.35 * got * part * strongest, maxf(had.a, strongest * 1.5))
+			return
+		var w := beyond * got
+		w *= w * 2.2 * part
+		var all := t.weight[k] + w
+		var share := w / all
+		var much := share * ink.a
+		t.cols[k] = Color(Pigment.mix(had, ink, much / maxf(much + (1.0 - share) * had.a, 0.0001)), lerpf(had.a, ink.a, share * 0.5))
+		t.weight[k] = minf(all, lid)
 
 	## Everything as arrays for a mesh: [corners, colors, uvs, custom, indices or null].
 	func arrays() -> Array:

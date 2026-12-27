@@ -10,7 +10,6 @@ extends RefCounted
 
 const PaperGrain := preload("res://paper_grain.gd")
 const Paint := preload("res://paint.gd")
-const Mixbox := preload("res://addons/mixbox/mixbox.gd")
 
 enum Body { LINE, BRISTLES, STAMPS, PATTERN, OUTLINE, RIBBON, SKETCH, HATCHING, WASH, BRANCH, THREADS, TIP }
 
@@ -95,6 +94,9 @@ const PARAMS := {
 	"bleed": ["Bleeding", 0.0, 1.0, 0.05, 0.0, "The water runs out unevenly"],
 	"cloud": ["Uneven Pigment", 0.0, 1.0, 0.05, 0.0, "Darker and lighter spots inside"],
 	"bloom": ["Blooms", 0.0, 1.0, 0.05, 0.0, "Rings where extra water pushed the pigment away"],
+	"thin": ["Thinned", 0.0, 1.0, 0.05, 0.0, "Runny paint that lets the colors below shine through"],
+	"lead": ["Graphite", 0.0, 1.0, 0.05, 0.0, "Black stays a dark, silvery gray, as with a real lead"],
+	"deepen": ["Darker in Layers", 0.0, 1.0, 0.05, 0.0, "How far going over the same place again darkens the color"],
 	# branches
 	"sprout": ["Spacing", 0.15, 12.0, 0.05, 1.6, ""],
 	"grow": ["Length", 0.2, 12.0, 0.1, 2.5, ""],
@@ -158,10 +160,20 @@ const PARAMS := {
 	"blob": ["Ink Blots", 0.0, 1.5, 0.05, 0.0, "Ink gathers where the line starts and ends"],
 	"drip": ["Drips", 0.0, 1.0, 0.05, 0.0, "Wet paint runs down the page"],
 	"drip_len": ["Drip Length", 0.5, 20.0, 0.5, 5.0, ""],
+	"drip_turn": ["Runs Toward", 0.0, 360.0, 5.0, 90.0, "As if you tilted the paper. 90° is down"],
+	# water
+	"water": ["Water", 0.0, 1.0, 0.05, 0.5, "Little is dry and scratchy, a lot runs and spreads"],
+	"stay": ["Stays Wet", 0.0, 60.0, 1.0, 0.0, "For this many seconds, new strokes run into it"],
+	"split": ["Pigments Separate", 0.0, 1.0, 0.05, 0.0, "The color parts into a warm and a cool one as it dries"],
+	"hair_tint": ["Colorful Bristles", 0.0, 1.0, 0.05, 0.0, "Every bristle carries a slightly different color"],
+	"smear": ["Catches on Bumps", 0.0, 1.0, 0.05, 0.0, "Paint piles up in front of the bumps of the paper"],
 	# mixing
 	"pick": ["Picks Up Color", 0.0, 1.0, 0.05, 0.0, "Takes color from the ink it crosses and drags it along"],
 	"paint": ["Own Color", 0.0, 1.0, 0.05, 1.0, "At 0 it only moves what is already there"],
 	"drag": ["Carries It", 1.0, 80.0, 1.0, 12.0, "How far, in line widths"],
+	"blend": ["Light Touch Blends", 0.0, 1.0, 0.05, 0.0, "A light touch only mixes, pressing harder adds paint"],
+	"spend": ["Paint Runs Out", 0.0, 100.0, 1.0, 0.0, "Then it only blends. How far, in line widths, 0 is never"],
+	"keep": ["Dirty Brush", 0.0, 1.0, 0.05, 0.0, "Starts with some of the color it picked up last"],
 	# layers
 	"wide": ["Layer Size", 0.05, 6.0, 0.05, 1.0, "Compared to the pen"],
 	"under": ["Below the Pen", 0, 1, 1, 0, ""],
@@ -177,9 +189,9 @@ const PARAMS := {
 ## What every body can do with its ink. Any of these, or the ones in FINE, needs a color of its own for
 ## every corner; without them a brush is drawn the simpler and faster way.
 const INK := ["opacity", "tint", "hue", "sat", "val", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each"]
-const FINE := ["soft", "wet", "glow", "across", "side", "twin", "relief", "tooth", "settle", "pick", "feather", "build", "glaze", "rough", "streak", "marble", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "model"]
+const FINE := ["soft", "wet", "glow", "across", "side", "twin", "relief", "tooth", "settle", "pick", "feather", "build", "glaze", "rough", "streak", "marble", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "model", "water", "stay"]
 ## For every brush: the paper it is drawn on, and mixing with what is already there.
-const SHARED := ["tooth", "settle", "melt", "grit_kind", "grit_size", "build", "glaze", "pick", "paint", "drag", "drip", "drip_len"]
+const SHARED := ["tooth", "settle", "melt", "grit_kind", "grit_size", "build", "glaze", "pick", "paint", "drag", "blend", "spend", "keep", "deepen", "drip", "drip_len", "drip_turn", "water", "stay", "split", "smear", "lead"]
 const SIGNED := ["hue", "sat", "val"]    # random inputs push these both ways
 const MOST_LAYERS := 3                   # besides the pen itself
 
@@ -204,7 +216,7 @@ const USES := [
 	["twist", "edge", "edge_len", "wiggle", "wiggle_len", "shadow", "offset", "glow"],
 	["web_kind", "web", "web_amt", "web_ink", "web_all", "line", "wiggle", "wiggle_len", "mix", "offset", "glow"],
 	["hatch_turn", "hatch_gap", "line", "cross", "edge", "edge_len", "pulse", "pulse_len", "mix", "shadow", "offset"],
-	["rough", "edge_len", "streak", "hairs", "parch", "load", "lift", "relief", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "dab", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "bleed", "cloud", "bloom", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "glow", "across", "side", "twin", "feather", "blob", "cap", "shadow", "offset"],
+	["rough", "edge_len", "streak", "hairs", "parch", "load", "lift", "relief", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "hair_tint", "dab", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "bleed", "cloud", "bloom", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "glow", "across", "side", "twin", "feather", "blob", "cap", "shadow", "offset"],
 	["sprout", "grow", "grow_turn", "curl", "fork", "chaos", "tip", "stem", "line", "follow", "press", "mix", "model", "shadow", "offset", "wiggle", "wiggle_len"],
 	["threads", "line", "spread", "tooth", "pull", "swing", "flow", "fall", "whirl", "chaos", "press", "mix", "shadow", "offset", "wiggle", "wiggle_len"],
 	["print", "gap", "size", "hard", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "lift", "press", "relief", "gloss", "skin", "wet", "cloud", "load", "mix", "offset", "wiggle", "wiggle_len"],
@@ -213,7 +225,7 @@ const USES := [
 ## What can follow the pen: a parameter's value is multiplied by what an input says.
 const DRIVEN := ["edge", "pulse", "wiggle", "core", "halo", "shadow", "mix", "line", "thick", "spread", "dry", "fray", "gap", "size", "size_rand",
 	"scatter", "amount", "turn", "turn_rand", "squash", "density", "sides", "tile_h", "offset", "paper", "web", "web_amt", "web_ink",
-	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl"]
+	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "water", "split", "hair_tint", "smear", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl"]
 
 ## Inputs: [name, hint, has to be written down while drawing]
 const INPUTS := {
@@ -240,7 +252,7 @@ const TAPE_ON := {"cap": 1, "tape": 1}
 const TAPE_OFF := {"body": 4, "cap": 1, "line": 0.05, "tape": 2}
 
 ## Parameters that only matter while another one is above zero.
-const NEEDS := {"paper_kind": "paper", "paper_fix": "paper", "edge_len": "edge", "pulse_len": "pulse", "wiggle_len": "wiggle", "paper_size": "paper", "paint": "pick", "drag": "pick", "drip_len": "drip"}
+const NEEDS := {"paper_kind": "paper", "paper_fix": "paper", "edge_len": "edge", "pulse_len": "pulse", "wiggle_len": "wiggle", "paper_size": "paper", "paint": "pick", "drag": "pick", "drip_len": "drip", "drip_turn": "drip", "smear": "tooth", "water": "glaze", "stay": "glaze", "deepen": "glaze", "lead": "tooth"}
 
 const SHAPE_NAMES := ["Dot", "Square", "Triangle", "Diamond", "Star", "Heart", "Leaf", "Drop", "Plus", "Cross",
 	"Chevron", "Dash", "Ring", "Moon", "Splat", "Grain", "Flower", "Snow", "Bar", "Spark", "My Shape",
@@ -359,6 +371,7 @@ var _got := Color.BLACK                  # what a brush that picks up color carr
 var paint: Paint.Painter = null
 var _page := 0                           # of the book of looks
 var _row_moves := false                  # some of it follows the pen
+var fed := -1                            # how many points it has been given, see Stroke.wet_brush
 var _drip_at := INF                      # where the next drip and blot are due
 var _blot_at := INF
 var _raw := Vector2.ZERO                 # the last point fed
@@ -553,13 +566,17 @@ static func _from_lab(v: Vector3) -> Color:
 		clampf(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s, 0.0, 1.0)).linear_to_srgb()
 
 
+## How much of its place a print really covers, for strokes that are too small to show it.
+const PRINT_COVER := [0.9, 1.0, 1.1, 0.75, 0.8, 0.8, 0.4, 0.4, 0.35, 0.65, 0.14, 0.11, 0.1, 0.08, 0.08, 0.1, 0.25, 0.17, 0.12, 0.2, 0.3, 0.28, 1.4]
+
+
 ## One color for a brush seen from far away.
 static func mean_ink(look: Dictionary, c1: Color, c2: Color) -> Color:
 	var by: Dictionary = look.get("by", {})
 	var t := value(look, "tint") * (0.5 if by.has("tint") else 1.0) + 0.5 * value(look, "mix") + 0.3 * value(look, "across") + 0.5 * value(look, "twin")
 	var c := ramp(c1, c2, look.get("grad", []))[clampi(roundi(t * 64.0), 0, 64)]
 	c = _shifted(c, value(look, "hue") * (0.5 if by.has("hue") else 1.0), value(look, "sat"), value(look, "val"))
-	return Color(c, clampf(value(look, "opacity") * (0.6 if by.has("opacity") else 1.0) * (1.0 - 0.4 * value(look, "soft")) * (1.0 - 0.45 * value(look, "wet")) * (1.0 - 0.4 * value(look, "tooth")) * (1.0 - 0.4 * value(look, "side")), 0.02, 1.0))
+	return Color(c, clampf(value(look, "opacity") * (0.6 if by.has("opacity") else 1.0) * (1.0 - 0.4 * value(look, "soft")) * lerpf(1.0, 0.42, smoothstep(0.86, 1.0, value(look, "soft"))) * (1.0 - 0.45 * value(look, "wet")) * (1.0 - 0.4 * value(look, "tooth")) * (1.0 - 0.4 * value(look, "side")), 0.02, 1.0))
 
 
 static func _shifted(c: Color, h: float, sa: float, v: float) -> Color:
@@ -876,7 +893,10 @@ func feed(pts: PackedVector2Array, ws: PackedFloat32Array, bands: PackedInt32Arr
 	for e: Array in subs:
 		e[1].feed(pts, ws, bands, from, sense)
 	_sense = sense
+	var gaps: PackedByteArray = sense.get("gap", PackedByteArray())
 	for i in range(from, pts.size()):
+		if i > 0 and i < gaps.size() and gaps[i] > 127:
+			pen_up()
 		var p := pts[i]
 		var w := maxf(ws[i] * _wide, 0.02)
 		var b := bands[i] if i < bands.size() else 0
@@ -904,6 +924,39 @@ func feed(pts: PackedVector2Array, ws: PackedFloat32Array, bands: PackedInt32Arr
 			_at_b = i
 		_raw = p
 		_raw_w = w
+
+
+## Several strokes that ran together wet are one, with places where the pen was lifted.
+func pen_up() -> void:
+	if _have == 0:
+		return
+	if _raw.distance_to(_pb) > maxf(0.03 * _full, 0.001):
+		_push(_raw, _raw_w, _band_b)
+	if _have == 1:
+		_dot()
+	else:
+		_u += _pa.distance_to(_pb) / _unit(_wa, _wb)
+		_section(_pb, _dir, _wb, _u, _band_b, false)
+		if not _pieces:
+			_cap(_dir, _band_b)
+	_have = 0
+	_u += 6.0
+	if paint != null:
+		if paint.field:
+			paint.lift()
+			paint.runs = paint.flows
+		paint.on = false
+
+
+## For a stroke that runs into this one while it is wet.
+func flow_on(ink: float) -> void:
+	pen_up()
+	_v = _v.duplicate()
+	_v["opacity"] = ink
+	if _base.has("opacity"):
+		_base = _base.duplicate()
+		_base["opacity"] = ink
+	_pick = maxf(_pick, 0.001)
 
 
 ## Closes the stroke: the last points and the end cap.
@@ -1112,6 +1165,10 @@ func _shade(no: int, u: float, aside := 0.0, band := 0, extra := 0.0, light := 0
 			sa += _jit.y * 1.5 * _wave(u / 4.0, 72)
 			v += _jit.z * 1.5 * _wave(u / 3.0, 73)
 	c = _shifted(c, h, sa, v)
+	if float(_v["lead"]) > 0.0:
+		var top := maxf(c.r, maxf(c.g, c.b))
+		if top < 0.3:
+			c = c.lerp(Color(0.31, 0.315, 0.33), float(_v["lead"]) * 0.75 * (1.0 - top / 0.3))
 	if light != 0.0:
 		c = c.lerp(Color.WHITE if light > 0.0 else Color.BLACK, minf(0.85, absf(light)))
 	if _dark:
@@ -1294,14 +1351,18 @@ func _glow_row(p: Vector2, n: Vector2, w: float, dash: bool, fresh: bool) -> voi
 func _look_up_mix() -> void:
 	if (_sense.get("mix_r", PackedByteArray()) as PackedByteArray).is_empty():
 		return
-	_got = _mix_at("mix_")
-	_got2 = _mix_at("mix2_") if _sense.has("mix2_r") else _got
+	_got = _mix_at(MIX_KEYS)
+	_got2 = _mix_at(MIX2_KEYS) if _sense.has("mix2_r") else _got
 
 
-func _mix_at(name: String) -> Color:
+const MIX_KEYS := ["mix_r", "mix_g", "mix_b", "mix_a"]
+const MIX2_KEYS := ["mix2_r", "mix2_g", "mix2_b", "mix2_a"]
+
+
+func _mix_at(keys: Array) -> Color:
 	var c := Color.BLACK
 	for k in 4:
-		var row: PackedByteArray = _sense[name + "rgba"[k]]
+		var row: PackedByteArray = _sense[keys[k]]
 		if not row.is_empty():
 			c[k] = row[mini(_at, row.size() - 1)] / 255.0
 	return c
@@ -1311,8 +1372,7 @@ func _mix_at(name: String) -> Color:
 static func mix_paint(a: Color, b: Color, t: float) -> Color:
 	if t <= 0.0 or a.is_equal_approx(b):
 		return a
-	var c: Color = Mixbox.lerp(Color(a, 1.0), Color(b, 1.0), clampf(t, 0.0, 1.0))
-	return Color(c, lerpf(a.a, b.a, t))
+	return Paint.Pigment.mix(a, b, t)
 
 
 # ---------------------------------------------------------------- Paint and accidents
@@ -1329,12 +1389,26 @@ func _drip(p: Vector2, n: Vector2, w: float, u: float, band: int) -> void:
 	var l: float = _v["drip_len"] * w * (0.15 + 0.85 * r * r)
 	var h := w * (0.035 + 0.04 * _r(no * 7 + 503))
 	var a := p + n * ((_r(no * 7 + 504) - 0.5) * 0.75 * w)
+	var down := Vector2.from_angle(deg_to_rad(_v["drip_turn"]))
 	if paint != null:
+		# It gathers under the stroke, runs in small turns around the bumps of the paper, leaves a
+		# trail that gets thinner, and stops as a drop.
 		var c := _shade(-1, u, 0.0, band)
-		h = maxf(h, paint.cell * 0.6 if paint.field else 0.0)
-		paint.line(a, a + Vector2(0.0, l * 0.12), h * 1.8, h, u, 0.7, c, _page)
-		paint.line(a + Vector2(0.0, l * 0.12), a + Vector2(0.0, l), h, h * 1.1, u, 0.7, c, _page)
-		paint.spot(a + Vector2(0.0, l), h * 1.6, u, 0.7, c, _page)
+		h = maxf(h, paint.cell * 0.9 if paint.field else 0.0)
+		var side := down.orthogonal()
+		var steps := clampi(ceili(l / maxf(h * 5.0, 1.0)), 4, 12)
+		var q := a
+		var had := h * 1.9
+		for k in range(1, steps + 1):
+			var t := float(k) / steps
+			var to := a + down * (l * t) + side * (_wave(t * steps * 0.55, 830 + (no & 31)) * h * 1.7 * minf(t * 3.0, 1.0))
+			var thin := h * (lerpf(1.25, 0.72, t) + 0.16 * _wave(k * 1.3, 860 + (no & 31)))
+			paint.line(q, to, had, thin, u, 0.7, c, _page)
+			q = to
+			had = thin
+		var drop := Color(c, minf(c.a * 1.25, 1.0))
+		paint.line(q, q + down * h * 1.1, h * 1.15, h * 1.75, u, 0.8, drop, _page)
+		paint.spot(q + down * h * 1.3, h * 1.7, u, 0.8, drop, _page)
 		return
 	var tris := PackedVector2Array()
 	var was := 2.6 * h
@@ -1342,10 +1416,10 @@ func _drip(p: Vector2, n: Vector2, w: float, u: float, band: int) -> void:
 	for k in 6:
 		var y: float = [0.02, 0.07, 0.2, 0.6, 0.9, 1.0][k] * l
 		var hh: float = [1.8, 1.2, 0.9, 0.75, 0.95, 1.25][k] * h
-		tris.append_array(PackedVector2Array([a + Vector2(-was, y0), a + Vector2(was, y0), a + Vector2(hh, y), a + Vector2(-was, y0), a + Vector2(hh, y), a + Vector2(-hh, y)]))
+		tris.append_array(PackedVector2Array([a + (Vector2(-was, y0)).rotated(down.angle() - PI * 0.5), a + (Vector2(was, y0)).rotated(down.angle() - PI * 0.5), a + (Vector2(hh, y)).rotated(down.angle() - PI * 0.5), a + (Vector2(-was, y0)).rotated(down.angle() - PI * 0.5), a + (Vector2(hh, y)).rotated(down.angle() - PI * 0.5), a + (Vector2(-hh, y)).rotated(down.angle() - PI * 0.5)]))
 		was = hh
 		y0 = y
-	tris.append_array(_disc(a + Vector2(0.0, l), h * 1.4, 10))
+	tris.append_array(_disc(a + down * l, h * 1.4, 10))
 	if rich:
 		_now = _shade(-1, u, 0.0, band)
 	_put(MAIN, band, tris)
@@ -1398,6 +1472,31 @@ func _start_paint(look: Dictionary, seed_no: int) -> void:
 		_jit = Vector3.ZERO
 		if not look.has("build"):
 			_v["build"] = 1.0
+	if _v["glaze"] > 0.5:
+		# Wax and lead soon fill the paper, dye and water sink in and get a bit deeper with every layer.
+		_v["glaze"] = 1.0 + 0.9 * maxf(_v["deepen"], 0.3 if _v["felt"] + _v["wet"] + _v["stay"] > 0.0 else 0.0)
+		# More or less water than usual changes several things at once.
+		var more := maxf(_v["water"] * 2.0 - 1.0, 0.0)
+		var less := maxf(1.0 - _v["water"] * 2.0, 0.0)
+		if more > 0.0:
+			_v["bleed"] = minf(_v["bleed"] + 0.4 * more, 1.0)
+			_v["soft"] = minf(_v["soft"] + 0.12 * more, 1.0)
+			_v["cloud"] = minf(_v["cloud"] + 0.35 * more, 1.0)
+			_v["bloom"] = minf(_v["bloom"] + 0.3 * more * more, 1.0)
+			_v["wet"] = minf(_v["wet"] + 0.2 * more, 1.0)
+			_v["opacity"] *= 1.0 - 0.38 * more
+		if less > 0.0:
+			_v["parch"] = minf(_v["parch"] + 0.6 * less, 1.0)
+			_v["rough"] = minf(_v["rough"] + 0.4 * less, 1.5)
+			_v["bleed"] *= 1.0 - less
+			_v["wet"] *= 1.0 - 0.8 * less
+			_v["bloom"] *= 1.0 - less
+			_v["opacity"] = minf(_v["opacity"] * (1.0 + 0.25 * less), 1.0)
+		_v["flows"] = clampf(_v["wet"] * 1.6, 0.0, 1.0)
+		if _v["stay"] > 0.0:
+			_v["build"] = 0.0
+			_v["flows"] = 1.0
+			paint.flows = true
 	paint.build = _v["build"]
 	var marks: bool = _v["streak"] + _v["parch"] + _v["load"] + _v["lift"] > 0.0
 	# What gets darker anyway can do without a grid as long as it is thin.
@@ -1409,6 +1508,8 @@ func _start_paint(look: Dictionary, seed_no: int) -> void:
 		# Clear ink from a broad edge has to be one even area too.
 		paint.field = not marks and _full >= 4.95 and (_v["glaze"] > 0.5 or (_v["opacity"] < 0.97 and _full >= 11.95))
 	paint.cell = _full / 6.0 if _full >= 5.95 else maxf(_full / 4.0, 0.7)
+	if paint.flows and _full >= 12.0:
+		paint.cell = _full / 8.0
 	paint.margin = clampf(0.12 + 0.75 * _v["rough"] + 0.6 * _v["bleed"] + 0.45 * _v["feather"] + 0.14 * _v["relief"] + 1.1 * _v["seep"], 0.12, 1.4)
 	paint.nib = _nib and not paint.field
 	if _nib and paint.field:
@@ -1416,9 +1517,13 @@ func _start_paint(look: Dictionary, seed_no: int) -> void:
 		paint.edge = Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
 		paint.cell = clampf(_full * _v["nib_thin"] / 1.7, _full / 13.0, _full / 6.0)
 		paint.thick = maxf(_full * 0.5 * _v["nib_thin"], paint.cell * 0.85)
+	if _v["thin"] > 0.0:
+		# Runny paint can't stand up.
+		_v["relief"] *= 1.0 - 0.6 * _v["thin"]
+		_v["lip"] *= 1.0 - 0.5 * _v["thin"]
 	if _v["marble"] > 0.0:
 		_v["relief"] = maxf(_v["relief"], 0.02)
-	_v["inky"] = 1.0 if _v["rail"] + _v["seep"] + _v["foil"] + _v["glitter"] + _v["skip"] + _v["craft"] + _v["sheen"] + _v["pool"] + _v["felt"] > 0.0 or _body == Body.TIP else 0.0
+	_v["inky"] = 1.0 if _v["rail"] + _v["seep"] + _v["foil"] + _v["glitter"] + _v["skip"] + _v["craft"] + _v["sheen"] + _v["pool"] + _v["felt"] + _v["thin"] + _v.get("flows", 0.0) + _v["split"] + _v["hair_tint"] + _v["smear"] > 0.0 or _body == Body.TIP else 0.0
 	_v["tipped"] = _v["print"] + 1.0 if _body == Body.TIP else 0.0
 	_v["margin"] = 1.0 if paint.field else 1.0 + paint.margin
 	_v["spare"] = 0.0 if _twin > 0.0 or _pick > 0.0 else 1.0
@@ -2073,8 +2178,11 @@ func _cap(dir: Vector2, band: int) -> void:
 		if _nib_field and dir == _dir:
 			paint.lift()
 		return
-	if paint != null and not paint.field:
-		paint.cap(dir, _v["cap"] == 1, dir == _dir)
+	if paint != null:
+		if not paint.field:
+			paint.cap(dir, _v["cap"] == 1, dir == _dir)
+		elif dir == _dir:
+			paint.lift()
 	if _body == Body.WASH:
 		if _row_on[1] == 1 and _glow > 0.0:
 			_round_end(1, HALO, dir)
@@ -2793,7 +2901,9 @@ static func cover(look: Dictionary) -> float:
 			return 0.45
 		Body.OUTLINE:
 			return 0.6
-		Body.SKETCH, Body.HATCHING:
+		Body.SKETCH:
+			return 1.4
+		Body.HATCHING:
 			return 0.4
 		Body.RIBBON:
 			return 0.7

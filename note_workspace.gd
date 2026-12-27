@@ -886,7 +886,6 @@ var lbl_pdf_threads_val: Label
 var slider_pdf_debounce: HSlider
 var lbl_pdf_debounce_val: Label
 var chk_fast_nav_low_res: CheckButton
-var chk_adaptive_nav: CheckButton
 var chk_autosave: CheckButton
 var chk_smooth_ui_corners: CheckButton
 var chk_vsync: CheckButton
@@ -1239,7 +1238,12 @@ func _get_default_settings() -> Dictionary:
 		"max_fps_cap": 0,
 		"vsync_enabled": true,
 		"autosave_enabled": true,
-		"adaptive_nav_quality": true,
+		"fine_pick": true,
+		"wet_time": 1,
+		"watch_dry": true,
+		"move_mode": 1,
+		"fast_lift": 1,
+		"paint_detail": 1,
 		"animations": true,
 		"haptics": true,
 		"writing_hand": "right",
@@ -1325,6 +1329,9 @@ func _get_default_settings() -> Dictionary:
 		def["smooth_ui_corners"] = false
 		def["low_end_shaders"] = true
 		def["low_ram_mode"] = true
+		def["paint_detail"] = 0
+		def["fine_pick"] = false
+		def["watch_dry"] = false
 	elif is_low_end:
 		def["canvas_render_scale"] = 0.90
 		def["supersample"] = 1
@@ -1345,6 +1352,9 @@ func _get_default_settings() -> Dictionary:
 		def["smooth_ui_corners"] = false
 		def["low_end_shaders"] = false
 		def["low_ram_mode"] = true
+		def["paint_detail"] = 0
+		def["fine_pick"] = false
+		def["watch_dry"] = false
 	return def
 
 
@@ -8556,7 +8566,12 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.set_live_stroke_aa(int(s.get("live_stroke_aa", def_laa)))
 	c.set_pdf_quality(int(s.get("pdf_quality", 2)))
 	c.set_fast_nav_low_res(bool(s.get("fast_nav_low_res", false)))
-	c.adaptive_nav_quality = bool(s.get("adaptive_nav_quality", true))
+	c.move_mode = int(s.get("move_mode", 1 if bool(s.get("adaptive_nav_quality", true)) else 0))
+	c.fine_pick = bool(s.get("fine_pick", true))
+	c.wet_time = float(s.get("wet_time", 1))
+	c.watch_dry = bool(s.get("watch_dry", true))
+	c.fast_lift = int(s.get("fast_lift", 1))
+	c.paint_detail = int(s.get("paint_detail", 1))
 	c.apply_pdf_perf_settings(s)
 	c.apply_popup_toolbar_config(_get_popup_toolbar_config())
 	c.set_theme_selection_handles(bool(s.get("theme_selection_handles", true)))
@@ -8754,6 +8769,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["supersample"] = 2
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_4X)
 		workspace_settings["live_stroke_aa"] = 2
+		workspace_settings["paint_detail"] = 1
+		workspace_settings["move_mode"] = 1
+		workspace_settings["fast_lift"] = 1
+		workspace_settings["fine_pick"] = true
+		workspace_settings["watch_dry"] = true
 		workspace_settings["stroke_detail"] = 2
 		workspace_settings["pdf_quality"] = 2
 		workspace_settings["pdf_scale_mult"] = 1.0
@@ -8779,6 +8799,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["supersample"] = 1
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_2X)
 		workspace_settings["live_stroke_aa"] = 1 if is_mob else 2
+		workspace_settings["paint_detail"] = 1
+		workspace_settings["move_mode"] = 1
+		workspace_settings["fast_lift"] = 1
+		workspace_settings["fine_pick"] = true
+		workspace_settings["watch_dry"] = true
 		workspace_settings["stroke_detail"] = 1
 		workspace_settings["pdf_quality"] = 1
 		workspace_settings["pdf_scale_mult"] = 1.0
@@ -8804,6 +8829,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["supersample"] = 1
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_2X)
 		workspace_settings["live_stroke_aa"] = 1
+		workspace_settings["paint_detail"] = 1
+		workspace_settings["move_mode"] = 1
+		workspace_settings["fast_lift"] = 1
+		workspace_settings["fine_pick"] = true
+		workspace_settings["watch_dry"] = true
 		workspace_settings["stroke_detail"] = 1
 		workspace_settings["pdf_quality"] = 1
 		workspace_settings["pdf_scale_mult"] = 0.9
@@ -8829,6 +8859,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["supersample"] = 1
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_2X)
 		workspace_settings["live_stroke_aa"] = 1
+		workspace_settings["paint_detail"] = 0
+		workspace_settings["move_mode"] = 1
+		workspace_settings["fast_lift"] = 1
+		workspace_settings["fine_pick"] = false
+		workspace_settings["watch_dry"] = false
 		workspace_settings["stroke_detail"] = 0
 		workspace_settings["pdf_quality"] = 0
 		workspace_settings["pdf_scale_mult"] = 0.80
@@ -8856,6 +8891,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["supersample"] = 1
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_DISABLED)
 		workspace_settings["live_stroke_aa"] = 0
+		workspace_settings["paint_detail"] = 0
+		workspace_settings["move_mode"] = 2
+		workspace_settings["fast_lift"] = 2
+		workspace_settings["fine_pick"] = false
+		workspace_settings["watch_dry"] = false
 		workspace_settings["stroke_detail"] = 0
 		workspace_settings["pdf_quality"] = 0
 		workspace_settings["pdf_scale_mult"] = 0.70
@@ -11982,8 +12022,6 @@ func _sync_toolbar() -> void:
 			_mark_choice(fps_limit_buttons[i], cur_fps == FPS_LIMIT_STEPS[i])
 		if chk_fast_nav_low_res != null:
 			chk_fast_nav_low_res.set_pressed_no_signal(bool(workspace_settings.get("fast_nav_low_res", false)))
-		if chk_adaptive_nav != null:
-			chk_adaptive_nav.set_pressed_no_signal(bool(workspace_settings.get("adaptive_nav_quality", true)))
 		if chk_autosave != null:
 			chk_autosave.set_pressed_no_signal(bool(workspace_settings.get("autosave_enabled", true)))
 		if chk_smooth_ui_corners != null:

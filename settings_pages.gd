@@ -804,6 +804,13 @@ func _performance(p: VBoxContainer) -> void:
 		for cv in ws.canvases:
 			cv.set_live_stroke_aa(v)
 	)
+	var pt := card(p, "Painting")
+	engine_segment(pt, "Paint Detail", "paint_detail", 1, [[0, "Simple"], [1, "Full"]], "Simple leaves out the light on thick paint")
+	engine_segment(pt, "While Moving", "move_mode", 1, [[0, "Sharp"], [1, "Automatic"], [2, "Fast"]], "Fast moves a picture of the page and sharpens it when you stop")
+	engine_segment(pt, "Redraw After a Stroke", "fast_lift", 1, [[0, "At Once"], [1, "Automatic"], [2, "Later"]], "Later waits until the pen rests, for pages full of paint")
+	engine_segment(pt, "Watercolor Stays Wet", "wet_time", 1, [[0, "Never"], [1, "Normal"], [3, "Long"]], "While it is wet, new strokes run into it")
+	engine_toggle(pt, "Watch It Dry", "watch_dry", true, "Watercolor settles and gets its edges after you lift the pen")
+	engine_toggle(pt, "Fine Color Pickup", "fine_pick", true, "Brushes look at more spots below them")
 	segment(d, "PDF Quality", [[0, "Low"], [1, "Medium"], [2, "High"]], func() -> int: return int(_v("pdf_quality", 2)), func(v: int): ws._set_pdf_quality_level(v))
 	segment(d, "Frame Rate Limit", [[30, "30"], [60, "60"], [90, "90"], [120, "120"], [0, "None"]], func() -> int: return int(_v("max_fps_cap", 0)), func(v: int):
 		ws.workspace_settings["max_fps_cap"] = v
@@ -934,6 +941,16 @@ func engine_toggle(box: VBoxContainer, text: String, key: String, def: bool, tip
 	, tip)
 
 
+func engine_segment(box: VBoxContainer, text: String, key: String, def: int, choices: Array, tip := "") -> void:
+	var seg := segment(box, text, choices, func() -> int: return int(_v(key, def)), func(v: int):
+		ws.workspace_settings[key] = v
+		ws._apply_runtime_performance_settings(true, false)
+	)
+	seg.set_meta("search", text + " paint speed lag slow")
+	if tip != "":
+		hint(box, tip)
+
+
 func _reset_row(p: VBoxContainer, keys: Array, more := Callable()) -> void:
 	button(p, "Reset This Page", func():
 		for k: String in keys:
@@ -1052,7 +1069,6 @@ func _adv_engine(p: VBoxContainer) -> void:
 		ws.workspace_settings["stroke_detail"] = v
 		ws._apply_runtime_performance_settings(true, false)
 	)
-	engine_toggle(d, "Simpler While Moving", "adaptive_nav_quality", true, "Draws less sharply while you scroll and zoom, if needed")
 	engine_toggle(d, "Smooth Interface Corners", "smooth_ui_corners", true)
 	engine_toggle(d, "Simple Effects", "low_end_shaders", false, "For weak graphics chips")
 	tune(d, "build_ms")

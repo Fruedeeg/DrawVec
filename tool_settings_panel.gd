@@ -28,10 +28,10 @@ const TAB_HINTS := {"pen": "Ready-made and saved pens", "tip": "What the pen lea
 const PARTS := {
 	"tip": [["", ["threads", "pull", "swing", "flow", "fall", "whirl", "count", "thick", "spread", "sprout", "grow", "grow_turn", "curl", "fork", "tip", "stem", "gap", "size", "press", "line", "tile_len", "tile_h", "twist", "web", "web_amt", "web_ink", "web_all", "hard", "hatch_turn", "hatch_gap", "cross"]],
 		["Broad Nib", ["nib", "nib_turn", "nib_thin", "rail"]], ["Bristles", ["streak", "hairs", "parch", "load", "lift", "dry", "fray"]], ["Angle", ["squash", "turn", "spin", "follow"]], ["Placing", ["dab", "snap", "amount", "density", "sides", "model", "offset"]]],
-	"vary": [["Random", ["size_rand", "scatter", "amount_rand", "turn_rand", "flip"]], ["Growth", ["chaos"]], ["Accidents", ["blob", "drip", "drip_len"]], ["Hand", ["pulse", "pulse_len", "wiggle", "wiggle_len"]]],
+	"vary": [["Random", ["size_rand", "scatter", "amount_rand", "turn_rand", "flip"]], ["Growth", ["chaos"]], ["Accidents", ["blob", "drip", "drip_len", "drip_turn"]], ["Hand", ["pulse", "pulse_len", "wiggle", "wiggle_len"]]],
 	"edge": [["", ["soft", "side"]], ["Wet", ["wet", "bleed", "feather", "seep"]], ["Dry", ["rough", "tear", "edge", "edge_len"]]],
-	"grain": [["", ["tooth", "melt", "settle", "grit_size"]], ["Cut-Outs", ["paper", "paper_size", "paper_fix"]]],
-	"ink": [["", ["opacity", "build", "glaze"]], ["Ink Flow", ["felt", "pool", "sheen", "skip"]], ["Shine", ["foil", "glitter"]], ["Surface", ["relief", "gloss", "knife", "lip", "skin", "weave"]], ["Pigment", ["cloud", "bloom"]], ["Mixing", ["pick", "paint", "drag"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
+	"grain": [["", ["tooth", "melt", "lead", "smear", "settle", "grit_size"]], ["Cut-Outs", ["paper", "paper_size", "paper_fix"]]],
+	"ink": [["", ["opacity", "build", "glaze", "deepen"]], ["Water", ["water", "stay"]], ["Ink Flow", ["felt", "pool", "sheen", "skip"]], ["Shine", ["foil", "glitter"]], ["Surface", ["thin", "relief", "gloss", "knife", "lip", "skin", "weave"]], ["Pigment", ["cloud", "bloom", "split", "hair_tint"]], ["Mixing", ["pick", "paint", "drag", "blend", "spend", "keep"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
 }
 
 var pal: Dictionary = {}
@@ -807,8 +807,8 @@ func _last_style() -> int:
 
 
 ## Settings worth having at hand, the most telling ones first.
-const QUICK := ["nib_turn", "nib_thin", "web", "web_amt", "web_ink", "hard", "felt", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "threads", "pull", "swing", "flow", "fall", "whirl", "line", "spread", "model", "count", "gap", "size", "amount", "scatter", "tile_len", "hatch_gap", "web", "sprout", "grow", "curl", "chaos", "relief", "knife", "marble", "gloss", "lip", "skin", "weave", "dab", "tear", "tooth", "melt", "wet", "bleed", "soft", "settle", "bloom", "cloud", "parch", "rough", "load", "lift", "streak",
-	"side", "build", "grit_size", "pick", "paint", "drag", "dry", "glow", "feather", "blob", "drip", "wiggle", "edge", "paper", "shadow", "turn"]
+const QUICK := ["water", "stay", "nib_turn", "nib_thin", "web", "web_amt", "web_ink", "hard", "felt", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "threads", "pull", "swing", "flow", "fall", "whirl", "line", "spread", "model", "count", "gap", "size", "amount", "scatter", "tile_len", "hatch_gap", "web", "sprout", "grow", "curl", "chaos", "relief", "knife", "marble", "gloss", "lip", "skin", "weave", "dab", "tear", "tooth", "melt", "wet", "bleed", "soft", "settle", "bloom", "cloud", "parch", "rough", "load", "lift", "streak",
+	"side", "build", "grit_size", "thin", "pick", "blend", "paint", "drag", "spend", "keep", "dry", "glow", "feather", "blob", "drip", "wiggle", "edge", "paper", "shadow", "turn"]
 const QUICK_MOST := 9
 
 
@@ -967,11 +967,19 @@ func _part_rows(page: String, only := -1) -> void:
 # Whether a setting means anything for the brush as it is.
 func _can(k: String) -> bool:
 	var l := _look()
+	if k == "build" and Brush.value(l, "stay") > 0.0 and Brush.value(l, "glaze") > 0.5:
+		return false
+	if k in ["water", "stay", "split", "smear"] and not Brush.is_painted(l):
+		return false
+	if k == "hair_tint":
+		return int(Brush.value(l, "body")) == Brush.Body.WASH and Brush.value(l, "streak") > 0.0
 	if k == "grit_size" or k == "melt":
 		return kind != "highlighter" and (Brush.value(l, "tooth") > 0.0 or (k == "grit_size" and Brush.value(l, "settle") > 0.0))
 	if k == "build" and kind == "pen":
 		return Brush.is_painted(l)
 	if k in ["gloss", "knife", "lip", "skin", "weave"] and Brush.value(l, "relief") <= 0.0 and not (l.get("by", {}) as Dictionary).has("relief"):
+		return false
+	if k in ["paint", "drag", "blend", "spend", "keep"] and Brush.value(l, "pick") <= 0.0 or k in ["blend", "spend", "keep"] and Brush.value(l, "paint") <= 0.0:
 		return false
 	if k in ["nib_turn", "nib_thin"]:
 		return int(Brush.value(l, "body")) in [Brush.Body.LINE, Brush.Body.WASH] and Brush.value(l, "nib") > 0.5
@@ -1594,7 +1602,7 @@ func _mix_strip() -> void:
 	_body.add_child(strip)
 	const STEPS := 9
 	var shown := [Color.BLACK, Color.WHITE]
-	var step := func(i: int) -> Color: return Brush.Mixbox.lerp(shown[0], shown[1], float(i) / (STEPS - 1))
+	var step := func(i: int) -> Color: return Brush.mix_paint(shown[0], shown[1], float(i) / (STEPS - 1))
 	strip.draw.connect(func():
 		var w := strip.size.x / STEPS
 		for i in STEPS:
@@ -1612,7 +1620,7 @@ func _mix_strip() -> void:
 		var a := _pen_ink()
 		var b := _second_ink()
 		# Taking a step from the strip leaves the strip as it is, or one could not try another one.
-		if not _mix_from.is_empty() and range(STEPS).any(func(i: int) -> bool: return Brush.Mixbox.lerp(_mix_from[0], _mix_from[1], float(i) / (STEPS - 1)).is_equal_approx(a)):
+		if not _mix_from.is_empty() and range(STEPS).any(func(i: int) -> bool: return Brush.mix_paint(_mix_from[0], _mix_from[1], float(i) / (STEPS - 1)).is_equal_approx(a)):
 			a = _mix_from[0]
 			b = _mix_from[1]
 		else:

@@ -305,11 +305,24 @@ const PAINT_KEY := 2500                   # among the parts of a brush: above it
 
 ## Whether it lets what is below shine through like a filter, and has to be drawn that way.
 func is_glaze() -> bool:
-	return not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
+	return not (_hides() and not look.has("stay") and not look.has("pick")) and not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
+
+
+var _area := [0, 0.0]
+
+
+## How much of the page it covers, roughly. Only worked out again when points were added.
+func ink_area() -> float:
+	if _area[0] != points.size():
+		var sum := 0.0
+		for i in range(1, points.size()):
+			sum += points[i].distance_to(points[i - 1]) * widths[i]
+		_area = [points.size(), sum]
+	return _area[1]
 
 
 func has_grit() -> bool:
-	return not is_highlighter and ([look] + Brush.layers(look)).any(func(l: Dictionary) -> bool: return Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0 or Brush.is_rich(l))
+	return not is_highlighter and not look.is_empty() and ([look] + Brush.layers(look)).any(func(l: Dictionary) -> bool: return Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0 or Brush.is_rich(l))
 
 
 ## The stroke is finished: from now on the usual width follows from its widths, so it stays right
@@ -321,9 +334,28 @@ func seal_look() -> void:
 		look_full = 0.0
 
 
+# Black and nearly black ink is so dense that nothing laid on it can be seen, and it stays black.
+func _hides() -> bool:
+	return maxf(color.r, maxf(color.g, color.b)) < 0.26
+
+
+# The look with the changes that come from the color.
+func _look_now() -> Dictionary:
+	if is_glaze() or not (look.has("glaze") or (look.get("more", []) as Array).any(func(m: Dictionary) -> bool: return m.has("glaze"))):
+		return look
+	var l := look.duplicate()
+	l.erase("glaze")
+	if l.has("more"):
+		l["more"] = (l["more"] as Array).map(func(m: Dictionary) -> Dictionary:
+			m = m.duplicate()
+			m.erase("glaze")
+			return m)
+	return l
+
+
 func _brush_run(full: float) -> RefCounted:
 	var b := Brush.new()
-	b.setup(look, full, look_seed, look_from, Vector2(3.2 * dash_scale, 2.4 * gap_scale) if is_dashed else Vector2.ZERO,
+	b.setup(_look_now(), full, look_seed, look_from, Vector2(3.2 * dash_scale, 2.4 * gap_scale) if is_dashed else Vector2.ZERO,
 		[] if is_highlighter else [color, color2, tone_kind == TONE_HUE and has_tones(), on_dark])
 	return b
 
@@ -465,6 +497,19 @@ func far_color(turned := false) -> Color:
 	if not is_rich():
 		return color
 	var c := Brush.mean_ink(look, color, color2)
+	if look.has("print"):
+		c.a = clampf(c.a * Brush.PRINT_COVER[clampi(int(look["print"]), 0, Brush.PRINT_COVER.size() - 1)], 0.004, 1.0)
+	if look.has("pick") and sense.has("mix_a"):
+		# What it carried along on its way, or for a blender, all there is.
+		var got := [0.0, 0.0, 0.0, 0.0]
+		for k in 4:
+			var row: PackedByteArray = sense["mix_" + "rgba"[k]]
+			var sum := 0
+			var by := maxi(1, row.size() / 24)
+			for i in range(0, row.size(), by):
+				sum += row[i]
+			got[k] = sum / 255.0 / maxf(1.0, ceilf(row.size() / float(by)))
+		c = Color(got[0], got[1], got[2], c.a * got[3])
 	if Brush.value(look, "glaze") > 0.5:
 		# The light a thin coat lets through.
 		return Brush.Paint.through(c, c.a)
@@ -475,12 +520,20 @@ func far_color(turned := false) -> Color:
 func ink_at(p: Vector2) -> Color:
 	var best := INF
 	var at := -1
-	for i in points.size():
-		var d := p.distance_squared_to(points[i])
-		if d < best:
-			best = d
-			at = i
+	var n := points.size()
+	# Looks only at the parts of the stroke that come near.
+	if _runs_of != n:
+		_find_runs()
+	for k in _runs.size():
+		if _runs[k].has_point(p):
+			for i in range(k * RUN, mini(k * RUN + RUN + 1, n)):
+				var d := p.distance_squared_to(points[i])
+				if d < best:
+					best = d
+					at = i
 	if at < 0:
+		if fill_alpha > 0.0 and n > 2 and Geometry2D.is_point_in_polygon(p, points):
+			return Color(color, fill_alpha)
 		return Color(0, 0, 0, 0)
 	var r := widths[at] * 0.5
 	if best > r * r:
@@ -496,11 +549,44 @@ func ink_at(p: Vector2) -> Color:
 	if sense.has("mix_r"):
 		var row: PackedByteArray = sense["mix_r"]
 		var i := mini(at, row.size() - 1)
-		return Color(row[i] / 255.0, sense["mix_g"][mini(i, sense["mix_g"].size() - 1)] / 255.0, sense["mix_b"][mini(i, sense["mix_b"].size() - 1)] / 255.0,
-			sense["mix_a"][mini(i, sense["mix_a"].size() - 1)] / 255.0 * Brush.value(look, "opacity"))
+		var c := Color(row[i] / 255.0, sense["mix_g"][mini(i, sense["mix_g"].size() - 1)] / 255.0, sense["mix_b"][mini(i, sense["mix_b"].size() - 1)] / 255.0, sense["mix_a"][mini(i, sense["mix_a"].size() - 1)] / 255.0)
+		if sense.has("mix2_r") and n > 1:
+			# Each side of the stroke has its own color.
+			var out := (points[mini(at + 1, n - 1)] - points[maxi(at - 1, 0)]).orthogonal().normalized()
+			var side := clampf((p - points[at]).dot(out) / maxf(r, 0.01) * 0.5 + 0.5, 0.0, 1.0)
+			c = Color(sense["mix2_r"][mini(i, sense["mix2_r"].size() - 1)] / 255.0, sense["mix2_g"][mini(i, sense["mix2_g"].size() - 1)] / 255.0, sense["mix2_b"][mini(i, sense["mix2_b"].size() - 1)] / 255.0, sense["mix2_a"][mini(i, sense["mix2_a"].size() - 1)] / 255.0).lerp(c, side)
+		c.a *= Brush.value(look, "opacity") * (1.0 - 0.5 * Brush.value(look, "thin"))
+		return c
 	if is_rich():
-		return far_color()
+		if _far_of[0] != look or _far_of[1] != color:
+			_far_of = [look, color, far_color()]
+		var c: Color = _far_of[2]
+		if not is_glaze():
+			return c
+		# Clear ink: as much color on as little paper as gives the same light.
+		var least := minf(c.r, minf(c.g, c.b))
+		return Color((c.r - least) / (1.0 - least), (c.g - least) / (1.0 - least), (c.b - least) / (1.0 - least), 1.0 - least) if least < 0.99 else Color(0, 0, 0, 0)
 	return band_color(_band_at(at)) if has_tones() else color
+
+
+const RUN := 16
+var _runs: Array[Rect2] = []             # boxes around every so many points, for ink_at()
+var _runs_of := -1
+var _far_of := [null, null, Color()]
+
+
+func _find_runs() -> void:
+	_runs_of = points.size()
+	_runs.clear()
+	var k := 0
+	while k < _runs_of:
+		var box := Rect2(points[k], Vector2.ZERO)
+		var most := widths[k]
+		for i in range(k + 1, mini(k + RUN + 1, _runs_of)):
+			box = box.expand(points[i])
+			most = maxf(most, widths[i])
+		_runs.append(box.grow(most * 0.5 + 0.01))
+		k += RUN
 
 
 func clear_tones() -> void:
@@ -683,6 +769,7 @@ func render_clone() -> Stroke:
 		c.grid_col_fracs = grid_col_fracs.duplicate()
 		c.grid_line_styles = duplicate_grid_line_styles()
 	c._stale = true
+	c.hidden = hidden
 	return c
 
 
@@ -705,7 +792,7 @@ func append_lod_tris(out: PackedVector2Array, min_step: float, max_width: float)
 	var n := points.size()
 	if n == 0:
 		return true
-	if is_hull or is_dashed or fill_alpha > 0.001 or shape_type != "" or widths[0] > max_width or widths[n >> 1] > max_width:
+	if is_hull or is_dashed or fill_alpha > 0.001 or shape_type != "" or sense.has("gap") or widths[0] > max_width or widths[n >> 1] > max_width:
 		return false
 	var fat := 0.25
 	if not look.is_empty():
@@ -757,6 +844,55 @@ func append_lod_tris(out: PackedVector2Array, min_step: float, max_width: float)
 	return true
 
 
+func _gap_between(a: int, b: int) -> bool:
+	var at := (sense["gap"] as PackedByteArray).find(1, maxi(a + 1, 1))
+	return at >= 0 and at <= b
+
+
+## Only the way and the color, for the moment until the real triangles are there. Skips most points.
+func append_rough(out: PackedVector2Array, cols: PackedColorArray, as_opacity: bool, dark := false) -> void:
+	var from := out.size()
+	var n := points.size()
+	if n == 0:
+		return
+	if is_hull or fill_alpha > 0.001:
+		var tris := ensure_tris() if is_hull else ensure_fill_tris()
+		out.append_array(tris)
+		var fc := Color(opacity, opacity, opacity, 1.0) if as_opacity else (color if is_hull else Color(color, fill_alpha))
+		for i in tris.size():
+			cols.append(fc)
+		if is_hull:
+			return
+		from = out.size()
+	var col := Color(opacity, opacity, opacity, 1.0) if as_opacity else far_color(dark)
+	var fat := 0.5 if look.is_empty() else 0.5 * Brush.cover(look)
+	var by := maxi(1, n / 48) if shape_type == "" else 1
+	var a := points[0]
+	var wa := widths[0]
+	var i := 0
+	while i < n - 1 or (n == 1 and i == 0):
+		i = mini(i + by, n - 1)
+		if sense.has("gap") and i > 0 and _gap_between(i - by, i):
+			a = points[i]
+			wa = widths[i]
+			continue
+		var b := points[i]
+		var wb := widths[i]
+		var d := b - a
+		var hw := (wa + wb) * 0.5 * fat
+		var t := d.normalized() * hw * 0.8 if d.length_squared() > 1e-8 else Vector2(hw, 0.0)
+		var nrm := t.orthogonal() / 0.8
+		var p0 := a - t
+		var p1 := b + t
+		out.append_array(PackedVector2Array([p0 + nrm, p1 + nrm, p1 - nrm, p0 + nrm, p1 - nrm, p0 - nrm]))
+		a = b
+		wa = wb
+		if n == 1:
+			break
+	for k in out.size() - from:
+		cols.append(col)
+
+
 func last_point() -> Vector2:
 	return points[points.size() - 1]
 
@@ -775,6 +911,18 @@ func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
 	_lv.pv = pts.duplicate()
 	_lv.pw = ws.duplicate()
 	_dirty = true
+
+
+func preview_points() -> PackedVector2Array:
+	return _lv.pv if _lv != null else PackedVector2Array()
+
+
+## How far ink can lie from the way of the pen.
+func edge_reach() -> float:
+	var wmax := full_width()
+	if not widths.is_empty():
+		wmax = maxf(wmax, maxf(widths[0], widths[-1]))
+	return maxf(wmax * 0.5, wmax * Brush.reach(look) if has_look() else 0.0)
 
 
 func clear_preview() -> void:
@@ -1538,7 +1686,11 @@ func _update_look() -> void:
 	if _lv == null:
 		_lv = LiveState.new()
 	if _lv.brush == null or points.size() < _lv.count:
-		_lv.brush = _brush_run(full_width())
+		if wash != null:
+			_lv.brush = wash.copy()
+			_lv.brush.flow_on(wash_ink)
+		else:
+			_lv.brush = _brush_run(full_width())
 		_lv.count = 0
 		_lv.chunks.clear()
 		_lv.open.clear()
@@ -1603,6 +1755,12 @@ func _update_look() -> void:
 			if tail != null:
 				for at: Vector2i in tail.tiles:
 					_lv.looks.append([tail.tiles[at].to_mesh(), col, true])
+			if wash != null:
+				# What the new stroke has not reached yet.
+				var old: Dictionary = wash.paint.tiles
+				for at: Vector2i in old:
+					if not (field != null and field.tiles.has(at)) and not (tail != null and tail.tiles.has(at)):
+						_lv.looks.append([old[at].to_mesh(), col, true])
 			continue
 		for m in _lv.chunks.get(k, []):
 			_lv.looks.append([m, col, rich])
@@ -1639,6 +1797,109 @@ func _mesh_of(tris: PackedVector2Array, into: Variant, inks: Variant = null, gri
 func finalize() -> void:
 	clear_preview()
 	_rebuild_mesh()
+
+
+# Watercolor that is still wet. New strokes that touch it run into it and become one with it.
+var wet_until := 0
+var wet_brush: RefCounted = null         # its brush as the pen left it, to go on from
+var wash: RefCounted = null              # while drawing: the brush of the wash this one runs into
+var wash_ink := 1.0                      # and how strong its color may be
+var hidden := false                      # while it is part of the stroke being drawn
+
+
+## The brush after all of the stroke, ready to go on. May take a while, for any thread.
+func brush_so_far() -> RefCounted:
+	var b := _brush_run(full_width())
+	b.feed(points, widths, _bands(), 0, sense)
+	return b
+
+
+## Whether watercolor of this look can flow together with other watercolor.
+func can_flow() -> bool:
+	return not look.is_empty() and not is_highlighter and Brush.value(look, "stay") > 0.0 and is_glaze() and tone_kind == 0 and shape_type == "" and fill_alpha <= 0.001 and not is_dashed \
+		and look_m == Transform2D.IDENTITY and not ["grad", "tint", "twin", "across", "more", "by_none", "offset"].any(func(k: String) -> bool: return look.has(k))
+
+
+## Whether a place is on the stroke or next to it.
+func comes_near(p: Vector2, r: float) -> bool:
+	if not bounds.grow(r).has_point(p):
+		return false
+	if _runs_of != points.size():
+		_find_runs()
+	for k in _runs.size():
+		if _runs[k].grow(r).has_point(p):
+			for i in range(k * RUN, mini(k * RUN + RUN, points.size())):
+				var a := points[i]
+				var b := points[mini(i + 1, points.size() - 1)]
+				var far := widths[i] * 0.5 + r
+				if p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, a, b)) <= far * far:
+					return true
+	return false
+
+
+const MIX := ["mix_r", "mix_g", "mix_b", "mix_a", "mix2_r", "mix2_g", "mix2_b", "mix2_a"]
+
+
+## This wash with another stroke that ran into it, as a new stroke.
+func with_wash(s: Stroke) -> Stroke:
+	var m := render_clone()
+	var n := points.size()
+	var full := maxf(full_width(), 0.01)
+	var mine := Brush.value(look, "opacity") / maxf(s.wash_ink, 0.01)
+	m.look = s.look.duplicate(true)
+	m.points.append_array(s.points)
+	m.widths.append_array(s.widths)
+	if n > 0 and m.points[n].distance_to(m.points[n - 1]) < MIN_SEG * 1.5:
+		m.points[n] += Vector2(MIN_SEG * 1.5, 0.0)
+	var gaps: PackedByteArray = sense.get("gap", PackedByteArray()).duplicate()
+	gaps.resize(m.points.size())
+	gaps[n] = 255
+	var all := {}
+	for k: String in sense.keys() + s.sense.keys():
+		if k == "gap":
+			continue
+		var row := PackedByteArray()
+		var was: PackedByteArray = sense.get(k, PackedByteArray())
+		if not was.is_empty():
+			row = was.duplicate()
+			var last := row[row.size() - 1]
+			while row.size() < n:
+				row.append(last)
+			if k.ends_with("_a") and mine < 0.999:
+				for i in n:
+					row[i] = roundi(row[i] * mine)
+		else:
+			row.resize(n)
+			var at := MIX.find(k)
+			row.fill(clampi(roundi((color[at % 4] if at % 4 < 3 else minf(mine, 1.0)) * 255.0), 0, 255) if at >= 0 else 150)
+		var more: PackedByteArray = s.sense.get(k, PackedByteArray())
+		var fill := more[more.size() - 1] if not more.is_empty() else 150
+		for i in s.points.size():
+			row.append(more[i] if i < more.size() else fill)
+		all[k] = row
+	all["gap"] = gaps
+	m.sense = all
+	m.look_full = 0.0
+	m.look_k = full / maxf(0.0001, m._mean_width())
+	m._recalculate_bounds()
+	return m
+
+
+var later: Array = []                    # what the pen drew, until the finished stroke has been worked out
+
+
+## Like finalize(), for strokes that take long: they are worked out in the background with the part
+## of the page they are in. Until then "later" shows them.
+func finalize_later() -> void:
+	later = live_draw_list().duplicate()
+	mesh = null
+	preview_mesh = null
+	extra_color_meshes = []
+	_lv = null
+	release_standalone_meshes(true)
+	_dirty = false
+	_cold = true
+	_recalculate_bounds()
 
 
 func _rebuild_mesh() -> void:
@@ -2693,6 +2954,7 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 			if (sense[k] as PackedByteArray).size() > 1:
 				p.sense[k].resize(pts_p.size())
 		var j := maxi(0, points.find(pts_p[mini(1, pts_p.size() - 1)]) - 1)
+		var was := -1
 		for i in pts_p.size():
 			while j < points.size() - 1 and pts_p[i].distance_squared_to(points[j + 1]) < pts_p[i].distance_squared_to(points[j]):
 				j += 1
@@ -2701,7 +2963,8 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 			for k: String in sense:
 				var row: PackedByteArray = sense[k]
 				if row.size() > 1:
-					p.sense[k][i] = row[mini(j, row.size() - 1)]
+					p.sense[k][i] = row[mini(j, row.size() - 1)] if k != "gap" or j != was else 0
+			was = j
 	p._recalculate_bounds()
 	p._stale = true
 	return p
@@ -2709,6 +2972,46 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 
 ## Splits this stroke against an eraser circle, returning {"changed": bool, "pieces": Array[Stroke]}.
 func erase_circle(center: Vector2, radius: float) -> Dictionary:
+	return _still_one(_without_circle(center, radius))
+
+
+func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
+	return _still_one(_without_polygon(poly, poly_bounds))
+
+
+# What is left of a wash stays one wash, or its strokes would lie on each other like dry ones.
+func _still_one(got: Dictionary) -> Dictionary:
+	var parts: Array = got["pieces"]
+	if not got["changed"] or parts.size() < 2 or not sense.has("gap"):
+		return got
+	var full := full_width()
+	var m: Stroke = parts[0]
+	var rows := {}
+	for k: String in sense:
+		rows[k] = PackedByteArray()
+	for s: Stroke in parts:
+		for k: String in rows:
+			var row: PackedByteArray = s.sense.get(k, PackedByteArray()).duplicate()
+			var fill := row[row.size() - 1] if not row.is_empty() else 0
+			while row.size() < s.points.size():
+				row.append(0 if k == "gap" else fill)
+			if k == "gap":
+				row[0] = 255
+			rows[k].append_array(row)
+	for i in range(1, parts.size()):
+		m.points.append_array(parts[i].points)
+		m.widths.append_array(parts[i].widths)
+	m.sense = rows
+	m.look_full = 0.0
+	m.look_k = full / maxf(0.0001, m._mean_width())
+	m._stale = true
+	m._mesh_dirty = true
+	m._recalculate_bounds()
+	var out: Array[Stroke] = [m]
+	return {"changed": true, "pieces": out}
+
+
+func _without_circle(center: Vector2, radius: float) -> Dictionary:
 	if not bounds.grow(radius + 2.0).has_point(center):
 		return {"changed": false, "pieces": [self]}
 
@@ -2907,7 +3210,7 @@ func erase_circle(center: Vector2, radius: float) -> Dictionary:
 
 
 ## Splits or clips this stroke against an arbitrary polygon, returning {"changed": bool, "pieces": Array[Stroke]}.
-func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
+func _without_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
 	var pn := poly.size()
 	if pn < 3 or points.is_empty():
 		return {"changed": false, "pieces": [self]}
@@ -3233,7 +3536,7 @@ func read_look(d: Dictionary) -> void:
 	var ls: Variant = d.get("ls")
 	if ls is Dictionary:
 		for k: String in ls:
-			if Brush.INPUTS.has(k) or (k.begins_with("mix") and k.length() < 7):
+			if Brush.INPUTS.has(k) or k == "gap" or (k.begins_with("mix") and k.length() < 7):
 				sense[k] = (ls[k] as PackedByteArray).duplicate() if ls[k] is PackedByteArray else Marshalls.base64_to_raw(str(ls[k]))
 	var c2: Variant = d.get("c2", color)
 	color2 = c2 if c2 is Color else Color.html(str(c2))

@@ -630,7 +630,11 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 				"mix_r": x = lerpf(col.r, 0.96, 0.75 * smoothstep(0.25, 0.8, t))
 				"mix_g": x = lerpf(col.g, 0.55, 0.75 * smoothstep(0.25, 0.8, t))
 				"mix_b": x = lerpf(col.b, 0.2, 0.75 * smoothstep(0.25, 0.8, t))
-				"mix_a": x = 1.0
+				# The other side of the brush gets less of it.
+				"mix2_r": x = lerpf(col.r, 0.96, 0.4 * smoothstep(0.35, 0.95, t))
+				"mix2_g": x = lerpf(col.g, 0.55, 0.4 * smoothstep(0.35, 0.95, t))
+				"mix2_b": x = lerpf(col.b, 0.2, 0.4 * smoothstep(0.35, 0.95, t))
+				"mix_a", "mix2_a": x = 1.0
 			sense[k].append(clampi(roundi(x * 255.0), 0, 255))
 		if fx != 0:
 			var k := PenDynamics.ink_tone(fx, float(st.get("ink_strength", 1.0)), p if use_p else 0.6, v, ang, tilt, run, float(st.get("ink_length", 300.0)))

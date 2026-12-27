@@ -67,7 +67,7 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
 	var gs_counter := 0
 	var hl_form_counter := 0
-	var painted := {}                      # Stroke -> {"name", "id", "area", "glaze"}
+	var painted := {}                      # Stroke -> {"name", "id", "area", "glaze"}, or empty if it is part of another picture
 
 	var page_ids: Array[int] = []
 	# Called every now and then with how far it is (0..1); returning false stops the export.
@@ -108,15 +108,24 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 			_emit_background(parts, canvas, world_rect, scale, force_light)
 
 		# Brushes that are worked out by the graphics card become pictures.
-		var to_paint: Array = []
+		var to_paint := {}
+		var inks: Array = []
 		for item in canvas.draw_order:
-			if item is Stroke and not item.is_highlighter and not painted.has(item) and item.is_rich() and item.bounds.intersects(world_rect):
-				item.ensure_tris()
-				if PaintPictures.is_painted(item):
-					to_paint.append(item)
+			if item is Stroke and not item.is_highlighter and item.bounds.intersects(world_rect):
+				inks.append(item)
+				if not painted.has(item) and item.is_rich():
+					item.ensure_tris()
+					if PaintPictures.is_painted(item):
+						to_paint[item] = true
+			elif item is NoteText and item.get_bounds().intersects(world_rect):
+				inks.append(item)
 		if not to_paint.is_empty():
-			await PaintPictures.take(canvas, to_paint, PAINT_SHARP, func(s: Stroke, area: Rect2, rgb: Image, alpha: Image) -> void:
-				painted[s] = {"name": "/Pt%d" % painted.size(), "id": _add_paint_picture(writer, rgb, alpha), "area": area, "glaze": alpha == null}
+			var sets := PaintPictures.groups(inks, func(s: Stroke) -> bool: return to_paint.has(s))
+			await PaintPictures.take(canvas, sets, PAINT_SHARP, func(strokes: Array, area: Rect2, rgb: Image, alpha: Image) -> void:
+				# The whole group is drawn where its last stroke belongs.
+				for s: Stroke in strokes:
+					painted[s] = {}
+				painted[strokes[-1]] = {"name": "/Pt%d" % painted.size(), "id": _add_paint_picture(writer, rgb, alpha), "area": area, "glaze": alpha == null}
 			)
 
 		# 1. Background highlighters (hl_layer < 0)
@@ -182,7 +191,9 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 						parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
 						_emit_tris(parts, ftris)
 						parts.append("Q\n")
-					if painted.has(s):
+					if painted.has(s) and painted[s].is_empty():
+						pass
+					elif painted.has(s):
 						var pic: Dictionary = painted[s]
 						page_xobjs.append("%s %d 0 R" % [pic["name"], pic["id"]])
 						var pgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, pic["glaze"], gs_counter)

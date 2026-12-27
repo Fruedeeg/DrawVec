@@ -10,12 +10,19 @@ const Papers := preload("res://papers.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
-var _ink_base: ColorRect
+var _glaze_viewport: SubViewport
+var _glaze_parts: Array[Node2D] = []
+var _live_mode := 0
+var _live_stored := false
+var _sel_light_mat: ShaderMaterial
+var _sel_dark_mat: ShaderMaterial
+var _sel_turns: Array = []               # selected ink and selected glazes, taking turns: the even ones are ink
+var _sel_parts: Array[Node2D] = []       # draw what comes after the first turn
+var _sel_glaze_viewport: SubViewport     # like _glaze_viewport, for what is selected
+var _sel_glaze_parts: Array[Node2D] = []
 var _ink_parts: Array[Node2D] = []       # what comes after the first glaze: one for each change
 var _ink_plan: Array = []                # for each of them: [is a glaze, entries of _ink_batches]
 var _ink_glazed := false
-var _live_dark_mat: ShaderMaterial
-var _live_glaze_mat: ShaderMaterial
 
 @export var grid_type: GridType = GridType.NONE
 @export var grid_spacing: float = 32.0
@@ -1366,21 +1373,20 @@ void fragment() {
 	ink_viewport.msaa_2d = msaa_level as Viewport.MSAA
 	add_child(ink_viewport)
 
-	# While glazes are on the page the ink lies on white, or there would be nothing to shine through.
-	# The white is taken out again when the ink is put on the page.
-	_ink_base = ColorRect.new()
-	_ink_base.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_ink_base.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# The code has to be there before the material is used, or it stays without effect.
-	var base_mat := ShaderMaterial.new()
-	base_mat.shader = Shader.new()
-	base_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nvoid fragment() {\n\tCOLOR = vec4(1.0, 1.0, 1.0, 0.0);\n}\n"
-	_ink_base.material = base_mat
-	_ink_base.visible = false
-	ink_viewport.add_child(_ink_base)
+	# Glazes are multiplied with the ink below them. On bare paper there is no ink, so a second
+	# picture collects how much light they let through there.
+	_glaze_viewport = SubViewport.new()
+	_glaze_viewport.disable_3d = true
+	_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_glaze_viewport.size_2d_override_stretch = true
+	_glaze_viewport.size = Vector2i(2, 2)
+	add_child(_glaze_viewport)
+	_glaze_viewport.transparent_bg = true
+	# Pale layers are tiny amounts, and hundreds of them have to add up right.
+	_glaze_viewport.use_hdr_2d = true
 	ink_layer = Node2D.new()
 	ink_layer.draw.connect(_draw_ink)
-	ink_layer.material = Paint.material()
+	ink_layer.material = Paint.stored_material()
 	ink_viewport.add_child(ink_layer)
 
 	ink_shown = TextureRect.new()
@@ -1392,31 +1398,58 @@ void fragment() {
 	ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	const SS_RESOLVE_BODY_GLSL := """
 	vec4 _ss_sample;
+	// While the page moves, the last picture may simply move along, see _carry_ink().
+	vec2 _at = UV * moved.xy + moved.zw;
+	bool _off = _at.x < 0.0 || _at.y < 0.0 || _at.x > 1.0 || _at.y > 1.0;
 	if (ss_factor <= 2.05) {
-		_ss_sample = texture(TEXTURE, UV);
+		_ss_sample = texture(TEXTURE, _at);
 	} else {
 		float _ss_off = (ss_factor >= 3.5) ? 1.0 : ((ss_factor - 1.0) * 0.333333);
 		vec2 _ss_o = TEXTURE_PIXEL_SIZE * _ss_off;
 		_ss_sample = 0.25 * (
-			texture(TEXTURE, UV + vec2(-_ss_o.x, -_ss_o.y)) +
-			texture(TEXTURE, UV + vec2( _ss_o.x, -_ss_o.y)) +
-			texture(TEXTURE, UV + vec2(-_ss_o.x,  _ss_o.y)) +
-			texture(TEXTURE, UV + vec2( _ss_o.x,  _ss_o.y))
+			texture(TEXTURE, _at + vec2(-_ss_o.x, -_ss_o.y)) +
+			texture(TEXTURE, _at + vec2( _ss_o.x, -_ss_o.y)) +
+			texture(TEXTURE, _at + vec2(-_ss_o.x,  _ss_o.y)) +
+			texture(TEXTURE, _at + vec2( _ss_o.x,  _ss_o.y))
 		);
 	}
-	if (over_white > 0.5) {
-		float _ow_a = max(_ss_sample.a, 1.0 - min(_ss_sample.r, min(_ss_sample.g, _ss_sample.b)));
-		_ss_sample = vec4(max(_ss_sample.rgb - vec3(1.0 - _ow_a), vec3(0.0)), _ow_a);
+	// The picture holds pigment, see pigment.gd. The stroke being drawn joins it here, so it mixes
+	// from the first moment on.
+	vec4 _clear = vec4(0.0);
+	if (glazed > 0.5) _clear = texture(glazes, _at);
+	if (_off) {
+		_ss_sample = vec4(0.0);
+		_clear = vec4(0.0);
 	}
+	if (live_mode > 0.5) {
+		vec4 _live = texture(live_ink, UV);
+		if (live_mode > 1.5) {
+			_clear = _live + _clear * (1.0 - _live.a);
+		} else {
+			_ss_sample = _live + _ss_sample * (1.0 - _live.a);
+			_clear *= 1.0 - _live.a;
+		}
+	}
+	if (_clear.a > 0.002) {
+		vec3 _seen = clear_seen(_clear);
+		_ss_sample.rgb *= pigment_clear(_seen);
+		// Where nothing else is: as much color on as little paper as gives this light.
+		float _least = min(_seen.r, min(_seen.g, _seen.b));
+		float _part = (1.0 - _least) * (1.0 - _ss_sample.a);
+		if (_least < 0.999) _ss_sample += vec4(pigment((_seen - _least) / (1.0 - _least)) * _part, _part);
+	}
+	if (_ss_sample.a > 0.0005) _ss_sample.rgb = pigment_color(_ss_sample.rgb / _ss_sample.a) * _ss_sample.a;
 """
+	const INK_UNIFORMS := "uniform float ss_factor = 1.0;\nuniform float glazed = 0.0;\nuniform float live_mode = 0.0;\nuniform vec4 moved = vec4(1.0, 1.0, 0.0, 0.0);\nuniform sampler2D glazes : filter_linear, repeat_disable;\nuniform sampler2D live_ink : filter_linear, repeat_disable;\n" + Paint.Pigment.CODE
+	var ss_body := SS_RESOLVE_BODY_GLSL
 	if _shared_ink_light_shader == null:
 		_shared_ink_light_shader = Shader.new()
-		_shared_ink_light_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nuniform float over_white = 0.0;\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + "\tCOLOR = _ss_sample;\n}\n"
+		_shared_ink_light_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + INK_UNIFORMS + "void fragment() {\n" + ss_body + "\tCOLOR = _ss_sample;\n}\n"
 	_ink_light_mat = ShaderMaterial.new()
 	_ink_light_mat.shader = _shared_ink_light_shader
 	if _shared_ink_dark_shader == null:
 		_shared_ink_dark_shader = Shader.new()
-		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nuniform float ss_factor = 1.0;\nuniform float over_white = 0.0;\n" + DARK_ADAPT_GLSL + "\nvoid fragment() {\n" + SS_RESOLVE_BODY_GLSL + """	vec4 tex = _ss_sample;
+		_shared_ink_dark_shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\n" + INK_UNIFORMS + DARK_ADAPT_GLSL + "\nvoid fragment() {\n" + ss_body + """	vec4 tex = _ss_sample;
 	if (tex.a <= 0.0005) {
 		COLOR = vec4(0.0);
 	} else {
@@ -1443,6 +1476,13 @@ void fragment() {
 	live_ink_layer = Node2D.new()
 	live_ink_layer.draw.connect(_draw_live_ink)
 	live_ink_layer.material = Paint.material()
+	_held_layer = Node2D.new()
+	_held_layer.draw.connect(func() -> void:
+		if _live_mode == 2:
+			_held_layer.draw_set_transform(-_render_origin() * zoom, 0.0, Vector2(zoom, zoom))
+			_draw_held(_held_layer, true)
+	)
+	live_ink_viewport.add_child(_held_layer)
 	live_ink_viewport.add_child(live_ink_layer)
 
 	_sel_live_aa_ink_node = Node2D.new()
@@ -1460,14 +1500,16 @@ void fragment() {
 	live_ink_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	live_ink_shown.visible = false
 	_live_ink_mat = ShaderMaterial.new()
-	_live_ink_mat.shader = _shared_ink_light_shader
-	_live_ink_mat.set_shader_parameter("ss_factor", 1.0)
+	_live_ink_mat.shader = Shader.new()
+	_live_ink_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_premul_alpha;\nvoid fragment() {\n\tCOLOR = texture(TEXTURE, UV);\n}\n"
 	live_ink_shown.material = _live_ink_mat
-	_live_dark_mat = ShaderMaterial.new()
-	_live_dark_mat.shader = _shared_ink_dark_shader
-	_live_glaze_mat = ShaderMaterial.new()
-	_live_glaze_mat.shader = Shader.new()
-	_live_glaze_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_mul;\nvoid fragment() {\n\tvec4 t = texture(TEXTURE, UV);\n\tCOLOR = vec4(t.rgb + vec3(1.0 - t.a), 1.0);\n}\n"
+	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+		m.set_shader_parameter("live_ink", live_ink_viewport.get_texture())
+		m.set_shader_parameter("glazes", _glaze_viewport.get_texture())
+	_sel_light_mat = ShaderMaterial.new()
+	_sel_light_mat.shader = _shared_ink_light_shader
+	_sel_dark_mat = ShaderMaterial.new()
+	_sel_dark_mat.shader = _shared_ink_dark_shader
 	add_child(live_ink_shown)
 
 	_sel_live_node = Node2D.new()
@@ -1959,6 +2001,8 @@ func _commit_viewport_resize() -> void:
 		eff_ss = clampf(float(supersample), 1.0, maxf(1.0, 3.0 / maxf(1.0, base_eff)))
 	if _nav_ss_limit > 0.0:
 		eff_ss = minf(eff_ss, _nav_ss_limit)
+	if _rest_ss_limit > 0.0:
+		eff_ss = minf(eff_ss, _rest_ss_limit)
 	var max_ink_side := 4096 if (OS.get_name() in ["iOS", "Android"]) else 6144
 	var target_ink_vp := Vector2i(
 		mini(max_ink_side, maxi(1, roundi(float(phys.x) * eff_ss))),
@@ -2102,7 +2146,7 @@ func _apply_dark_mode_materials() -> void:
 	if ink_shown != null:
 		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
 	if ink_layer != null:
-		ink_layer.material = Paint.material(dark_mode)
+		ink_layer.material = Paint.stored_material(false, dark_mode)
 	if text_editor != null:
 		text_editor.dark_mode = dark_mode
 		text_editor.queue_redraw()
@@ -2289,12 +2333,13 @@ func _refresh_static_selection_layers() -> void:
 	if need_ink and ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_flat_invalidate()
-		ink_layer.queue_redraw()
+		_ask_ink()
 
 
 func _begin_selection_live_proxy() -> void:
 	if _sel_live_node == null or not _has_selection():
 		return
+	_let_go_held()
 	_detach_selected_strokes_for_edit()
 	_sel_live_active = true
 	_sel_live_ro = _render_origin()
@@ -2379,6 +2424,7 @@ func prewarm_dark_mode_shaders() -> void:
 func _refresh_dark_mode_only() -> void:
 	if viewport == null or _tab_hibernated:
 		return
+	_let_go_held()
 	_update_grid_shader()
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_flat_invalidate()
@@ -2524,7 +2570,7 @@ func _refresh() -> void:
 		if not ink_empty or not _ink_vp_was_empty:
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 			_flat_invalidate()
-			ink_layer.queue_redraw()
+			_ask_ink()
 			_ink_vp_was_empty = ink_empty
 	_sync_live_ink_viewport()
 	overlay.queue_redraw()
@@ -2559,11 +2605,12 @@ func _flush_navigation_refresh() -> void:
 	if _batches_dirty or not _mid_hl_strokes.is_empty() or (hl_composite != null and hl_composite.visible):
 		_refresh_highlighters()
 	if ink_viewport != null:
-		var ink_empty := not _has_visible_ink(_visible_world_rect())
-		if not ink_empty or not _ink_vp_was_empty:
+		var carried := _carry_ink()
+		var ink_empty := not carried and not _has_visible_ink(_pick_ink_area())
+		if not carried and (not ink_empty or not _ink_vp_was_empty):
 			ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 			_flat_invalidate()
-			ink_layer.queue_redraw()
+			_ask_ink()
 			_ink_vp_was_empty = ink_empty
 	_sync_live_ink_viewport()
 	overlay.queue_redraw()
@@ -2607,7 +2654,26 @@ func _get_live_aa_msaa_enum() -> Viewport.MSAA:
 
 func _uses_live_ink_viewport() -> bool:
 	# Brushes that need their own shader can't be drawn on the overlay, whatever is set.
-	return (live_stroke_aa > 0 or (live != null and live.has_grit())) and live_ink_viewport != null and live_ink_shown != null
+	return (live_stroke_aa > 0 or (live != null and live.has_grit()) or (not _held.is_empty() and _held_mode(null) > 0)) and live_ink_viewport != null and live_ink_shown != null
+
+
+# Whether the stroke being drawn mixes with the ink it lies on. Plain solid lines just cover it.
+func _live_mixes() -> bool:
+	return live != null and not live.is_highlighter and (live.has_grit() or (not _held.is_empty() and _held_mode(null) == 1)) and _uses_live_ink_viewport()
+
+
+# Lets the stroke being drawn take part in the ink picture. 0: no, 1: as paint, 2: as clear ink.
+func _set_live_mode(mode: int) -> void:
+	if mode == _live_mode:
+		return
+	_live_mode = mode
+	live_ink_viewport.use_hdr_2d = mode == 2
+	live_ink_layer.material = Paint.material() if mode == 0 else (Paint.wet_material() if mode == 2 and watch_dry else Paint.stored_material(mode == 2, dark_mode))
+	_held_layer.material = Paint.wet_material(true)
+	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+		m.set_shader_parameter("live_mode", float(mode))
+	if mode > 0:
+		_keep_live_area()
 
 
 func _has_sel_live_aa_ink() -> bool:
@@ -2645,12 +2711,16 @@ func set_live_stroke_aa(level: int) -> void:
 
 
 func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
-	var need_live := _uses_live_ink_viewport() and live != null and not live.is_highlighter
+	if live == null and _joined != null:
+		_leave_wash()
+	var inked := live != null and not live.is_highlighter
+	var need_live := _uses_live_ink_viewport() and (inked or not _held.is_empty())
 	var need_sel := _has_sel_live_aa_ink()
 	if live_ink_layer != null:
 		if live_ink_layer.visible and not need_live:
 			live_ink_layer.queue_redraw()
 		live_ink_layer.visible = need_live
+	_set_live_mode(maxi(_held_mode(live if inked else null), 0) if need_live and not need_sel else 0)
 	if not need_live and not need_sel:
 		if live_ink_shown != null:
 			live_ink_shown.visible = false
@@ -2670,32 +2740,66 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	var want_msaa := _get_live_aa_msaa_enum()
 	if live_ink_viewport.msaa_2d != want_msaa:
 		live_ink_viewport.msaa_2d = want_msaa
-	live_ink_shown.visible = true
-	# A glaze mixes with the page from the first moment on.
-	live_ink_shown.material = _live_ink_mat if not (need_live and live.is_glaze()) else (_live_dark_mat if dark_mode else _live_glaze_mat)
+	live_ink_shown.visible = _live_mode == 0
+	if need_live and not need_sel:
+		_keep_live_area()
+	else:
+		_clip_to(live_ink_shown, Rect2())
+	# Selected ink keeps its mixed colors while it moves, so it is held as pigment too.
+	_live_stored = need_sel or _live_mode > 0
+	if _live_mode == 0:
+		live_ink_layer.material = Paint.stored_material(false, dark_mode) if need_sel else (Paint.material() if live != null and live.has_grit() else null)
+	if need_sel:
+		_sel_live_aa_ink_node.material = Paint.stored_material(false, dark_mode)
+		if _sel_turns.size() > 1:
+			for n in _sel_glaze_parts:
+				n.transform = _sel_live_aa_ink_node.transform
+			_sel_glaze_viewport.size = live_ink_viewport.size
+			_sel_glaze_viewport.size_2d_override = live_ink_viewport.size_2d_override
+			_sel_glaze_viewport.msaa_2d = live_ink_viewport.msaa_2d
+			_sel_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	live_ink_shown.material = (_sel_dark_mat if dark_mode else _sel_light_mat) if need_sel else _live_ink_mat
 	if _sel_live_aa_ink_node != null:
 		_sel_live_aa_ink_node.visible = need_sel
 	live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	if redraw_live:
 		live_ink_layer.queue_redraw()
+		_held_layer.queue_redraw()
+
+
+func _keep_live_area() -> void:
+	var area := _live_area()
+	if _live_mode > 0:
+		if area.has_area():
+			_flat_keep(area)
+		else:
+			_flat_invalidate()
+	else:
+		_clip_to(live_ink_shown, Rect2((area.position - _render_origin()) * zoom, area.size * zoom).grow(3.0) if area.has_area() else area)
 
 
 func _draw_live_ink() -> void:
-	if live == null or live.is_highlighter or not _uses_live_ink_viewport():
+	if not _uses_live_ink_viewport():
+		return
+	var ro := _render_origin()
+	live_ink_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+	if _live_mode != 2:
+		_draw_held(live_ink_layer, _live_stored)
+	if live == null or live.is_highlighter:
 		return
 	live.update_mesh()
 	if not live.has_geometry():
 		return
-	var ro := _render_origin()
-	live_ink_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
-	var disp_col := _display_color(live.color)
+	# In the ink picture it gets its dark version with everything else.
+	var as_is := _live_stored
+	var disp_col := live.color if as_is else _display_color(live.color)
 	if live.has_fill_geometry():
 		live_ink_layer.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
 	for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
 		if live.has_fill_geometry() and m != Transform2D.IDENTITY:
 			live_ink_layer.draw_mesh(live.fill_mesh, null, m, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
 		for e in live.live_draw_list():
-			live_ink_layer.draw_mesh(e[0], null, m, e[1] if e.size() > 2 and e[2] else _display_color(e[1]))
+			live_ink_layer.draw_mesh(e[0], null, m, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
 	live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
@@ -2777,20 +2881,81 @@ var _flat_parts: Array[Control] = []
 var _flat_timer: Timer = null
 var _flat_on := false
 var _flat_dirty_frame := 0
+var _flat_spot := Rect2()          # where the baked image is out of date, on the screen
+var _live_seen := Rect2()
+var _live_seen_to := 0
+var _live_seen_of: Stroke = null
 
 
 func _flat_invalidate() -> void:
 	if _flat_on:
 		_flat_on = false
+		_flat_spot = Rect2()
 		_flat_shown.visible = false
-		for n: CanvasItem in [shown, hl_composite, ink_shown]:
+		for n: Control in [shown, hl_composite, ink_shown]:
 			n.visibility_layer = 1
+			_clip_to(n, Rect2())
+	_flat_changed()
+
+
+# The page changed only here. The baked image stays, and the layers are put together again just in
+# this spot, which is all a pen stroke needs.
+func _flat_keep(area: Rect2) -> void:
+	if not _flat_on:
+		_flat_invalidate()
+		return
+	if area.has_area():
+		var at := Rect2((area.position - _render_origin()) * zoom, area.size * zoom).grow(3.0).intersection(Rect2(Vector2.ZERO, size))
+		if at.has_area() and not _flat_spot.encloses(at):
+			# In steps, so that it doesn't change with every move of the pen.
+			at = Rect2(at.position.snapped(Vector2(32, 32)) - Vector2(32, 32), Vector2.ZERO).expand(at.end.snapped(Vector2(32, 32)) + Vector2(32, 32))
+			var first := not _flat_spot.has_area()
+			_flat_spot = at if first else _flat_spot.merge(at)
+			for n: Control in [shown, hl_composite, ink_shown]:
+				n.visibility_layer = 1
+				_clip_to(n, _flat_spot)
+	_flat_changed()
+
+
+static func _clip_to(n: Control, spot: Rect2) -> void:
+	RenderingServer.canvas_item_set_custom_rect(n.get_canvas_item(), spot.has_area(), spot)
+	RenderingServer.canvas_item_set_clip(n.get_canvas_item(), spot.has_area())
+
+
+# Where the stroke being drawn is, and those that still wait to join the page. Empty: anywhere.
+func _live_area() -> Rect2:
+	if not aids.matrices().is_empty():
+		return Rect2()
+	var out := Rect2()
+	for s in _held:
+		out = out.merge(s.bounds) if out.has_area() else s.bounds
+	if live != null:
+		var n := live.points.size()
+		var from := maxi(0, _live_seen_to - 200)
+		if live != _live_seen_of or live.shape_type != "" or n < _live_seen_to:
+			_live_seen_of = live
+			_live_seen = Rect2(live.points[0], Vector2.ZERO) if n > 0 else Rect2()
+			from = 0
+		_live_seen_to = n
+		for i in range(from, n):
+			_live_seen = _live_seen.expand(live.points[i])
+		var all := _live_seen
+		for p in live.preview_points():
+			all = all.expand(p)
+		all = all.grow(live.edge_reach() + 2.0)
+		out = out.merge(all) if out.has_area() else all
+	if _joined != null:
+		out = out.merge(_joined.bounds) if out.has_area() else _joined.bounds
+	return out
+
+
+func _flat_changed() -> void:
 	_flat_dirty_frame = Engine.get_process_frames()
 	if not _history_check_queued:
 		_history_check_queued = true
 		_check_history.call_deferred()
 	if _flat_timer != null and is_inside_tree():
-		_flat_timer.start()
+		_flat_timer.start(FLAT_DELAY)
 
 
 var _history_check_queued := false
@@ -2815,7 +2980,7 @@ func _check_history() -> void:
 # ---- Lower ink resolution while the page moves, only on devices that cannot keep up.
 # Weak graphics chips spend most of a panning frame on the supersampled ink image; nobody
 # can see that detail in motion. Sharpness returns as soon as the page rests.
-var adaptive_nav_quality := true
+var move_mode := 1                 # 0: always sharp, 1: when the device needs it, 2: always the quick way
 var _nav_ss_limit := 0.0          # 0 = full quality
 var _nav_last_usec := 0
 var _nav_last_frame := 0
@@ -2825,7 +2990,7 @@ var _nav_slow_msec := 0
 
 
 func _track_nav_speed() -> void:
-	if not adaptive_nav_quality or _live_resizing or supersample <= 1:
+	if move_mode == 0 or _live_resizing:
 		return
 	var now := Time.get_ticks_usec()
 	var frame := Engine.get_process_frames()
@@ -2835,7 +3000,7 @@ func _track_nav_speed() -> void:
 		var target := 1000.0 / (hz if hz > 20.0 else 60.0)
 		if Engine.max_fps > 0:
 			target = maxf(target, 1000.0 / Engine.max_fps)
-		_nav_slow_score = clampi(_nav_slow_score + (1 if ms > maxf(26.0, target * 1.7) else -1), 0, 8)
+		_nav_slow_score = clampi(_nav_slow_score + ((3 if ms > 90.0 else 1) if ms > maxf(26.0, target * 1.7) else -1), 0, 8)
 		if _nav_slow_score >= 6 and not _nav_is_slow:
 			_nav_is_slow = true
 			_nav_slow_msec = Time.get_ticks_msec()
@@ -2845,15 +3010,439 @@ func _track_nav_speed() -> void:
 			_nav_is_slow = false   # try full quality again now and then
 	_nav_last_usec = now
 	_nav_last_frame = frame
-	if _nav_is_slow and _nav_ss_limit == 0.0:
-		_nav_ss_limit = 1.0
-		_commit_viewport_resize()
+	if _nav_ss_limit == 0.0 and (_is_ink_slow() or move_mode == 2 or _ink_work() > _work_limit(true)):
+		# With really a lot of paint, softer still.
+		var to := 0.6 if _ink_work(1.0) > _work_limit(true) * 2.5 else 1.0
+		if to < supersample:
+			_nav_ss_limit = to
+			_commit_viewport_resize()
 
 
 func _end_nav_quality() -> void:
-	if _nav_ss_limit != 0.0:
+	var rest := _pick_rest_ss()
+	if _nav_ss_limit != 0.0 or rest != _rest_ss_limit:
 		_nav_ss_limit = 0.0
+		_ink_exact = true
+		_rest_ss_limit = rest
 		_commit_viewport_resize()
+	elif _carried:
+		_ink_exact = true
+		_redraw_ink_picture()
+
+
+# ---- Keeping up with a lot of paint. Three things cost time on a graphics chip: many layers of
+# paint, many pixels, and drawing them again and again. So the finished picture is used for as long
+# as possible, and how sharp it is follows from how much there is to draw.
+
+var paint_detail := 1:             # 0: no light on the ridges of paint, for all pages
+	set(v):
+		paint_detail = v
+		Paint.set_detail(float(v))
+var fine_pick := true              # brushes that take color along look at several places below them
+var fast_lift := 1                 # 0: no, 1: when the device needs it, 2: always. See _hold_stroke()
+var _paint_layers := 0.0           # how often paint covers the screen right now
+var _carried := false              # the picture on screen is an older one that was moved
+var _ink_area := Rect2()           # the part of the page in the ink picture
+var _ink_full := true              # a whole new picture has been asked for
+var _ink_add: Array[Stroke] = []   # strokes that are drawn into the one there is
+var _ink_add_done := false
+var _ink_add_node: Node2D = null
+var _clear_add_node: Node2D = null
+var _ink_touched: Array = []       # parts of the page that got strokes this way
+var _ink_exact := false            # the next one shows just the screen, however the page moves
+var _ink_outdated := false         # there are finished strokes that are not in it yet
+var _moved_to := Vector4(1.0, 1.0, 0.0, 0.0)
+var _view_was := Rect2()
+var _view_usec := 0
+var _view_move := Vector2.ZERO
+var _view_zoom := 0.0
+var _ink_drawn_zoom := 0.0
+var _ink_drawn_msec := 0
+var _ink_frame_ms := 0.0           # how long a new ink picture holds everything up, at most
+static var _paint_speed := 2.0        # millions of pixels of paint this device draws in a millisecond, learned
+static var _ink_slow := 0          # rises when that takes too long, sinks when it doesn't
+var _rest_ss_limit := 0.0          # 0 = full quality
+var _held: Array[Stroke] = []      # finished strokes that are still drawn over the ink picture
+var _held_layers := 0.0
+var _finish_cost := {}             # look of a pen -> microseconds per point, for a finished stroke
+var _held_verts := 0
+var _held_timer: Timer = null
+var _watch_left := 0
+var _watch_usec := 0
+var _watch_ms := 0.0
+var _watch_work := 0.0
+
+
+# Millions of pixels of paint for one new ink picture.
+func _ink_work(ss := -1.0) -> float:
+	if ink_viewport == null:
+		return 0.0
+	var px := float(ink_viewport.size.x) * ink_viewport.size.y if ss < 0.0 else _get_physical_canvas_size(size.max(Vector2.ONE)).x * float(_get_physical_canvas_size(size.max(Vector2.ONE)).y) * ss * ss
+	return _paint_layers * px / 1e6
+
+
+func _is_ink_slow() -> bool:
+	return _nav_is_slow or _ink_slow >= 3
+
+
+func _work_limit(moving: bool) -> float:
+	return _paint_speed * (14.0 if moving else 110.0)
+
+
+func _pick_rest_ss() -> float:
+	if move_mode == 0 or supersample <= 1:
+		return 0.0
+	var most := _work_limit(false)
+	# Only back to full sharpness when that clearly fits, or it would go back and forth.
+	if _ink_work(supersample) <= most * (0.7 if _rest_ss_limit > 0.0 else 1.0):
+		return 0.0
+	return 1.4 if _ink_work(1.4) <= most else 1.0
+
+
+# The whole ink picture will be drawn anew.
+func _ask_ink() -> void:
+	_ink_full = true
+	if not _ink_add.is_empty():
+		_ink_add = []
+		_ink_add_node.visible = false
+		_clear_add_node.visible = false
+		ink_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+		_glaze_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	ink_layer.visible = true
+	ink_layer.queue_redraw()
+
+
+# New strokes that lie on top of everything are simply drawn into the picture there is. However full
+# the page is, that costs no more than the strokes themselves.
+func _add_to_ink(list: Array[Stroke]) -> bool:
+	if list.is_empty() or _ink_full or _batches_dirty or _carried or _sel_live_active or _live_resizing or _ink_drawn_zoom != zoom or draw_order.size() < list.size():
+		return false
+	if not _detached_selected_ink.is_empty() or not _erase_dynamic_ink.is_empty() or not _top_hl_strokes.is_empty() or _is_editing_text() or not _ink_area.is_equal_approx(_visible_world_rect()):
+		return false
+	var glaze := list[0].is_glaze()
+	if glaze and not _ink_glazed:
+		return false
+	var painted := glaze
+	for i in list.size():
+		var s := list[i]
+		if draw_order[draw_order.size() - list.size() + i] != s or s.is_highlighter or s.hidden or s.is_glaze() != glaze or not s.later.is_empty():
+			return false
+		painted = painted or s.has_grit()
+	if _ink_add_node == null:
+		for vp: SubViewport in [ink_viewport, _glaze_viewport]:
+			var n := Node2D.new()
+			n.draw.connect(_draw_ink_add.bind(n))
+			vp.add_child(n)
+		_ink_add_node = ink_viewport.get_child(-1)
+		_clear_add_node = _glaze_viewport.get_child(-1)
+	if _ink_add_done:
+		_ink_add = []
+		_ink_add_done = false
+	elif not _ink_add.is_empty() and _ink_add[0].is_glaze() != glaze:
+		return false
+	if _ink_add.is_empty():
+		for n: Node2D in [ink_layer] + _ink_parts + _glaze_parts:
+			n.visible = false
+	var area := list[0].bounds
+	var screen := maxf(size.x * size.y, 1.0)
+	for s in list:
+		_ink_add.append(s)
+		area = area.merge(s.bounds)
+		if painted:
+			_paint_layers += s.ink_area() * zoom * zoom / screen * (2.0 if glaze else 1.0)
+		if _stroke_to_chunk.has(s) and not _ink_touched.has(_stroke_to_chunk[s]):
+			_ink_touched.append(_stroke_to_chunk[s])
+	painted = painted or _ink_add.any(func(s: Stroke) -> bool: return s.has_grit())
+	_ink_add_node.visible = not glaze
+	_ink_add_node.material = Paint.stored_material(false, dark_mode) if painted else Paint.stored_plain_material()
+	_clear_add_node.visible = _ink_glazed
+	_clear_add_node.material = Paint.stored_material(true) if glaze else Paint.cover_material(not painted)
+	for n: Node2D in [_ink_add_node, _clear_add_node]:
+		if n.visible:
+			n.queue_redraw()
+	if not glaze:
+		ink_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if _ink_glazed:
+		_glaze_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+		_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_keep(area)
+	return true
+
+
+func _draw_ink_add(on: Node2D) -> void:
+	on.draw_set_transform(-_render_origin() * zoom, 0.0, Vector2(zoom, zoom))
+	for s in _ink_add:
+		s.ensure_mesh()
+		if s.has_fill_geometry():
+			on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+		if s.mesh != null:
+			on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+		_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, false)
+	_ink_add_done = true
+
+
+func _redraw_ink_picture() -> void:
+	if ink_viewport == null:
+		return
+	ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	_flat_invalidate()
+	_ask_ink()
+
+
+# Moves the picture there is along with the page instead of drawing a new one. While the page moves,
+# each new picture shows more than the screen, mostly on the side the page is heading for, so there
+# is always ink waiting at the edges. It has no more pixels than usual and is a bit softer instead.
+func _carries_ink() -> bool:
+	if move_mode == 0 or _live_resizing or _sel_live_active or not _held.is_empty() or live != null:
+		return false
+	return move_mode == 2 or _is_ink_slow() or _ink_work() >= _work_limit(true)
+
+
+func _carry_ink() -> bool:
+	_track_view()
+	if _batches_dirty or _ink_vp_was_empty or _ink_drawn_zoom <= 0.0 or not _carries_ink():
+		return false
+	var k := _ink_drawn_zoom / zoom
+	if k > 2.2 or k < 0.45 or not _ink_area.encloses(_visible_world_rect().grow(-0.75 / zoom)):
+		return false
+	var age := Time.get_ticks_msec() - _ink_drawn_msec
+	# Zoomed quite a bit since, or strokes have been finished in the background.
+	if (k < 0.7 or k > 1.5 or _ink_outdated) and age > clampf(_ink_frame_ms * 5.0, 150.0, 700.0):
+		return false
+	_place_ink()
+	return true
+
+
+# How fast the page moves, in page units and zoom steps per millisecond.
+func _track_view() -> void:
+	var now := Time.get_ticks_usec()
+	var view := _visible_world_rect()
+	var ms := (now - _view_usec) / 1000.0
+	if ms > 250.0 or _view_was.size.x <= 0.0:
+		_view_move = Vector2.ZERO
+		_view_zoom = 0.0
+	elif ms > 0.5:
+		var f := clampf(ms / 60.0, 0.25, 0.8)
+		_view_move = _view_move.lerp((view.get_center() - _view_was.get_center()) / ms, f)
+		_view_zoom = lerpf(_view_zoom, log(view.size.x / _view_was.size.x) / ms, f)
+	else:
+		return
+	_view_was = view
+	_view_usec = now
+
+
+# The part of the page the next ink picture should show.
+func _pick_ink_area() -> Rect2:
+	var view := _visible_world_rect()
+	if _ink_exact or Time.get_ticks_msec() - _last_nav_msec > 100 or not _carries_ink():
+		return view
+	var ahead := clampf(_ink_frame_ms * 5.0, 160.0, 600.0)
+	var to := (_view_move * ahead).clamp(-view.size, view.size)
+	var out := clampf(exp(_view_zoom * ahead) - 1.0, 0.0, 0.8)
+	return view.merge(Rect2(view.position + to, view.size)).grow_individual(view.size.x * (0.05 + out * 0.5), view.size.y * (0.05 + out * 0.5), view.size.x * (0.05 + out * 0.5), view.size.y * (0.05 + out * 0.5))
+
+
+# Shows the part of the ink picture that belongs on the screen.
+func _place_ink() -> void:
+	var view := _visible_world_rect()
+	var to := Vector4(1.0, 1.0, 0.0, 0.0)
+	_carried = not _ink_area.is_equal_approx(view) or _ink_outdated
+	if _carried:
+		var k := view.size / _ink_area.size
+		var by := (view.position - _ink_area.position) / _ink_area.size
+		to = Vector4(k.x, k.y, by.x, by.y)
+	if to != _moved_to:
+		_moved_to = to
+		_set_moved(to)
+
+
+func _set_moved(to: Vector4) -> void:
+	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+		m.set_shader_parameter("moved", to)
+
+
+# A new ink picture is being drawn: from here on the frames show what it costs.
+func _note_ink_drawn() -> void:
+	_ink_area = _pick_ink_area()
+	_ink_exact = false
+	_ink_outdated = false
+	_ink_drawn_zoom = zoom
+	_ink_drawn_msec = Time.get_ticks_msec()
+	# What the layers draw stays the same, only the picture looks at a larger part of the page.
+	var view := _visible_world_rect()
+	var part := view.size / _ink_area.size
+	var look := Transform2D(Vector2(part.x, 0.0), Vector2(0.0, part.y), (view.position - _ink_area.position) * zoom * part)
+	if not look.is_equal_approx(ink_viewport.canvas_transform):
+		ink_viewport.canvas_transform = look
+		_glaze_viewport.canvas_transform = look
+	_place_ink()
+	if _watch_left <= 0:
+		_watch_left = 3
+		_watch_ms = 0.0
+		_watch_usec = 0
+		get_tree().process_frame.connect(_watch_ink_frame, CONNECT_ONE_SHOT)
+	_forget_held()
+
+
+func _forget_held() -> void:
+	if not _held.is_empty():
+		for s in _held:
+			s.later = []
+		_held.clear()
+		_held_layers = 0.0
+		_held_verts = 0
+		_sync_live_ink_viewport()
+
+
+# What was learned about this device is kept, so the next start is quick from the first moment on.
+const SPEED_FILE := "user://device_speed.cfg"
+static var _speed_kept := -1.0     # as in the file, 0: there is none
+
+
+static func _load_speed() -> void:
+	if _speed_kept < 0.0:
+		var f := ConfigFile.new()
+		_speed_kept = clampf(float(f.get_value("paint", "speed", 0.0)), 0.0, 20.0) if f.load(SPEED_FILE) == OK else 0.0
+		if _speed_kept > 0.0:
+			_paint_speed = maxf(_speed_kept, 0.005)
+
+
+static func _keep_speed() -> void:
+	if absf(_paint_speed - _speed_kept) > _speed_kept * 0.4:
+		_speed_kept = _paint_speed
+		var f := ConfigFile.new()
+		f.set_value("paint", "speed", _paint_speed)
+		f.save(SPEED_FILE)
+
+
+func _watch_ink_frame() -> void:
+	if not is_inside_tree():
+		_watch_left = 0
+		return
+	var now := Time.get_ticks_usec()
+	if _watch_usec > 0:
+		_watch_ms = maxf(_watch_ms, (now - _watch_usec) / 1000.0)
+		_watch_left -= 1
+	else:
+		_watch_work = _ink_work()
+	_watch_usec = now
+	if _watch_left > 0:
+		get_tree().process_frame.connect(_watch_ink_frame, CONNECT_ONE_SHOT)
+		return
+	_ink_frame_ms = lerpf(_ink_frame_ms, _watch_ms, 0.5)
+	var hz := DisplayServer.screen_get_refresh_rate()
+	var target := maxf(1000.0 / (hz if hz > 20.0 else 60.0), 1000.0 / Engine.max_fps if Engine.max_fps > 0 else 0.0)
+	var slow := _watch_ms > maxf(30.0, target * 2.2)
+	_ink_slow = clampi(_ink_slow + ((3 if _watch_ms > 100.0 else 1) if slow else -1), 0, 5)
+	if _watch_work > 1.0:
+		_paint_speed = clampf(lerpf(_paint_speed, _watch_work / (_watch_ms - 8.0), 0.6) if slow else lerpf(_paint_speed, maxf(_paint_speed, _watch_work / _watch_ms), 0.2), 0.005, 20.0)
+
+
+# Lifting the pen would mean a whole new ink picture, just for one more stroke. When that takes too
+# long, finished strokes stay in the small picture of the stroke being drawn, where they look the
+# same, and join the others as soon as the pen rests. 0: plain ink, 1: paint, 2: clear ink.
+static func _held_kind(s: Stroke) -> int:
+	return 2 if s.is_glaze() else (1 if s.has_grit() else 0)
+
+
+# How all of them are drawn together, or -1 where that can't work.
+func _held_mode(with: Stroke) -> int:
+	var mode := _held_kind(with) if with != null else -1
+	for s in _held:
+		var k := _held_kind(s)
+		if mode < 0:
+			mode = k
+		elif k != mode:
+			if k == 2 or mode == 2:
+				return -1
+			mode = 1
+	return maxi(mode, 0)
+
+
+func _hold_stroke(s: Stroke, mask: int) -> bool:
+	if mask != 4 or s == null or s.is_highlighter or _batches_dirty or _sel_live_active or _carried or not aids.matrices().is_empty():
+		return false
+	if draw_order.is_empty() or (draw_order[-1] != s and not s.is_glaze()) or live_ink_viewport == null or _live_resizing or _held.has(s):
+		return false
+	var dries := watch_dry and s.can_flow()
+	if fast_lift < 2 and not dries and _held.is_empty() and s.later.is_empty():
+		var just: Array[Stroke] = [s]
+		if _add_to_ink(just):
+			_sync_live_ink_viewport()
+			overlay.queue_redraw()
+			return true
+	if fast_lift == 0 and not dries:
+		return false
+	if fast_lift == 1 and not dries and s.later.is_empty() and not _held.any(func(o: Stroke) -> bool: return not o.later.is_empty()) and not _is_ink_slow() and _ink_work() < _work_limit(true):
+		return false
+	if _held_mode(s) < 0:
+		return false
+	var screen := maxf(size.x * size.y, 1.0)
+	_held_layers += s.ink_area() * zoom * zoom / screen
+	_held_verts += s.cached_tris.size()
+	_held.append(s)
+	if _held.size() > 60 or _held_verts > 60000 or (_held_layers > 0.5 and _held_mode(null) > 0):
+		return false
+	if _held_timer == null:
+		_held_timer = Timer.new()
+		_held_timer.one_shot = true
+		_held_timer.timeout.connect(_on_held_rest)
+		add_child(_held_timer)
+	if dries:
+		_start_drying()
+	_held_timer.start(0.9 if s.later.is_empty() else 0.03)
+	_sync_live_ink_viewport()
+	overlay.queue_redraw()
+	return true
+
+
+func _on_held_rest() -> void:
+	if _held.is_empty():
+		return
+	var waits := false
+	for s in _held:
+		if not s.later.is_empty() and _stroke_to_chunk.has(s) and _stroke_to_chunk[s]["dirty"]:
+			_want_chunk(_stroke_to_chunk[s], 0)
+			waits = true
+	if live != null or waits or _dry_from >= 0:
+		_held_timer.start(0.12 if waits else 0.6)
+		return
+	_let_go_held()
+
+
+func _let_go_held() -> void:
+	if not _held.is_empty():
+		if _add_to_ink(_held):
+			_forget_held()
+			return
+		_redraw_ink_picture()
+
+
+# A new stroke begins. Clear ink and paint can't share the small picture.
+func _make_room_for_live() -> void:
+	if live == null or live.is_highlighter:
+		return
+	if _carried or (not _held.is_empty() and _held_mode(live) < 0):
+		_ink_exact = true
+		_redraw_ink_picture()
+
+
+# The strokes in _held, on whatever shows the stroke being drawn.
+func _draw_held(on: CanvasItem, as_is: bool) -> void:
+	for s in _held:
+		if not s.later.is_empty():
+			for e: Array in s.later:
+				on.draw_mesh(e[0], null, Transform2D.IDENTITY, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
+			continue
+		s.ensure_mesh()
+		if not s.has_geometry():
+			continue
+		var c := s.color if as_is else _display_color(s.color)
+		if s.has_fill_geometry():
+			on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(c.r, c.g, c.b, s.fill_alpha))
+		on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, c)
+		_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, not as_is)
 
 
 # ---- "Is there anything on screen?", asked once each time the page comes to rest.
@@ -2977,6 +3566,7 @@ func _restore_orig_from_undo(a: Dictionary) -> void:
 
 
 func _setup_flat_layer() -> void:
+	_load_speed()
 	_flat_shown = TextureRect.new()
 	_flat_shown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_flat_shown.stretch_mode = TextureRect.STRETCH_SCALE
@@ -2985,6 +3575,8 @@ func _setup_flat_layer() -> void:
 	_flat_shown.visible = false
 	_flat_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_flat_shown)
+	# Below the layers it stands for, which may still show a spot of their own on it.
+	move_child(_flat_shown, shown.get_index())
 	_flat_timer = Timer.new()
 	_flat_timer.one_shot = true
 	_flat_timer.wait_time = FLAT_DELAY
@@ -2996,12 +3588,21 @@ func _bake_flat_layer() -> void:
 	if viewport == null or not visible or _tab_hibernated or _live_resizing:
 		return
 	# Count frames too: on a slow device one frame can outlast the timer mid-gesture.
-	if panning or _pan_inertia_active or live_erasing or not _chunk_jobs.is_empty() or Engine.get_process_frames() - _flat_dirty_frame < 5:
-		_flat_timer.start()
+	if panning or _pan_inertia_active or live_erasing or _live_mode > 0 or not _chunk_jobs.is_empty() or Engine.get_process_frames() - _flat_dirty_frame < 5 or Time.get_ticks_msec() - _last_nav_msec < 160:
+		_flat_timer.start(FLAT_DELAY)
 		return
-	if _nav_ss_limit != 0.0:
+	if _ink_work() > 1.0:
+		_keep_speed()
+	if _nav_ss_limit != 0.0 or _carried or _pick_rest_ss() != _rest_ss_limit:
 		_end_nav_quality()   # redraws sharp, and comes back here afterwards
 		return
+	# Parts of the page that got new strokes are put in order now, or moving the page would have to do it.
+	while not _ink_touched.is_empty():
+		var ch: Dictionary = _ink_touched.pop_back()
+		if ch["dirty"] and ch["gen"] == _batch_build_count:
+			_rebuild_single_chunk(ch)
+			_flat_timer.start(FLAT_DELAY * 0.5)
+			return
 	_update_off_content()
 	if _sel_live_active or _sel_live_base_node.visible:
 		return
@@ -3021,7 +3622,9 @@ func _bake_flat_layer() -> void:
 			_flat_parts.append(n)
 		_flat_shown.texture = _flat_vp.get_texture()
 	var logical := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
-	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	# With all the pixels of the screen, so that it looks no softer than the layers do.
+	var win := get_window()
+	var phys := Vector2i((size.max(Vector2.ONE) * (win.content_scale_factor if win != null else 1.0)).round())
 	if _flat_vp.size != phys:
 		_flat_vp.size = phys
 	if _flat_vp.size_2d_override != logical:
@@ -3043,9 +3646,11 @@ func _show_flat_layer() -> void:
 	if not is_inside_tree() or _flat_vp == null or not _flat_timer.is_stopped() or _sel_live_active or _live_resizing:
 		return
 	_flat_on = true
+	_flat_spot = Rect2()
 	_flat_shown.visible = true
-	for n: CanvasItem in [shown, hl_composite, ink_shown]:
+	for n: Control in [shown, hl_composite, ink_shown]:
 		n.visibility_layer = 0
+		_clip_to(n, Rect2())
 
 
 func _touch_chunk(ch: Dictionary) -> void:
@@ -3341,6 +3946,7 @@ func _lod_level() -> int:
 
 func _begin_chunk_draw() -> void:
 	_chunk_draw_serial += 1
+	_rough_usec = 0
 	_chunk_draw_t0 = Time.get_ticks_usec()
 
 
@@ -3363,7 +3969,7 @@ func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
 		_want_chunk(ch, level)
 		if not ch["dirty"]:
 			return ch["mesh"]
-		return _any_lod(ch)
+		return _stand_in(ch)
 	if ch["dirty"]:
 		var cold := 0
 		for s: Stroke in ch["strokes"]:
@@ -3371,9 +3977,10 @@ func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
 				cold += 1
 				if cold > COLD_STROKES_SYNC_MAX:
 					break
-		if cold > COLD_STROKES_SYNC_MAX and not _sync_build_affordable(ch["vert_count"]):
+		# A few strokes are built right away, but not for many parts of the page in a row.
+		if cold > 0 and not _sync_build_affordable(ch["vert_count"] if cold > COLD_STROKES_SYNC_MAX or Time.get_ticks_msec() - _last_nav_msec < 120 else 0):
 			_want_chunk(ch, 0)
-			return _any_lod(ch)
+			return _stand_in(ch)
 		var t0 := Time.get_ticks_usec()
 		_rebuild_single_chunk(ch)
 		if cold > COLD_STROKES_SYNC_MAX:
@@ -3386,12 +3993,28 @@ func _note_build_cost(usec: int, verts: int) -> void:
 		_usec_per_vert = lerpf(_usec_per_vert, clampf(float(usec) / verts, 0.05, 20.0), 0.3)
 
 
-static func _any_lod(ch: Dictionary) -> ArrayMesh:
+# Something to show while the real strokes are being built: the simplified ones, or else just their
+# way and color. That is quick, so there is never an empty spot.
+func _stand_in(ch: Dictionary) -> ArrayMesh:
 	var lods: Dictionary = ch["lods"]
 	for l in range(1, LOD_LEVELS.size()):
 		if lods.has(l) and lods[l][1] == ch["ver"]:
 			return lods[l][0]
-	return null
+	var e: Array = ch.get("rough", [null, -1])
+	if e[1] == ch["ver"]:
+		return e[0]
+	var t0 := Time.get_ticks_usec()
+	if _rough_usec > 40000:
+		return e[0]
+	var verts := PackedVector2Array()
+	var cols := PackedColorArray()
+	for s: Stroke in ch["strokes"]:
+		if not s.hidden:
+			s.append_rough(verts, cols, ch["use_opacity_rgb"], dark_mode)
+	var m := _make_colored_batch_mesh(verts, cols) if not verts.is_empty() else null
+	ch["rough"] = [m, ch["ver"]]
+	_rough_usec += Time.get_ticks_usec() - t0
+	return m
 
 
 func _want_chunk(ch: Dictionary, level: int) -> void:
@@ -3406,6 +4029,7 @@ func _want_chunk(ch: Dictionary, level: int) -> void:
 
 
 var _last_pen_msec := -10000
+var _rough_usec := 0
 
 
 func _pump_chunk_jobs() -> void:
@@ -3467,7 +4091,12 @@ func _pump_chunk_jobs() -> void:
 
 
 func _chunk_lookahead_rect(view: Rect2) -> Rect2:
-	return view.grow_individual(view.size.x * 0.25, view.size.y * 0.75, view.size.x * 0.25, view.size.y * 0.75)
+	var more := 0.5 if low_ram_mode else 1.0
+	var out := view.grow_individual(view.size.x * 0.4 * more, view.size.y * more, view.size.x * 0.4 * more, view.size.y * more)
+	if Time.get_ticks_msec() - _last_nav_msec < 200:
+		# Where the page is heading, much further.
+		out = out.merge(Rect2(view.position + (_view_move * 900.0 * more).clamp(view.size * -3.0, view.size * 3.0), view.size))
+	return out
 
 
 # Merges strokes into vertex/colour arrays. Runs on worker threads with clones, or on the
@@ -3486,6 +4115,8 @@ static func _run_chunk_build(list: Array, level: int, use_op: bool, dark := fals
 	var min_step: float = LOD_LEVELS[level][1]
 	var max_w: float = 1.8 / LOD_LEVELS[level][0] if level > 0 else 0.0
 	for s: Stroke in list:
+		if s.hidden:
+			continue
 		var from := verts.size()
 		var col := Color(s.opacity, s.opacity, s.opacity, 1.0) if use_op else s.color
 		if level > 0 and s.append_lod_tris(verts, min_step, max_w):
@@ -3583,6 +4214,11 @@ func _flush_chunk_refresh() -> void:
 	_chunk_refresh_pending = false
 	var m := _chunk_refresh_mask
 	_chunk_refresh_mask = 0
+	if m & 4 and Time.get_ticks_msec() - _last_nav_msec < 100 and _carries_ink():
+		# One of the next pictures shows it, a new one just for this would only cost time.
+		m &= ~4
+		_ink_outdated = true
+		_carried = true
 	if m != 0 and not _tab_hibernated:
 		_refresh_erase_mask(m)
 	_evict_far_chunks()
@@ -3593,6 +4229,7 @@ func has_pending_chunks() -> bool:
 
 
 func _wait_chunk_jobs() -> void:
+	_wash_ready(true)
 	for tid in _chunk_jobs:
 		WorkerThreadPool.wait_for_task_completion(tid)
 	_chunk_jobs.clear()
@@ -3658,7 +4295,8 @@ func _add_erase_dynamic_piece(piece: Stroke) -> int:
 	return 4
 
 
-func _refresh_erase_mask(mask: int) -> void:
+## area: where on the page something changed, if it is known.
+func _refresh_erase_mask(mask: int, area := Rect2()) -> void:
 	if viewport == null:
 		return
 	if (mask & 1) != 0:
@@ -3669,9 +4307,12 @@ func _refresh_erase_mask(mask: int) -> void:
 		_refresh_highlighters()
 	if (mask & 4) != 0 and ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		_flat_invalidate()
-		ink_layer.queue_redraw()
-	if live == null and not _has_sel_live_aa_ink() and live_ink_shown != null and live_ink_shown.visible:
+		if mask == 4 and area.has_area() and not _carried:
+			_flat_keep(area)
+		else:
+			_flat_invalidate()
+		_ask_ink()
+	if live == null and not _has_sel_live_aa_ink() and live_ink_shown != null and (live_ink_shown.visible or _live_mode > 0):
 		_sync_live_ink_viewport()
 	overlay.queue_redraw()
 
@@ -5626,7 +6267,7 @@ func _sensed(what: String) -> float:
 		"mix_b":
 			return _on_brush.b
 		"mix_a":
-			return _on_brush.a
+			return _on_brush.a * _wash_a
 		"mix2_r":
 			return _on_brush2.r
 		"mix2_g":
@@ -5634,7 +6275,7 @@ func _sensed(what: String) -> float:
 		"mix2_b":
 			return _on_brush2.b
 		"mix2_a":
-			return _on_brush2.a
+			return _on_brush2.a * _wash_a
 	return 0.5
 
 
@@ -5643,18 +6284,226 @@ var _on_brush := Color.BLACK              # on its left side
 var _on_brush2 := Color.BLACK             # on its right side
 var _on_brush_at := Vector2.INF
 var _under_brush: Array[Stroke] = []
+var _near_brush: Array[Stroke] = []      # those of them in _near_rect
+var _near_rect := Rect2()
+var wet_time := 1.0                       # how long watercolor stays wet, compared to what its brush says
+var watch_dry := true                     # watercolor dries on screen after the pen is lifted
+var _wet: Array[Stroke] = []              # strokes that may still be wet
+var _wash_jobs := {}                      # task -> [wash, its brush once it is ready]
+var _joined: Stroke = null                # the wash that the stroke being drawn ran into
+var _wash_a := 1.0                        # how much ink it brings, compared to that wash
+var _last_done: Stroke = null             # what the pen drew last
+var _dry_from := -1
+var _held_layer: Node2D = null
+var _press_top := 0.0                     # the most pressure of this stroke so far
+var _brush_way := 0.0                     # how far it came in this stroke
+var _dirty_look := 0                      # the pen that _on_brush was picked up with
+
+
+# ---- Wet watercolor
+
+# Whether what is being drawn touches a wash that is still wet. If so, it becomes part of it.
+func _look_for_wash(p: Vector2, r: float) -> void:
+	if _joined != null or _wet.is_empty() or live == null or not live.can_flow() or not aids.matrices().is_empty() or aids.special != "" or _batches_dirty:
+		return
+	var now := Time.get_ticks_msec()
+	for i in range(_wet.size() - 1, -1, -1):
+		var s := _wet[i]
+		if s.wet_until < now or _find_stroke(s) < 0:
+			s.wet_brush = null
+			_wet.remove_at(i)
+			continue
+		var size_of := s.full_width() / maxf(live.full_width(), 0.01)
+		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and s.comes_near(p, r):
+			_join_wash(s)
+			return
+
+
+func _join_wash(s: Stroke) -> void:
+	if s.wet_brush == null or s.wet_brush.fed != s.points.size():
+		s.wet_brush = s.brush_so_far()
+		s.wet_brush.fed = s.points.size()
+	if s.wet_brush.paint == null or not s.wet_brush.paint.field:
+		return
+	_joined = s
+	var ink := maxf(InkBrush.value(s.look, "opacity"), InkBrush.value(live.look, "opacity"))
+	var water_only := InkBrush.value(pen_look, "paint") <= 0.0 and InkBrush.value(pen_look, "pick") > 0.0
+	_wash_a = InkBrush.value(live.look, "opacity") / ink * (0.22 if water_only else 1.0)
+	if InkBrush.value(pen_look, "pick") <= 0.0:
+		_on_brush = Color(live.color, 1.0)
+		_on_brush2 = _on_brush
+		_under_brush.assign([s])
+		_near_rect = Rect2()
+	var look := s.look.duplicate(true)
+	look["opacity"] = ink
+	if not look.has("pick"):
+		look["pick"] = 0.05
+	look.erase("paint")
+	live.look = look
+	live.look_full = s.full_width()
+	live.look_seed = s.look_seed
+	live.wash = s.wet_brush
+	live.wash_ink = ink
+	for k: String in Stroke.MIX:
+		var x := clampi(roundi(_sensed(k) * 255.0), 0, 255)
+		if not _raw_sense.has(k):
+			var row := PackedByteArray()
+			row.resize(_raw_p.size())
+			row.fill(x)
+			_raw_sense[k] = row
+			var there := PackedByteArray()
+			there.resize(live.points.size())
+			there.fill(x)
+			live.sense[k] = there
+			_sense_now[k] = x / 255.0
+		elif k.ends_with("_a"):
+			for row: PackedByteArray in [_raw_sense[k], live.sense[k]]:
+				for i in row.size():
+					row[i] = roundi(row[i] * _wash_a)
+	live._lv = null
+	live._dirty = true
+	_set_hidden(s, true)
+	if _held.has(s):
+		s.later = []
+		_held.erase(s)
+	else:
+		_redraw_ink_picture()
+
+
+func _set_hidden(s: Stroke, on: bool) -> void:
+	s.hidden = on
+	if _stroke_to_chunk.has(s):
+		_touch_chunk(_stroke_to_chunk[s])
+
+
+# The stroke was given up: the wash is itself again.
+func _leave_wash() -> void:
+	if _joined != null:
+		_set_hidden(_joined, false)
+		_joined = null
+		_wash_a = 1.0
+		_redraw_ink_picture()
+
+
+# Puts the wash with the new stroke in the place of the old one.
+func _flow_together(s: Stroke) -> int:
+	var old := _joined
+	_joined = null
+	_wash_a = 1.0
+	_set_hidden(old, false)
+	var all := old.with_wash(s)
+	all.later = s.later if not s.later.is_empty() else s.live_draw_list().duplicate()
+	var si := _find_stroke(old)
+	var oi := _find_in_order(old)
+	if si < 0 or oi < 0:
+		return 4
+	undo_stack.append({"type": "ops", "ops": [{"k": "s", "old": [old], "new": [all], "i": si, "o": oi}]})
+	redo_stack.clear()
+	var mask := _swap_strokes([old], [all], si, oi)
+	old.wet_until = 0
+	_wet.erase(old)
+	_last_done = all
+	return mask
+
+
+# From now on others can run into it.
+func _keep_wet(s: Stroke) -> void:
+	if wet_time <= 0.0 or s == null or not s.can_flow() or s.points.size() > 6000:
+		return
+	s.wet_until = Time.get_ticks_msec() + int(InkBrush.value(s.look, "stay") * 1000.0 * wet_time)
+	_wet.append(s)
+	if _wet.size() > 12:
+		_wet[0].wet_brush = null
+		_wet.remove_at(0)
+	# Its brush is made ready to go on while nothing else happens.
+	var n := s.points.size()
+	var c := s.render_clone()
+	c._stale = false
+	var got := []
+	var tid := WorkerThreadPool.add_task(func() -> void:
+		var b := c.brush_so_far()
+		b.fed = n
+		got.append(b)
+		_wash_ready.call_deferred()
+	, false, "wash")
+	_wash_jobs[tid] = [s, got]
+
+
+# all: also those still being worked on, before everything is closed.
+func _wash_ready(all := false) -> void:
+	for tid: int in _wash_jobs.keys():
+		var job: Array = _wash_jobs[tid]
+		if all or not job[1].is_empty():
+			WorkerThreadPool.wait_for_task_completion(tid)
+			_wash_jobs.erase(tid)
+			if not job[1].is_empty() and not all:
+				_take_wet_brush(job[0], job[1][0])
+
+
+func _take_wet_brush(s: Stroke, b: RefCounted) -> void:
+	if s.wet_brush == null and s.points.size() == b.fed and _wet.has(s):
+		s.wet_brush = b
+
+
+const DRY_MSEC := 1500.0
+
+
+func _start_drying() -> void:
+	var runs := _dry_from >= 0
+	_dry_from = Time.get_ticks_msec()
+	Paint.dry_to(1.0)
+	if not runs:
+		get_tree().process_frame.connect(_dry_some, CONNECT_ONE_SHOT)
+
+
+func _dry_some() -> void:
+	if _held.is_empty() or not is_inside_tree():
+		_dry_from = -1
+		Paint.dry_to(0.0)
+		return
+	var t := clampf((Time.get_ticks_msec() - _dry_from) / DRY_MSEC, 0.0, 1.0)
+	Paint.dry_to(1.0 - t * t * (3.0 - 2.0 * t))
+	if _live_mode == 2 and not _tab_hibernated:
+		live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+	if t < 1.0:
+		get_tree().process_frame.connect(_dry_some, CONNECT_ONE_SHOT)
+	else:
+		_dry_from = -1
 
 
 func _load_brush(own: Color, paint: float) -> void:
-	_on_brush = Color(own, 1.0 if paint > 0.0 else 0.0)
-	_on_brush2 = _on_brush
+	var fresh := Color(own, 1.0 if paint > 0.0 else 0.0)
+	var keep := InkBrush.value(pen_look, "keep") * 0.6
+	if keep > 0.0 and paint > 0.0 and _dirty_look == pen_look.hash():
+		_on_brush = Color(InkBrush.mix_paint(fresh, _on_brush, keep * _on_brush.a), 1.0)
+		_on_brush2 = Color(InkBrush.mix_paint(fresh, _on_brush2, keep * _on_brush2.a), 1.0)
+	else:
+		_on_brush = fresh
+		_on_brush2 = fresh
+	_dirty_look = pen_look.hash() if keep > 0.0 else 0
+	_brush_way = 0.0
+	_press_top = 0.0
 	_on_brush_at = Vector2.INF
 	_under_brush.clear()
+	_near_rect = Rect2()
 	var view := _visible_world_rect().grow(brush_size)
-	for i in range(strokes.size() - 1, -1, -1):
-		var s := strokes[i]
-		if not s.is_highlighter and view.intersects(s.bounds):
+	# Oil paint takes along other wet paint, but no dry ink or pencil. Blenders take everything.
+	var add := func(s: Stroke) -> void:
+		if not s.is_highlighter and view.intersects(s.bounds) and (paint < 0.9 or s.look.has("pick") or s.look.has("relief")):
 			_under_brush.append(s)
+	if _batches_dirty:
+		for i in range(strokes.size() - 1, -1, -1):
+			add.call(strokes[i])
+		return
+	# The page is already sorted into parts, so the size of the note doesn't matter.
+	for i in range(_ink_batches.size() - 1, -1, -1):
+		var part: Dictionary = _ink_batches[i]
+		if part["kind"] == "dynamic_stroke":
+			add.call(part["stroke"])
+		elif part["kind"] == "mesh" and view.intersects(part["bounds"]):
+			var list: Array = part["strokes"]
+			for k in range(list.size() - 1, -1, -1):
+				add.call(list[k])
 
 
 # The brush moved on: it takes some of the ink below it and gives away some of what it had.
@@ -5663,40 +6512,71 @@ func _pick_up_color(p: Vector2) -> void:
 	var pick := InkBrush.value(look, "pick")
 	var paint := InkBrush.value(look, "paint")
 	var far := maxf(0.5, InkBrush.value(look, "drag") * brush_size)
+	if _joined != null and pick <= 0.0:
+		# A wet brush always takes a little of the wash along.
+		pick = 0.3
+		paint = 1.0
+		far = brush_size * 4.0
 	var way := 0.0 if _on_brush_at == Vector2.INF else p.distance_to(_on_brush_at)
 	var first := _on_brush_at == Vector2.INF
-	if not first and way < 0.3:
+	if not first and way < (0.3 if fine_pick else maxf(0.3, brush_size * 0.12)):
 		return
 	var dir := Vector2.RIGHT if first else (p - _on_brush_at) / way
 	_on_brush_at = p
 	var t := 1.0 - exp(-way * 3.0 / far)
 	if first and paint <= 0.0:
 		t = 1.0
+	_brush_way += way
+	if paint > 0.0:
+		# Paint that ran out, or a light touch: the brush only mixes what is there.
+		var blend := InkBrush.value(look, "blend")
+		if blend > 0.0:
+			# Paint first, then ease off to blend: what counts is how much lighter it got since.
+			_press_top = maxf(_press_top, pressure if _stylus_has_pressure else 0.6)
+			var soft := blend * (1.0 - smoothstep(0.35, 0.92, (pressure if _stylus_has_pressure else 0.6) / maxf(_press_top, 0.5)))
+			paint = maxf(paint * (1.0 - 0.95 * soft), 0.001)
+			pick = lerpf(pick, maxf(pick, 0.85), soft)
+		var spend := InkBrush.value(look, "spend")
+		if spend > 0.0:
+			var gone := 1.0 - exp(-pow(_brush_way / (spend * brush_size), 2.0))
+			paint = maxf(paint * (1.0 - 0.97 * gone), 0.001)
+			pick = lerpf(pick, maxf(pick, 0.7), gone)
 	var out := dir.orthogonal() * brush_size
-	_on_brush = _soak(_on_brush, [p + out * 0.38, p + out * 0.12], t, pick, paint)
-	_on_brush2 = _soak(_on_brush2, [p - out * 0.38, p - out * 0.12], t, pick, paint)
+	# Not every hair takes up paint equally fast. With Streaky Color that shows all along the stroke.
+	var apart := InkBrush.value(look, "marble") * 0.8
+	var t2 := t
+	if apart > 0.0 and not (first and paint <= 0.0):
+		t2 = 1.0 - exp(-way * 3.0 * (1.0 - apart * 0.75) / far)
+		t = 1.0 - exp(-way * 3.0 * (1.0 + apart) / far)
+	_on_brush = _soak(_on_brush, [p + out * 0.42, p + out * 0.26, p + out * 0.1] if fine_pick else [p + out * 0.26], t, pick, paint)
+	_on_brush2 = _soak(_on_brush2, [p - out * 0.42, p - out * 0.26, p - out * 0.1] if fine_pick else [p - out * 0.26], t2, pick, paint)
 	# The two sides of the brush slowly get to know each other.
 	var was := _on_brush
-	_on_brush = InkBrush.mix_paint(_on_brush, _on_brush2, t * 0.12)
-	_on_brush2 = InkBrush.mix_paint(_on_brush2, was, t * 0.12)
+	var meet := minf(t, t2) * 0.12 * (1.0 - 0.6 * apart)
+	_on_brush = InkBrush.mix_paint(_on_brush, _on_brush2, meet)
+	_on_brush2 = InkBrush.mix_paint(_on_brush2, was, meet)
 
 
 # What one side of the brush carries after passing these places.
 func _soak(had: Color, places: Array, t: float, pick: float, paint: float) -> Color:
 	var a := 0.0
+	var seen := 0.0
 	var ink := Color(0, 0, 0, 0)
 	for q: Vector2 in places:
 		var c := _ink_below(q)
 		if c.a > 0.0:
-			ink = c if ink.a <= 0.0 else InkBrush.mix_paint(ink, c, 0.5)
+			# More ink in one place has more to say.
+			seen += c.a
+			ink = c if ink.a <= 0.0 else InkBrush.mix_paint(ink, c, c.a / seen)
 			ink.a = 1.0
-			a += c.a / places.size()
+			# Lines of one drawing usually lie on each other, so there is more than a single one says.
+			a += (1.0 - pow(1.0 - minf(c.a, 1.0), 1.7)) / places.size()
 	if a > 0.0:
 		var k := t * pick
 		var left := lerpf(had.a, a, k)
 		had = Color(InkBrush.mix_paint(had, ink, clampf(k * a / maxf(left, 0.001), 0.0, 1.0)), left)
-	elif paint <= 0.0:
-		had.a *= 1.0 - 0.45 * t
+	elif paint < 0.15:
+		had.a *= 1.0 - 0.45 * t * (1.0 - paint / 0.15)
 	# Its own paint keeps flowing.
 	if paint > 0.0:
 		var k := t * paint * 0.5
@@ -5705,12 +6585,19 @@ func _soak(had: Color, places: Array, t: float, pick: float, paint: float) -> Co
 
 
 func _ink_below(p: Vector2) -> Color:
-	for s in _under_brush:
+	# Everything that shows there, from the top down until nothing below can shine through.
+	var got := Color(0, 0, 0, 0)
+	if not _near_rect.has_point(p):
+		_near_rect = Rect2(p, Vector2.ZERO).grow(maxf(brush_size * 3.0, 40.0))
+		_near_brush.assign(_under_brush.filter(func(s: Stroke) -> bool: return _near_rect.intersects(s.bounds)))
+	for s in _near_brush:
 		if s.bounds.has_point(p):
 			var c := s.ink_at(p)
 			if c.a > 0.02:
-				return c
-	return Color(0, 0, 0, 0)
+				got = InkBrush.Paint.Pigment.over(got, c) if got.a > 0.0 else c
+				if got.a > 0.94:
+					break
+	return got
 
 
 # Gives points added since the last call their tone. Tiny changes are dropped so the stroke
@@ -5822,6 +6709,7 @@ func _cancel_live_drawing() -> void:
 	live = null
 	if live_ink_shown != null:
 		live_ink_shown.visible = false
+		_set_live_mode(0)
 	if live_ink_viewport != null:
 		live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	line_active = false
@@ -7759,7 +8647,8 @@ func _end_stylus_touch(screen_p: Vector2) -> void:
 		_refresh()
 	elif live != null:
 		var mask := _end_stroke(screen_p)
-		_refresh_erase_mask(mask)
+		if not _hold_stroke(_last_done, mask):
+			_refresh_erase_mask(mask, _last_done.bounds if _last_done != null and aids.matrices().is_empty() else Rect2())
 	if IOSBridge.is_available():
 		cursor_inside = IOSBridge.hover_active
 		if overlay != null:
@@ -7808,7 +8697,8 @@ func _finish_finger_draw_at(screen_p: Vector2) -> void:
 		_refresh()
 	elif live != null:
 		var mask := _end_stroke(screen_p)
-		_refresh_erase_mask(mask)
+		if not _hold_stroke(_last_done, mask):
+			_refresh_erase_mask(mask, _last_done.bounds if _last_done != null and aids.matrices().is_empty() else Rect2())
 	if IOSBridge.is_available():
 		cursor_inside = IOSBridge.hover_active
 		if overlay != null:
@@ -8163,7 +9053,8 @@ func _on_button(e: InputEventMouseButton) -> void:
 					_end_erase()
 				elif live != null:
 					var mask := _end_stroke(e.position)
-					_refresh_erase_mask(mask)
+					if not _hold_stroke(_last_done, mask):
+						_refresh_erase_mask(mask, _last_done.bounds if _last_done != null and aids.matrices().is_empty() else Rect2())
 					return
 		MOUSE_BUTTON_RIGHT:
 			if e.pressed and live == null and not lasso_active and selection_drag_mode == 0:
@@ -8573,7 +9464,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 		live.look = _with_near(look) if int(look.get("body", 0)) == InkBrush.Body.SKETCH and look.has("web_all") else look
 		live.look_seed = randi() & 1023
 		live.look_full = highlighter_size if live.is_highlighter else brush_size
-		live.on_dark = dark_mode and not (live.is_glaze() and _uses_live_ink_viewport())
+		live.on_dark = dark_mode and not _live_mixes()
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
 		for k in InkBrush.channels(look):
 			live.sense[k] = PackedByteArray()
@@ -8585,6 +9476,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 		aids.dress_laser(live)
 		_raw_sense = {}
 		_sense_now = {}
+	_make_room_for_live()
 	start_screen = screen_p
 	live_tip = to_world(screen_p)
 	pen_stroke = finger_draw_mode or (Time.get_ticks_msec() - _android_stylus_hover_msec <= 350 and screen_p.distance_to(_android_stylus_hover_pos) <= 32.0)
@@ -8789,12 +9681,35 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if smoothing > 0.01:
 		p = filter.filter(raw)
 	live_tip = to_world(p)
+	if not _wet.is_empty() and _joined == null:
+		_look_for_wash(live_tip, _target_width() * 0.42)
 
 	if to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist:
 		var pw := to_world(p)
 		_add_control(pw, _next_width(sampler.last_control().distance_to(pw)))
 
 	_show_live_end(p, raw)
+
+
+# Works out how the finished stroke looks, or lets that happen in the background when it takes long.
+func _finish_live() -> void:
+	var on_dark := live.on_dark
+	if _joined != null:
+		# Worked out as a whole, together with what it ran into.
+		live.later = live.live_draw_list().duplicate()
+		return
+	live.seal_look()
+	_trim_near(live)
+	var kind := live.look.hash()
+	var n := live.points.size()
+	if fast_lift > 0 and n > 40 and n * float(_finish_cost.get(kind, 70.0)) > 14000.0 and live.has_look() and live.fill_alpha <= 0.001 and live.shape_type == "" \
+			and not live.is_highlighter and not on_dark and aids.special == "" and aids.matrices().is_empty() and _uses_live_ink_viewport() and _held_mode(live) >= 0:
+		live.finalize_later()
+		return
+	var t0 := Time.get_ticks_usec()
+	live.finalize()
+	if n > 20 and live.has_look():
+		_finish_cost[kind] = lerpf(_finish_cost.get(kind, 70.0), float(Time.get_ticks_usec() - t0) / n, 0.5)
 
 
 func _end_stroke(screen_p: Vector2) -> int:
@@ -8812,9 +9727,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 
 	if _shape_snapped:
 		live.clear_preview()
-		live.seal_look()
-		_trim_near(live)
-		live.finalize()
+		_finish_live()
 		_shape_snapped = false
 		_shape_kind = ""
 	else:
@@ -8852,9 +9765,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01:
 				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01), stroke_taper_length)
 				live._dirty = true
-		live.seal_look()
-		_trim_near(live)
-		live.finalize()
+		_finish_live()
 	aids.done()
 	if aids.special == "laser":
 		aids.keep_laser(live)
@@ -8862,6 +9773,12 @@ func _end_stroke(screen_p: Vector2) -> int:
 		_sync_live_ink_viewport()
 		return 0
 	var committed := live
+	_last_done = committed
+	if _joined != null:
+		live = null
+		var changed := _flow_together(committed)
+		_keep_wet(_last_done)
+		return changed
 	strokes.append(committed)
 	if committed.is_highlighter:
 		_insert_highlight_in_draw_order(committed)
@@ -8872,6 +9789,7 @@ func _end_stroke(screen_p: Vector2) -> int:
 	undo_stack.append({"type": "add_stroke", "stroke": committed})
 	redo_stack.clear()
 	live = null
+	_keep_wet(committed)
 	_sync_live_ink_viewport()
 	return _append_stroke_to_batches(committed) | _add_copies(committed)
 
@@ -13365,7 +14283,7 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 	if ink_viewport != null:
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_flat_invalidate()
-		ink_layer.queue_redraw()
+		_ask_ink()
 	_refresh_highlighters()
 	overlay.queue_redraw()
 	_update_selection_menu()
@@ -16887,7 +17805,7 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	var stale_strokes: Array[Stroke] = []
 	for s_var in st_list:
 		var s: Stroke = s_var
-		if s._stale or s._dirty or (s.cached_tris.is_empty() and not s.points.is_empty()):
+		if not s.hidden and (s._stale or s._dirty or (s.cached_tris.is_empty() and not s.points.is_empty())):
 			stale_strokes.append(s)
 	if stale_strokes.size() >= 6 and OS.get_processor_count() > 1:
 		var gid := WorkerThreadPool.add_group_task(func(ti: int):
@@ -16911,6 +17829,8 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	var has_b := false
 	for s_var in st_list:
 		var s: Stroke = s_var
+		if s.hidden:
+			continue
 		var tris := s.ensure_tris()
 		if tris.is_empty() and s.has_geometry():
 			var arr := s.mesh.surface_get_arrays(0)
@@ -17295,22 +18215,75 @@ func _draw_sel_live_aa_ink() -> void:
 		return
 	_sel_live_aa_ink_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 	var world_xform := Transform2D(Vector2(_sel_live_zoom, 0.0), Vector2(0.0, _sel_live_zoom), -_sel_live_ro * _sel_live_zoom)
+	_sel_turns = [[]]
 	for s: Stroke in selected_strokes:
 		if not s.is_highlighter:
-			s.ensure_mesh()
-			if s.has_geometry():
-				var disp_col := _display_color(s.color)
-				if s.has_fill_geometry():
-					_sel_live_aa_ink_node.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, s.fill_alpha))
-				_sel_live_aa_ink_node.draw_mesh(s.mesh, null, Transform2D.IDENTITY, disp_col)
-				_draw_stroke_extra_colors(_sel_live_aa_ink_node, s, Transform2D.IDENTITY, true)
+			if s.is_glaze() != (_sel_turns.size() % 2 == 0):
+				_sel_turns.append([])
+			_sel_turns[-1].append(s)
+	var glazed := _sel_turns.size() > 1
+	while _sel_parts.size() < _sel_turns.size() - 1:
+		var n := Node2D.new()
+		var no := _sel_parts.size() + 1
+		n.draw.connect(func(): _draw_sel_turn(n, no))
+		_sel_live_aa_ink_node.add_child(n)
+		_sel_parts.append(n)
+	for i in _sel_parts.size():
+		# The even ones are clear ink, which has a picture of its own.
+		_sel_parts[i].visible = i + 1 < _sel_turns.size() and i % 2 == 1
+		if _sel_parts[i].visible:
+			_sel_parts[i].material = Paint.stored_material(false, dark_mode)
+			_sel_parts[i].queue_redraw()
+	if glazed:
+		if _sel_glaze_viewport == null:
+			_sel_glaze_viewport = SubViewport.new()
+			_sel_glaze_viewport.disable_3d = true
+			_sel_glaze_viewport.size_2d_override_stretch = true
+			add_child(_sel_glaze_viewport)
+			_sel_glaze_viewport.transparent_bg = true
+			_sel_glaze_viewport.use_hdr_2d = true
+			for m: ShaderMaterial in [_sel_light_mat, _sel_dark_mat]:
+				m.set_shader_parameter("glazes", _sel_glaze_viewport.get_texture())
+		while _sel_glaze_parts.size() < _sel_turns.size() - 1:
+			var n := Node2D.new()
+			var no := _sel_glaze_parts.size() + 1
+			n.draw.connect(func(): _draw_sel_turn(n, no))
+			_sel_glaze_viewport.add_child(n)
+			_sel_glaze_parts.append(n)
+		for i in _sel_glaze_parts.size():
+			_sel_glaze_parts[i].visible = i + 1 < _sel_turns.size()
+			_sel_glaze_parts[i].transform = _sel_live_aa_ink_node.transform
+			_sel_glaze_parts[i].material = Paint.stored_material(true) if i % 2 == 0 else Paint.cover_material()
+			_sel_glaze_parts[i].queue_redraw()
+		_sync_live_ink_viewport.call_deferred(false)
+	elif _sel_glaze_viewport != null:
+		_sel_glaze_viewport.size = Vector2i(2, 2)
+	for m: ShaderMaterial in [_sel_light_mat, _sel_dark_mat]:
+		m.set_shader_parameter("glazed", 1.0 if glazed else 0.0)
+	_draw_sel_turn(_sel_live_aa_ink_node, 0)
 	for txt: NoteText in selected_texts:
 		if _is_editing_text() and txt == editing_text:
 			continue
-		_draw_note_text(txt, world_xform, false, _sel_live_aa_ink_node, dark_mode)
+		_draw_note_text(txt, world_xform, false, _sel_live_aa_ink_node)
+
+
+func _draw_sel_turn(on: Node2D, turn: int) -> void:
+	if turn >= _sel_turns.size():
+		return
+	on.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
+	for s: Stroke in _sel_turns[turn]:
+		s.ensure_mesh()
+		if s.has_geometry():
+			if s.has_fill_geometry():
+				on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color, s.fill_alpha))
+			on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+			_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, false)
 
 
 func _draw_ink() -> void:
+	_ink_full = false
+	_ink_touched.clear()
+	_note_ink_drawn()
 	_ensure_render_batches()
 	_plan_ink()
 	_draw_ink_part(ink_layer, 0)
@@ -17319,9 +18292,14 @@ func _draw_ink() -> void:
 # Glazes are multiplied with what is below them and everything else covers it. One layer can only do
 # one of the two, so the ink is split where it changes.
 func _plan_ink() -> void:
-	var view := _visible_world_rect()
+	var view := _ink_area
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
-	_ink_plan = [[false, []]]
+	_ink_plan = [[false, [], false, [], Rect2()]]
+	var ahead := _chunk_lookahead_rect(view)
+	# Reading ahead must not push out what is on screen on low-memory devices.
+	var read_ahead := _lod_level() == 0 and _built_verts < _chunk_vert_budget() * 0.6
+	_paint_layers = 0.0
+	var on_screen := maxf(view.get_area(), 0.001)
 	var glazed := false
 	for entry: Dictionary in _ink_batches:
 		var kind: String = entry["kind"]
@@ -17330,23 +18308,83 @@ func _plan_ink() -> void:
 			glaze = entry["glaze"]
 		elif kind == "dynamic_stroke":
 			glaze = (entry["stroke"] as Stroke).is_glaze()
-		if glaze:
-			var s: Stroke = entry.get("stroke")
-			var b: Rect2 = entry["bounds"] if s == null else s.bounds
-			if not view.intersects(b) and not (is_transforming and s != null and selected_strokes_map.has(s)):
-				continue
-			glazed = true
-		if glaze != _ink_plan[-1][0]:
-			_ink_plan.append([glaze, []])
-		_ink_plan[-1][1].append(entry)
+		var one: Stroke = entry["stroke"] if kind == "dynamic_stroke" else null
+		var b: Rect2 = entry["bounds"] if kind == "mesh" else (one.bounds if one != null else (entry["text"] as NoteText).get_bounds())
+		var moves: bool = is_transforming and (selected_strokes_map.has(one) if one != null else kind != "mesh" and selected_texts_map.has(entry["text"]))
+		if not moves and not view.intersects(b):
+			if read_ahead and kind == "mesh" and entry["dirty"] and ahead.intersects(b):
+				# About to scroll into view: get it ready in the background.
+				_want_chunk(entry, 0)
+			continue
+		glazed = glazed or glaze
+		# Plain ink has a shader of its own that costs next to nothing.
+		var painted := glaze or _is_painted(entry)
+		if painted:
+			var whole := b
+			var seen := view.intersection(whole)
+			if seen.has_area():
+				_paint_layers += (entry["stroke"].ink_area() if kind == "dynamic_stroke" else _paint_area(entry)) * seen.get_area() / whole.get_area() / on_screen * (2.0 if glaze else 1.0)
+		# Every part takes a turn of the graphics chip. Ink that touches nothing in the later parts may
+		# just as well be drawn earlier, together with its own kind.
+		var at := _ink_plan.size() - 1
+		if not moves:
+			for back in 12:
+				var p: Array = _ink_plan[at]
+				if (p[0] == glaze and p[2] == painted) or at == 0 or _part_touches(p, b):
+					break
+				at -= 1
+			if _ink_plan[at][0] != glaze or _ink_plan[at][2] != painted:
+				at = _ink_plan.size() - 1
+		else:
+			b = Rect2(-1e6, -1e6, 2e6, 2e6)
+		var last: Array = _ink_plan[at]
+		if glaze != last[0] or (painted != last[2] and not last[1].is_empty() and _ink_plan.size() < 16):
+			_ink_plan.append([glaze, [], painted, [], b])
+			last = _ink_plan[-1]
+		last[4] = (last[4] as Rect2).merge(b) if not last[1].is_empty() else b
+		last[1].append(entry)
+		last[2] = last[2] or painted
+		last[3].append(b)
 	if _ink_plan[-1][0]:
 		# Whatever is drawn last belongs on top.
-		_ink_plan.append([false, []])
+		_ink_plan.append([false, [], false, [], Rect2()])
+	if not _ink_plan[-1][2] and (_detached_selected_ink + _erase_dynamic_ink).any(func(s: Stroke) -> bool: return s.has_grit()):
+		_ink_plan[-1][2] = true
+	ink_layer.material = Paint.stored_material(false, dark_mode) if _ink_plan[0][2] else Paint.stored_plain_material()
 	if glazed != _ink_glazed:
 		_ink_glazed = glazed
-		_ink_base.visible = glazed
 		for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
-			m.set_shader_parameter("over_white", 1.0 if glazed else 0.0)
+			m.set_shader_parameter("glazed", 1.0 if glazed else 0.0)
+		if not glazed:
+			_glaze_viewport.size = Vector2i(2, 2)
+	if glazed:
+		# Its edges come soft from the shader, so it gets by with the pixels of the screen.
+		var least := Vector2i(_get_physical_canvas_size(size.max(Vector2.ONE)))
+		var want := Vector2i(mini(ink_viewport.size.x, least.x), mini(ink_viewport.size.y, least.y))
+		if _glaze_viewport.size != want:
+			_glaze_viewport.size = want
+		_glaze_viewport.size_2d_override = ink_viewport.size_2d_override
+		# Clear ink has soft edges by itself. Only plain ink that lies on it needs help with that.
+		var covered := false
+		for i in range(1, _ink_plan.size()):
+			covered = covered or (_ink_plan[i - 1][0] and not _ink_plan[i][0] and not _ink_plan[i][1].is_empty() and not _ink_plan[i][2])
+		_glaze_viewport.msaa_2d = mini(ink_viewport.msaa_2d, Viewport.MSAA_2X) as Viewport.MSAA if covered else Viewport.MSAA_DISABLED
+		_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		# From the first glaze on: glazes, and what lies on them and hides them.
+		while _glaze_parts.size() < _ink_plan.size() - 1:
+			var n := Node2D.new()
+			var no := _glaze_parts.size() + 1
+			n.draw.connect(func(): _draw_ink_part(n, no))
+			_glaze_viewport.add_child(n)
+			_glaze_parts.append(n)
+		var on_top := false
+		for i in _glaze_parts.size():
+			var n := _glaze_parts[i]
+			on_top = on_top or (i + 1 < _ink_plan.size() and _ink_plan[i + 1][0])
+			n.visible = on_top and i + 1 < _ink_plan.size()
+			if n.visible:
+				n.material = Paint.stored_material(true) if _ink_plan[i + 1][0] else Paint.cover_material(not _ink_plan[i + 1][2])
+				n.queue_redraw()
 	while _ink_parts.size() < _ink_plan.size() - 1:
 		var n := Node2D.new()
 		var no := _ink_parts.size() + 1
@@ -17355,10 +18393,44 @@ func _plan_ink() -> void:
 		_ink_parts.append(n)
 	for i in _ink_parts.size():
 		var n := _ink_parts[i]
-		n.visible = i + 1 < _ink_plan.size()
+		n.visible = i + 1 < _ink_plan.size() and not _ink_plan[i + 1][0]
 		if n.visible:
-			n.material = Paint.glaze_material() if _ink_plan[i + 1][0] else Paint.material(dark_mode)
+			n.material = Paint.stored_material(false, dark_mode) if _ink_plan[i + 1][2] else Paint.stored_plain_material()
 			n.queue_redraw()
+
+
+static func _part_touches(part: Array, b: Rect2) -> bool:
+	if not (part[4] as Rect2).intersects(b):
+		return false
+	for r: Rect2 in part[3]:
+		if r.intersects(b):
+			return true
+	return false
+
+
+# Whether any stroke in a part of the page needs more than a color.
+static func _is_painted(entry: Dictionary) -> bool:
+	if entry["kind"] == "dynamic_stroke":
+		return (entry["stroke"] as Stroke).has_grit()
+	if entry["kind"] != "mesh":
+		return false
+	var of: Array = entry.get("painted", [-1, false])
+	if of[0] != entry["ver"]:
+		of = [entry["ver"], (entry["strokes"] as Array).any(func(s: Stroke) -> bool: return s.has_grit())]
+		entry["painted"] = of
+	return of[1]
+
+
+# How much of the page the paint in a chunk covers, counting every layer.
+static func _paint_area(entry: Dictionary) -> float:
+	var of: Array = entry.get("area", [-1, 0.0])
+	if of[0] != entry["ver"]:
+		var sum := 0.0
+		for s: Stroke in entry["strokes"]:
+			sum += s.ink_area()
+		of = [entry["ver"], sum]
+		entry["area"] = of
+	return of[1]
 
 
 func _draw_ink_part(on: Node2D, part: int) -> void:
@@ -17366,16 +18438,14 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 		return
 	var ro := _render_origin()
 	on.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
-	var view := _visible_world_rect()
+	var view := _ink_area
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
 	world_xform.origin = -ro * zoom
 
-	_begin_chunk_draw()
+	if part == 0:
+		_begin_chunk_draw()
 	var level := _lod_level()
-	var ahead := _chunk_lookahead_rect(view)
-	# Reading ahead must not push out what is on screen on low-memory devices.
-	var read_ahead := level == 0 and _built_verts < _chunk_vert_budget() * 0.6
 
 	# 1. Regular ink strokes & text items (in draw_order)
 	for entry in _ink_plan[part][1]:
@@ -17386,11 +18456,10 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 				var m := _chunk_mesh(entry, level)
 				if m != null:
 					on.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
-			elif read_ahead and entry["dirty"] and ahead.intersects(b):
-				# About to scroll into view: get it ready in the background.
-				_want_chunk(entry, 0)
 		elif kind == "dynamic_stroke":
 			var s: Stroke = entry["stroke"]
+			if s.hidden:
+				continue
 			if _sel_live_active and selected_strokes_map.has(s):
 				continue
 			var is_selected := is_transforming and selected_strokes_map.has(s)
