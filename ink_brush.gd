@@ -9,6 +9,8 @@ extends RefCounted
 ## drawn. Everything is measured in widths of the stroke, so it scales along with it.
 
 const PaperGrain := preload("res://paper_grain.gd")
+const Own := preload("res://brush_textures.gd")
+const Curves := preload("res://curves.gd")
 const Paint := preload("res://paint.gd")
 
 enum Body { LINE, BRISTLES, STAMPS, PATTERN, OUTLINE, RIBBON, SKETCH, HATCHING, WASH, BRANCH, THREADS, TIP }
@@ -164,6 +166,8 @@ const PARAMS := {
 	# water
 	"water": ["Water", 0.0, 1.0, 0.05, 0.5, "Little is dry and scratchy, a lot runs and spreads"],
 	"stay": ["Stays Wet", 0.0, 60.0, 1.0, 0.0, "For this many seconds, new strokes run into it"],
+	"rewet": ["Loosens Dry Paint", 0.0, 1.0, 0.05, 0.0, "Makes dried watercolor wet again. A lot also washes it out"],
+	"finer": ["", 1, 4, 1, 1, ""],
 	"split": ["Pigments Separate", 0.0, 1.0, 0.05, 0.0, "The color parts into a warm and a cool one as it dries"],
 	"hair_tint": ["Colorful Bristles", 0.0, 1.0, 0.05, 0.0, "Every bristle carries a slightly different color"],
 	"smear": ["Catches on Bumps", 0.0, 1.0, 0.05, 0.0, "Paint piles up in front of the bumps of the paper"],
@@ -191,7 +195,7 @@ const PARAMS := {
 const INK := ["opacity", "tint", "hue", "sat", "val", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each"]
 const FINE := ["soft", "wet", "glow", "across", "side", "twin", "relief", "tooth", "settle", "pick", "feather", "build", "glaze", "rough", "streak", "marble", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "model", "water", "stay"]
 ## For every brush: the paper it is drawn on, and mixing with what is already there.
-const SHARED := ["tooth", "settle", "melt", "grit_kind", "grit_size", "build", "glaze", "pick", "paint", "drag", "blend", "spend", "keep", "deepen", "drip", "drip_len", "drip_turn", "water", "stay", "split", "smear", "lead"]
+const SHARED := ["tooth", "settle", "melt", "grit_kind", "grit_size", "build", "glaze", "pick", "paint", "drag", "blend", "spend", "keep", "deepen", "drip", "drip_len", "drip_turn", "water", "stay", "rewet", "finer", "split", "smear", "lead"]
 const SIGNED := ["hue", "sat", "val"]    # random inputs push these both ways
 const MOST_LAYERS := 3                   # besides the pen itself
 
@@ -252,7 +256,7 @@ const TAPE_ON := {"cap": 1, "tape": 1}
 const TAPE_OFF := {"body": 4, "cap": 1, "line": 0.05, "tape": 2}
 
 ## Parameters that only matter while another one is above zero.
-const NEEDS := {"paper_kind": "paper", "paper_fix": "paper", "edge_len": "edge", "pulse_len": "pulse", "wiggle_len": "wiggle", "paper_size": "paper", "paint": "pick", "drag": "pick", "drip_len": "drip", "drip_turn": "drip", "smear": "tooth", "water": "glaze", "stay": "glaze", "deepen": "glaze", "lead": "tooth"}
+const NEEDS := {"paper_kind": "paper", "paper_fix": "paper", "edge_len": "edge", "pulse_len": "pulse", "wiggle_len": "wiggle", "paper_size": "paper", "paint": "pick", "drag": "pick", "drip_len": "drip", "drip_turn": "drip", "smear": "tooth", "water": "glaze", "stay": "glaze", "rewet": "glaze", "deepen": "glaze", "lead": "tooth"}
 
 const SHAPE_NAMES := ["Dot", "Square", "Triangle", "Diamond", "Star", "Heart", "Leaf", "Drop", "Plus", "Cross",
 	"Chevron", "Dash", "Ring", "Moon", "Splat", "Grain", "Flower", "Snow", "Bar", "Spark", "My Shape",
@@ -432,8 +436,9 @@ static func tidy(look: Dictionary, layer := false) -> Dictionary:
 			for e: Variant in had[k]:
 				if e is Array and e.size() >= 3 and INPUTS.has(str(e[0])) and absf(float(e[1])) > 0.01:
 					var one := [str(e[0]), snappedf(clampf(float(e[1]), -1.0, 1.0), 0.01), snappedf(clampf(float(e[2]), -1.0, 1.0), 0.01)]
-					if e.size() >= 4 and e[3] is Array and e[3].size() == 5:
-						one.append((e[3] as Array).map(func(x: Variant) -> float: return snappedf(clampf(float(x), 0.0, 1.0), 0.01)))
+					var curve := Curves.tidy(e[3]) if e.size() >= 4 else []
+					if not curve.is_empty():
+						one.append(curve)
 					list.append(one)
 					asked[INPUT_LENGTHS.get(one[0], "")] = true
 			if not list.is_empty():
@@ -447,6 +452,10 @@ static func tidy(look: Dictionary, layer := false) -> Dictionary:
 		t["tape"] = clampi(int(look["tape"]), 1, 2)
 	if look.has("art") and (int(t.get("shape", 0)) == 20 or int(t.get("shape_b", 0)) == 21):
 		t["art"] = str(look["art"])
+	if look.has("grit_own") and value(t, "tooth") + value(t, "settle") + value(t, "weave") > 0.0:
+		t["grit_own"] = str(look["grit_own"]).left(16)
+	if look.has("print_own") and int(t.get("body", 0)) == Body.TIP:
+		t["print_own"] = str(look["print_own"]).left(16)
 	var grad := tidy_grad(look.get("grad"))
 	if not grad.is_empty():
 		t["grad"] = grad
@@ -714,7 +723,18 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 		_drip_at = start + _drip_gap(0)
 	if _v["blob"] > 0.0:
 		_blot_at = start + 14.0 + 26.0 * _r(611)
+	for own: String in ["grit_own", "print_own"]:
+		if look.has(own):
+			var no := Own.number("paper" if own == "grit_own" else "tip", look[own])
+			if no >= 0:
+				_v["grit_kind" if own == "grit_own" else "print"] = float(no)
 	_by = look.get("by", {})
+	if _by.values().any(func(l: Array) -> bool: return l.any(func(e: Array) -> bool: return e.size() > 3 and e[3][0] is Array)):
+		_by = _by.duplicate(true)
+		for l: Array in _by.values():
+			for e: Array in l:
+				if e.size() > 3 and e[3][0] is Array:
+					e[3] = Curves.table(e[3])
 	if not _by.is_empty():
 		_v["full"] = snappedf(_full * 0.5, 0.05)
 		_base = _v.duplicate()
@@ -1096,9 +1116,10 @@ func _input(what: String, u: float, dir: Vector2, no: int) -> float:
 	return row[mini(_at, row.size() - 1)] / 255.0 if not row.is_empty() else 0.5
 
 
-static func _on_curve(c: Array, x: float) -> float:
-	var i := mini(3, int(x * 4.0))
-	return lerpf(c[i], c[i + 1], x * 4.0 - i)
+static func _on_curve(c: Variant, x: float) -> float:
+	var n: int = c.size() - 1
+	var i := mini(n - 1, int(x * n))
+	return lerpf(c[i], c[i + 1], x * n - i)
 
 
 # Whether the paper shows through at a place, given along and across the line and on the page.
@@ -1509,7 +1530,7 @@ func _start_paint(look: Dictionary, seed_no: int) -> void:
 		paint.field = not marks and _full >= 4.95 and (_v["glaze"] > 0.5 or (_v["opacity"] < 0.97 and _full >= 11.95))
 	paint.cell = _full / 6.0 if _full >= 5.95 else maxf(_full / 4.0, 0.7)
 	if paint.flows and _full >= 12.0:
-		paint.cell = _full / 8.0
+		paint.cell = _full / 8.0 / maxf(_v["finer"], 1.0)
 	paint.margin = clampf(0.12 + 0.75 * _v["rough"] + 0.6 * _v["bleed"] + 0.45 * _v["feather"] + 0.14 * _v["relief"] + 1.1 * _v["seep"], 0.12, 1.4)
 	paint.nib = _nib and not paint.field
 	if _nib and paint.field:

@@ -6,6 +6,8 @@ extends PanelContainer
 signal changed(key: String, value: Variant)
 signal action(id: String)
 signal pin_changed(on: bool)
+signal restored(settings: Dictionary)    # everything about the pen goes back to this
+signal resized_to(which: String, to: Vector2)
 signal close_requested
 
 const Motion := preload("res://motion.gd")
@@ -14,14 +16,28 @@ const InkSample := preload("res://ink_sample.gd")
 const InkSheet := preload("res://ink_sheet.gd")
 const PP := preload("res://tool_presets_panel.gd")
 const SwatchRow := preload("res://swatch_row.gd")
+const FineSlider := preload("res://fine_slider.gd")
+const CurveEditor := preload("res://curve_editor.gd")
+const Curves := preload("res://curves.gd")
+const PopupSheet := preload("res://popup_sheet.gd")
 
 const WIDTH := 356.0
+const SIDE := 126.0                      # of the list of pages
+const LARGE := Vector2(640, 700)
+const LEAST := Vector2(340, 330)
+## The pages of the brush editor, in groups.
+const GROUPS := [
+	["", [["pen", "Library"], ["quick", "Adjust"]]],
+	["Shape", [["tip", "Tip"], ["edge", "Edges"], ["width", "Width"], ["tips", "Taper"]]],
+	["Ink", [["color", "Color"], ["ink", "Ink"], ["mix", "Paint"], ["grain", "Texture"]]],
+	["Behavior", [["inputs", "Pen Control"], ["vary", "Variation"], ["line", "Smoothing"], ["layers", "Layers"]]],
+]
 const TABS := {
-	"pen": [["pen", "Library"], ["quick", "Adjust"], ["tip", "Tip"], ["edge", "Edges"], ["grain", "Texture"], ["ink", "Ink"], ["vary", "Variation"], ["color", "Color"], ["layers", "Layers"], ["width", "Width"], ["tips", "Taper"], ["line", "Line"]],
-	"highlighter": [["pen", "Highlighter"], ["tip", "Tip"], ["vary", "Variation"], ["grain", "Texture"], ["line", "Line"]],
+	"pen": [["pen", "Library"], ["quick", "Adjust"], ["tip", "Tip"], ["edge", "Edges"], ["width", "Width"], ["tips", "Taper"], ["color", "Color"], ["ink", "Ink"], ["mix", "Paint"], ["grain", "Texture"], ["inputs", "Pen Control"], ["vary", "Variation"], ["line", "Smoothing"], ["layers", "Layers"]],
+	"highlighter": [["pen", "Highlighter"], ["tip", "Tip"], ["vary", "Variation"], ["grain", "Texture"], ["inputs", "Pen Control"], ["line", "Smoothing"]],
 }
 const SIMPLE_TABS := {"pen": ["pen", "quick", "color", "line"], "highlighter": ["pen"]}
-const TAB_HINTS := {"pen": "Ready-made and saved pens", "tip": "What the pen leaves behind", "quick": "The settings that matter most for this pen", "vary": "Everything random", "edge": "Soft, wet, rough and bleeding edges", "grain": "Paper that shows through", "ink": "Opacity, overlaps, mixing and glow",
+const TAB_HINTS := {"pen": "Ready-made and saved pens", "tip": "What the pen leaves behind", "quick": "The settings that matter most for this pen", "vary": "Everything random", "edge": "Soft, wet, rough and bleeding edges", "grain": "Paper that shows through", "ink": "Opacity, overlaps, ink flow and shine", "mix": "Water, thick paint, pigment and mixing", "inputs": "What pressure, tilt and speed change",
 	"color": "Colors, gradients and how they change", "layers": "Several brushes in one pen", "width": "What makes the line thick or thin", "tips": "How a line begins and ends", "line": "Smoothing and shapes"}
 
 ## Which settings are on which page. What a brush can't do is left out.
@@ -31,7 +47,8 @@ const PARTS := {
 	"vary": [["Random", ["size_rand", "scatter", "amount_rand", "turn_rand", "flip"]], ["Growth", ["chaos"]], ["Accidents", ["blob", "drip", "drip_len", "drip_turn"]], ["Hand", ["pulse", "pulse_len", "wiggle", "wiggle_len"]]],
 	"edge": [["", ["soft", "side"]], ["Wet", ["wet", "bleed", "feather", "seep"]], ["Dry", ["rough", "tear", "edge", "edge_len"]]],
 	"grain": [["", ["tooth", "melt", "lead", "smear", "settle", "grit_size"]], ["Cut-Outs", ["paper", "paper_size", "paper_fix"]]],
-	"ink": [["", ["opacity", "build", "glaze", "deepen"]], ["Water", ["water", "stay"]], ["Ink Flow", ["felt", "pool", "sheen", "skip"]], ["Shine", ["foil", "glitter"]], ["Surface", ["thin", "relief", "gloss", "knife", "lip", "skin", "weave"]], ["Pigment", ["cloud", "bloom", "split", "hair_tint"]], ["Mixing", ["pick", "paint", "drag", "blend", "spend", "keep"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
+	"mix": [["Water", ["water", "stay", "rewet"]], ["Surface", ["thin", "relief", "gloss", "knife", "lip", "skin", "weave"]], ["Pigment", ["cloud", "bloom", "split", "hair_tint"]], ["Mixing", ["pick", "paint", "drag", "blend", "spend", "keep"]]],
+	"ink": [["", ["opacity", "build", "glaze", "deepen"]], ["Ink Flow", ["felt", "pool", "sheen", "skip"]], ["Shine", ["foil", "glitter"]], ["In the Second Color", ["glow", "halo", "core"]], ["", ["shadow"]]],
 }
 
 var pal: Dictionary = {}
@@ -62,7 +79,7 @@ var _btn_pin: Button
 var _btn_more: Button
 var _btn_mode: Button
 var _sample: Control
-var _tab_row: HBoxContainer
+var _tab_row: HFlowContainer
 var _scroll: ScrollContainer
 var _body: VBoxContainer
 var _pad: MarginContainer
@@ -84,6 +101,27 @@ var loved_pens: Array = []               # and of the favorites
 var recent: Array = []                   # colors used before, as hex values
 var _pad_view: TryPad
 var _side: VBoxContainer                 # list of pages, in the large window
+var _side_scroll: ScrollContainer
+var _find: LineEdit                      # looks for settings and pens
+var _find_box: Control
+var _before_find := "pen"
+var _btn_undo: Button
+var _btn_redo: Button
+var _btn_find: Button
+var _grips: Array = []                   # corners to pull the window larger or smaller
+var wins := {}                           # the size it was given: "large" and "small" -> Vector2
+var _full := false                       # over the whole page, after a double tap on the title
+var _pull := Vector2.INF
+var _base_title := ""
+var _origin := {}                        # the pen as it was before it was changed
+var _origin_name := ""
+var _origin_own := ""                    # its id, if it is one of one's own
+var _hist := {}                          # tool -> [steps, place]
+var _hist_timer: Timer
+var _open_link := ""                     # the link whose curve is open, on the page for them
+var _adding := ""                        # the setting that is about to get one
+static var _link_clip: Array = []        # a copied link: [input, amount, bend, curve]
+static var _page_clip: Array = []        # a copied page: [page, settings]
 var _cw := WIDTH - 46.0                  # room for the content
 var _layer := -1                         # the layer that is being edited, -1 for the pen itself
 var _aim := "1"                          # what the color board changes: "1", "2" or "g" for the gradient
@@ -108,6 +146,9 @@ func _init() -> void:
 	_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	head.add_child(_title)
+	_btn_undo = _head_btn(head, "undo", "Undo", func(): _step_back(-1))
+	_btn_redo = _head_btn(head, "redo", "Redo", func(): _step_back(1))
+	_btn_find = _head_btn(head, "search", "Find Settings and Pens", _toggle_find)
 	_btn_mode = _head_btn(head, "settings", "", func(): action.emit("mode"))
 	_btn_more = _head_btn(head, "more_horizontal", "More", func(): action.emit("menu"))
 	_btn_pin = _head_btn(head, "pin", "Keep open", func(): set_pinned(not pinned))
@@ -123,8 +164,17 @@ func _init() -> void:
 	_sample = _pad_view
 	v.add_child(_sample)
 
-	_tab_row = HBoxContainer.new()
-	_tab_row.add_theme_constant_override("separation", 3)
+	_find = LineEdit.new()
+	_find.placeholder_text = "Find settings and pens"
+	_find.clear_button_enabled = true
+	_find.custom_minimum_size.y = 36
+	_find.visible = false
+	_find.text_changed.connect(func(_t: String): _look_for())
+	v.add_child(_find)
+
+	_tab_row = HFlowContainer.new()
+	_tab_row.add_theme_constant_override("h_separation", 3)
+	_tab_row.add_theme_constant_override("v_separation", 3)
 	v.add_child(_tab_row)
 
 	var mid := HBoxContainer.new()
@@ -132,8 +182,14 @@ func _init() -> void:
 	v.add_child(mid)
 	_side = VBoxContainer.new()
 	_side.add_theme_constant_override("separation", 2)
-	_side.custom_minimum_size.x = 112
-	mid.add_child(_side)
+	_side.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_side_scroll = ScrollContainer.new()
+	_side_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_side_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_side_scroll.custom_minimum_size.x = SIDE
+	_side_scroll.add_child(_side)
+	mid.add_child(_side_scroll)
+	TouchScroll.attach(_side_scroll)
 	_scroll = ScrollContainer.new()
 	_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -142,6 +198,18 @@ func _init() -> void:
 	_foot = HBoxContainer.new()
 	_foot.add_theme_constant_override("separation", 6)
 	v.add_child(_foot)
+	_hist_timer = Timer.new()
+	_hist_timer.one_shot = true
+	_hist_timer.wait_time = 0.4
+	_hist_timer.timeout.connect(_note_step)
+	add_child(_hist_timer)
+	changed.connect(func(_k: String, _v: Variant): _hist_timer.start())
+	var over := Control.new()
+	over.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(over)
+	for right in [true, false]:
+		over.add_child(_grip(right))
+	over.resized.connect(_place_grips)
 
 
 func _head_btn(box: Control, icon: String, tip: String, cb: Callable) -> Button:
@@ -167,9 +235,16 @@ func set_pinned(on: bool) -> void:
 	pin_changed.emit(on)
 
 
-# Dragging the title moves the window, and a window placed by hand should stay.
+# Dragging the title moves the window, and a window placed by hand should stay. A double tap makes the
+# brush editor as large as the page and back.
 func _on_head_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+		if ev.double_click and _can_resize():
+			_drag = Vector2.INF
+			_full = not _full
+			show_tool(kind, _base_title)
+			refit()
+			return
 		_drag = get_global_mouse_position() - global_position if ev.pressed else Vector2.INF
 	elif ev is InputEventMouseMotion and _drag != Vector2.INF:
 		var to := get_global_mouse_position() - _drag
@@ -181,6 +256,115 @@ func _on_head_input(ev: InputEvent) -> void:
 		keep_inside()
 
 
+# ---------------------------------------------------------------- Size
+
+func _can_resize() -> bool:
+	return kind in ["pen", "highlighter"]
+
+
+func _which() -> String:
+	return "large" if _large() else "small"
+
+
+# How large the brush editor is. Without a size of its own it leaves the toolbar free.
+func _window() -> Vector2:
+	var area := get_parent_control().size - Vector2(12, 12)
+	var least := LEAST.min(area)
+	if _full:
+		return area
+	var own: Vector2 = wins.get(_which(), Vector2.ZERO)
+	if own.x > 0.0:
+		return own.clamp(least, area)
+	return Vector2(LARGE.x if _large() else WIDTH, minf(LARGE.y, _room_now())).clamp(least, area)
+
+
+func _grip(right: bool) -> Control:
+	var g := Control.new()
+	g.custom_minimum_size = Vector2(30, 30)
+	g.size = Vector2(30, 30)
+	g.mouse_filter = Control.MOUSE_FILTER_STOP
+	g.mouse_default_cursor_shape = Control.CURSOR_FDIAGSIZE if right else Control.CURSOR_BDIAGSIZE
+	g.tooltip_text = "Drag to resize"
+	g.draw.connect(func():
+		var c := Color(pal.get("text", Color.WHITE), 0.75 if _pull != Vector2.INF else 0.4)
+		for i in 3:
+			var d := 4.0 + i * 4.5
+			var at := g.size - Vector2(4, 4)
+			var a := at - Vector2(d, 0)
+			var b := at - Vector2(0, d)
+			if not right:
+				a.x = g.size.x - a.x
+				b.x = g.size.x - b.x
+			g.draw_line(a, b, c, 1.6, true)
+	)
+	g.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+			g.accept_event()
+			if ev.double_click:
+				wins.erase(_which())
+				resized_to.emit(_which(), Vector2.ZERO)
+				_full = false
+				_pull = Vector2.INF
+				show_tool(kind, _base_title)
+				refit()
+			elif ev.pressed:
+				_pull = g.get_global_transform() * ev.position
+				_full = false
+				set_meta("pull_from", Rect2(position, size))
+				if not pinned:
+					set_pinned(true)
+			elif _pull != Vector2.INF:
+				_pull = Vector2.INF
+				resized_to.emit(_which(), wins.get(_which(), size))
+				_fit_room()
+			g.queue_redraw()
+		elif ev is InputEventMouseMotion and _pull != Vector2.INF:
+			g.accept_event()
+			_pull_to(g.get_global_transform() * ev.position - _pull, right)
+	)
+	_grips.append([g, right])
+	return g
+
+
+func _pull_to(by: Vector2, right: bool) -> void:
+	var from: Rect2 = get_meta("pull_from")
+	var area := get_parent_control().size
+	var most := Vector2((area.x - 6.0 - from.position.x) if right else (from.end.x - 6.0), area.y - 6.0 - from.position.y)
+	var to := (from.size + Vector2(by.x if right else -by.x, by.y)).clamp(LEAST.min(most), most)
+	wins[_which()] = to
+	# The list of pages comes and goes with the width.
+	if _side_scroll.visible != (to.x >= 560.0 and _large()):
+		show_tool(kind, _base_title)
+	elif absf(_room_for(to.x) - _cw) > 50.0:
+		_fit_room()
+	refit()
+	if not right:
+		position.x = from.end.x - size.x
+
+
+func _place_grips() -> void:
+	for e: Array in _grips:
+		var g: Control = e[0]
+		var in_it := g.get_parent_control().size
+		# The corner of the window is a little outside of its content.
+		g.position = Vector2(in_it.x - 20.0 if e[1] else -10.0, in_it.y - 20.0)
+
+
+func _room_for(w: float) -> float:
+	return floorf((w - (SIDE + 52.0 if w >= 560.0 and _large() else 46.0)) / 10.0) * 10.0
+
+
+# Fills the page anew for the room there is now.
+func _fit_room() -> void:
+	var cw := _room_for(_window().x)
+	if cw != _cw:
+		_cw = cw
+		var at := _scroll.scroll_vertical
+		_build()
+		refit()
+		_scroll.set_deferred("scroll_vertical", at)
+
+
 func keep_inside() -> void:
 	var area := get_parent_control().size
 	position = position.clamp(Vector2(6, 6), (area - size - Vector2(6, 6)).max(Vector2(6, 6)))
@@ -189,8 +373,13 @@ func keep_inside() -> void:
 # ---------------------------------------------------------------- Contents
 
 func show_tool(p_kind: String, title: String) -> void:
+	if kind != p_kind:
+		_origin = {}
+		_open_link = ""
+		_adding = ""
 	kind = p_kind
 	_title.text = title
+	_base_title = title
 	_btn_more.visible = kind not in ["size", "group"]
 	var tabs: Array = TABS.get(kind, [])
 	_btn_mode.visible = not tabs.is_empty()
@@ -199,12 +388,17 @@ func show_tool(p_kind: String, title: String) -> void:
 	_btn_mode.flat = simple
 	mark.call(_btn_mode, not simple)
 	_btn_mode.tooltip_text = "Show All Settings" if simple else "Show Fewer Settings"
-	var large := _large()
-	_cw = 420.0 if large else WIDTH - 46.0
-	custom_minimum_size.x = 604.0 if large else WIDTH
-	_scroll.custom_minimum_size.x = _cw + 12.0 if large else 0.0
+	for b: Button in [_btn_undo, _btn_redo]:
+		b.visible = _can_resize()
+	_btn_find.visible = kind == "pen"
+	for e: Array in _grips:
+		e[0].visible = _can_resize()
+	var win := _window() if _can_resize() else Vector2(WIDTH, 0)
+	var large := _large() and win.x >= 560.0
+	_cw = _room_for(win.x) if _can_resize() else WIDTH - 46.0
+	_scroll.custom_minimum_size.x = 0.0
 	_tab_row.visible = tabs.size() > 1 and not large
-	_side.visible = large
+	_side_scroll.visible = large
 	for box: Control in [_tab_row, _side]:
 		for ch in box.get_children():
 			box.remove_child(ch)
@@ -212,25 +406,44 @@ func show_tool(p_kind: String, title: String) -> void:
 	if tabs.is_empty():
 		_layer = -1
 	else:
-		if not tabs.any(func(t: Array) -> bool: return t[0] == _tab.get(kind, "")):
+		if not tabs.any(func(t: Array) -> bool: return t[0] == _tab.get(kind, "")) and not (kind == "pen" and _tab.get(kind, "") in ["find", "new"]):
 			_tab[kind] = tabs[0][0]
-		for t: Array in tabs:
-			var b := Button.new()
-			b.text = t[1]
-			b.focus_mode = Control.FOCUS_NONE
-			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			b.custom_minimum_size = Vector2(0, clampf((_room_now() - 236.0) / tabs.size() - 4.0, 27.0, 38.0) if large else 34.0)
-			b.add_theme_font_size_override("font_size", 14 if large else (13 if tabs.size() < 7 else 11))
-			if large:
-				b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		for g: Array in GROUPS:
+			var mine: Array = (g[1] as Array).map(func(t: Array) -> Array: return t).filter(func(t: Array) -> bool: return tabs.any(func(x: Array) -> bool: return x[0] == t[0]))
+			if large and g[0] != "" and not mine.is_empty():
+				var l := Label.new()
+				l.text = g[0]
+				l.add_theme_font_size_override("font_size", 11)
+				l.modulate.a = 0.5
+				l.custom_minimum_size.y = 22
+				l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+				_side.add_child(l)
+			for t: Array in mine:
+				var name: String = tabs.filter(func(x: Array) -> bool: return x[0] == t[0])[0][1]
+				var b := Button.new()
+				b.text = name
+				b.focus_mode = Control.FOCUS_NONE
+				b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				b.custom_minimum_size = Vector2(0, 36.0 if UiIcons.touch_ui() else 30.0)
+				b.add_theme_font_size_override("font_size", 14 if large else (13 if tabs.size() < 7 else 12))
+				if large:
+					b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 				b.tooltip_text = TAB_HINTS.get(t[0], "")
-			b.pressed.connect(func(): go_to(t[0]))
-			b.set_meta("tab", t[0])
-			(_side if large else _tab_row).add_child(b)
+				b.pressed.connect(func(): go_to(t[0]))
+				b.set_meta("tab", t[0])
+				# A dot for pages where something is not as it was.
+				b.draw.connect(func():
+					if b.get_meta("changed", false):
+						b.draw_circle(Vector2(b.size.x - (9.0 if large else 5.0), b.size.y * 0.5 if large else 5.0), 3.0 if large else 2.5, Color(pal.get("accent", Color.SKY_BLUE), 1.0), true, -1.0, true)
+				)
+				(_side if large else _tab_row).add_child(b)
 	_build()
 
 
 func go_to(page: String) -> void:
+	if page != "find" and _find.visible:
+		_find.visible = false
+		_find.text = ""
 	_tab[kind] = page
 	_build()
 	refit()
@@ -259,8 +472,10 @@ var _foot_for := ""
 # Everything a page is built from. The values its controls show are not part of it.
 func _page_key() -> int:
 	var c := canvas
+	if _tab.get(kind, "") == "inputs":
+		return hash([_cw, _layer, _adding, _open_link, _links_key(), kind, pal, dark, UiIcons.touch_ui(), Curves.own, _link_clip.is_empty()])
 	var more: Array = (canvas.pen_look.get("more", []) as Array).map(func(l: Dictionary) -> Array: return [l.get("body", 0), l.has("off"), l.has("under"), l.has("art")])
-	return hash([_cw, _layer, more, _aim if _tab.get(kind, "") == "color" else "", simple, own_pens if _cat == "Mine" else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, _tab.get(kind, ""), _cat if _tab.get(kind, "") == "pen" else "", pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
+	return hash([_cw, _layer, more, _aim if _tab.get(kind, "") == "color" else "", simple, own_pens if _cat == "Mine" else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, _tab.get(kind, ""), _cat if _tab.get(kind, "") == "pen" else "", _find.text if _tab.get(kind, "") == "find" else "", Brush.Own.list("paper") if _tab.get(kind, "") == "grain" else [], Brush.Own.list("tip") if _tab.get(kind, "") == "tip" else [], _page_clip.is_empty() or _page_clip[0] != _tab.get(kind, ""), pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
 		c.line_shape_mode if kind == "shape" else "", UiIcons.current_icon_set, UiIcons.touch_ui(),
 		[my_shape, c.pen_look.has("art"), c.hl_look.has("art"), c._safe_color(c.color_index) if _tab.get(kind, "") != "color" else 0, c.nib_angle_deg, c.ink_color2 if _tab.get(kind, "") != "color" else "", PP.min_pressure, PP.pressure_on, PP.dash_scale, PP.gap_scale] if kind in ["pen", "highlighter"] else []])
 
@@ -299,7 +514,8 @@ func _build() -> void:
 		_scroll.add_child(_pad)
 	_scroll.scroll_vertical = 0
 	for b in _tab_row.get_children() + _side.get_children():
-		mark.call(b, b.get_meta("tab") == _tab.get(kind, ""))
+		if b is Button:
+			mark.call(b, b.get_meta("tab") == _tab.get(kind, ""))
 	if not known:
 		_fill_page()
 		_pages[key] = {"pad": _pad, "body": _body, "sync": _sync_list}
@@ -307,13 +523,18 @@ func _build() -> void:
 			var oldest: int = _pages.keys()[0]
 			(_pages[oldest]["pad"] as Control).queue_free()
 			_pages.erase(oldest)
-	var foot := "%s %d" % [kind, hash([pal, UiIcons.current_icon_set])]
+	_renew_foot()
+	_sample.visible = kind in ["pen", "highlighter", "hull_highlighter", "shape", "eraser", "text"]
+	sync()
+
+
+# The buttons at the bottom, which are others for a pen of one's own.
+func _renew_foot() -> void:
+	var foot := "%s %d" % [kind, hash([pal, UiIcons.current_icon_set, _origin_own])]
 	if foot != _foot_for:
 		_foot_for = foot
 		_fill_foot()
 	_foot.visible = _foot.get_child_count() > 0
-	_sample.visible = kind in ["pen", "highlighter", "hull_highlighter", "shape", "eraser", "text"]
-	sync()
 
 
 func _fill_page() -> void:
@@ -331,6 +552,10 @@ func _fill_page() -> void:
 				"vary": _params("vary")
 				"grain": _pen_grain()
 				"ink": _params("ink")
+				"mix": _params("mix")
+				"inputs": _pen_inputs()
+				"find": _found()
+				"new": _new_pen()
 				"color": _pen_color()
 				"layers": _pen_layers()
 				"width": _pen_width()
@@ -350,38 +575,63 @@ func _fill_foot() -> void:
 	for ch in _foot.get_children():
 		_foot.remove_child(ch)
 		ch.queue_free()
+	if _can_resize():
+		_foot_gap()
 	if kind == "size":
 		_foot_btn("trash", "Remove", "size_remove")
 		_foot_btn("plus", "New", "size_add")
 		_foot_btn("check", "Done", "size_done")
 	if kind in ["pen", "highlighter", "hull_highlighter", "shape", "eraser", "text", "select"]:
-		_foot_btn("star", "Save as Preset", "save_preset")
+		if _origin_own != "" and kind == "pen":
+			_foot_btn("check", "Save Changes", "update_pen:" + _origin_own).set_meta("saves", true)
+			_foot_btn("star", "Save as New", "save_preset")
+		else:
+			_foot_btn("star", "Save as Preset", "save_preset")
 		_foot_btn("grid_large", "Presets", "presets")
+	if _can_resize():
+		_foot_gap()
 
 
-func _foot_btn(icon: String, text: String, id: String) -> void:
+# Room for the corners the window is resized with.
+func _foot_gap() -> void:
+	var c := Control.new()
+	c.custom_minimum_size.x = 14
+	_foot.add_child(c)
+
+
+func _foot_btn(icon: String, text: String, id: String) -> Button:
 	var b := Button.new()
 	UiIcons.apply_centered(b, icon, 15.0, text, 13)
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size = Vector2(0, 38)
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.pressed.connect(func(): action.emit(id))
+	b.clip_text = true
 	_foot.add_child(b)
+	return b
 
 
-## Fits the height to the content, up to what the screen has room for.
+## Fits the height to the content, up to what the screen has room for. The brush editor has a size of
+## its own.
 func refit() -> void:
-	var area := Vector2(get_parent_control().size.x, _room_now() + 28.0)
-	var used := get_combined_minimum_size().y - _scroll.get_combined_minimum_size().y
-	if _large():
-		# The list of pages at the side stands next to the scrolling part and may be the taller one.
-		_scroll.custom_minimum_size.y = 0.0
-		used = get_combined_minimum_size().y - _side.get_combined_minimum_size().y
 	var want := _body.get_combined_minimum_size().y if _body != null else 0.0
-	_scroll.custom_minimum_size.y = minf(want, clampf(area.y - used - 40.0, 90.0, 560.0 if _large() else 380.0))
-	if _large():
-		# Pages of different length should not make the window jump.
-		_scroll.custom_minimum_size.y = clampf(area.y - used - 40.0, _side.get_combined_minimum_size().y, 470.0)
+	if _can_resize():
+		var win := _window()
+		custom_minimum_size = win
+		# While it is pulled, the page inside may be wider than the window for a moment.
+		_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if _pull != Vector2.INF else ScrollContainer.SCROLL_MODE_DISABLED
+		_scroll.custom_minimum_size.y = 0.0
+		_side_scroll.custom_minimum_size.y = 0.0
+		_scroll.custom_minimum_size.y = maxf(60.0, win.y - _height_of_rest())
+		_side_scroll.custom_minimum_size.y = _scroll.custom_minimum_size.y
+		if simple and not wins.has(_which()) and not _full:
+			# Nothing to scroll, nothing to fill.
+			custom_minimum_size.y = 0.0
+			_scroll.custom_minimum_size.y = minf(_scroll.custom_minimum_size.y, maxf(want, 90.0))
+	else:
+		custom_minimum_size = Vector2(WIDTH, 0)
+		_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		_scroll.custom_minimum_size.y = minf(want, clampf(_room_now() + 28.0 - _height_of_rest() - 40.0, 90.0, 380.0))
 	_scroll.visible = want > 0.0
 	_pad.add_theme_constant_override("margin_right", 12 if want > _scroll.custom_minimum_size.y + 1.0 else 0)
 	reset_size()
@@ -389,14 +639,39 @@ func refit() -> void:
 		keep_inside()
 
 
+# Everything but the scrolling part.
+func _height_of_rest() -> float:
+	var h := 0.0
+	var v: VBoxContainer = _scroll.get_parent().get_parent()
+	var n := 0
+	for ch: Control in v.get_children():
+		if ch.visible:
+			n += 1
+			if ch != _scroll.get_parent():
+				h += ch.get_combined_minimum_size().y
+	return h + (n - 1) * v.get_theme_constant("separation") + get_theme_stylebox("panel").get_minimum_size().y
+
+
 ## Shows the values the canvas has now.
 func sync() -> void:
 	if canvas == null or not is_instance_valid(canvas):
 		return
+	if _can_resize():
+		_find_origin()
+		_renew_foot()
 	_syncing = true
 	for f in _sync_list:
 		f.call()
 	_syncing = false
+	for b in _side.get_children() + _tab_row.get_children():
+		if b is Button:
+			var on := _page_changed(b.get_meta("tab"))
+			if b.get_meta("changed", false) != on:
+				b.set_meta("changed", on)
+				b.queue_redraw()
+	_show_steps()
+	if kind == "pen":
+		_title.text = _origin_name if _origin_name != "" else _base_title
 	refresh_sample()
 
 
@@ -405,10 +680,9 @@ func refresh_sample() -> void:
 		return
 	var p: Dictionary = sample_of.call()
 	var h := 62.0
-	if _large():
-		h = 118.0 if _room_now() >= 660.0 else 72.0
-	elif kind == "pen":
-		h = 76.0
+	if _can_resize():
+		var win := _window()
+		h = clampf(win.y * 0.17, 62.0, 320.0) if win.y >= 480.0 else 62.0
 	elif kind == "hull_highlighter" or (kind == "shape" and canvas.line_shape_mode != "line"):
 		h = 92.0
 	if not is_equal_approx(_sample.custom_minimum_size.y, h):
@@ -418,6 +692,7 @@ func refresh_sample() -> void:
 	_pad_view.dark = dark
 	_pad_view.can_draw = kind in ["pen", "highlighter"]
 	_pad_view.mouse_default_cursor_shape = Control.CURSOR_CROSS if _pad_view.can_draw else Control.CURSOR_ARROW
+	_pad_view.original = _with_origin(p) if _can_resize() and _any_change() else {}
 	_pad_view.show_preset(p)
 
 
@@ -517,7 +792,24 @@ func _when(c: Control, cond: Callable) -> void:
 
 
 static func _pct(v: float) -> String:
-	return "%d%%" % roundi(v * 100.0)
+	return _trim(v * 100.0, 1) + "%"
+
+
+# A number without zeros at its end.
+static func _trim(v: float, most: int) -> String:
+	var t := ("%." + str(most) + "f") % v
+	return t.rstrip("0").rstrip(".") if "." in t else t
+
+
+static func _signed(v: float) -> String:
+	return ("+" if v > 0.0 else "") + _pct(v)
+
+
+# How far a slider goes with one step: [while dragging, at its finest].
+static func _steps(step: float) -> Array:
+	if step <= 0.021:
+		return [0.005, 0.001]
+	return [step / 5.0, maxf(step / 50.0, 0.001)]
 
 
 func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt := Callable(), parent: Control = null) -> HBoxContainer:
@@ -527,40 +819,392 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 	var l := Label.new()
 	l.text = text
 	l.custom_minimum_size.x = 92 if _cw < 400.0 else 128
+	l.clip_text = _cw < 400.0
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(l)
-	var s := HSlider.new()
-	s.focus_mode = Control.FOCUS_NONE
+	var f := fmt if fmt.is_valid() else _pct
+	var whole := key.begins_with("look:") and Brush.PARAMS.has(key.substr(5)) and Brush.PARAMS[key.substr(5)][4] is int
+	var s := FineSlider.new()
 	s.min_value = lo
 	s.max_value = hi
-	s.step = step
+	s.step = 1.0 if whole else _steps(step)[1]
+	s.coarse = 1.0 if whole else _steps(step)[0]
+	s.set_meta("nudge", s.coarse)
+	s.tint = pal.get("text", Color.WHITE)
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	s.custom_minimum_size = Vector2(80, 34)
+	s.custom_minimum_size = Vector2(70, 34)
 	row.add_child(UiIcons.make_slider_step_button(s, -1.0))
 	row.add_child(s)
 	row.add_child(UiIcons.make_slider_step_button(s, 1.0))
-	var val := Label.new()
-	val.custom_minimum_size.x = 46
-	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	row.add_child(val)
-	var f := fmt if fmt.is_valid() else _pct
+	var val := _value_label(row, s, f)
 	s.value_changed.connect(func(v: float):
 		val.text = f.call(v)
 		_emit(key, v)
 	)
-	if key.begins_with("look:") and Brush.PARAMS.has(key.substr(5)):
-		var usual := float(Brush.PARAMS[key.substr(5)][4])
-		l.mouse_filter = Control.MOUSE_FILTER_PASS
-		l.gui_input.connect(func(ev: InputEvent):
-			if ev is InputEventMouseButton and ev.double_click:
-				s.value = usual
-		)
+	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
+	l.mouse_filter = Control.MOUSE_FILTER_PASS
+	l.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.double_click:
+			var was := _origin_value(key)
+			if is_nan(was) and key.begins_with("look:"):
+				was = float(Brush.PARAMS[key.substr(5)][4])
+			if not is_nan(was):
+				s.value = was
+	)
 	_sync_list.append(func():
 		var v := _value_of(key)
 		s.set_value_no_signal(v)
 		val.text = f.call(v)
+		var was := _origin_value(key)
+		s.set_origin(was)
+		var other := not is_nan(was) and absf(was - v) > 0.0015
+		if other != l.has_theme_color_override("font_color"):
+			if other:
+				l.add_theme_color_override("font_color", acc)
+			else:
+				l.remove_theme_color_override("font_color")
 	)
 	return row
+
+
+# The number at the end of a slider. A tap on it allows typing one.
+func _value_label(row: Control, s: FineSlider, f: Callable, small := false) -> Label:
+	var val := Label.new()
+	val.custom_minimum_size.x = 52
+	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	val.mouse_filter = Control.MOUSE_FILTER_STOP
+	val.mouse_default_cursor_shape = Control.CURSOR_IBEAM
+	val.tooltip_text = "Tap to type a value"
+	if small:
+		val.add_theme_font_size_override("font_size", 12)
+	row.add_child(val)
+	s.fine_changed.connect(func(on: bool): val.modulate = Color(pal.get("accent", Color.SKY_BLUE), 1.0) if on else Color.WHITE)
+	val.gui_input.connect(func(ev: InputEvent):
+		if not (ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and not ev.pressed) or not Rect2(Vector2.ZERO, val.size).has_point(ev.position):
+			return
+		# What is shown may be a hundredth of a percent or a part of a turn.
+		var probe := lerpf(s.min_value, s.max_value, 0.73)
+		var shown := _number_in(f.call(probe))
+		var part := 1.0
+		for x: float in [0.01, 1.0 / 360.0]:
+			if absf(shown * x - probe) < absf(shown * part - probe):
+				part = x
+		var e := LineEdit.new()
+		e.text = _trim(s.value / part, 2)
+		e.alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		e.custom_minimum_size = Vector2(val.size.x + 6.0, 0)
+		e.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
+		e.select_all_on_focus = true
+		e.add_theme_font_size_override("font_size", 13)
+		row.add_child(e)
+		row.move_child(e, val.get_index())
+		val.visible = false
+		e.grab_focus()
+		var done := [false]
+		var end := func(take: bool):
+			if done[0]:
+				return
+			done[0] = true
+			if take and e.text.strip_edges() != "":
+				s.value = clampf(_number_in(e.text) * part, s.min_value, s.max_value)
+			val.visible = true
+			e.queue_free()
+		e.text_submitted.connect(func(_t: String): end.call(true))
+		e.focus_exited.connect(func(): end.call(true))
+	)
+	return val
+
+
+static func _number_in(t: String) -> float:
+	var out := ""
+	for ch in t.replace(",", "."):
+		if ch in "0123456789." or (ch == "-" and out == ""):
+			out += ch
+	return out.to_float()
+
+
+# ---------------------------------------------------------------- What was changed
+
+func _find_origin() -> void:
+	if kind != "pen":
+		if _origin.is_empty():
+			_origin = _now_settings()
+		return
+	var i := _current_style()
+	if i >= 0:
+		if _origin_name != PenDynamics.STYLES[i]["name"] or _origin_own != "":
+			_take_origin(PenDynamics.STYLES[i], PenDynamics.STYLES[i]["name"], "")
+	elif preset_id != "" and _origin_own != preset_id:
+		for p: Array in own_pens:
+			if p[0] == preset_id:
+				_take_origin(p[2], p[1], p[0])
+	if _origin.is_empty():
+		_origin = _now_settings()
+		_origin_name = ""
+
+
+func _take_origin(st: Dictionary, name: String, own: String) -> void:
+	_origin = style_keys.duplicate()
+	for k: String in st:
+		_origin[k] = st[k]
+	for k in ["name", "cat", "also", "tip", "color_index", "color_hex", "pressure_points"]:
+		_origin.erase(k)
+	_origin["pen_look"] = Brush.tidy(_origin.get("pen_look", {}))
+	_origin_name = name
+	_origin_own = own
+
+
+var style_keys := {}                     # what a pen that doesn't say anything else is like
+
+
+func _now_settings() -> Dictionary:
+	var st: Dictionary = (sample_of.call().get("settings", {}) as Dictionary).duplicate() if sample_of.is_valid() else {}
+	for k in ["color_index", "color_hex", "highlighter_color_index"]:
+		st.erase(k)
+	return st
+
+
+# The look before the changes, of the layer that is being edited. Null if there was no such layer.
+func _origin_look() -> Variant:
+	var l: Variant = _origin.get(_look_key())
+	if l is Dictionary and _layer >= 0 and kind == "pen":
+		var more: Array = l.get("more", [])
+		return more[_layer] if _layer < more.size() else null
+	return l
+
+
+func _origin_value(key: String) -> float:
+	if key.begins_with("look:"):
+		var l: Variant = _origin_look()
+		return Brush.value(l, key.substr(5)) if l is Dictionary else NAN
+	if key.begins_with("mix:"):
+		return float((_origin.get("width_mix", {}) as Dictionary).get(key.substr(4), 0.0)) if _origin.has("width_mix") else NAN
+	var v: Variant = _origin.get("brush_size" if kind == "pen" else "highlighter_size") if key == "_size" else _origin.get(key)
+	return float(v) if v is float or v is int else NAN
+
+
+const PAGE_LOOK := {"tip": ["body", "shape", "shape_b", "tile", "print", "cap", "web_kind", "craft"], "grain": ["grit_kind", "paper_kind"], "color": ["tint", "across", "marble", "mix", "hue", "sat", "val", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each"]}
+const PAGE_SETTINGS := {"width": ["use_pressure", "width_dynamics_strength", "min_pressure_scale", "width_response", "width_dynamics_mode", "nib_angle_deg", "pressure_curve_mode"], "tips": ["stroke_taper_mode", "stroke_taper_strength", "stroke_taper_length"],
+	"line": ["smoothing", "smoothing_algorithm", "end_catchup_strength", "line_cleanup"], "color": ["ink_effect"], "pen": []}
+
+
+func _page_changed(page: String) -> bool:
+	if _origin.is_empty():
+		return false
+	for k: String in PAGE_SETTINGS.get(page, []):
+		var was := _origin_value(k)
+		if not is_nan(was) and absf(was - float(canvas.get(k))) > 0.0015:
+			return true
+	var l := _look()
+	var o: Variant = _origin_look()
+	if page == "layers":
+		return kind == "pen" and hash((canvas.pen_look as Dictionary).get("more", [])) != hash((_origin.get("pen_look", {}) as Dictionary).get("more", []))
+	if not o is Dictionary:
+		return false
+	if page == "inputs":
+		return hash(l.get("by", {})) != hash((o as Dictionary).get("by", {}))
+	var keys: Array = (PAGE_LOOK.get(page, []) as Array).duplicate()
+	for g: Array in PARTS.get(page, []):
+		keys.append_array(g[1])
+	for k: String in keys:
+		if absf(Brush.value(l, k) - Brush.value(o, k)) > 0.0015:
+			return true
+	for k: String in {"grain": ["grit_own"], "tip": ["print_own", "art"], "color": ["grad"]}.get(page, []):
+		if hash(l.get(k)) != hash((o as Dictionary).get(k)):
+			return true
+	return false
+
+
+func _any_change() -> bool:
+	if _origin.is_empty():
+		return false
+	if hash(canvas.get(_look_key())) != hash(_origin.get(_look_key(), {})):
+		return true
+	return PAGE_SETTINGS.keys().any(func(p: String) -> bool: return _page_changed(p))
+
+
+func _with_origin(p: Dictionary) -> Dictionary:
+	var out := p.duplicate()
+	var st: Dictionary = (p.get("settings", {}) as Dictionary).duplicate()
+	st.merge(_origin, true)
+	out["settings"] = st
+	return out
+
+
+# ---------------------------------------------------------------- Steps back and forth
+
+func _note_step() -> void:
+	if canvas == null or not is_instance_valid(canvas) or not _can_resize():
+		return
+	var st := _now_settings()
+	var h: Array = _hist.get(kind, [[], -1])
+	if h[1] >= 0 and hash(h[0][h[1]][0]) == hash(st):
+		return
+	h[0] = (h[0] as Array).slice(0, h[1] + 1)
+	h[0].append([st, _origin, _origin_name, _origin_own])
+	if h[0].size() > 80:
+		h[0].pop_front()
+	h[1] = h[0].size() - 1
+	_hist[kind] = h
+	_show_steps()
+
+
+func _step_back(by: int) -> void:
+	if not _hist_timer.is_stopped():
+		_hist_timer.stop()
+		_note_step()
+	var h: Array = _hist.get(kind, [[], -1])
+	var to: int = h[1] + by
+	if to < 0 or to >= h[0].size():
+		return
+	h[1] = to
+	_layer = -1 if _layer >= ((h[0][to][0].get("pen_look", {}) as Dictionary).get("more", []) as Array).size() else _layer
+	_origin = h[0][to][1]
+	_origin_name = h[0][to][2]
+	_origin_own = h[0][to][3]
+	restored.emit(h[0][to][0])
+	_build()
+	refit()
+
+
+func _show_steps() -> void:
+	if not _can_resize():
+		return
+	if not _hist.has(kind):
+		_note_step()
+		return
+	var h: Array = _hist[kind]
+	_btn_undo.disabled = h[1] <= 0
+	_btn_redo.disabled = h[1] >= h[0].size() - 1
+	for b in _foot.get_children():
+		if b is Button and b.has_meta("saves"):
+			b.disabled = not _any_change()
+
+
+# ---------------------------------------------------------------- Finding things
+
+func _toggle_find() -> void:
+	_find.visible = not _find.visible
+	if _find.visible:
+		if _tab.get(kind, "") != "find":
+			_before_find = _tab.get(kind, "pen")
+		refit()
+		_find.grab_focus()
+	else:
+		_find.text = ""
+		if _tab.get(kind, "") == "find":
+			go_to(_before_find)
+		else:
+			refit()
+
+
+var _find_wait := 0
+
+
+func _look_for() -> void:
+	_find_wait += 1
+	var mine := _find_wait
+	await get_tree().create_timer(0.18).timeout
+	if mine != _find_wait or not _find.visible:
+		return
+	if _find.text.strip_edges() == "":
+		if _tab.get(kind, "") == "find":
+			_tab[kind] = _before_find
+	else:
+		if _tab.get(kind, "") != "find":
+			_before_find = _tab.get(kind, "pen")
+		_tab[kind] = "find"
+	_build()
+	refit()
+
+
+func _found() -> void:
+	var q := _find.text.strip_edges().to_lower()
+	var hits := []
+	for page: String in PARTS:
+		for g: Array in PARTS[page]:
+			for k: String in g[1]:
+				var p: Array = Brush.PARAMS[k]
+				var at := 0 if str(p[0]).to_lower().begins_with(q) else (1 if q in str(p[0]).to_lower() else (2 if q in str(p[5]).to_lower() else 9))
+				if at < 9 and _can(k):
+					hits.append([at, hits.size(), page, k])
+	hits.sort()
+	var pages: Array = TABS[kind].filter(func(t: Array) -> bool: return q in str(t[1]).to_lower() or q in str(TAB_HINTS.get(t[0], "")).to_lower())
+	if not hits.is_empty() or not pages.is_empty():
+		_label("Settings")
+	for h: Array in hits.slice(0, 7):
+		_param(h[3], "", func() -> bool: return true)
+	if not pages.is_empty():
+		_foot_row(pages.slice(0, 3).map(func(t: Array) -> Array: return [t[1], go_to.bind(t[0])]))
+	var pens := []
+	for i in PenDynamics.STYLES.size():
+		var st: Dictionary = PenDynamics.STYLES[i]
+		var n := str(st["name"]).to_lower()
+		var at := 0 if n.begins_with(q) else (1 if q in n else (2 if q in str(st["cat"]).to_lower() else (3 if q in str(st["tip"]).to_lower() else 9)))
+		if at < 9:
+			pens.append([at, i])
+	pens.sort()
+	var mine := []
+	for i in own_pens.size():
+		if q in str(own_pens[i][1]).to_lower():
+			mine.append([-1 - i, own_pens[i][1], ""])
+	if mine.is_empty() and pens.is_empty() and hits.is_empty() and pages.is_empty():
+		_hint(func() -> String: return "Nothing found")
+		return
+	if mine.is_empty() and pens.is_empty():
+		return
+	_label("Pens")
+	_tiles(mine.slice(0, 8) + pens.slice(0, 28).map(func(e: Array) -> Array: return [e[1], PenDynamics.STYLES[e[1]]["name"], PenDynamics.STYLES[e[1]]["tip"]]), _current_style, _use_pen, Callable(),
+		func(i: int) -> Dictionary: return PenDynamics.STYLES[i] if i >= 0 else own_pens[-1 - i][2], 3, 72.0)
+
+
+# i counts the ready-made pens, or one's own from -1 down.
+func _use_pen(i: int) -> void:
+	if i >= 0:
+		_emit("_style", i)
+		return
+	var p: Array = own_pens[-1 - i]
+	_style_was = -1
+	_take_origin(p[2], p[1], p[0])
+	action.emit("own_pen:" + str(p[0]))
+	_build()
+	refit()
+
+
+# ---------------------------------------------------------------- A pen from scratch
+
+const STARTS := [
+	["Plain Line", 3.0, {}], ["Pencil", 3.0, {"body": 8, "build": 1.0, "soft": 0.6, "tooth": 1.0, "melt": 0.5, "grit_size": 0.45, "opacity": 0.95, "glaze": 1, "by": {"opacity": [["pressure", 0.85, 0.0]]}}],
+	["Marker", 14.0, {"body": 8, "glaze": 1, "opacity": 0.6, "felt": 0.5}], ["Paint", 24.0, {"body": 8, "build": 0.0, "streak": 0.5, "hairs": 30, "relief": 0.6, "pick": 0.4, "paint": 0.8, "drag": 6.0}],
+	["Watercolor", 26.0, {"body": 8, "glaze": 1, "opacity": 0.5, "wet": 0.6, "bleed": 0.3, "cloud": 0.4, "water": 0.4}], ["Airbrush", 30.0, {"body": 8, "build": 0.5, "soft": 1.0, "opacity": 0.5}],
+	["Bristles", 14.0, {"body": 1, "count": 14, "dry": 0.3}], ["Shapes", 14.0, {"body": 2, "shape": 4, "gap": 1.3}], ["Tip Print", 24.0, {"body": 11, "print": 3, "gap": 0.12, "turn_rand": 0.5}],
+	["Pattern", 10.0, {"body": 3, "tile": 0}], ["Web", 2.2, {"body": 6, "web": 9.0, "web_amt": 0.5, "line": 0.5}], ["Threads", 20.0, {"body": 10}],
+]
+
+
+func _new_pen() -> void:
+	_label("Start With")
+	var opts := []
+	for i in STARTS.size():
+		opts.append([i, STARTS[i][0], ""])
+	_tiles(opts, func() -> int: return -1, func(i: int):
+		_layer = -1
+		_style_was = -1
+		var st := style_keys.duplicate(true)
+		st["brush_size"] = STARTS[i][1]
+		st["pen_look"] = Brush.tidy(STARTS[i][2])
+		_origin = {}
+		_origin_own = ""
+		_origin_name = ""
+		restored.emit(st)
+		_hist_timer.start()
+		go_to("quick")
+	, Callable(), func(i: int) -> Dictionary: return {"brush_size": STARTS[i][1], "pen_look": STARTS[i][2]}, 3, 72.0)
+	_foot_row([["Surprise Me", func():
+		_layer = -1
+		_random_look()
+		go_to("quick")], ["Paste Pen", func(): action.emit("paste_pen")]])
 
 
 static func _no_box(b: Control) -> void:
@@ -630,7 +1274,8 @@ func _tiles(options: Array, cur: Callable, on_pick: Callable, paint: Callable, p
 	g.add_theme_constant_override("v_separation", 6)
 	_body.add_child(g)
 	if _cw > 400.0:
-		cols = {3: 4, 4: 5, 5: 7}.get(cols, cols)
+		# As many as there is room for.
+		cols = maxi(cols, floori((_cw + 6.0) / ({3: 106.0, 4: 84.0, 5: 62.0}.get(cols, _cw / cols) + 6.0)))
 	g.columns = cols
 	var w := floorf((_cw - 6.0 * (cols - 1)) / cols)
 	var txt: Color = pal.get("text", Color.WHITE)
@@ -702,8 +1347,14 @@ func _pen_preset(st: Dictionary, width: float) -> Dictionary:
 
 
 func _size_row() -> void:
-	_slider("Size", "_size", float(size_spec.get("min", 0.2)), float(size_spec.get("max", 25.0)), float(size_spec.get("step", 0.1)), func(v: float) -> String:
-		return str(roundi(v)) if is_equal_approx(v, roundf(v)) else "%.1f" % v)
+	var most := float(size_spec.get("max", 25.0))
+	var row := _slider("Size", "_size", float(size_spec.get("min", 0.2)), maxf(most, 100.0) if kind == "pen" else most, float(size_spec.get("step", 0.1)), func(v: float) -> String: return _trim(v, 2 if v < 10.0 else 1))
+	if kind == "pen":
+		# Thin lines need the most room on the slider.
+		for c in row.get_children():
+			if c is FineSlider:
+				c.exp_edit = true
+				c.coarse = 0.05
 
 
 func _x(v: float) -> String:
@@ -728,6 +1379,7 @@ func _pen_main() -> void:
 	if _cat == "":
 		var now := _current_style()
 		_cat = PenDynamics.STYLES[now]["cat"] if now >= 0 else PenDynamics.STYLE_CATS[0]
+	_foot_row([["New Pen", func(): go_to("new")], ["Find a Pen", _toggle_find]])
 	var chips := HFlowContainer.new()
 	chips.add_theme_constant_override("h_separation", 5)
 	chips.add_theme_constant_override("v_separation", 5)
@@ -755,11 +1407,11 @@ func _pen_main() -> void:
 		var mine: Array = []
 		for i in own_pens.size():
 			mine.append([i, own_pens[i][1], ""])
-		_tiles(mine, func() -> int: return -1, func(i: int): action.emit("own_pen:" + str(own_pens[i][0])), Callable(), func(i: int) -> Dictionary: return own_pens[i][2])
+		_tiles(mine, func() -> int: return own_pens.find_custom(func(p: Array) -> bool: return p[0] == _origin_own), func(i: int): _use_pen(-1 - i), Callable(), func(i: int) -> Dictionary: return own_pens[i][2])
 		return
 	var opts: Array = []
 	for i in PenDynamics.STYLES.size():
-		if PenDynamics.STYLES[i]["cat"] == _cat or (_cat == "Recent" and PenDynamics.STYLES[i]["name"] in recent_pens) or (_cat == "Favorites" and PenDynamics.STYLES[i]["name"] in loved_pens):
+		if PenDynamics.STYLES[i]["cat"] == _cat or PenDynamics.STYLES[i].get("also", "") == _cat or (_cat == "Recent" and PenDynamics.STYLES[i]["name"] in recent_pens) or (_cat == "Favorites" and PenDynamics.STYLES[i]["name"] in loved_pens):
 			opts.append([i, PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]])
 	if _cat == "Recent":
 		opts.sort_custom(func(a: Array, b: Array) -> bool: return recent_pens.find(a[1]) < recent_pens.find(b[1]))
@@ -792,8 +1444,8 @@ func _pen_name() -> void:
 	row.add_child(star)
 	_sync_list.append(func():
 		var i := _last_style()
-		l.text = "Your own mix" if i < 0 else ("%s: %s" % [PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]] if _current_style() == i else "%s, changed" % PenDynamics.STYLES[i]["name"])
-		star.visible = i >= 0
+		l.text = (_origin_name if _origin_own != "" else "Your own mix") + (", changed" if _origin_own != "" and _any_change() else "") if i < 0 or _origin_own != "" else ("%s: %s" % [PenDynamics.STYLES[i]["name"], PenDynamics.STYLES[i]["tip"]] if _current_style() == i else "%s, changed" % PenDynamics.STYLES[i]["name"])
+		star.visible = i >= 0 and _origin_own == ""
 		mark.call(star, i >= 0 and PenDynamics.STYLES[i]["name"] in loved_pens)
 	)
 
@@ -832,15 +1484,19 @@ func _pen_quick() -> void:
 	_when(_label("This Pen"), some)
 	for k: String in QUICK:
 		_param(k, "", func() -> bool: return k in chosen[0], false)
-	_when(_hint(func() -> String: return "Everything else is on the pages below." if not simple else "Turn on all settings at the top for more."), func() -> bool: return true)
-	var changed_now := func() -> bool: return _last_style() >= 0 and _current_style() < 0
+	_hint(func() -> String: return "Turn on all settings at the top for more." if simple else ("Changed settings are colored. Double tap a name to undo that one." if _any_change() else "Move your finger away from a slider for finer steps, or tap the number to type one."))
+	var changed_now := func() -> bool: return _any_change()
 	var back := Button.new()
 	back.focus_mode = Control.FOCUS_NONE
 	back.custom_minimum_size.y = 36
-	back.pressed.connect(func(): _emit("_style", _last_style()))
+	back.pressed.connect(func():
+		_layer = -1
+		restored.emit(_origin)
+		_hist_timer.start()
+	)
 	_body.add_child(back)
 	mark.call(back, false)
-	_sync_list.append(func(): back.text = "Back to %s" % PenDynamics.STYLES[maxi(0, _last_style())]["name"])
+	_sync_list.append(func(): back.text = "Undo All Changes" if _origin_name == "" else "Back to %s" % _origin_name)
 	_when(back, changed_now)
 
 
@@ -884,8 +1540,20 @@ func _pen_tip() -> void:
 	var prints: Array = []
 	for i in Brush.TIP_NAMES.size():
 		prints.append([i, Brush.TIP_NAMES[i], ""])
-	_when(_tiles(prints, func() -> int: return int(Brush.value(_look(), "print")), func(i: int): _emit("look:print", i), Callable(),
-		func(i: int) -> Dictionary: return {"brush_size": 22.0, "width_dynamics_strength": 0.0, "pen_look": {"body": 11, "print": i, "gap": 1.1, "hard": 0.2, "follow": 0}}, 4, 56.0), is_body.call(Brush.Body.TIP))
+	var mine := Brush.Own.list("tip")
+	for i in mine.size():
+		prints.append([100 + i, mine[i][1], ""])
+	_when(_tiles(prints, func() -> int: return 100 + mine.find_custom(func(e: Array) -> bool: return e[0] == _look()["print_own"]) if _look().has("print_own") else int(Brush.value(_look(), "print")), func(i: int):
+		var l := _look().duplicate()
+		l.erase("print_own")
+		l["print"] = i if i < 100 else 0
+		if i >= 100:
+			l["print_own"] = mine[i - 100][0]
+		_put_look(l)
+	, Callable(),
+		func(i: int) -> Dictionary: return {"brush_size": 22.0, "width_dynamics_strength": 0.0, "pen_look": {"body": 11, "print_own": mine[i - 100][0], "gap": 1.1, "hard": 0.2, "follow": 0}} if i >= 100 else {"brush_size": 22.0, "width_dynamics_strength": 0.0, "pen_look": {"body": 11, "print": i, "gap": 1.1, "hard": 0.2, "follow": 0}}, 4, 56.0), is_body.call(Brush.Body.TIP))
+	if kind == "pen":
+		_when(_own_row("tip", "print_own"), is_body.call(Brush.Body.TIP))
 	var webs: Array = []
 	for i in Brush.WEB_NAMES.size():
 		webs.append([i, Brush.WEB_NAMES[i], ""])
@@ -905,6 +1573,32 @@ func _pen_tip() -> void:
 		func() -> bool: return body.call() in [Brush.Body.LINE, Brush.Body.OUTLINE])
 	_part_rows("tip")
 	_foot_row([["Surprise Me", _random_look], ["Plain Line", func(): _put_look({"wide": Brush.value(_look(), "wide")} if _layer >= 0 else {})]])
+
+
+# Brings in pictures of one's own, and changes the name of the chosen one or takes it out.
+func _own_row(what: String, key: String) -> Control:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	_body.add_child(row)
+	var add := Button.new()
+	UiIcons.apply_centered(add, "image", 15.0, "Import Texture" if what == "paper" else "Import Tip", 13)
+	add.focus_mode = Control.FOCUS_NONE
+	add.custom_minimum_size.y = 38
+	add.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	add.pressed.connect(func(): action.emit("import_" + what))
+	mark.call(add, false)
+	row.add_child(add)
+	var more := Button.new()
+	UiIcons.apply_button_icon(more, "more_horizontal", 16.0)
+	more.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	more.focus_mode = Control.FOCUS_NONE
+	more.custom_minimum_size = Vector2(44, 38)
+	more.tooltip_text = "Rename or Delete"
+	more.pressed.connect(func(): action.emit("own_texture:" + str(_look().get(key, ""))))
+	mark.call(more, false)
+	row.add_child(more)
+	_sync_list.append(func(): more.visible = _look().has(key))
+	return row
 
 
 func _shape_tiles(key: String) -> GridContainer:
@@ -941,18 +1635,72 @@ func _params(page: String) -> void:
 	_part_rows(page)
 	if page == "ink":
 		_when(_hint(func() -> String: return "Choose the second color under Color."), func() -> bool: return _uses_color2())
-	_foot_row([["Reset This Page", _reset_part.bind(page)]])
+	_page_foot(page)
 
 
-func _reset_part(page: String) -> void:
-	var look := _look().duplicate(true)
+# Copies a page of settings to another pen or layer.
+func _page_foot(page: String) -> void:
+	var list := [["Copy Page", func():
+		_page_clip = [page, _page_part(page)]
+		_build()
+		refit()
+	]]
+	if not _page_clip.is_empty() and _page_clip[0] == page:
+		list.append(["Paste Page", func(): _put_part(page, _page_clip[1])])
+	list.append(["Reset Page", _reset_part.bind(page)])
+	_foot_row(list)
+
+
+const PAGE_MORE := {"grain": ["grit_kind", "grit_own", "paper_kind"]}
+
+
+func _page_keys(page: String) -> Array:
+	var out: Array = (PAGE_MORE.get(page, []) as Array).duplicate()
 	for g: Array in PARTS[page]:
-		for k: String in g[1]:
-			look.erase(k)
-			(look.get("by", {}) as Dictionary).erase(k)
-	if page == "grain":
-		look.erase("paper_kind")
+		out.append_array(g[1])
+	return out
+
+
+func _page_part(page: String) -> Dictionary:
+	var l := _look()
+	var out := {"by": {}}
+	for k: String in _page_keys(page):
+		if l.has(k):
+			out[k] = l[k]
+		if (l.get("by", {}) as Dictionary).has(k):
+			out["by"][k] = (l["by"][k] as Array).duplicate(true)
+	return out
+
+
+func _put_part(page: String, part: Dictionary) -> void:
+	var look := _look().duplicate(true)
+	var by: Dictionary = look.get("by", {})
+	for k: String in _page_keys(page):
+		look.erase(k)
+		by.erase(k)
+	for k: String in part:
+		if k != "by":
+			look[k] = part[k]
+	by.merge((part["by"] as Dictionary).duplicate(true), true)
+	look["by"] = by
 	_put_look(look)
+
+
+# Back to how the pen was, or to nothing.
+func _reset_part(page: String) -> void:
+	var o: Variant = _origin_look()
+	var part := {"by": {}}
+	if o is Dictionary:
+		var was: Dictionary = o
+		for k: String in _page_keys(page):
+			if was.has(k):
+				part[k] = was[k]
+			if (was.get("by", {}) as Dictionary).has(k):
+				part["by"][k] = was["by"][k]
+		if hash(part) == hash(_page_part(page)):
+			# It is like that already, so take everything out.
+			part = {"by": {}}
+	_put_part(page, part)
 
 
 func _part_rows(page: String, only := -1) -> void:
@@ -1008,21 +1756,21 @@ func _param(k: String, title := "", there := Callable(), with_inputs := true) ->
 	elif k in ["follow", "flip", "paper_fix", "under", "snap", "stem", "glaze", "nib", "web_all"]:
 		row = _segment(title, [[1, "", "On"], [0, "", "Off"]], func() -> int: return int(Brush.value(_look(), k)), func(v: int): _emit("look:" + k, v))
 	else:
-		var f := func(v: float) -> String: return "%.2f" % v
+		var f := func(v: float) -> String: return _trim(v, 3)
 		if k in ["count", "amount", "fork", "hairs", "threads"]:
 			f = _int
 		elif k in ["turn", "spin", "hatch_turn", "grow_turn", "nib_turn"]:
-			f = func(v: float) -> String: return "%d°" % roundi(v)
+			f = func(v: float) -> String: return _trim(v, 1) + "°"
 		elif k == "opacity":
 			f = _pct
 		elif k == "hue":
-			f = func(v: float) -> String: return "Off" if absf(v) < 0.005 else "%+d°" % roundi(v * 360.0)
+			f = func(v: float) -> String: return "Off" if absf(v) < 0.0005 else ("+" if v > 0.0 else "") + _trim(v * 360.0, 1) + "°"
 		elif k in ["hue_rand", "hue_each"]:
-			f = func(v: float) -> String: return "Off" if v < 0.005 else "±%d°" % roundi(v * 360.0)
+			f = func(v: float) -> String: return "Off" if v < 0.0005 else "±" + _trim(v * 360.0, 1) + "°"
 		elif k in ["sat", "val"]:
-			f = func(v: float) -> String: return "Off" if absf(v) < 0.01 else "%+d%%" % roundi(v * 100.0)
+			f = func(v: float) -> String: return "Off" if absf(v) < 0.0005 else _signed(v)
 		elif float(p[1]) == 0.0:
-			f = func(v: float) -> String: return "Off" if v < 0.01 else _pct(v)
+			f = func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v)
 		row = _slider(title, "look:" + k, p[1], p[2], p[3], f)
 	row.tooltip_text = p[5]
 	for c in row.get_children():
@@ -1031,6 +1779,12 @@ func _param(k: String, title := "", there := Callable(), with_inputs := true) ->
 	_when(row, there)
 	if with_inputs and k in Brush.DRIVEN:
 		_inputs(k, title, row, there)
+	elif with_inputs and row.get_child(1) is Button and row.get_child(2) is FineSlider:
+		# As wide as the rows with a button at their end.
+		row.add_theme_constant_override("separation", 3)
+		var gap := Control.new()
+		gap.custom_minimum_size.x = 28
+		row.add_child(gap)
 
 
 func _pen_grain() -> void:
@@ -1039,10 +1793,24 @@ func _pen_grain() -> void:
 		var papers: Array = [[-1, "Smooth", ""]]
 		for i in Brush.PaperGrain.NAMES.size():
 			papers.append([i, Brush.PaperGrain.NAMES[i], ""])
-		_tiles(papers, func() -> int: return -1 if Brush.value(_look(), "tooth") <= 0.0 and Brush.value(_look(), "settle") <= 0.0 else int(Brush.value(_look(), "grit_kind")), func(i: int):
-			var l := _look()
-			_set_look({"tooth": 0.0, "settle": 0.0} if i < 0 else {"tooth": 0.8 if Brush.value(l, "tooth") + Brush.value(l, "settle") <= 0.0 else Brush.value(l, "tooth"), "grit_kind": i})
-		, Callable(), func(i: int) -> Dictionary: return {"brush_size": 18.0, "width_dynamics_strength": 0.2, "pen_look": {"opacity": 0.75, "by": {"opacity": [["pressure", 0.8, 0.0]]}} if i < 0 else {"tooth": 1.0, "grit_kind": i, "opacity": 0.9, "by": {"opacity": [["pressure", 0.8, 0.0]]}}}, 3, 62.0)
+		var own_now := func() -> int:
+			var ids: Array = Brush.Own.list("paper").map(func(e: Array) -> String: return e[0])
+			return 100 + ids.find(_look()["grit_own"]) if _look().has("grit_own") else int(Brush.value(_look(), "grit_kind"))
+		var mine := Brush.Own.list("paper")
+		for i in mine.size():
+			papers.append([100 + i, mine[i][1], ""])
+		_tiles(papers, func() -> int: return -1 if Brush.value(_look(), "tooth") <= 0.0 and Brush.value(_look(), "settle") <= 0.0 else own_now.call(), func(i: int):
+			var l := _look().duplicate()
+			l.erase("grit_own")
+			if i < 0:
+				l.merge({"tooth": 0.0, "settle": 0.0}, true)
+			else:
+				l.merge({"tooth": 0.8 if Brush.value(l, "tooth") + Brush.value(l, "settle") <= 0.0 else Brush.value(l, "tooth"), "grit_kind": i if i < 100 else 0}, true)
+				if i >= 100:
+					l["grit_own"] = mine[i - 100][0]
+			_put_look(l)
+		, Callable(), func(i: int) -> Dictionary: return {"brush_size": 18.0, "width_dynamics_strength": 0.2, "pen_look": {"tooth": 1.0, "grit_own": mine[i - 100][0], "opacity": 0.9, "by": {"opacity": [["pressure", 0.8, 0.0]]}}} if i >= 100 else {"brush_size": 18.0, "width_dynamics_strength": 0.2, "pen_look": {"opacity": 0.75, "by": {"opacity": [["pressure", 0.8, 0.0]]}} if i < 0 else {"tooth": 1.0, "grit_kind": i, "opacity": 0.9, "by": {"opacity": [["pressure", 0.8, 0.0]]}}}, 3, 62.0)
+		_own_row("paper", "grit_own")
 		_part_rows("grain", 0)
 	var opts: Array = [[-1, "None", ""]]
 	for i in Brush.PAPER_NAMES.size():
@@ -1051,7 +1819,7 @@ func _pen_grain() -> void:
 		_set_look({"paper": 0.0} if i < 0 else {"paper": maxf(0.6, Brush.value(_look(), "paper")), "paper_kind": i})
 	, Callable(), func(i: int) -> Dictionary: return {"brush_size": 14.0, "width_dynamics_strength": 0.3, "pen_look": {} if i < 0 else {"paper": 0.75, "paper_kind": i, "paper_fix": 1, "opacity": 0.98}}, 3, 62.0), func() -> bool: return _can("paper"))
 	_part_rows("grain", 1)
-	_foot_row([["Reset This Page", _reset_part.bind("grain")]])
+	_page_foot("grain")
 
 
 # Says which layer the page is about, if it is not the pen itself.
@@ -1139,7 +1907,7 @@ func _pen_layers() -> void:
 		_param("opacity", "", yes)
 		_param("offset", "", yes)
 		_param("under", "", yes)
-		_hint(func() -> String: return "Tip, Variation, Texture, Ink and Color now change this layer.")
+		_hint(func() -> String: return "Every page about the tip, ink and color now changes this layer.")
 	if more.size() < Brush.MOST_LAYERS:
 		_label("Add a Layer")
 		var opts: Array = []
@@ -1172,7 +1940,7 @@ func _inputs(k: String, title: String, row: Control, there: Callable) -> void:
 	b.tooltip_text = "Let the pen control " + title
 	row.add_child(b)
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 4)
+	box.add_theme_constant_override("separation", 6)
 	box.visible = false
 	_body.add_child(box)
 	b.pressed.connect(func():
@@ -1192,6 +1960,7 @@ func _inputs(k: String, title: String, row: Control, there: Callable) -> void:
 		if not on:
 			return
 		var names := now.map(func(e: Array) -> String: return e[0])
+		names.append(str(_links_shown))
 		if shown[0] == names:
 			return
 		shown[0] = names
@@ -1203,105 +1972,220 @@ func _fill_inputs(box: VBoxContainer, k: String, list: Callable) -> void:
 	for ch in box.get_children():
 		box.remove_child(ch)
 		ch.queue_free()
+	_input_chips(box, k)
+	for e: Array in list.call():
+		_link(box, k, e[0], true)
+	refit()
+
+
+# The inputs to choose from, those in use lit up.
+func _input_chips(box: Control, k: String) -> void:
 	var chips := HFlowContainer.new()
 	chips.add_theme_constant_override("h_separation", 4)
 	chips.add_theme_constant_override("v_separation", 4)
 	box.add_child(chips)
-	var now: Array = list.call()
+	var list := func() -> Array: return (_look().get("by", {}) as Dictionary).get(k, [])
 	for id: String in Brush.INPUTS:
-		var c := Button.new()
-		c.text = Brush.INPUTS[id][0]
-		c.tooltip_text = Brush.INPUTS[id][1]
-		c.focus_mode = Control.FOCUS_NONE
-		c.custom_minimum_size = Vector2(0, 28)
-		c.add_theme_font_size_override("font_size", 12)
-		var on := now.any(func(e: Array) -> bool: return e[0] == id)
-		c.pressed.connect(func():
+		var on := (list.call() as Array).any(func(e: Array) -> bool: return e[0] == id)
+		var c := _chip(Brush.INPUTS[id][0], func():
 			var l: Array = (list.call() as Array).filter(func(e: Array) -> bool: return e[0] != id)
 			if not on:
 				l.append([id, 0.8, 0.0])
-				# There has to be something the input can change.
-				if Brush.value(_look(), k) == 0.0:
-					_set_look({k: {"tint": 1.0, "hue": 0.15, "wiggle": 0.8, "halo": 0.6, "shadow": 0.6, "scatter": 0.8, "turn": 1.0}.get(k, float(Brush.PARAMS[k][2]) * 0.5)})
+				_make_visible(k)
+				_open_link = k + ":" + id
 			_set_inputs(k, l)
-		)
+			_links_changed()
+		, on)
+		c.tooltip_text = Brush.INPUTS[id][1]
 		chips.add_child(c)
-		mark.call(c, on)
-	for e: Array in now:
-		var id: String = e[0]
-		var part := func(n: int) -> Variant:
-			for x: Array in list.call():
-				if x[0] == id:
-					return x[n] if n < x.size() else null
-			return null
-		var put := func(n: int, v: Variant):
-			var l: Array = (list.call() as Array).duplicate(true)
-			for x: Array in l:
-				if x[0] == id:
-					if n < x.size():
-						x[n] = v
-					else:
-						x.append(v)
+	if not _link_clip.is_empty():
+		var p := _chip("Paste Link", func():
+			var l: Array = (list.call() as Array).filter(func(e: Array) -> bool: return e[0] != _link_clip[0])
+			l.append(_link_clip.duplicate(true))
+			_make_visible(k)
+			_open_link = "%s:%s" % [k, _link_clip[0]]
 			_set_inputs(k, l)
-		_small_slider(box, Brush.INPUTS[id][0], func() -> float: return float(part.call(1)) if part.call(1) != null else 0.0, put.bind(1), func(v: float) -> String: return "%+d%%" % roundi(v * 100.0))
-		if Brush.INPUT_LENGTHS.has(id):
-			var len_key: String = Brush.INPUT_LENGTHS[id]
-			var p: Array = Brush.PARAMS[len_key]
-			_small_slider(box, "   Length", func() -> float: return Brush.value(_look(), len_key), func(v: float): _set_look({len_key: v}), _int, p[1], p[2], p[3])
-		var curve := func() -> Array:
-			if part.call(3) is Array:
-				return part.call(3)
-			var bend := float(part.call(2)) if part.call(2) != null else 0.0
-			return [0.0, pow(0.25, pow(4.0, -bend)), pow(0.5, pow(4.0, -bend)), pow(0.75, pow(4.0, -bend)), 1.0]
-		_graph(box, curve, func(c: Array): put.call(3, c), 84.0)
-	refit()
+			_links_changed()
+		, false)
+		UiIcons.apply_button_icon(p, "paste", 13.0, "Paste Link")
+		chips.add_child(p)
 
 
-# A curve with five points to drag up and down. now: the points; put: takes them over.
-func _graph(parent: Control, now: Callable, put: Callable, high := 150.0) -> Control:
-	var c := Control.new()
-	c.custom_minimum_size = Vector2(0, high)
-	c.mouse_filter = Control.MOUSE_FILTER_STOP
-	c.tooltip_text = "Drag the points. Double tap to straighten."
-	parent.add_child(c)
-	var held := [-1]
-	var box := func() -> Rect2: return Rect2(14, 8, c.size.x - 28, c.size.y - 16)
-	c.draw.connect(func():
-		var b: Rect2 = box.call()
-		var pts: Array = now.call()
-		var txt: Color = pal.get("text", Color.WHITE)
-		var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
-		for i in 5:
-			var k := i / 4.0
-			c.draw_line(b.position + Vector2(b.size.x * k, 0), b.position + Vector2(b.size.x * k, b.size.y), Color(txt, 0.12), 1.0)
-			if i % 2 == 0:
-				c.draw_line(b.position + Vector2(0, b.size.y * k), b.position + Vector2(b.size.x, b.size.y * k), Color(txt, 0.12), 1.0)
-		var line := PackedVector2Array()
-		for i in 5:
-			line.append(b.position + Vector2(b.size.x * i / 4.0, b.size.y * (1.0 - float(pts[i]))))
-		c.draw_polyline(line, acc, 2.0, true)
-		for i in 5:
-			c.draw_circle(line[i], 7.0 if held[0] == i else 5.5, acc, true, -1.0, true)
-			c.draw_circle(line[i], 2.5, Color(pal.get("hud_bg", Color.BLACK), 1.0), true, -1.0, true)
-	)
-	c.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
-			held[0] = -1
-			if ev.double_click:
-				put.call([0.0, 0.25, 0.5, 0.75, 1.0])
-			elif ev.pressed:
-				var b: Rect2 = box.call()
-				held[0] = clampi(roundi((ev.position.x - b.position.x) / b.size.x * 4.0), 0, 4)
-			c.accept_event()
-		if held[0] >= 0 and (ev is InputEventMouseMotion or ev is InputEventMouseButton):
-			var b: Rect2 = box.call()
-			var pts: Array = (now.call() as Array).duplicate()
-			pts[held[0]] = snappedf(clampf((b.end.y - ev.position.y) / b.size.y, 0.0, 1.0), 0.01)
-			put.call(pts)
-			c.accept_event()
-		c.queue_redraw()
-	)
+func _chip(text: String, cb: Callable, on: bool) -> Button:
+	var c := Button.new()
+	c.text = text
+	c.focus_mode = Control.FOCUS_NONE
+	c.custom_minimum_size = Vector2(0, 34 if UiIcons.touch_ui() else 28)
+	c.add_theme_font_size_override("font_size", 12)
+	c.pressed.connect(cb)
+	mark.call(c, on)
 	return c
+
+
+# There has to be something the input can change.
+func _make_visible(k: String) -> void:
+	if Brush.value(_look(), k) == 0.0:
+		_set_look({k: {"tint": 1.0, "hue": 0.15, "wiggle": 0.8, "halo": 0.6, "shadow": 0.6, "scatter": 0.8, "turn": 1.0}.get(k, float(Brush.PARAMS[k][2]) * 0.5)})
+
+
+func _links_changed() -> void:
+	if _tab.get(kind, "") == "inputs":
+		var at := _scroll.scroll_vertical
+		_build()
+		refit()
+		_scroll.set_deferred("scroll_vertical", at)
+
+
+# One link between an input and a setting: how strong it is, and its curve.
+func _link(box: Control, k: String, id: String, inside: bool) -> void:
+	var part := func(n: int) -> Variant:
+		for x: Array in (_look().get("by", {}) as Dictionary).get(k, []):
+			if x[0] == id:
+				return x[n] if n < x.size() else null
+		return null
+	var put := func(n: int, v: Variant):
+		var l: Array = ((_look().get("by", {}) as Dictionary).get(k, []) as Array).duplicate(true)
+		for x: Array in l:
+			if x[0] == id:
+				if n < x.size():
+					x[n] = v
+				else:
+					x.append(v)
+		_set_inputs(k, l)
+	var curve := func() -> Array:
+		if part.call(3) is Array:
+			return part.call(3)
+		var bend := float(part.call(2)) if part.call(2) != null else 0.0
+		return [0.0, pow(0.25, pow(4.0, -bend)), pow(0.5, pow(4.0, -bend)), pow(0.75, pow(4.0, -bend)), 1.0]
+	var name := "%s:%s" % [k, id]
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	box.add_child(row)
+	_small_slider(row, Brush.INPUTS[id][0] if inside else "%s  →  %s" % [Brush.INPUTS[id][0], Brush.PARAMS[k][0]], func() -> float: return float(part.call(1)) if part.call(1) != null else 0.0, put.bind(1), _signed, -1.0, 1.0, 0.05, 104.0 if inside else (150.0 if _cw < 400.0 else 210.0))
+	var show := Button.new()
+	show.focus_mode = Control.FOCUS_NONE
+	show.custom_minimum_size = Vector2(44, 34)
+	show.tooltip_text = "Curve"
+	show.draw.connect(func():
+		var cur: Variant = curve.call()
+		var tab := Curves.table(cur if Curves.is_curve(cur) else Curves.READY[0][1])
+		var pts := PackedVector2Array()
+		for i in range(0, tab.size(), 4):
+			pts.append(Vector2(8 + (show.size.x - 16) * i / (tab.size() - 1.0), show.size.y - 8 - (show.size.y - 16) * tab[i]))
+		show.draw_polyline(pts, Color(pal.get("text", Color.WHITE), 0.9), 2.0, true)
+	)
+	row.add_child(show)
+	var tools: Array = [["copy", "Copy Link", func():
+		for x: Array in (_look().get("by", {}) as Dictionary).get(k, []):
+			if x[0] == id:
+				_link_clip = x.duplicate(true)
+		_tab_refresh()
+	], ["trash", "Remove", func():
+		_set_inputs(k, ((_look().get("by", {}) as Dictionary).get(k, []) as Array).filter(func(e: Array) -> bool: return e[0] != id))
+		_links_changed()
+	]]
+	for t: Array in tools:
+		var b := Button.new()
+		UiIcons.apply_button_icon(b, t[0], 14.0)
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(34, 34)
+		b.tooltip_text = t[1]
+		b.pressed.connect(t[2])
+		mark.call(b, false)
+		row.add_child(b)
+	if Brush.INPUT_LENGTHS.has(id):
+		var len_key: String = Brush.INPUT_LENGTHS[id]
+		var p: Array = Brush.PARAMS[len_key]
+		_small_slider(box, "   Length", func() -> float: return Brush.value(_look(), len_key), func(v: float): _set_look({len_key: v}), _int, p[1], p[2], p[3])
+	var hold := VBoxContainer.new()
+	box.add_child(hold)
+	var open := func(on: bool):
+		for ch in hold.get_children():
+			hold.remove_child(ch)
+			ch.queue_free()
+		if on:
+			_curve(hold, curve, func(c: Array):
+				put.call(3, c)
+				show.queue_redraw()
+			, id, Brush.PARAMS[k][0])
+		mark.call(show, on)
+	show.pressed.connect(func():
+		_open_link = "" if _open_link == name else name
+		open.call(_open_link == name)
+		refit()
+	)
+	open.call(_open_link == name)
+
+
+func _tab_refresh() -> void:
+	if _open_by != "":
+		# The chips under the open setting get one to paste it.
+		var was := _open_by
+		_open_by = ""
+		sync()
+		_open_by = was
+		_links_shown += 1
+		sync()
+	else:
+		_links_changed()
+
+
+var _links_shown := 0
+
+
+# Everything that belongs on the page of links, apart from the values.
+func _links_key() -> Array:
+	var by: Dictionary = _look().get("by", {})
+	var out := []
+	for k: String in by:
+		out.append([k, (by[k] as Array).map(func(e: Array) -> String: return e[0])])
+	return out
+
+
+# All links of the pen in one place.
+func _pen_inputs() -> void:
+	_layer_note()
+	var by: Dictionary = _look().get("by", {})
+	if by.is_empty():
+		_hint(func() -> String: return "Nothing yet. Choose a setting below, then what should control it.")
+	else:
+		_label("What the Pen Controls")
+		for k: String in by:
+			for e: Array in by[k]:
+				_link(_body, k, e[0], false)
+	_label("Add a Link")
+	var chips := HFlowContainer.new()
+	chips.add_theme_constant_override("h_separation", 4)
+	chips.add_theme_constant_override("v_separation", 4)
+	_body.add_child(chips)
+	for k: String in Brush.DRIVEN:
+		if _can(k):
+			chips.add_child(_chip(Brush.PARAMS[k][0], func():
+				_adding = "" if _adding == k else k
+				_links_changed()
+			, _adding == k))
+	if _adding != "" and _can(_adding):
+		_label("%s Follows" % Brush.PARAMS[_adding][0])
+		_input_chips(_body, _adding)
+
+
+# A curve to change. now: the curve; put: takes it over; id: the input it is for.
+func _curve(parent: Control, now: Callable, put: Callable, id: String, what: String) -> Control:
+	var c := CurveEditor.new()
+	c.setup(pal, now, put, clampf(_cw * 0.42, 150.0, 300.0), [Brush.INPUTS[id][0] if Brush.INPUTS.has(id) else "Pressure", what], func() -> float: return _coming_in(id))
+	c.kept.connect(func(): action.emit("curves"))
+	parent.add_child(c)
+	return c
+
+
+# What the pen does at this moment, on the pad or on the page. -1: nothing.
+func _coming_in(id: String) -> float:
+	if TryPad.now.has(id):
+		return TryPad.now[id]
+	if id == "pressure" and canvas != null and is_instance_valid(canvas) and canvas.live != null:
+		return clampf(canvas.pressure, 0.0, 1.0)
+	return -1.0
 
 
 func _set_inputs(k: String, l: Array) -> void:
@@ -1312,36 +2196,45 @@ func _set_inputs(k: String, l: Array) -> void:
 	_set_look({"by": by})
 
 
-func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05) -> void:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 6)
-	box.add_child(row)
+func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05, wide := 104.0) -> void:
+	var row: HBoxContainer = box if box is HBoxContainer else HBoxContainer.new()
+	if row != box:
+		row.add_theme_constant_override("separation", 6)
+		box.add_child(row)
 	var l := Label.new()
 	l.text = text
 	l.add_theme_font_size_override("font_size", 12)
-	l.modulate.a = 0.8
-	l.custom_minimum_size.x = 104
+	l.modulate.a = 0.85
+	l.custom_minimum_size.x = wide
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(l)
-	var s := HSlider.new()
-	s.focus_mode = Control.FOCUS_NONE
+	var s := FineSlider.new()
 	s.min_value = lo
 	s.max_value = hi
-	s.step = step
+	s.step = _steps(step)[1]
+	s.coarse = _steps(step)[0]
+	s.set_meta("nudge", s.coarse)
 	s.value = now.call()
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	s.custom_minimum_size = Vector2(80, 30)
+	s.custom_minimum_size = Vector2(70, 32)
 	row.add_child(s)
-	var val := Label.new()
+	var val := _value_label(row, s, fmt, true)
 	val.text = fmt.call(s.value)
-	val.add_theme_font_size_override("font_size", 12)
-	val.custom_minimum_size.x = 46
-	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	row.add_child(val)
 	s.value_changed.connect(func(v: float):
 		val.text = fmt.call(v)
+		if _syncing:
+			return
 		# At exactly zero the input would be taken out.
-		put.call(v if absf(v) > 0.01 or text.begins_with(" ") else 0.02)
+		put.call(v if absf(v) > 0.01 or text.begins_with(" ") else 0.011)
+	)
+	_sync_list.append(func():
+		if is_instance_valid(s):
+			var v: float = now.call()
+			if v != s.value:
+				s.set_value_no_signal(v)
+				val.text = fmt.call(v)
 	)
 
 
@@ -1431,11 +2324,11 @@ func _pen_width() -> void:
 	_slider("Response", "width_response", 0.0, 1.0, 0.05, func(v: float) -> String: return "Lazy" if v < 0.3 else ("Instant" if v > 0.75 else "Normal"))
 	var own := func() -> bool: return canvas.width_dynamics_mode == PenDynamics.Mode.OWN_MIX
 	for k: String in PenDynamics.MIX:
-		var row := _slider(PenDynamics.MIX[k][0], "mix:" + k, -1.0, 1.0, 0.05, func(v: float) -> String: return "Off" if absf(v) < 0.01 else "%+d%%" % roundi(v * 100.0))
+		var row := _slider(PenDynamics.MIX[k][0], "mix:" + k, -1.0, 1.0, 0.05, func(v: float) -> String: return "Off" if absf(v) < 0.0005 else _signed(v))
 		row.tooltip_text = PenDynamics.MIX[k][1]
 		_when(row, own)
 	_when(_hint(func() -> String: return "Right makes it thicker, left thinner."), own)
-	var nib := _slider("Nib Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return "%d°" % roundi(v))
+	var nib := _slider("Nib Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return _trim(v, 1) + "°")
 	_when(nib, func() -> bool: return canvas.width_dynamics_mode in [5, 7, 8, 15, 19, 23, 29])
 	for g: Array in PenDynamics.MODE_GROUPS:
 		_label(g[0])
@@ -1459,6 +2352,20 @@ func _pen_width() -> void:
 		ci.draw_line(box.position, Vector2(box.position.x, box.end.y), Color(0.5, 0.52, 0.56, 0.5), 1.0)
 		ci.draw_polyline(pts, InkCanvas.dark_adapt_color(col) if dark else col, 2.0, true)
 	)
+	var edit := Button.new()
+	edit.text = "Edit This Curve"
+	edit.focus_mode = Control.FOCUS_NONE
+	edit.custom_minimum_size.y = 36
+	edit.pressed.connect(func():
+		var pts := []
+		for i in 7:
+			pts.append([i / 6.0, PenDynamics.map_pressure(maxf(i / 6.0, 0.001), canvas.pressure_curve_mode)])
+		_emit("pressure_points", pts)
+		_emit("pressure_curve_mode", PenDynamics.PressureCurve.CUSTOM)
+	)
+	mark.call(edit, false)
+	_body.add_child(edit)
+	_when(edit, func() -> bool: return canvas.use_pressure and canvas.pressure_curve_mode != PenDynamics.PressureCurve.CUSTOM)
 	_when(_curve_editor(), func() -> bool: return canvas.use_pressure and canvas.pressure_curve_mode == PenDynamics.PressureCurve.CUSTOM)
 	_when(l, func() -> bool: return canvas.use_pressure)
 	_when(tiles, func() -> bool: return canvas.use_pressure)
@@ -1467,8 +2374,8 @@ func _pen_width() -> void:
 
 
 func _curve_editor() -> Control:
-	var c := _graph(_body, func() -> Array: return PenDynamics.own_points, func(pts: Array): _emit("pressure_points", pts))
-	_sync_list.append(c.queue_redraw)
+	var c := _curve(_body, func() -> Array: return PenDynamics.own_points, func(pts: Array): _emit("pressure_points", pts), "pressure", "Width")
+	_sync_list.append(c.refresh)
 	return c
 
 
@@ -1694,9 +2601,9 @@ func _pen_line() -> void:
 # Smoothing trails behind the pen; this is how much of the gap is closed at the end.
 func _catch_up() -> void:
 	var on := func() -> bool: return canvas.smoothing > 0.01 and not (canvas.smoothing_algorithm in [2, 12]) and not (canvas.smoothing_algorithm in [5, 9, 10, 14, 15, 16])
-	_when(_slider("Catch-Up", "end_catchup_strength", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.01 else _pct(v)), on)
+	_when(_slider("Catch-Up", "end_catchup_strength", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v)), on)
 	_when(_hint(func() -> String: return "How far the line catches up when you lift the pen"), on)
-	_slider("Clean-Up", "line_cleanup", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.01 else _pct(v))
+	_slider("Clean-Up", "line_cleanup", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v))
 	_hint(func() -> String: return "Evens out small wobbles as you write" if canvas.smoothing > 0.01 else "Evens out the width. Turn on Smoothing to even out the line too.")
 
 

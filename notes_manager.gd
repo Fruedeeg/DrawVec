@@ -2188,6 +2188,13 @@ static func snapshot_to_json_bytes(snap: Dictionary) -> PackedByteArray:
 
 
 static func _json_header_from_fast_snapshot(snap: Dictionary) -> Dictionary:
+	var head := _json_header_plain(snap)
+	if not (snap.get("textures", {}) as Dictionary).is_empty():
+		head["textures"] = snap["textures"]
+	return head
+
+
+static func _json_header_plain(snap: Dictionary) -> Dictionary:
 	var v_origin: Vector2 = snap.get("view_origin", Vector2.ZERO)
 	var v_size: Vector2 = snap.get("view_size", Vector2(1280.0, 800.0))
 	var gcol: Color = snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))

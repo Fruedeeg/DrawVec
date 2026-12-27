@@ -105,6 +105,20 @@ const SVG_DATA: Dictionary = {
 	"search": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"m20 20-3.5-3.5\"/></svg>",
 	"settings": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4\" /></svg>",
 	"aids": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M4 3v17h17z\" /><path d=\"M8.5 12.5v3h3z\" /></svg>",
+	"ruler": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.4 2.4 0 0 1 0-3.4l2.6-2.6a2.4 2.4 0 0 1 3.4 0Z\" /><path d=\"m14.500 12.500 2-2M11.500 9.500l2-2M8.500 6.500l2-2M17.500 15.500l2-2\" /></svg>",
+	"triangle_rule": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M4 3v17h17z\" /><path d=\"M8.500 12.500v3h3z\" /></svg>",
+	"protractor": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M2 18a10 10 0 0 1 20 0Z\" /><path d=\"M9 18a3 3 0 0 1 6 0\" /><path d=\"M12 8v2.500M5 11l1.700 1.700M19 11l-1.700 1.700\" /></svg>",
+	"compass": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M12 2v2.500\" /><circle cx=\"12\" cy=\"7\" r=\"2.4\" /><path d=\"M10.800 9.200 5 21M13.200 9.200 19 21\" /><path d=\"M7.500 15.500c3 1.700 6 1.700 9 0\" /></svg>",
+	"curve_rule": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M4 19C4 8 11 16 12.500 11S16 4 20 5\" /><circle cx=\"4\" cy=\"20\" r=\"1.6\" /><circle cx=\"20.5\" cy=\"5\" r=\"1.6\" /></svg>",
+	"sym": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M12 3v3M12 10.500v3M12 18v3\" /><path d=\"M8.500 6 3 17h5.500zM15.500 6 21 17h-5.500z\" /></svg>",
+	"guide": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M2 8h20\" /><path d=\"M12 8 3 20M12 8l9 12M12 8v12\" /></svg>",
+	"gauge": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 7v10M21 7v10M3 12h18M7 9l-3 3 3 3M17 9l3 3-3 3\" /></svg>",
+	"convert": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M4 8h15l-4-4M20 16H5l4 4\" /></svg>",
+	"elements": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M9 3h6M10 3v6L4.700 18.500A1.700 1.700 0 0 0 6.200 21h11.600a1.700 1.700 0 0 0 1.500-2.500L14 9V3M7.300 14.500h9.400\" /></svg>",
+	"dice": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"3\" /><path d=\"M8 8h.01M16 8h.01M12 12h.01M8 16h.01M16 16h.01\" /></svg>",
+	"spot": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><circle cx=\"12\" cy=\"12\" r=\"4\" /><path d=\"M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3\" /></svg>",
+	"reference": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><rect width=\"18\" height=\"12\" x=\"3\" y=\"4\" rx=\"1\" /><path d=\"m6 13 3.500-4 3 3 2-2 3.500 3M8 21l2-5M16 21l-2-5\" /></svg>",
+	"toolbox": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><rect width=\"20\" height=\"13\" x=\"2\" y=\"7\" rx=\"2\" /><path d=\"M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M2 13h20M12 11.500v3\" /></svg>",
 	"laser": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 21 13 11\" /><path d=\"M16 3v3\" /><path d=\"M21 8h-3\" /><path d=\"m19.5 4.5-2 2\" /><path d=\"M16 12v2\" /><path d=\"M10 8h2\" /></svg>",
 	"tape": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><circle cx=\"9\" cy=\"10\" r=\"7\" /><circle cx=\"9\" cy=\"10\" r=\"2.2\" /><path d=\"M9 17h12v3\" /></svg>",
 	"graph": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 3v18h18\" /><path d=\"M6 17c3.5 0 4-10 7.500-10S17 12 21 12\" /></svg>",
@@ -491,6 +505,30 @@ static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> vo
 		refresh_tree_icons(ch, skip_hidden)
 
 
+## Calls it once for a tap, and again and again while the button is held.
+static func repeat_while_held(b: Button, what: Callable) -> void:
+	var t := Timer.new()
+	t.one_shot = true
+	b.add_child(t)
+	var ran := [false]
+	t.timeout.connect(func():
+		if not b.is_pressed() or b.disabled:
+			return
+		ran[0] = true
+		what.call()
+		t.start(0.07)
+	)
+	b.button_down.connect(func():
+		ran[0] = false
+		t.start(0.45)
+	)
+	b.button_up.connect(t.stop)
+	b.pressed.connect(func():
+		if not ran[0]:
+			what.call()
+	)
+
+
 static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepped: Callable = Callable()) -> Button:
 	var b := Button.new()
 	b.text = "-" if delta_sign < 0.0 else "+"
@@ -498,11 +536,11 @@ static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepp
 	b.custom_minimum_size = Vector2(32, 32) if touch_ui() else Vector2(18, 18)
 	b.add_theme_font_size_override("font_size", 16 if touch_ui() else 11)
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	b.pressed.connect(func():
-		if slider == null:
+	repeat_while_held(b, func():
+		if not is_instance_valid(slider):
 			return
-		var st := slider.step if slider.step > 0.0 else 1.0
-		var nv := clampf(snappedf(slider.value + delta_sign * st, st), slider.min_value, slider.max_value)
+		var st: float = slider.get_meta("nudge") if slider.has_meta("nudge") else (slider.step if slider.step > 0.0 else 1.0)
+		var nv := clampf(snappedf(slider.value + delta_sign * st, minf(st, slider.step) if slider.step > 0.0 else st), slider.min_value, slider.max_value)
 		slider.value = nv
 		if on_stepped.is_valid():
 			on_stepped.call(nv)

@@ -91,6 +91,8 @@ func _press(p: Vector2) -> void:
 		return
 	if bar.max_value <= bar.page:
 		return
+	if _keeps(scroll, p):
+		return
 	if _fling != 0.0:
 		# This touch only stops the list; it must not press what happens to be there.
 		get_viewport().set_input_as_handled()
@@ -102,6 +104,14 @@ func _press(p: Vector2) -> void:
 		_slider_value = _slider.value
 	for ob: OptionButton in scroll.find_children("*", "OptionButton", true, false):
 		ob.action_mode = BaseButton.ACTION_MODE_BUTTON_RELEASE
+
+
+# Something to draw on, like a curve, keeps every drag for itself.
+func _keeps(root: Node, p: Vector2) -> bool:
+	for ch in root.get_children():
+		if ch is Control and (ch as Control).visible and (ch.has_meta("no_scroll") and (ch as Control).get_global_rect().has_point(p) or _keeps(ch, p)):
+			return true
+	return false
 
 
 func _slider_at(root: Node, p: Vector2) -> Slider:

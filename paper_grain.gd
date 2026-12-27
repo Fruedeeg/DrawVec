@@ -6,6 +6,7 @@ extends RefCounted
 ## What a stroke wants from the paper is packed into the UV of its corners (see pack()). Ink without
 ## UVs, text and pictures have small ones and are left alone.
 
+const Own := preload("res://brush_textures.gd")
 const NAMES := ["Drawing Paper", "Rough Paper", "Canvas", "Washi", "Laid Paper", "Granules", "Newsprint", "Fibers"]
 const SIDE := 512                        # of the picture of the paper, in pixels
 const SPAN := 256.0                      # how much of a page it covers at size 1
@@ -13,6 +14,7 @@ const SPAN := 256.0                      # how much of a page it covers at size 
 const CODE_VERTEX := """
 uniform sampler2D paper : repeat_enable, filter_linear_mipmap;
 uniform sampler2D paper_b : repeat_enable, filter_linear_mipmap;
+uniform sampler2DArray own_papers : repeat_enable, filter_linear_mipmap;
 varying flat vec2 grit;
 varying highp vec2 on_paper;
 void vertex() {
@@ -26,7 +28,10 @@ const CODE_FRAGMENT := """
 		float tooth = (grit.x - 8.0 * (kind + 1.0)) / 7.0;
 		float settle = (grit.y - 8.0 * floor(grit.y / 8.0)) / 7.0;
 		vec4 all;
-		if (kind > 3.5) {
+		if (kind > 7.5) {
+			all = vec4(texture(own_papers, vec3(on_paper, kind - 8.0)).r);
+			kind = 0.0;
+		} else if (kind > 3.5) {
 			kind -= 4.0;
 			all = texture(paper_b, on_paper);
 		} else {
@@ -82,6 +87,8 @@ static func material() -> ShaderMaterial:
 		_mat.shader.code = "shader_type canvas_item;\n" + CODE_VERTEX + "void fragment() {\n" + CODE_FRAGMENT + "}\n"
 		_mat.set_shader_parameter("paper", texture())
 		_mat.set_shader_parameter("paper_b", texture2())
+		_mat.set_shader_parameter("own_papers", Own.array("paper"))
+	Own.refresh()
 	return _mat
 
 
@@ -89,7 +96,7 @@ static func material() -> ShaderMaterial:
 static func pack(kind: int, tooth: float, settle: float, size: float) -> Vector2:
 	if tooth <= 0.0 and settle <= 0.0:
 		return Vector2.ZERO
-	return Vector2(8.0 * (clampi(kind, 0, NAMES.size() - 1) + 1) + 7.0 * clampf(tooth, 0.0, 1.0), 8.0 * clampi(roundi(8.0 * log(clampf(size, 0.25, 8.0) * 4.0) / log(2.0)), 0, 40) + 7.0 * clampf(settle, 0.0, 1.0))
+	return Vector2(8.0 * (clampi(kind, 0, NAMES.size() - 1 + Own.MOST) + 1) + 7.0 * clampf(tooth, 0.0, 1.0), 8.0 * clampi(roundi(8.0 * log(clampf(size, 0.25, 8.0) * 4.0) / log(2.0)), 0, 40) + 7.0 * clampf(settle, 0.0, 1.0))
 
 
 ## Back from pack(): [kind, tooth, settle, size]

@@ -1,6 +1,6 @@
 extends PanelContainer
-## Small windows that stay open next to the page: drawing aids, laser pointer, tape, graphs,
-## calculator and timer. Each is built the first time it is opened.
+## Small windows that stay open next to the page: rulers and guides, laser pointer, tape, graphs,
+## calculator, timer and so on. Each is built the first time it is opened.
 
 signal closed
 
@@ -12,7 +12,9 @@ const Graph := preload("res://graph.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 
-const TITLES := {"aids": "Drawing Aids", "laser": "Laser Pointer", "tape": "Tape", "graph": "Graph", "calc": "Calculator", "timer": "Timer"}
+const ToolBox := preload("res://tool_box.gd")
+const Elements := preload("res://elements.gd")
+const ReferenceView := preload("res://reference_view.gd")
 const LASER_COLORS := ["ff2d2d", "2dff5a", "3b82f6", "d946ef", "facc15", "ffffff"]
 const TAPE_COLORS := ["f6b26b", "f9a8d4", "a7f3d0", "bfdbfe", "fde68a", "d6d3d1", "475569"]
 
@@ -42,7 +44,7 @@ func setup(workspace: Control, k: String) -> void:
 	head.gui_input.connect(_on_head)
 	_box.add_child(head)
 	var l := Label.new()
-	l.text = TITLES[kind]
+	l.text = "Drawing Aids" if kind == "aids" else ToolBox.name_of(kind)
 	l.add_theme_font_size_override("font_size", 16)
 	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -146,32 +148,65 @@ func _aid_toggle(box: VBoxContainer, text: String, k: String, tip := "") -> Cont
 
 func _aids() -> void:
 	var s := ui.card(_box, "Symmetry")
-	ui.segment(s, "", [[0, "Off"], [1, "Sides"], [2, "Up/Down"], [3, "Both"], [4, "Circle"]], _aid("sym"), func(v: int): _set_aid("sym", v))
+	_sym_rows(s, true)
+	var r := ui.card(_box, "Rulers")
+	for k: String in Aids.Instruments.LYING:
+		ui.toggle(r, ToolBox.name_of(k), _aid(k), func(_on: bool): ws.toggle_tool_window(k), ToolBox.TOOLS[k][4])
+	var g := ui.card(_box, "Guides")
+	_guide_rows(g, true)
+	_units(true)
+	_to_middle()
+
+
+func _to_middle() -> void:
+	ui.button(_box, "Bring to the Middle", func():
+		_c().aids.place(true)
+		_c().overlay.queue_redraw()
+	)
+
+
+func _sym_rows(s: VBoxContainer, with_off: bool) -> void:
+	ui.segment(s, "", ([[0, "Off"]] if with_off else []) + [[1, "Sides"], [2, "Up/Down"], [3, "Both"], [4, "Circle"]], _aid("sym"), func(v: int): _set_aid("sym", v))
 	var ring := func() -> bool: return int(Aids.value("sym")) == 4
 	_when(_aid_slider(s, "Parts", "sym_n", 2, 24, 1, Pages._num), ring)
 	_when(_aid_toggle(s, "Mirrored", "sym_mirror", "Each part is mirrored as well"), ring)
-	var r := ui.card(_box, "Ruler and Guides")
-	_aid_toggle(r, "Ruler", "ruler", "Draw along its edge. Turn it with two fingers or at its end.")
-	_when(_aid_slider(r, "Length", "ruler_len", 300, 1400, 20, Pages._px), func() -> bool: return Aids.value("ruler"))
+
+
+func _sym() -> void:
+	_sym_rows(_box, false)
+	_to_middle()
+
+
+func _guide_rows(r: VBoxContainer, with_off: bool) -> void:
 	var names: Array = []
-	for i in Aids.GUIDE_NAMES.size():
+	for i in range(0 if with_off else 1, Aids.GUIDE_NAMES.size()):
 		names.append([i, Aids.GUIDE_NAMES[i]])
-	ui.choice(r, "Guides", names, _aid("guide"), func(v: int): _set_aid("guide", v))
-	var on := func() -> bool: return int(Aids.value("guide")) != 0
-	_when(_aid_toggle(r, "Snap to Guides", "guide_snap", "Lines follow the nearest direction"), on)
-	_when(_aid_slider(r, "Strength", "guide_alpha", 0.1, 1.0, 0.05, Pages._pct), on)
-	_when(_aid_slider(r, "Spacing", "guide_step", 12, 160, 4, Pages._px), func() -> bool: return int(Aids.value("guide")) in [1, 2, 6])
-	var m := ui.card(_box, "Lengths and Angles")
-	_aid_toggle(m, "Show While Drawing", "measure")
+	ui.choice(r, "Kind", names, _aid("guide"), func(v: int): _set_aid("guide", v))
+	var kind_is := func(list: Array) -> Callable: return func() -> bool: return int(Aids.value("guide")) in list
+	_when(_aid_toggle(r, "Snap to Guides", "guide_snap", "Lines follow the nearest direction"), kind_is.call([1, 2, 3, 4, 5, 6, 9]))
+	_when(_aid_slider(r, "Strength", "guide_alpha", 0.1, 1.0, 0.05, Pages._pct), kind_is.call([1, 2, 3, 4, 5, 6, 7, 8, 9]))
+	_when(_aid_slider(r, "Spacing", "guide_step", 12, 160, 2, Pages._px), kind_is.call([1, 2, 6, 9]))
+	_when(_aid_slider(r, "Slant", "guide_slant", 30, 90, 1, func(v: float) -> String: return "%d°" % roundi(v)), kind_is.call([9]))
+
+
+func _guide() -> void:
+	_guide_rows(_box, false)
+	_to_middle()
+
+
+# What lengths are shown in. Shared by everything that measures.
+func _units(titled := false) -> void:
+	var m := ui.card(_box, "Lengths and Angles") if titled else ui.card(_box, "")
+	_aid_toggle(m, "Show While Drawing", "measure", "Length and angle of every line you draw")
 	var units: Array = []
 	for i in Aids.UNITS.size():
 		units.append([i, Aids.UNITS[i]])
 	ui.choice(m, "Unit", units, _aid("unit"), func(v: int): _set_aid("unit", v))
 	var h := ui.row(m, "One Unit Counts As")
 	var sp := SpinBox.new()
-	sp.min_value = 0.001
+	sp.min_value = 0.0001
 	sp.max_value = 100000.0
-	sp.step = 0.001
+	sp.step = 0.0001
 	sp.custom_minimum_size.x = 110
 	sp.tooltip_text = "For drawings to scale"
 	sp.value_changed.connect(func(v: float):
@@ -180,10 +215,161 @@ func _aids() -> void:
 	)
 	h.add_child(sp)
 	ui._sync.append(func(): sp.set_value_no_signal(float(Aids.value("unit_size"))))
-	ui.button(_box, "Bring to the Middle", func():
-		_c().aids.place(true)
+
+
+func _put_away() -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	_box.add_child(h)
+	ui.button(h, "To the Middle", func():
+		_c().aids.tools.at.erase(kind)
+		_c().aids.place()
 		_c().overlay.queue_redraw()
 	)
+	ui.button(h, "Put Away", func():
+		if Aids.value(kind):
+			ws.toggle_tool_window(kind)
+		else:
+			close()
+	)
+
+
+func _turn_row() -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	_box.add_child(h)
+	for d: int in [0, 30, 45, 60, 90]:
+		ui.button(h, "%d°" % d, func():
+			_c().aids.tools.deg[kind] = fposmod(-float(d), 360.0)
+			_c().overlay.queue_redraw()
+		)
+
+
+func _ruler() -> void:
+	_aid_slider(_box, "Length", "ruler_len", 260, 1600, 20, Pages._px)
+	_turn_row()
+	_units()
+	ui.hint(_box, "Two fingers turn it. The pen follows the nearer edge.")
+	_put_away()
+
+
+func _triangle() -> void:
+	ui.segment(_box, "", [[0, Aids.Instruments.TRI_NAMES[0]], [1, Aids.Instruments.TRI_NAMES[1]]], _aid("tri_kind"), func(v: int): _set_aid("tri_kind", v))
+	_aid_slider(_box, "Size", "tri_size", 240, 1100, 20, Pages._px)
+	_turn_row()
+	_units()
+	_put_away()
+
+
+func _protractor() -> void:
+	ui.segment(_box, "", [[false, "Half"], [true, "Full Circle"]], _aid("prot_full"), func(v: bool): _set_aid("prot_full", v))
+	_aid_slider(_box, "Size", "prot_size", 240, 1000, 20, Pages._px)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	_box.add_child(h)
+	for d: int in [30, 45, 60, 90, 120]:
+		ui.button(h, "%d°" % d, func():
+			_c().aids.tools.arm = d
+			_c().overlay.queue_redraw()
+		)
+	ui.hint(_box, "Move the colored arm to an angle, then draw along it.")
+	_put_away()
+
+
+func _compass() -> void:
+	var h := ui.row(_box, "Radius")
+	var e := _line_edit("", "2.5", func(_t: String): pass)
+	e.custom_minimum_size.x = 120
+	e.size_flags_horizontal = Control.SIZE_SHRINK_END
+	e.text_submitted.connect(func(t: String):
+		var v := _number(t, 0.0)
+		if v > 0.0:
+			var a: Aids = _c().aids
+			a.tools.radius = v * float(a.scale_of_unit()[0]) / float(Aids.value("unit_size"))
+			_c().overlay.queue_redraw()
+	)
+	h.add_child(e)
+	ui._sync.append(func():
+		if not e.has_focus():
+			e.text = _c().aids.length_text(_c().aids.tools.radius).get_slice(" ", 0)
+	)
+	ui.button(_box, "Draw the Circle", func(): _c().aids.draw_whole("compass"), "shape_circle")
+	_units()
+	_put_away()
+
+
+func _curve() -> void:
+	var names: Array = []
+	for i in 3:
+		names.append([i, Aids.Instruments.CURVE_NAMES[i]])
+	ui.segment(_box, "", names, _aid("curve_kind"), func(v: int): _set_aid("curve_kind", v))
+	_when(_aid_slider(_box, "Size", "french_size", 160, 1200, 10, Pages._px), func() -> bool: return int(Aids.value("curve_kind")) == 2)
+	ui.button(_box, "Draw All of It", func(): _c().aids.draw_whole("curve"), "pen")
+	_put_away()
+
+
+func _gauge() -> void:
+	var g := GridContainer.new()
+	g.columns = 2
+	g.add_theme_constant_override("h_separation", 18)
+	_box.add_child(g)
+	var labels: Array[Label] = []
+	for i in 10:
+		var l := Label.new()
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if i % 2 == 0:
+			l.modulate.a = 0.7
+		else:
+			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		g.add_child(l)
+		labels.append(l)
+	ui._sync.append(func():
+		var lines: Array = _c().aids.gauge_lines()
+		for i in 5:
+			for k in 2:
+				labels[i * 2 + k].visible = i < lines.size()
+				labels[i * 2 + k].text = lines[i][k] if i < lines.size() else ""
+		_refit.call_deferred()
+	)
+	var none := Label.new()
+	none.text = "Draw from one place to another, or tap a line."
+	none.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	none.custom_minimum_size.x = 316
+	_box.add_child(none)
+	_when(none, func() -> bool: return _c().aids.gauges.is_empty())
+	var h := ui.row(_box, "This Length Is Really")
+	var e := _line_edit("", "12", func(_t: String): pass)
+	e.custom_minimum_size.x = 100
+	e.size_flags_horizontal = Control.SIZE_SHRINK_END
+	e.tooltip_text = "Sets the scale for everything you measure"
+	e.text_submitted.connect(func(t: String):
+		_c().aids.set_scale(_number(t, 0.0))
+		e.text = ""
+		ui.sync()
+	)
+	h.add_child(e)
+	_when(h, func() -> bool: return not _c().aids.gauges.is_empty())
+	var b := HBoxContainer.new()
+	b.add_theme_constant_override("separation", 6)
+	_box.add_child(b)
+	ui.button(b, "Put on Page", func():
+		_c().aids.gauges_to_page()
+		ui.sync()
+	, "check")
+	ui.button(b, "Clear", func():
+		_c().aids.gauges = []
+		_c().aids.gauge_text = ""
+		_c().overlay.queue_redraw()
+		ui.sync()
+	)
+	_when(b, func() -> bool: return not _c().aids.gauges.is_empty())
+	_units()
+
+
+func _spot() -> void:
+	ui.segment(_box, "", [[0, "Circle"], [1, "Reading Line"]], _aid("spot_kind"), func(v: int): _set_aid("spot_kind", v))
+	_aid_slider(_box, "Size", "spot_size", 40, 500, 10, Pages._px)
+	_aid_slider(_box, "Darkness", "spot_dark", 0.2, 1.0, 0.02, Pages._pct)
 
 
 func _swatches(k: String, colors: Array) -> void:
@@ -218,7 +404,7 @@ func _tape() -> void:
 
 # ---------------------------------------------------------------- Graph
 
-var _g := {"data_mode": false, "x0": "-5", "x1": "5", "y0": "", "y1": "", "grid": true, "numbers": true, "special": false, "equal": false, "fit": 0, "size": 480.0, "data": ""}
+var _g := {"data_mode": false, "x0": "-5", "x1": "5", "y0": "", "y1": "", "grid": true, "numbers": true, "special": false, "equal": false, "fit": 0, "size": 480.0, "data": "", "let_a": 1.0, "let_b": 1.0, "let_c": 1.0}
 var _funcs: Array = ["x^2 - 3"]
 var _rows: VBoxContainer
 var _msg: Label
@@ -248,6 +434,8 @@ func _graph() -> void:
 	_view.custom_minimum_size = Vector2(316, 212)
 	_view.clip_contents = true
 	_view.draw.connect(_draw_graph)
+	_view.gui_input.connect(_on_graph_input)
+	_view.tooltip_text = "Drag to move, pinch or scroll to zoom"
 	_box.add_child(_view)
 	ui.segment(_box, "", [[false, "Formulas"], [true, "Measured Points"]], func() -> bool: return _g["data_mode"], func(v: bool): _graph_set("data_mode", v))
 	var fs := VBoxContainer.new()
@@ -263,7 +451,9 @@ func _graph() -> void:
 			_fill_rows()
 			_refit.call_deferred()
 	, "plus")
-	ui.hint(fs, "Also r = 1 + cos(t), or cos(t), sin(2t)")
+	for k: String in ["a", "b", "c"]:
+		_when(ui.slider(fs, k, -10.0, 10.0, 0.1, func() -> float: return float(_g["let_" + k]), func(v: float): _graph_set("let_" + k, snappedf(v, 0.1)), func(v: float) -> String: return "%.1f" % v)["row"], func() -> bool: return _funcs.any(func(t: String) -> bool: return _letter(k).search(t) != null))
+	ui.hint(fs, "Also r = 1 + cos(t), or a x^2 + b with sliders")
 	_when(fs, func() -> bool: return not _g["data_mode"])
 	var ds := VBoxContainer.new()
 	_box.add_child(ds)
@@ -283,7 +473,8 @@ func _graph() -> void:
 		var l := Label.new()
 		l.text = e[0]
 		rg.add_child(l)
-		rg.add_child(_line_edit(_g[e[1]], e[2], func(t: String): _graph_set(e[1], t)))
+		_ends[e[1]] = _line_edit(_g[e[1]], e[2], func(t: String): _graph_set(e[1], t))
+		rg.add_child(_ends[e[1]])
 		if (e[1] as String).begins_with("x"):
 			for n in [l, rg.get_child(-1)]:
 				_when(n, func() -> bool: return not _g["data_mode"])
@@ -335,6 +526,7 @@ func _fill_rows() -> void:
 		h.add_child(_line_edit(_funcs[i], "sin(x) / x", func(t: String):
 			_funcs[i] = t
 			_graph_set("", null)
+			ui.sync()
 		))
 		var x := Button.new()
 		UiIcons.apply_button_icon(x, "close", 12.0)
@@ -379,7 +571,10 @@ func _plot() -> void:
 	var funcs := []
 	if not _g["data_mode"]:
 		for i in _funcs.size():
-			funcs.append([_funcs[i], cs[i % cs.size()]])
+			var t: String = _funcs[i]
+			for k: String in ["a", "b", "c"]:
+				t = _letter(k).sub(t, "(%s)" % str(_g["let_" + k]), true)
+			funcs.append([t, cs[i % cs.size()]])
 	var g := Graph.new()
 	var wide := float(_g["size"])
 	var ok := g.build({"size": Vector2(wide, roundf(wide * 0.66)), "x0": _number(_g["x0"], -5.0), "x1": _number(_g["x1"], 5.0), "y0": _number(_g["y0"], NAN), "y1": _number(_g["y1"], NAN),
@@ -391,6 +586,60 @@ func _plot() -> void:
 	_view.queue_redraw()
 	if c != null:
 		_refit.call_deferred()
+
+
+# A letter that stands for a number, not one inside a name.
+static func _letter(k: String) -> RegEx:
+	return RegEx.create_from_string("(?<![A-Za-z_])%s(?![A-Za-z_0-9(])" % k)
+
+
+var _pinch := {}
+
+
+func _on_graph_input(ev: InputEvent) -> void:
+	if _made == null or _g["data_mode"]:
+		return
+	var span := Vector2(_made._x1 - _made._x0, _made._y1 - _made._y0)
+	if ev is InputEventScreenTouch:
+		if ev.pressed:
+			_pinch[ev.index] = ev.position
+		else:
+			_pinch.erase(ev.index)
+	elif ev is InputEventScreenDrag and _pinch.size() == 2 and _pinch.has(ev.index):
+		var ids: Array = _pinch.keys()
+		var was: float = (_pinch[ids[0]] as Vector2).distance_to(_pinch[ids[1]])
+		_pinch[ev.index] = ev.position
+		_graph_zoom(was / maxf((_pinch[ids[0]] as Vector2).distance_to(_pinch[ids[1]]), 1.0), ((_pinch[ids[0]] as Vector2) + _pinch[ids[1]]) * 0.5)
+	elif ev is InputEventMagnifyGesture:
+		_graph_zoom(1.0 / ev.factor, ev.position)
+	elif ev is InputEventMouseButton and ev.pressed and ev.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		_graph_zoom(0.85 if ev.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 0.85, ev.position)
+	elif ev is InputEventMouseMotion and ev.button_mask & MOUSE_BUTTON_MASK_LEFT and _pinch.size() < 2:
+		var by: Vector2 = ev.relative / Vector2(_view.size.x - 34.0, _view.size.y - 30.0) * span
+		_graph_area(_made._x0 - by.x, _made._x1 - by.x, _made._y0 + by.y, _made._y1 + by.y)
+	else:
+		return
+	_view.accept_event()
+
+
+func _graph_zoom(k: float, p: Vector2) -> void:
+	var f := ((p - Vector2(17, 15)) / Vector2(_view.size.x - 34.0, _view.size.y - 30.0)).clamp(Vector2.ZERO, Vector2.ONE)
+	var m := Vector2(lerpf(_made._x0, _made._x1, f.x), lerpf(_made._y1, _made._y0, f.y))
+	_graph_area(m.x + (_made._x0 - m.x) * k, m.x + (_made._x1 - m.x) * k, m.y + (_made._y0 - m.y) * k, m.y + (_made._y1 - m.y) * k)
+
+
+func _graph_area(x0: float, x1: float, y0: float, y1: float) -> void:
+	if x1 - x0 < 1e-6 or x1 - x0 > 1e7:
+		return
+	var d := maxi(0, 3 - int(floorf(log(x1 - x0) / log(10.0))))
+	for e: Array in [["x0", x0], ["x1", x1], ["y0", y0], ["y1", y1]]:
+		_g[e[0]] = str(snappedf(e[1], pow(10.0, -d)))
+		if _ends.has(e[0]):
+			(_ends[e[0]] as LineEdit).text = _g[e[0]]
+	_graph_set("", null)
+
+
+var _ends := {}
 
 
 func _draw_graph() -> void:
@@ -445,7 +694,9 @@ var _scroll: ScrollContainer
 var _vars := {"ans": 0.0}
 var _maths := Maths.new()
 
-const KEYS := [["7", "8", "9", "/", "(", ")"], ["4", "5", "6", "*", "^", "sqrt("], ["1", "2", "3", "-", "sin(", "ln("], ["0", ".", "E", "+", "cos(", "ans"]]
+const KEYS := [["2nd", "sin(", "cos(", "tan(", "ln(", "log("], ["7", "8", "9", "/", "(", ")"], ["4", "5", "6", "*", "^", "sqrt("], ["1", "2", "3", "-", "^2", "pi"], ["0", ".", "E", "+", "%", "!"], ["x", "=", "ans", "<", ">", "del"]]
+const OTHER := {"sin(": "asin(", "cos(": "acos(", "tan(": "atan(", "ln(": "exp(", "log(": "10^(", "sqrt(": "cbrt(", "^2": "^(-1)", "pi": "e"}
+const KEY_NAMES := {"*": "×", "/": "÷", "sqrt(": "√", "sin(": "sin", "cos(": "cos", "tan(": "tan", "ln(": "ln", "log(": "log", "E": "EE", "-": "−", "asin(": "sin⁻¹", "acos(": "cos⁻¹", "atan(": "tan⁻¹", "exp(": "eˣ", "10^(": "10ˣ", "cbrt(": "∛", "^2": "x²", "^(-1)": "x⁻¹", "pi": "π", "<": "◀", ">": "▶", "del": "⌫"}
 
 
 func _calc() -> void:
@@ -460,7 +711,7 @@ func _calc() -> void:
 	_past.alignment = BoxContainer.ALIGNMENT_END
 	_past.add_theme_constant_override("separation", 0)
 	_scroll.add_child(_past)
-	_entry = _line_edit("", "2(3 + 4)^2 or 20 km/h in m/s", func(_t: String): _show_answer())
+	_entry = _line_edit("", "2(3 + 4)^2 or 2x + 3 = 7", func(_t: String): _show_answer())
 	_entry.add_theme_font_size_override("font_size", 18)
 	_entry.keep_editing_on_text_submit = true
 	_entry.text_submitted.connect(func(_t: String): _enter())
@@ -478,8 +729,19 @@ func _calc() -> void:
 	_box.add_child(g)
 	for line: Array in KEYS:
 		for k: String in line:
-			var b := ui.button(g, str({"*": "×", "/": "÷", "sqrt(": "√", "sin(": "sin", "cos(": "cos", "ln(": "ln", "E": "EE", "-": "−"}.get(k, k)), _type.bind(k))
-			b.custom_minimum_size = Vector2(0, 40)
+			var b := ui.button(g, KEY_NAMES.get(k, k), func(): _key(OTHER.get(k, k) if _second else k))
+			b.custom_minimum_size = Vector2(0, 44)
+			b.add_theme_font_size_override("font_size", 16)
+			b.set_meta("tile", true)
+			if k in ["<", ">", "del"]:
+				UiIcons.repeat_while_held(b, func(): _key(k))
+			if OTHER.has(k):
+				ui._sync.append(func(): b.text = KEY_NAMES.get(OTHER[k] if _second else k, OTHER[k] if _second else k))
+			elif k == "2nd":
+				b.tooltip_text = "Inverse functions"
+				ui._sync.append(func(): ws._mark_choice(b, _second))
+			elif k == "x":
+				b.tooltip_text = "Unknown, as in 2x + 3 = 7"
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 4)
 	_box.add_child(h)
@@ -501,20 +763,36 @@ func _calc() -> void:
 		var s := PopupSheet.open(ws.canvas_area, con.get_global_rect(), ws._get_active_theme_def(), items.slice(0, 13), [], "", "", self)
 		s.chosen.connect(_type)
 	)
-	for e in [["C", "Clear", func(): _entry.text = ""; _show_answer()], ["⌫", "Delete", func():
-		_entry.text = _entry.text.substr(0, _entry.text.length() - 1)
-		_show_answer()]]:
-		var b := ui.button(h, e[0], e[2])
-		b.tooltip_text = e[1]
+	var cl := ui.button(h, "C", func():
+		_entry.text = ""
+		_show_answer()
+	)
+	cl.tooltip_text = "Clear"
 	var eq := ui.button(h, "=", _enter)
 	ui._sync.append(func(): ws._mark_choice(eq, true))
 	for b in h.get_children():
 		b.custom_minimum_size.y = 40
-	ui.button(_box, "Put on Page", func():
-		var a := _maths.answer(_entry.text, _vars)
+	_out.mouse_filter = Control.MOUSE_FILTER_STOP
+	_out.gui_input.connect(func(ev: InputEvent):
+		# As a fraction and back.
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			_as_fraction = not _as_fraction
+			_show_answer()
+	)
+	var low := HBoxContainer.new()
+	low.add_theme_constant_override("separation", 6)
+	_box.add_child(low)
+	ui.button(low, "Copy", func():
+		var t := _out.text if _out.text != "" else (str(_past.get_child(-1).get_meta("line")).get_slice(" = ", 1) if _past.get_child_count() > 0 else "")
+		if t != "":
+			DisplayServer.clipboard_set(t)
+			ws._assist.notify_user("Copied")
+	, "copy")
+	ui.button(low, "Put on Page", func():
+		var a := _solved(_entry.text)
 		if a[0] == "" and _past.get_child_count() == 0:
 			return
-		var t := "%s = %s" % [_entry.text.strip_edges(), a[0]] if a[0] != "" else str(_past.get_child(-1).get_meta("line"))
+		var t := _written(_entry.text.strip_edges(), a) if a[0] != "" else str(_past.get_child(-1).get_meta("line"))
 		var c := _c()
 		var n := NoteText.create(Vector2.ZERO, t, c.text_size, c._safe_color(c.color_index))
 		var list: Array[NoteText] = [n]
@@ -526,13 +804,68 @@ func _calc() -> void:
 	)
 
 
+var _second := false
+var _as_fraction := false
+
+
+func _key(k: String) -> void:
+	match k:
+		"2nd":
+			_second = not _second
+			ui.sync()
+		"<": _entry.caret_column = maxi(0, _caret() - 1)
+		">": _entry.caret_column = mini(_entry.text.length(), _caret() + 1)
+		"del":
+			var at := _caret()
+			if at > 0:
+				# A function goes with its bracket.
+				var n := 1
+				for f: String in Maths.FUNCS:
+					if _entry.text.substr(0, at).ends_with(f + "("):
+						n = maxi(n, f.length() + 1)
+				_entry.text = _entry.text.erase(at - n, n)
+				_entry.caret_column = at - n
+				_at_caret = at - n
+				_show_answer()
+			return
+		_: _type(k)
+	if k in ["<", ">"]:
+		_at_caret = _entry.caret_column
+
+
+# Keys on the screen work without the text field being in use, so it has to be kept in mind.
+var _at_caret := -1
+
+
+func _caret() -> int:
+	if _entry.has_focus():
+		return _entry.caret_column
+	return clampi(_at_caret, 0, _entry.text.length()) if _at_caret >= 0 else _entry.text.length()
+
+
+# The line together with what came out.
+func _written(t: String, a: Array) -> String:
+	return "%s   %s" % [t, a[0]] if a.size() > 2 else "%s = %s" % [t, a[0]]
+
+
+# The answer to a line, or what x has to be.
+func _solved(t: String) -> Array:
+	if t.count("=") == 1 and not t.strip_edges().ends_with("="):
+		var r := _maths.solve(t, _vars)
+		if r[0] != "":
+			return [r[0], r[1], true]
+		return ["", NAN]
+	return _maths.answer(t, _vars)
+
+
 func _type(k: String) -> void:
-	var at := _entry.caret_column if _entry.has_focus() else _entry.text.length()
-	if _entry.text == "" and k in ["+", "*", "/", "^"]:
+	var at := _caret()
+	if _entry.text == "" and k in ["+", "*", "/", "^", "^2", "^(-1)", "!", "%"]:
 		k = "ans " + k
 		at = 0
 	_entry.text = _entry.text.insert(at, k)
 	_entry.caret_column = at + k.length()
+	_at_caret = at + k.length()
 	_show_answer()
 
 
@@ -541,16 +874,19 @@ func _named(t: String) -> Array:
 	var i := t.find("=")
 	if i > 0:
 		var n := t.substr(0, i).strip_edges()
-		if n.is_valid_identifier() and not Maths.CONSTANTS.has(n) and not Maths.FUNCS.has(n.to_lower()) and t.substr(i + 1).strip_edges() != "":
+		if n != "x" and n.is_valid_identifier() and not Maths.CONSTANTS.has(n) and not Maths.FUNCS.has(n.to_lower()) and t.substr(i + 1).strip_edges() != "":
 			return [n, t.substr(i + 1)]
 	return ["", t]
 
 
 func _show_answer() -> void:
 	var n := _named(_entry.text)
-	var a := _maths.answer(n[1], _vars)
+	var a := _solved(n[1])
 	_out.text = str(a[0]) if a[0] != "" else ""
-	_out.tooltip_text = _maths.error
+	if _as_fraction and a.size() == 2 and a[0] != "":
+		var f := Maths.fraction(a[1])
+		_out.text = f if f != "" else _out.text
+	_out.tooltip_text = _maths.error if _maths.error != "" else "Tap for a fraction"
 
 
 func _enter() -> void:
@@ -558,7 +894,7 @@ func _enter() -> void:
 	if t == "":
 		return
 	var n := _named(t)
-	var a := _maths.answer(n[1], _vars)
+	var a := _solved(n[1])
 	if a[0] == "":
 		_out.text = ""
 		ws._assist.notify_user(_maths.error)
@@ -571,18 +907,20 @@ func _enter() -> void:
 	b.focus_mode = Control.FOCUS_NONE
 	b.alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	b.clip_text = true
-	b.text = "%s = %s" % [t, a[0]]
+	b.text = _written(t, a)
 	b.set_meta("line", b.text)
 	b.add_theme_font_size_override("font_size", 14)
 	b.pressed.connect(func():
 		_entry.text = t
 		_entry.caret_column = t.length()
+		_at_caret = -1
 		_show_answer()
 	)
 	_past.add_child(b)
 	if _past.get_child_count() > 60:
 		_past.get_child(0).queue_free()
 	_entry.text = ""
+	_at_caret = -1
 	_out.text = a[0]
 	await get_tree().process_frame
 	_scroll.scroll_vertical = 999999
@@ -590,7 +928,7 @@ func _enter() -> void:
 
 # ---------------------------------------------------------------- Timer
 
-var _mode := "focus"                     # "focus", "break" or "watch"
+var _mode := "focus"                     # "focus", "break", "down" or "watch"
 var _run := false
 var _left := 25.0 * 60.0                 # seconds to go, or gone by for the stopwatch
 var _stamp := 0
@@ -606,19 +944,49 @@ func _timer() -> void:
 	_clock.add_theme_font_size_override("font_size", 44)
 	_clock.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_box.add_child(_clock)
-	ui.segment(_box, "", [["focus", "Focus"], ["break", "Break"], ["watch", "Stopwatch"]], func() -> String: return _mode, _set_mode)
+	ui.segment(_box, "", [["focus", "Focus"], ["break", "Break"], ["down", "Countdown"], ["watch", "Stopwatch"]], func() -> String: return _mode, _set_mode)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 6)
 	_box.add_child(h)
 	_go = ui.button(h, "Start", func(): _set_running(not _run))
-	ui.button(h, "Reset", func(): _set_mode(_mode))
-	for e in [["Focus", "focus_min", 25, 120], ["Break", "break_min", 5, 30]]:
-		ui.slider(_box, e[0], 1, e[3], 1, func() -> float: return float(ws.workspace_settings.get(e[1], e[2])), func(v: float):
+	ui.button(h, "Reset", func():
+		_laps.clear()
+		_set_mode(_mode)
+	)
+	var lap := ui.button(h, "Lap", func():
+		if _run:
+			_laps.append(_left)
+			_show_laps()
+	)
+	_when(lap, func() -> bool: return _mode == "watch")
+	_lap_box = Label.new()
+	_lap_box.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_box.add_child(_lap_box)
+	_when(_lap_box, func() -> bool: return _mode == "watch" and not _laps.is_empty())
+	var quick := HBoxContainer.new()
+	quick.add_theme_constant_override("separation", 4)
+	_box.add_child(quick)
+	for m: int in [1, 3, 5, 10, 15, 30, 60]:
+		var qb := ui.button(quick, str(m), func():
+			ws.workspace_settings["down_min"] = m
+			ws._save_aids_later()
+			_set_mode("down")
+			_set_running(true)
+			ui.sync()
+		)
+		qb.tooltip_text = "%d minutes" % m
+	_when(quick, func() -> bool: return _mode == "down")
+	for e in [["Focus", "focus_min", 25, 120, ["focus", "break"]], ["Break", "break_min", 5, 30, ["focus", "break"]], ["Minutes", "down_min", 10, 180, ["down"]]]:
+		_when(ui.slider(_box, e[0], 1, e[3], 1, func() -> float: return float(ws.workspace_settings.get(e[1], e[2])), func(v: float):
 			ws.workspace_settings[e[1]] = int(v)
 			ws._save_aids_later()
 			if not _run:
 				_set_mode(_mode)
-		, func(v: float) -> String: return "%d min" % roundi(v))
+		, func(v: float) -> String: return "%d min" % roundi(v))["row"], func() -> bool: return _mode in e[4])
+	_when(ui.toggle(_box, "Sound", func() -> bool: return bool(ws.workspace_settings.get("timer_sound", true)), func(on: bool):
+		ws.workspace_settings["timer_sound"] = on
+		ws._save_aids_later()
+	), func() -> bool: return _mode != "watch")
 	_tick = Timer.new()
 	_tick.wait_time = 0.25
 	_tick.timeout.connect(_on_tick)
@@ -629,8 +997,9 @@ func _timer() -> void:
 func _set_mode(m: String) -> void:
 	_mode = m
 	_set_running(false)
-	_left = 0.0 if m == "watch" else 60.0 * float(ws.workspace_settings.get(m + "_min", 25 if m == "focus" else 5))
+	_left = 0.0 if m == "watch" else 60.0 * float(ws.workspace_settings.get(m + "_min", {"focus": 25, "break": 5, "down": 10}[m]))
 	_show_time()
+	_show_laps()
 
 
 func _set_running(on: bool) -> void:
@@ -652,11 +1021,63 @@ func _on_tick() -> void:
 	_left += gone if _mode == "watch" else -gone
 	if _mode != "watch" and _left <= 0.0:
 		var was := _mode
+		if bool(ws.workspace_settings.get("timer_sound", true)):
+			_ring()
+		if was == "down":
+			_set_mode("down")
+			ws._assist.notify_user("Time is up")
+			_show_time()
+			return
 		if was == "focus":
 			_rounds += 1
 		_set_mode("break" if was == "focus" else "focus")
 		ws._assist.notify_user("Time for a break" if was == "focus" else "Back to work", "Start", func(): _set_running(true), true)
 	_show_time()
+
+
+var _laps: Array[float] = []
+var _lap_box: Label
+var _bell: AudioStreamPlayer
+
+
+func _show_laps() -> void:
+	if _lap_box == null:
+		return
+	var lines := PackedStringArray()
+	for i in range(maxi(0, _laps.size() - 6), _laps.size()):
+		lines.append("%d    +%s    %s" % [i + 1, _lap_text(_laps[i] - (_laps[i - 1] if i > 0 else 0.0)), _lap_text(_laps[i])])
+	_lap_box.text = "\n".join(lines)
+	if not ui._busy:
+		ui.sync()
+
+
+static func _lap_text(t: float) -> String:
+	return "%d:%04.1f" % [int(t) / 60, fmod(t, 60.0)]
+
+
+# Three soft notes.
+func _ring() -> void:
+	if _bell == null:
+		var rate := 22050
+		var data := PackedByteArray()
+		data.resize(rate * 2 * 2)
+		for i in rate * 2:
+			var t := float(i) / rate
+			var v := 0.0
+			for k in 3:
+				var at := t - k * 0.28
+				if at > 0.0:
+					var f: float = [659.25, 783.99, 1046.5][k]
+					v += (sin(TAU * f * at) + 0.3 * sin(TAU * f * 2.0 * at)) * exp(-at * 4.5) * minf(at * 200.0, 1.0)
+			data.encode_s16(i * 2, int(clampf(v * 0.3, -1.0, 1.0) * 32000.0))
+		var w := AudioStreamWAV.new()
+		w.format = AudioStreamWAV.FORMAT_16_BITS
+		w.mix_rate = rate
+		w.data = data
+		_bell = AudioStreamPlayer.new()
+		_bell.stream = w
+		add_child(_bell)
+	_bell.play()
 
 
 func _show_time() -> void:
@@ -665,3 +1086,276 @@ func _show_time() -> void:
 	if _clock.text != t:
 		_clock.text = t
 	_clock.tooltip_text = "%d rounds done" % _rounds if _rounds > 0 else ""
+
+
+# ---------------------------------------------------------------- Units
+
+const KINDS := [["Length", 0, "cm", "in"], ["Area", 7, "m2", "ha"], ["Volume", 8, "l", "gal"], ["Weight", 1, "kg", "lb"], ["Temperature", 13, "°C", "°F"], ["Speed", 5, "km/h", "m/s"], ["Time", 2, "min", "h"],
+	["Energy", 3, "kJ", "kcal"], ["Power", 6, "kW", "hp"], ["Pressure", 4, "bar", "psi"], ["Force", 10, "N", "lbf"], ["Angle", 9, "°", "rad"], ["Frequency", 12, "Hz", "rpm"], ["Data", 11, "MB", "MiB"]]
+var _u := {"kind": 0, "from": "cm", "to": "in", "text": "1"}
+
+
+func _convert() -> void:
+	var saved: Variant = ws.workspace_settings.get("convert")
+	if saved is Dictionary and int(saved.get("kind", 0)) in range(KINDS.size()) and Maths.UNITS.has(saved.get("from")) and Maths.UNITS.has(saved.get("to")):
+		_u.merge(saved, true)
+	var names: Array = []
+	for i in KINDS.size():
+		names.append([i, KINDS[i][0]])
+	var res := Label.new()
+	var pick := {}
+	var fill := func() -> void:
+		for k: String in ["from", "to"]:
+			var o: OptionButton = pick[k]
+			o.clear()
+			for u: String in Maths.UNITS:
+				if Maths.UNITS[u][0] == KINDS[int(_u["kind"])][1]:
+					o.add_item(_unit_name(u))
+					o.set_item_metadata(-1, u)
+					if u == _u[k]:
+						o.select(o.item_count - 1)
+	var work := func() -> void:
+		var a := _maths.answer("(%s) %s in %s" % [_u["text"] if str(_u["text"]).strip_edges() != "" else "0", _u["from"], _u["to"]])
+		res.text = str(a[0]).trim_suffix(" " + str(_u["to"])) + " " + _unit_name(_u["to"]) if a[0] != "" else "–"
+		ws.workspace_settings["convert"] = _u.duplicate()
+		ws._save_aids_later()
+	ui.choice(_box, "What", names, func() -> int: return int(_u["kind"]), func(v: int):
+		_u["kind"] = v
+		_u["from"] = KINDS[v][2]
+		_u["to"] = KINDS[v][3]
+		fill.call()
+		work.call()
+	)
+	for k: String in ["from", "to"]:
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 6)
+		if k == "from":
+			var e := _line_edit(str(_u["text"]), "1", func(t: String):
+				_u["text"] = t
+				work.call()
+			)
+			e.add_theme_font_size_override("font_size", 20)
+			e.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
+			h.add_child(e)
+		else:
+			res.add_theme_font_size_override("font_size", 20)
+			res.set_meta("big", true)
+			res.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			res.clip_text = true
+			h.add_child(res)
+		var o := OptionButton.new()
+		o.focus_mode = Control.FOCUS_NONE
+		o.custom_minimum_size.x = 96
+		o.item_selected.connect(func(i: int):
+			_u[k] = o.get_item_metadata(i)
+			work.call()
+		)
+		pick[k] = o
+		h.add_child(o)
+		_box.add_child(h)
+	var b := HBoxContainer.new()
+	b.add_theme_constant_override("separation", 6)
+	_box.add_child(b)
+	ui.button(b, "Swap", func():
+		var f: String = _u["from"]
+		_u["from"] = _u["to"]
+		_u["to"] = f
+		fill.call()
+		work.call()
+	, "sort")
+	ui.button(b, "Copy", func():
+		DisplayServer.clipboard_set(res.text)
+		ws._assist.notify_user("Copied")
+	, "copy")
+	fill.call()
+	work.call()
+
+
+static func _unit_name(u: String) -> String:
+	return u.replace("m2", "m²").replace("m3", "m³") if u != "um" else "µm"
+
+
+# ---------------------------------------------------------------- Periodic table
+
+func _elements() -> void:
+	var sc := ScrollContainer.new()
+	sc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var t := Elements.new()
+	var room: float = ws.canvas_area.size.x - 70.0
+	t.side = clampf(floorf(room / 18.0), 24.0, 36.0)
+	sc.custom_minimum_size.x = minf(t.side * 18.0, room)
+	sc.add_child(t)
+	_box.add_child(sc)
+	ui._sync.append(func():
+		t.ink = ws._get_active_theme_def()["text"]
+		t.queue_redraw()
+	)
+	ui.button(_box, "Put on Page", func():
+		var e := t.element(t.at)
+		_text_to_page("%s  %s\n%d   %s u" % [e[0], e[1], t.at + 1, e[2]])
+	, "text")
+
+
+func _text_to_page(t: String) -> void:
+	var c := _c()
+	var n := NoteText.create(Vector2.ZERO, t, c.text_size, c._safe_color(c.color_index))
+	var list: Array[NoteText] = [n]
+	c.insert_items([], list, c.to_world(Vector2(c.size.x * 0.4, c.size.y * 0.5)) - n.size * 0.5)
+
+
+# ---------------------------------------------------------------- Random
+
+var _chance := {"what": 0, "dice": 1, "sides": 6, "lo": "1", "hi": "100", "names": ""}
+
+
+func _dice() -> void:
+	var saved: Variant = ws.workspace_settings.get("random")
+	if saved is Dictionary:
+		for k: String in _chance:
+			if saved.has(k):
+				_chance[k] = type_convert(saved[k], typeof(_chance[k]))
+	var is_now := func(w: int) -> Callable: return func() -> bool: return int(_chance["what"]) == w
+	var put := func(k: String, v: Variant) -> void:
+		_chance[k] = v
+		ws.workspace_settings["random"] = _chance.duplicate()
+		ws._save_aids_later()
+	var big := Label.new()
+	big.set_meta("big", true)
+	big.add_theme_font_size_override("font_size", 40)
+	big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	big.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	big.custom_minimum_size = Vector2(316, 60)
+	big.text = "?"
+	_box.add_child(big)
+	var small := Label.new()
+	small.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	small.modulate.a = 0.7
+	_box.add_child(small)
+	ui.segment(_box, "", [[0, "Dice"], [1, "Coin"], [2, "Number"], [3, "Names"]], func() -> int: return int(_chance["what"]), func(v: int):
+		put.call("what", v)
+		big.text = "?"
+		small.text = ""
+	)
+	_when(ui.slider(_box, "Dice", 1, 6, 1, func() -> float: return float(_chance["dice"]), func(v: float): put.call("dice", int(v)), Pages._num)["row"], is_now.call(0))
+	var sides := ui.row(_box, "Sides")
+	var so := OptionButton.new()
+	so.focus_mode = Control.FOCUS_NONE
+	for n: int in [4, 6, 8, 10, 12, 20, 100]:
+		so.add_item(str(n))
+		so.set_item_metadata(-1, n)
+		if n == int(_chance["sides"]):
+			so.select(so.item_count - 1)
+	so.item_selected.connect(func(i: int): put.call("sides", so.get_item_metadata(i)))
+	sides.add_child(so)
+	_when(sides, is_now.call(0))
+	var nums := HBoxContainer.new()
+	for e: Array in [["From", "lo"], ["to", "hi"]]:
+		var l := Label.new()
+		l.text = e[0]
+		nums.add_child(l)
+		nums.add_child(_line_edit(str(_chance[e[1]]), "", func(t: String): put.call(e[1], t)))
+	_box.add_child(nums)
+	_when(nums, is_now.call(2))
+	var te := TextEdit.new()
+	te.placeholder_text = "One name per line"
+	te.text = str(_chance["names"])
+	te.custom_minimum_size.y = 110
+	te.text_changed.connect(func(): put.call("names", te.text))
+	_box.add_child(te)
+	_when(te, is_now.call(3))
+	var go := ui.button(_box, "Go", func():
+		small.text = ""
+		match int(_chance["what"]):
+			0:
+				var got := PackedStringArray()
+				var sum := 0
+				for i in int(_chance["dice"]):
+					var v := randi_range(1, int(_chance["sides"]))
+					got.append(str(v))
+					sum += v
+				big.text = "  ".join(got)
+				small.text = "Together %d" % sum if got.size() > 1 else ""
+			1: big.text = "Heads" if randi() % 2 == 0 else "Tails"
+			2:
+				var lo := int(_number(_chance["lo"], 1.0))
+				var hi := int(_number(_chance["hi"], 100.0))
+				big.text = str(randi_range(mini(lo, hi), maxi(lo, hi)))
+			3:
+				var names := PackedStringArray()
+				for t in str(_chance["names"]).split("\n", false):
+					if t.strip_edges() != "":
+						names.append(t.strip_edges())
+				big.text = names[randi() % names.size()] if not names.is_empty() else "?"
+		_refit.call_deferred()
+	, "dice")
+	ui._sync.append(func(): ws._mark_choice(go, true))
+
+
+# ---------------------------------------------------------------- Reference picture
+
+const REF_FILE := "user://reference.png"
+var _ref: ReferenceView
+var _ref_dialog: FileDialog
+
+
+func _reference() -> void:
+	_ref = ReferenceView.new()
+	_ref.custom_minimum_size = Vector2(316, float(ws.workspace_settings.get("reference_high", 260.0)))
+	_box.add_child(_ref)
+	_ref.color_tapped.connect(func(col: Color): ws._on_color_picked(col, _c()))
+	if FileAccess.file_exists(REF_FILE):
+		var i := Image.load_from_file(REF_FILE)
+		if i != null and not i.is_empty():
+			_ref.take(i)
+	var none := Label.new()
+	none.text = "Open a picture to draw from. Tap it to take a color."
+	none.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	none.custom_minimum_size.x = 316
+	_box.add_child(none)
+	_when(none, func() -> bool: return _ref.tex == null)
+	_when(_ref, func() -> bool: return _ref.tex != null)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 4)
+	_box.add_child(h)
+	ui.button(h, "Open", _open_reference, "image")
+	var there := func() -> bool: return _ref.tex != null
+	for e: Array in [["Fit", func(): _ref.fit()], ["Mirror", func():
+		_ref.flip = not _ref.flip
+		_ref.renew()], ["Grid", func():
+		_ref.grid = not _ref.grid
+		_ref.renew()]]:
+		_when(ui.button(h, e[0], e[1]), there)
+	var looks := ui.segment(_box, "", [[0, "Color"], [1, "Gray"], [2, "4 Tones"]], func() -> int: return _ref.look, func(v: int): _ref.set_look(v))
+	_when(looks, there)
+	_when(ui.slider(_box, "Height", 140, 900, 10, func() -> float: return _ref.custom_minimum_size.y, func(v: float):
+		_ref.custom_minimum_size.y = v
+		ws.workspace_settings["reference_high"] = v
+		ws._save_aids_later()
+		_refit()
+	, Pages._px)["row"], there)
+
+
+func _open_reference() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_photo_picker("reference")
+		return
+	if _ref_dialog == null:
+		_ref_dialog = FileDialog.new()
+		_ref_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_ref_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_ref_dialog.use_native_dialog = OS.get_name() in ["Android", "iOS"]
+		_ref_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Image Files"])
+		_ref_dialog.file_selected.connect(take_reference)
+		add_child(_ref_dialog)
+	_ref_dialog.popup_file_dialog()
+
+
+func take_reference(path: String) -> void:
+	var i := Image.load_from_file(path)
+	if i == null or i.is_empty():
+		ws._assist.notify_user("This picture can't be opened")
+		return
+	_ref.take(i)
+	i.save_png(REF_FILE)
+	ui.sync()
+	_refit()

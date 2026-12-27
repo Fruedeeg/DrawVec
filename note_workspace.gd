@@ -120,13 +120,14 @@ const DEFAULT_TOOLBAR_ITEMS: Array[String] = [
 	"spacer",
 	"select", "screenshot", "text", "shape:0",
 	"spacer",
-	"insert",
+	"insert", "toolbox",
 	"spacer",
 	"colors",
 	"spacer",
 	"sizes"
 ]
-const TOOLBAR_CATALOG: Array[Dictionary] = [
+const ToolBox := preload("res://tool_box.gd")
+static var TOOLBAR_CATALOG: Array[Dictionary] = ([
 	{"id": "pen", "label": "Pen", "icon": "pen", "cat": "Drawing"},
 	{"id": "highlighter", "label": "Highlight", "icon": "highlighter", "cat": "Drawing"},
 	{"id": "hull_highlighter", "label": "Area HL", "icon": "lasso_highlighter", "cat": "Drawing"},
@@ -142,18 +143,11 @@ const TOOLBAR_CATALOG: Array[Dictionary] = [
 	{"id": "sticker", "label": "Stickers", "icon": "sticker", "cat": "Utilities"},
 	{"id": "image", "label": "Image", "icon": "image", "cat": "Utilities"},
 	{"id": "presets", "label": "Presets", "icon": "grid_large", "cat": "Utilities"},
-	{"id": "aids", "label": "Aids", "icon": "aids", "cat": "Art & Study"},
-	{"id": "pick", "label": "Pick Color", "icon": "pick", "cat": "Art & Study"},
-	{"id": "laser", "label": "Laser", "icon": "laser", "cat": "Art & Study"},
-	{"id": "tape", "label": "Tape", "icon": "tape", "cat": "Art & Study"},
-	{"id": "graph", "label": "Graph", "icon": "graph", "cat": "Art & Study"},
-	{"id": "calc", "label": "Calculator", "icon": "calc", "cat": "Art & Study"},
-	{"id": "timer", "label": "Timer", "icon": "timer", "cat": "Art & Study"},
 	{"id": "undo", "label": "Undo", "icon": "undo", "cat": "Utilities"},
 	{"id": "redo", "label": "Redo", "icon": "redo", "cat": "Utilities"},
 	{"id": "colors", "label": "Colors", "icon": "highlighter", "cat": "Utilities"},
 	{"id": "sizes", "label": "Sizes", "icon": "shape_circle", "cat": "Utilities"}
-]
+] as Array[Dictionary]) + ToolBox.catalog()
 const GROUPABLE_TOOLS: Array[Dictionary] = [
 	{"id": "pen", "label": "Pen", "icon": "pen"},
 	{"id": "highlighter", "label": "Highlight", "icon": "highlighter"},
@@ -1220,6 +1214,7 @@ func _get_default_settings() -> Dictionary:
 		"pdf_column_gap": 28.0,
 		"hide_os_cursor": true,
 		"show_pen_tip": true,
+		"cursor_style": 0,
 		"supersample": 2,
 		"canvas_render_scale": 1.0,
 		"msaa_level": int(Viewport.MSAA_4X),
@@ -1753,7 +1748,7 @@ func _process(delta: float) -> void:
 			if c != null and c.visible:
 				var grect := c.get_global_rect()
 				if grect.has_point(hpos):
-					c.update_external_hover(true, hpos - grect.position)
+					c.update_external_hover(true, hpos - grect.position, IOSBridge.hover_tilt, IOSBridge.hover_roll, IOSBridge.hover_has_roll)
 				else:
 					c.update_external_hover(false, Vector2.ZERO)
 	elif (not IOSBridge.pencil_active) and IOSBridge.hover_last_msec > 0 and (now_ms - IOSBridge.hover_last_msec < 600):
@@ -1793,18 +1788,21 @@ const PENCIL_ACTIONS := [
 	["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"], ["undo", "Undo"], ["ignore", "Nothing"]
 ]
 ## What a gesture with the fingers can do. Everything the quick menu offers works as well.
-const GESTURE_ACTIONS := [
+static var GESTURE_ACTIONS := [
 	["", "Nothing"], ["undo", "Undo"], ["redo", "Redo"], ["menu", "Paste Menu"], ["quick_menu", "Quick Menu"],
 	["switch_eraser", "Toggle Eraser"], ["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"],
 	["select", "Lasso"], ["paste", "Paste"], ["sticker", "Stickers"], ["outline", "Outline"],
-	["aids", "Drawing Aids"], ["laser", "Laser Pointer"], ["tape", "Tape"], ["pick", "Pick a Color"], ["graph", "Graph"], ["calc", "Calculator"], ["timer", "Timer"],
 	["finger", "Toggle Finger Drawing"], ["dark", "Toggle Dark Page"], ["zoom", "Zoom to 100%"]
-]
+] + ToolBox.listed(false)
 
 
 func _run_gesture(action: String, c: InkCanvas, at: Vector2) -> void:
 	match action:
 		"": pass
+		"aids_changed":
+			_aids_changed()
+			_sync_windows()
+		"gauged": _sync_windows()
 		"menu": c._show_page_menu(at)
 		"dark":
 			_apply_global_setting("dark_mode", not c.dark_mode)
@@ -1813,8 +1811,13 @@ func _run_gesture(action: String, c: InkCanvas, at: Vector2) -> void:
 		"quick_menu", "undo", "switch_eraser", "switch_previous", "show_color_palette":
 			_run_pencil_action(action, c.global_position + at)
 		_:
-			_quick_at = c.global_position + at
-			_on_quick_action(action)
+			if action.begins_with("tool:"):
+				toggle_tool_window(action.substr(5))
+			elif action.begins_with("set:"):
+				open_tool_settings(action.substr(4))
+			else:
+				_quick_at = c.global_position + at
+				_on_quick_action(action)
 
 
 var _quick_at := Vector2.ZERO            # where on the screen the last quick action was asked for
@@ -1863,7 +1866,7 @@ func _pencil_global_pos() -> Vector2:
 	return vp * 0.5
 
 
-const QUICK_ACTIONS := [
+static var QUICK_ACTIONS := [
 	["pen", "pen", "Pen"], ["highlighter", "highlighter", "Highlighter"], ["hull_highlighter", "lasso_highlighter", "Area Highlighter"],
 	["eraser", "eraser", "Eraser"], ["lasso_eraser", "lasso_eraser", "Area Eraser"], ["select", "lasso", "Lasso"],
 	["rect_select", "select_square", "Rectangle Selection"], ["text", "text", "Text"], ["shape_line", "shape_line", "Line"],
@@ -1871,9 +1874,8 @@ const QUICK_ACTIONS := [
 	["vspace", "vertical_space", "Add Space"], ["screenshot", "screenshot", "Snapshot"],
 	["undo", "undo", "Undo"], ["redo", "redo", "Redo"], ["paste", "paste", "Paste"], ["select_all", "select_all", "Select All"],
 	["sticker", "sticker", "Stickers"], ["image", "image", "Insert Image"], ["presets", "grid_large", "Tool Presets"],
-	["aids", "aids", "Drawing Aids"], ["laser", "laser", "Laser Pointer"], ["tape", "tape", "Tape"], ["pick", "pick", "Pick a Color"], ["graph", "graph", "Graph"], ["calc", "calc", "Calculator"], ["timer", "timer", "Timer"],
 	["outline", "outline", "Outline"], ["finger", "finger_draw", "Draw with Finger"], ["zoom", "search", "Zoom to 100%"]
-]
+] + ToolBox.listed(true)
 
 
 ## A small palette at the tip of the Pencil. What is in it is up to the user.
@@ -1944,7 +1946,8 @@ func _quick_state(id: String) -> Dictionary:
 		"finger": return {"on": c.finger_draw_mode}
 		"sticker": return {"on": c.stamp_tex != null}
 		"image", "presets", "outline", "zoom", "select_all": return {}
-		"aids", "laser", "tape", "pick", "graph", "calc", "timer": return {"on": _tool_window_on(id)}
+	if ToolBox.TOOLS.has(id) or id in ["aids", "toolbox"]:
+		return {"on": _tool_window_on(id)}
 	return {"on": _active_tool_preset_id == "" and _is_tool_id_active(c, id)}
 
 
@@ -1965,8 +1968,10 @@ func _on_quick_action(id: String) -> void:
 		"outline": btn_pdf_outline.pressed.emit.call_deferred()
 		"finger": btn_finger_draw.pressed.emit.call_deferred()
 		"zoom": c.reset_view()
-		"aids", "laser", "tape", "pick", "graph", "calc", "timer": toggle_tool_window.call_deferred(id)
 		_:
+			if ToolBox.TOOLS.has(id) or id in ["aids", "toolbox"]:
+				toggle_tool_window.call_deferred(id)
+				return
 			_active_toolbar_group_id = ""
 			if not _active_tool_preset_id.is_empty():
 				_exit_tool_preset_mode(c)
@@ -2016,6 +2021,13 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 		return
 	if tag == "import_stickers":
 		_import_stickers(PackedStringArray(paths))
+		return
+	if tag == "reference":
+		_open_tool_window("reference")
+		_tool_windows["reference"].take_reference(str(paths[0]))
+		return
+	if tag == "brush_texture":
+		_use_texture_file(str(paths[0]))
 		return
 	if tag == "import_pdf_note":
 		if notes_manager != null:
@@ -2713,23 +2725,6 @@ func _toggle_shortcut_sheet() -> void:
 # Something chosen with the keyboard.
 func _on_shortcut_action(id: String, c: InkCanvas) -> void:
 	match id:
-		"ruler", "sym", "aids":
-			if id == "aids":
-				toggle_tool_window("aids")
-				return
-			if id == "ruler":
-				PageAids.cfg["ruler"] = not PageAids.value("ruler")
-			else:
-				var on := int(PageAids.value("sym")) != 0
-				if on:
-					workspace_settings["last_sym"] = PageAids.cfg["sym"]
-				PageAids.cfg["sym"] = 0 if on else int(workspace_settings.get("last_sym", 1))
-			workspace_settings["aids"] = PageAids.cfg.duplicate()
-			_save_aids_later()
-			c.overlay.queue_redraw()
-			if _tool_windows.has("aids"):
-				_tool_windows["aids"].ui.sync()
-			_sync_toolbar()
 		"last_tool": _run_pencil_action("switch_previous", c.global_position + c.cursor_pos)
 		"dark": _run_gesture("dark", c, c.cursor_pos)
 		_:
@@ -3303,9 +3298,10 @@ func _get_toolbar_items() -> Array[String]:
 			"eraser": true, "lasso_eraser": true, "select": true,
 			"rect_select": true, "vspace": true, "screenshot": true,
 			"text": true, "dashed": true, "insert": true, "sticker": true, "image": true, "presets": true, "undo": true, "redo": true,
-			"aids": true, "pick": true, "laser": true, "tape": true, "graph": true, "calc": true, "timer": true,
-			"colors": true, "sizes": true, "spacer": true
+			"aids": true, "toolbox": true, "colors": true, "sizes": true, "spacer": true
 		}
+		for t_id: String in ToolBox.TOOLS:
+			valid_single[t_id] = true
 		var seen: Dictionary = {}
 		for it_var in (raw as Array):
 			var it_id := str(it_var)
@@ -3347,6 +3343,7 @@ func _get_toolbar_items() -> Array[String]:
 			else:
 				out.append(base_id)
 		workspace_settings["toolbar_items"] = out.duplicate()
+		workspace_settings["toolbox_offered"] = true
 
 	var has_non_spacer := false
 	for x in out:
@@ -3687,8 +3684,8 @@ func _resolve_toolbar_item_control(item_id: String, vert: bool, for_edit: bool) 
 		"text": return btn_text
 		"dashed": return btn_dashed
 		"insert": return btn_insert_plus
-		"sticker", "image", "presets", "undo", "redo", "aids", "pick", "laser", "tape", "graph", "calc", "timer": return _extra_tool_btn(item_id)
-	return null
+		"sticker", "image", "presets", "undo", "redo", "aids", "toolbox": return _extra_tool_btn(item_id)
+	return _extra_tool_btn(item_id) if ToolBox.TOOLS.has(item_id) else null
 
 
 func _wrap_toolbar_edit_slot(slot_idx: int, item_id: String, inner: Control, can_remove: bool) -> PanelContainer:
@@ -4937,8 +4934,8 @@ func _rebuild_toolbar_edit_contents() -> void:
 		_toolbar_edit_add_flow.remove_child(ch)
 		ch.queue_free()
 	var items := _get_toolbar_items()
-	var cats := ["Drawing", "Select & Shapes", "Utilities"]
-	for cat_name in cats:
+	var cats := ["Drawing", "Select & Shapes", "Utilities"] + ToolBox.GROUPS
+	for cat_name: String in cats:
 		var cat_flow := HFlowContainer.new()
 		cat_flow.custom_minimum_size = Vector2(330, 0)
 		cat_flow.size = Vector2(330, 0)
@@ -6927,6 +6924,22 @@ func _setup_tool_popup() -> void:
 		tool_popup.shape_modes.append([m, str(SHAPE_MODE_ICONS[m]), str(SHAPE_MODE_NAMES[m])])
 	tool_popup.changed.connect(_on_tool_setting)
 	tool_popup.action.connect(_on_tool_panel_action)
+	tool_popup.style_keys = STYLE_KEYS
+	tool_popup.restored.connect(_restore_pen)
+	var sizes: Dictionary = workspace_settings.get("pen_window", {})
+	for k: String in sizes:
+		if sizes[k] is Array and sizes[k].size() == 2:
+			tool_popup.wins[k] = Vector2(sizes[k][0], sizes[k][1])
+	tool_popup.resized_to.connect(func(which: String, to: Vector2):
+		var all: Dictionary = (workspace_settings.get("pen_window", {}) as Dictionary).duplicate()
+		if to == Vector2.ZERO:
+			all.erase(which)
+		else:
+			all[which] = [roundi(to.x), roundi(to.y)]
+		workspace_settings["pen_window"] = all
+		_save_aids_later()
+	)
+	InkBrush.Curves.own = (workspace_settings.get("own_curves", []) as Array).map(func(x: Variant) -> Array: return InkBrush.Curves.tidy(x)).filter(func(x: Array) -> bool: return not x.is_empty())
 	tool_popup.close_requested.connect(func():
 		tool_popup.set_pinned(false)
 		_hide_all_popups()
@@ -6986,20 +6999,12 @@ func _setup_insert_popup() -> void:
 	iv.add_child(b_stamps)
 
 	iv.add_child(HSeparator.new())
-	var tg := GridContainer.new()
-	tg.columns = 2
-	tg.add_theme_constant_override("h_separation", 4)
-	tg.add_theme_constant_override("v_separation", 4)
-	iv.add_child(tg)
-	for e in [["aids", "Aids"], ["graph", "Graph"], ["laser", "Laser"], ["calc", "Calculator"], ["tape", "Tape"], ["timer", "Timer"], ["pick", "Pick Color"]]:
-		var tb := Button.new()
-		UiIcons.apply_button_icon(tb, e[0], 16.0, e[1])
-		tb.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		tb.focus_mode = Control.FOCUS_NONE
-		tb.flat = true
-		tb.custom_minimum_size = Vector2(126, 40)
-		tb.pressed.connect(toggle_tool_window.bind(e[0]))
-		tg.add_child(tb)
+	var b_tools := Button.new()
+	UiIcons.apply_button_icon(b_tools, "toolbox", 16.0, "All Tools...")
+	b_tools.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b_tools.focus_mode = Control.FOCUS_NONE
+	b_tools.pressed.connect(func(): toggle_tool_window("toolbox"))
+	iv.add_child(b_tools)
 
 	for row in iv.get_children():
 		if row is Button:
@@ -8448,6 +8453,9 @@ func _apply_global_setting(key: String, val) -> void:
 			"pdf_column_gap": c.pdf_column_gap = float(val)
 			"hide_os_cursor": c.hide_os_cursor = bool(val)
 			"show_pen_tip": c.show_pen_tip = bool(val)
+			"cursor_style":
+				c.cursor_style = int(val)
+				c.overlay.queue_redraw()
 			"zoom_step_factor": c.zoom_step_factor = float(val)
 			"palm_rejection_ms": c.palm_rejection_ms = int(val)
 			"touch_hold_menu_delay": c.touch_hold_menu_delay = float(val)
@@ -8546,6 +8554,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.pdf_column_gap = float(s.get("pdf_column_gap", 28.0))
 	c.hide_os_cursor = bool(s.get("hide_os_cursor", true))
 	c.show_pen_tip = bool(s.get("show_pen_tip", true))
+	c.cursor_style = clampi(int(s.get("cursor_style", 0)), 0, 2)
 	c.zoom_step_factor = float(s.get("zoom_step_factor", 1.1))
 	c.pan_inertia_enabled = bool(s.get("pan_inertia_enabled", true))
 	c.pan_inertia_decay = float(s.get("pan_inertia_decay", 2.6))
@@ -9961,7 +9970,7 @@ func _on_ui_scale_applied() -> void:
 func _reset_settings_to_defaults() -> void:
 	# The user's own things are not settings: they stay.
 	var keep := {}
-	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets", "keys", "brush_shape", "recent_colors", "recent_pens", "loved_pens"]:
+	for k in ["tool_presets", "custom_color_palettes", "toolbar_items", "toolbar_groups", "popup_toolbars", "quick_menu", "custom_toolbar_presets", "keys", "brush_shape", "recent_colors", "recent_pens", "loved_pens", "own_curves"]:
 		if workspace_settings.has(k):
 			keep[k] = workspace_settings[k]
 	workspace_settings = _get_default_settings()
@@ -10042,6 +10051,8 @@ func _hide_all_popups(force_outline: bool = false) -> void:
 		stamp_popup.visible = false
 	if _quick_menu != null and _quick_menu.visible:
 		_quick_menu.close()
+	if _toolbox != null:
+		_toolbox.visible = false
 	if presets_popup != null:
 		presets_popup.visible = false
 	if layouts_popup != null:
@@ -11182,8 +11193,9 @@ const InkBrush := preload("res://ink_brush.gd")
 
 
 func _use_pressure_points(v: Variant) -> void:
-	if v is Array and v.size() == 5:
-		PenDynamics.own_points = v.map(func(x: Variant) -> float: return clampf(float(x), 0.0, 1.0))
+	var c := InkBrush.Curves.tidy(v)
+	if not c.is_empty():
+		PenDynamics.own_points = c
 
 
 # What a pen style sets, and what it is without one.
@@ -11226,6 +11238,21 @@ func _on_tool_panel_action(id: String) -> void:
 			_save_workspace()
 			_show_tool_in_panel(tool_popup.kind)
 		"take_shape": _pick_brush_shape()
+		"import_paper": _import_texture("paper")
+		"import_tip": _import_texture("tip")
+		"own_texture": _open_texture_menu(arg)
+		"paste_pen": _paste_pen()
+		"curves":
+			workspace_settings["own_curves"] = InkBrush.Curves.own.duplicate(true)
+			_save_aids_later()
+		"update_pen":
+			_on_preset_action(id.substr(11), "update", null)
+			_feed_tool_panel(c)
+			for p: Array in tool_popup.own_pens:
+				if p[0] == id.substr(11):
+					tool_popup._take_origin(p[2], p[1], p[0])
+			tool_popup.sync()
+			_assist.notify_user("Pen Saved")
 		"recent":
 			var last: Array = (workspace_settings.get("recent_colors", []) as Array).filter(func(h: Variant) -> bool: return str(h) != arg)
 			last.push_front(arg)
@@ -11298,6 +11325,9 @@ func _copy_pen() -> void:
 	var st: Dictionary = _build_preset_dict_from_canvas(c)["settings"].duplicate(true)
 	for k in ["color_index", "color_hex"]:
 		st.erase(k)
+	var own := InkBrush.Own.used_by(c.pen_look)
+	if not own.is_empty():
+		st["_textures"] = InkBrush.Own.packed(own)
 	DisplayServer.clipboard_set(PEN_TEXT + Marshalls.raw_to_base64(JSON.stringify(st).to_utf8_buffer().compress(FileAccess.COMPRESSION_DEFLATE)))
 	_assist.notify_user("Pen Copied")
 
@@ -11306,12 +11336,13 @@ func _paste_pen() -> void:
 	var c := get_active_canvas()
 	var t := DisplayServer.clipboard_get().strip_edges()
 	var st: Variant = null
-	if t.begins_with(PEN_TEXT) and t.length() < 40000:
-		var raw := Marshalls.base64_to_raw(t.substr(PEN_TEXT.length())).decompress_dynamic(200000, FileAccess.COMPRESSION_DEFLATE)
+	if t.begins_with(PEN_TEXT) and t.length() < 1500000:
+		var raw := Marshalls.base64_to_raw(t.substr(PEN_TEXT.length())).decompress_dynamic(4000000, FileAccess.COMPRESSION_DEFLATE)
 		st = JSON.parse_string(raw.get_string_from_utf8())
 	if c == null or not st is Dictionary:
 		_assist.notify_user("No pen in the clipboard")
 		return
+	InkBrush.Own.take_in(st.get("_textures"), true)
 	_use_pen_settings(c, st)
 
 
@@ -11325,7 +11356,7 @@ func _use_pen_settings(c: InkCanvas, st: Dictionary) -> void:
 		if typeof(v) != typeof(known[k]) and not (v is float and known[k] is int or v is int and known[k] is float):
 			continue
 		if k == "brush_size":
-			_set_current_tool_size(c, clampf(float(v), 0.2, 25.0))
+			_set_current_tool_size(c, clampf(float(v), 0.2, 100.0))
 		else:
 			_store_tool_setting(c, k, int(v) if known[k] is int else v)
 	if int(st.get("pressure_curve_mode", 0)) == PenDynamics.PressureCurve.CUSTOM:
@@ -11338,6 +11369,161 @@ func _sheet_fits_beside(panel: Control) -> bool:
 	var r := panel.get_global_rect()
 	var area := canvas_area.get_global_rect()
 	return area.end.x - r.end.x > 240.0 or r.position.x - area.position.x > 240.0
+
+
+# Puts everything about the pen back to an earlier state.
+func _restore_pen(st: Dictionary) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	for k: String in st:
+		if k in ["color_index", "color_hex", "name", "cat", "also", "tip"]:
+			continue
+		if k in ["brush_size", "highlighter_size"]:
+			_set_current_tool_size(c, float(st[k]))
+		elif k == "pressure_points":
+			_use_pressure_points(st[k])
+		else:
+			_store_tool_setting(c, k, st[k])
+	_tool_settings_dirty = true
+	_sync_toolbar()
+
+
+# ---- Papers and tips from pictures
+
+const TextureImport := preload("res://texture_import.gd")
+var _texture_kind := "paper"
+var _texture_dialog: FileDialog
+
+
+func _import_texture(kind: String) -> void:
+	_texture_kind = kind
+	var c := get_active_canvas()
+	var items := []
+	if IOSBridge.is_available():
+		items = [["photos", "image", "From Photos"], ["files", "folder", "From Files"]]
+	else:
+		items = [["files", "folder", "From a File"]]
+	if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) and DisplayServer.clipboard_has_image():
+		items.append(["clip", "paste", "From the Clipboard"])
+	items.append(["page", "lasso", "From the Page"])
+	var s := PopupSheet.open(canvas_area, tool_popup.get_global_rect().grow(-60), _get_active_theme_def(), items, [], "", "Import Texture" if kind == "paper" else "Import Tip", null)
+	s.chosen.connect(func(a: String):
+		match a:
+			"photos": IOSBridge.open_photo_picker("brush_texture")
+			"files": _open_texture_dialog()
+			"clip": _use_texture_image(DisplayServer.clipboard_get_image(), "")
+			"page":
+				tool_popup.set_pinned(false)
+				_hide_all_popups()
+				c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+				_assist.notify_user("Select a drawing", "Use It", func():
+					var img: Image = await c.selection_picture()
+					if img == null:
+						_assist.notify_user("Nothing selected")
+						return
+					c._clear_selection()
+					c._set_tool(InkCanvas.Tool.PEN)
+					_sync_toolbar()
+					_use_texture_image(img, "")
+				, true)
+	)
+
+
+func _open_texture_dialog() -> void:
+	if IOSBridge.is_available():
+		IOSBridge.open_file_picker(["image"], "brush_texture")
+		return
+	if _texture_dialog == null:
+		_texture_dialog = FileDialog.new()
+		_texture_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		_texture_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_texture_dialog.use_native_dialog = OS.get_name() in ["Android", "iOS"]
+		_texture_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.tga ; Pictures"])
+		_texture_dialog.file_selected.connect(_use_texture_file)
+		add_child(_texture_dialog)
+	_texture_dialog.popup_file_dialog()
+
+
+func _use_texture_file(path: String) -> void:
+	var img := Image.new()
+	if img.load(path) != OK or img.is_empty():
+		_assist.notify_user("Can't read this picture")
+		return
+	_use_texture_image(img, path.get_file().get_basename())
+
+
+func _use_texture_image(img: Image, title: String) -> void:
+	if img == null or img.is_empty() or img.get_width() < 8 or img.get_height() < 8:
+		_assist.notify_user("Can't read this picture")
+		return
+	var s := TextureImport.open(canvas_area, _get_active_theme_def(), _mark_choice, img, _texture_kind, title, _make_hud_style(14, 14, 12))
+	s.finished.connect(_use_own_texture)
+
+
+func _use_own_texture(kind: String, id: String) -> void:
+	var c := get_active_canvas()
+	_ensure_tool_popup()
+	if c.current_tool != InkCanvas.Tool.PEN:
+		c._set_tool(InkCanvas.Tool.PEN)
+	var look: Dictionary = (tool_popup._look() if tool_popup.kind == "pen" and tool_popup.canvas == c else c.pen_look).duplicate()
+	if kind == "tip":
+		if int(look.get("body", 0)) != InkBrush.Body.TIP:
+			look["body"] = InkBrush.Body.TIP
+			look["gap"] = 0.2
+		look["print_own"] = id
+	else:
+		look["grit_own"] = id
+		if InkBrush.value(look, "tooth") + InkBrush.value(look, "settle") <= 0.0:
+			look["tooth"] = 0.8
+	if tool_popup.kind == "pen" and tool_popup.canvas == c:
+		tool_popup._put_look(look)
+	else:
+		_on_tool_setting("pen_look", InkBrush.tidy(look))
+	if kind == "tip" and c.brush_size < 12.0:
+		_on_tool_setting("_size", 20.0)
+	if not tool_popup.visible:
+		_toggle_tool_popup(InkCanvas.Tool.PEN, btn_pen)
+	tool_popup.go_to("tip" if kind == "tip" else "grain")
+
+
+func _open_texture_menu(id: String) -> void:
+	if id == "":
+		return
+	var s := PopupSheet.open(canvas_area, tool_popup.get_global_rect().grow(-60), _get_active_theme_def(), [["rename", "text", "Rename"], ["!delete", "trash", "Delete"]], [], "", InkBrush.Own.name_of(id))
+	s.chosen.connect(func(a: String):
+		if a == "delete":
+			InkBrush.Own.hide(id)
+			_assist.notify_user("Deleted", "Undo", func():
+				InkBrush.Own.hide(id, false)
+				tool_popup.go_to(str(tool_popup._tab.get("pen", "grain")))
+			)
+			tool_popup.go_to(str(tool_popup._tab.get("pen", "grain")))
+		else:
+			_ask_texture_name(id)
+	)
+
+
+func _ask_texture_name(id: String) -> void:
+	var d := AcceptDialog.new()
+	d.title = "Rename"
+	var e := LineEdit.new()
+	e.text = InkBrush.Own.name_of(id)
+	e.max_length = 24
+	e.custom_minimum_size.x = 260
+	d.add_child(e)
+	d.register_text_enter(e)
+	d.confirmed.connect(func():
+		if e.text.strip_edges() != "":
+			InkBrush.Own.rename(id, e.text.strip_edges())
+			tool_popup.go_to(str(tool_popup._tab.get("pen", "grain")))
+		d.queue_free()
+	)
+	d.canceled.connect(d.queue_free)
+	add_child(d)
+	d.popup_centered()
+	e.grab_focus()
+	e.select_all()
 
 
 func _reset_tool_settings() -> void:
@@ -13734,6 +13920,7 @@ func _load_workspace() -> void:
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
 		Tuning.take(workspace_settings.get("tuning"))
+		_offer_toolbox()
 		PageAids.load_cfg(workspace_settings.get("aids"))
 		Keymap.take(workspace_settings.get("keys"))
 		if not st_in.has("theme_picture"):
@@ -15151,12 +15338,7 @@ const EXTRA_TOOLS := {
 	"undo": ["undo", "Undo"],
 	"redo": ["redo", "Redo"],
 	"aids": ["aids", "Drawing Aids"],
-	"pick": ["pick", "Pick a Color"],
-	"laser": ["laser", "Laser Pointer"],
-	"tape": ["tape", "Tape"],
-	"graph": ["graph", "Graph"],
-	"calc": ["calc", "Calculator"],
-	"timer": ["timer", "Timer"]
+	"toolbox": ["toolbox", "All Tools"]
 }
 var _extra_tool_btns: Dictionary = {}
 
@@ -15169,20 +15351,66 @@ var _aids_save: Timer
 
 func _tool_window_on(id: String) -> bool:
 	var c := get_active_canvas()
-	if id in ["laser", "tape", "pick"]:
+	if id in ToolBox.MODES:
 		return c != null and c.aids.special == id
+	if id in ToolBox.LYING:
+		return bool(PageAids.value(id))
+	if id in ["sym", "guide"]:
+		return int(PageAids.value(id)) != 0
+	if id == "toolbox":
+		return _toolbox != null and _toolbox.visible
 	if id == "aids" and c != null and c.aids.shown():
 		return true
 	return _tool_windows.has(id) and _tool_windows[id].visible
 
 
-## Opens or closes one of the small windows. Laser and tape are on as long as theirs is open.
+func _aids_changed() -> void:
+	workspace_settings["aids"] = PageAids.cfg.duplicate()
+	_save_aids_later()
+	for cv in canvases:
+		if cv != null and cv.overlay != null:
+			cv.overlay.queue_redraw()
+
+
+func _sync_windows() -> void:
+	for w in _tool_windows.values():
+		if w.visible:
+			w.ui.sync()
+
+
+## Switches a tool on or off. What lies on the page comes and goes by itself, the others bring their
+## window along. Laser, tape and the like are on as long as theirs is open.
 func toggle_tool_window(id: String) -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
+	if id == "toolbox":
+		_toggle_toolbox()
+		return
 	_hide_all_popups()
-	if id in ["laser", "tape", "pick"]:
+	if id in ToolBox.LYING:
+		PageAids.cfg[id] = not bool(PageAids.value(id))
+		if PageAids.cfg[id]:
+			c.aids.tools.bring(id)
+		elif _tool_windows.has(id) and _tool_windows[id].visible:
+			_tool_windows[id].close()
+		_aids_changed()
+		_sync_windows()
+		_sync_toolbar()
+		return
+	if id in ["sym", "guide"]:
+		var on := int(PageAids.value(id)) != 0
+		if on:
+			workspace_settings["last_" + id] = int(PageAids.value(id))
+			if _tool_windows.has(id) and _tool_windows[id].visible:
+				_tool_windows[id].visible = false
+		PageAids.cfg[id] = 0 if on else int(workspace_settings.get("last_" + id, 1))
+		_aids_changed()
+		_sync_windows()
+		if on:
+			_sync_toolbar()
+			return
+	elif id in ToolBox.MODES:
 		if not _active_tool_preset_id.is_empty():
 			_exit_tool_preset_mode(c)
 		c.aids.use(id)
@@ -15192,6 +15420,21 @@ func toggle_tool_window(id: String) -> void:
 	elif _tool_windows.has(id) and _tool_windows[id].visible:
 		_tool_windows[id].close()
 		return
+	_open_tool_window(id)
+
+
+## The window of a tool, without switching it off when it is on already.
+func open_tool_settings(id: String) -> void:
+	_hide_all_popups()
+	if id in ["pick", "toolbox"]:
+		return
+	if (id in ToolBox.MODES or id in ["sym", "guide"]) and not _tool_window_on(id):
+		toggle_tool_window(id)
+	else:
+		_open_tool_window(id)
+
+
+func _open_tool_window(id: String) -> void:
 	if not _tool_windows.has(id):
 		var w := ToolWindow.new()
 		w.visible = false
@@ -15201,7 +15444,7 @@ func toggle_tool_window(id: String) -> void:
 		_touch_size_settings(w)
 		w.closed.connect(func():
 			var ac := get_active_canvas()
-			if ac != null and id in ["laser", "tape"] and ac.aids.special == id:
+			if ac != null and id in ToolBox.MODES and ac.aids.special == id:
 				ac.aids.use("")
 			_sync_toolbar()
 		)
@@ -15211,12 +15454,82 @@ func toggle_tool_window(id: String) -> void:
 
 
 func _sync_tool_windows(c: InkCanvas) -> void:
-	for id in ["laser", "tape"]:
+	for id: String in ToolBox.MODES:
 		if _tool_windows.has(id) and _tool_windows[id].visible and c.aids.special != id:
 			_tool_windows[id].visible = false
-	for id: String in ["aids", "laser", "tape", "pick", "graph", "calc", "timer"]:
-		if _extra_tool_btns.has(id):
+	for id: String in _extra_tool_btns:
+		if ToolBox.TOOLS.has(id) or id in ["aids", "toolbox"]:
 			_mark_choice(_extra_tool_btns[id], _tool_window_on(id))
+
+
+# ---- All tools at once
+
+var _toolbox: ToolBox
+
+
+func _toggle_toolbox() -> void:
+	var open := _toolbox != null and _toolbox.visible
+	_hide_all_popups()
+	if open:
+		_sync_toolbar()
+		return
+	if _toolbox == null:
+		_toolbox = ToolBox.new()
+		_toolbox.visible = false
+		_toolbox.add_theme_stylebox_override("panel", _make_hud_style(12, 12, 10))
+		canvas_area.add_child(_toolbox)
+		_toolbox.state_of = _tool_window_on
+		_toolbox.in_bar = func(id: String) -> bool: return _get_toolbar_items().has(id)
+		_toolbox.picked.connect(func(id: String): toggle_tool_window(id))
+		_toolbox.settings_asked.connect(open_tool_settings)
+		_toolbox.pinned.connect(func(id: String, on: bool):
+			var items := _get_toolbar_items()
+			if on and not items.has(id):
+				var at := items.find("toolbox")
+				items.insert(at + 1 if at >= 0 else items.size(), id)
+			elif not on:
+				items.erase(id)
+			_set_toolbar_items(items)
+			move_popup_up.call_deferred(_toolbox)
+		)
+	_toolbox.pal = _get_active_theme_def()
+	_style_lazy_popup(_toolbox)
+	var from: Control = _extra_tool_btns.get("toolbox")
+	if from == null or not from.is_visible_in_tree():
+		from = btn_insert_plus
+	var spot := Rect2(canvas_area.get_global_rect().get_center(), Vector2.ZERO)
+	if from != null and from.is_visible_in_tree():
+		spot = from.get_global_rect()
+		if floating_toolbox != null and floating_toolbox.is_visible_in_tree() and floating_toolbox.get_global_rect().has_point(spot.get_center()):
+			# Next to the whole toolbar, not over its other rows.
+			var bar := floating_toolbox.get_global_rect()
+			if bar.size.x > bar.size.y:
+				spot = Rect2(spot.position.x, bar.position.y, spot.size.x, bar.size.y)
+			else:
+				spot = Rect2(bar.position.x, spot.position.y, bar.size.x, spot.size.y)
+	_toolbox.open_at(spot, canvas_area)
+	_sync_toolbar()
+
+
+# Toolbars from before there was a button for all tools get one, once.
+func _offer_toolbox() -> void:
+	var items: Variant = workspace_settings.get("toolbar_items")
+	if not (items is Array) or (items as Array).is_empty() or bool(workspace_settings.get("toolbox_offered", false)):
+		return
+	workspace_settings["toolbox_offered"] = true
+	if items.has("toolbox"):
+		return
+	var at: int = items.find("aids")
+	if at >= 0:
+		items[at] = "toolbox"
+		return
+	at = items.find("insert")
+	items.insert(at + 1 if at >= 0 else items.size(), "toolbox")
+
+
+func move_popup_up(p: Control) -> void:
+	if is_instance_valid(p):
+		p.move_to_front()
 
 
 # Settings that change with every step of a slider are written once things have calmed down.
@@ -15280,8 +15593,9 @@ func _pick_brush_shape() -> void:
 func _extra_tool_btn(id: String) -> Button:
 	if not _extra_tool_btns.has(id):
 		var b := Button.new()
-		UiIcons.apply_button_icon(b, EXTRA_TOOLS[id][0], 20.0)
-		b.tooltip_text = EXTRA_TOOLS[id][1]
+		b.tooltip_text = EXTRA_TOOLS[id][1] if EXTRA_TOOLS.has(id) else ToolBox.name_of(id)
+		if ToolBox.TOOLS.has(id) and id != "pick":
+			ToolBox.hold(b, open_tool_settings.bind(id))
 		b.focus_mode = Control.FOCUS_NONE
 		b.pressed.connect(func():
 			match id:
@@ -15303,7 +15617,7 @@ func _extra_tool_btn(id: String) -> Button:
 	var s_tb := _get_effective_toolbar_scale()
 	var side := clampf(roundf(34.0 * s_tb), 22.0, 80.0)
 	_extra_tool_btns[id].custom_minimum_size = Vector2(side, side)
-	UiIcons.apply_button_icon(_extra_tool_btns[id], EXTRA_TOOLS[id][0], clampf(roundf(20.0 * s_tb), 10.0, 64.0))
+	UiIcons.apply_button_icon(_extra_tool_btns[id], EXTRA_TOOLS[id][0] if EXTRA_TOOLS.has(id) else ToolBox.icon_of(id), clampf(roundf(20.0 * s_tb), 10.0, 64.0))
 	return _extra_tool_btns[id]
 
 

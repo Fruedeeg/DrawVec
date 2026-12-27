@@ -18,6 +18,9 @@ static var pencil_has_roll: bool = false
 static var pencil_last_msec: int = -100000
 
 static var hover_active: bool = false
+static var hover_tilt := Vector2.ZERO
+static var hover_roll := 0.0
+static var hover_has_roll := false
 static var hover_norm_pos: Vector2 = Vector2.ZERO
 static var hover_last_msec: int = -100000
 
@@ -156,6 +159,10 @@ static func _ingest_event(d: Dictionary) -> void:
 		hover_active = bool(d.get("active", false))
 		hover_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		hover_last_msec = Time.get_ticks_msec()
+		# Older versions of the native part only send the place.
+		hover_tilt = Vector2(float(d.get("tx", 0.0)), float(d.get("ty", 0.0)))
+		hover_roll = float(d.get("roll", 0.0))
+		hover_has_roll = bool(d.get("has_roll", false))
 		return
 	if ev_name == "wake_poll":
 		_force_poll_tcp = true

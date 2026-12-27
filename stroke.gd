@@ -497,7 +497,9 @@ func far_color(turned := false) -> Color:
 	if not is_rich():
 		return color
 	var c := Brush.mean_ink(look, color, color2)
-	if look.has("print"):
+	if look.has("print_own"):
+		c.a = clampf(c.a * Brush.Own.mean(look["print_own"]) * 1.2, 0.004, 1.0)
+	elif look.has("print"):
 		c.a = clampf(c.a * Brush.PRINT_COVER[clampi(int(look["print"]), 0, Brush.PRINT_COVER.size() - 1)], 0.004, 1.0)
 	if look.has("pick") and sense.has("mix_a"):
 		# What it carried along on its way, or for a blender, all there is.
@@ -1857,6 +1859,10 @@ func with_wash(s: Stroke) -> Stroke:
 	var all := {}
 	for k: String in sense.keys() + s.sense.keys():
 		if k == "gap":
+			var more: PackedByteArray = s.sense.get("gap", PackedByteArray())
+			for i in more.size():
+				if more[i] > 0:
+					gaps[n + i] = 255
 			continue
 		var row := PackedByteArray()
 		var was: PackedByteArray = sense.get(k, PackedByteArray())

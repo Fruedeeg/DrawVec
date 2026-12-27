@@ -567,10 +567,14 @@ func _writing(p: VBoxContainer) -> void:
 	)
 	if _desktop():
 		slider(g, "Wheel Zoom Speed", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v)
-		key_toggle(g, "Show Pen Tip", "show_pen_tip", true)
 
 	var pn := card(p, "Pen")
 	key_toggle(pn, "Pen Pressure", "use_pressure", true)
+	choice(pn, "Cursor", [[0, "Brush Shape"], [1, "Circle"], [2, "Dot"], [-1, "Off"]], func() -> int: return int(ws.workspace_settings.get("cursor_style", 0)) if bool(ws.workspace_settings.get("show_pen_tip", true)) else -1, func(v: int):
+		put("show_pen_tip", v >= 0)
+		if v >= 0:
+			put("cursor_style", v)
+	)
 	own(pn, "Smoothing", "smoothing", 0.2, 0.0, 1.0, 0.01, _perc)
 	own(pn, "Clean-Up", "line_cleanup", 0.5, 0.0, 1.0, 0.05, _perc, "Evens out small wobbles as you write")
 	key_toggle(pn, "Hold to Snap to Shape", "hold_shape_enabled", true)

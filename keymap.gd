@@ -10,7 +10,8 @@ const EDIT := [["undo", "Undo", "Ctrl+Z"], ["redo", "Redo", "Ctrl+Y"], ["copy", 
 const VIEW := [["zoom_in", "Zoom In", "Ctrl+="], ["zoom_out", "Zoom Out", "Ctrl+-"], ["zoom_100", "Zoom to 100%", "Ctrl+0"], ["zoom_fit", "Fit Everything", "Ctrl+9"], ["home", "Back to the Start", "Home"],
 	["new", "New Note", "Ctrl+N"], ["open", "All Notes", "Ctrl+O"], ["close", "Close Tab", "Ctrl+W"], ["next_tab", "Next Tab", "Ctrl+Tab"], ["help", "Shortcuts", "F1"]]
 const MORE := [["aids", "Drawing Aids", "A"], ["ruler", "Ruler", "R"], ["sym", "Symmetry", "M"], ["pick", "Pick a Color", "I"], ["laser", "Laser Pointer", "N"], ["tape", "Tape", "J"], ["graph", "Graph", "U"], ["calc", "Calculator", "C"],
-	["timer", "Timer", ""], ["dark", "Dark Page", "D"], ["sticker", "Stickers", ""], ["image", "Insert Image", ""], ["presets", "Tool Presets", ""], ["outline", "Outline", "O"], ["finger", "Draw with Finger", ""], ["last_tool", "Previous Tool", "X"]]
+	["timer", "Timer", ""], ["toolbox", "All Tools", ""], ["triangle", "Set Square", ""], ["protractor", "Protractor", ""], ["compass", "Compass", ""], ["curve", "Curve Ruler", ""], ["guide", "Drawing Guides", ""], ["gauge", "Measure", ""], ["convert", "Unit Converter", ""],
+	["elements", "Periodic Table", ""], ["dice", "Random", ""], ["spot", "Spotlight", ""], ["reference", "Reference Picture", ""], ["dark", "Dark Page", "D"], ["sticker", "Stickers", ""], ["image", "Insert Image", ""], ["presets", "Tool Presets", ""], ["outline", "Outline", "O"], ["finger", "Draw with Finger", ""], ["last_tool", "Previous Tool", "X"]]
 const GROUPS := [["Tools", TOOLS], ["Art and Study", MORE], ["Edit", EDIT], ["View and Notes", VIEW]]
 
 static var own := {}                     # id -> keys, "" for none

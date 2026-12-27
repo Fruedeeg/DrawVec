@@ -606,12 +606,28 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let nx = b.width > 0 ? Float(loc.x / b.width) : 0.0
 		let ny = b.height > 0 ? Float(loc.y / b.height) : 0.0
 		let active = (gr.state == .began || gr.state == .changed)
-		pushEvent([
+		var info: [String: Any] = [
 			"event": "pencil_hover",
 			"active": active,
 			"nx": nx,
 			"ny": ny
-		], queueFallback: false)
+		]
+		// How the pencil is held, so the cursor can turn before it touches.
+		if #available(iOS 16.4, *) {
+			let lean = cos(Float(gr.altitudeAngle))
+			let azimuth = Float(gr.azimuthAngle(in: view))
+			info["tx"] = cos(azimuth) * lean
+			info["ty"] = sin(azimuth) * lean
+		}
+		if #available(iOS 17.5, *) {
+			let roll = Float(gr.rollAngle)
+			if abs(roll) > 0.0001 {
+				hasSeenPencilRoll = true
+			}
+			info["roll"] = roll
+			info["has_roll"] = hasSeenPencilRoll
+		}
+		pushEvent(info, queueFallback: false)
 	}
 
 	private func collectViewControllers(_ vc: UIViewController?, into out: inout [UIViewController]) {

@@ -436,3 +436,117 @@ func _convert(left: String, to: String, vars: Dictionary) -> Array:
 	else:
 		v = v * float(UNITS[from][1]) / float(UNITS[to][1])
 	return [text(v) + " " + to, v]
+
+
+## What x has to be so that both sides are the same: ["x = 2, -3", first of them].
+func solve(line: String, vars := {}) -> Array:
+	var sides := line.split("=")
+	var both := "(%s) - (%s)" % [sides[0], sides[1]]
+	var known := vars.duplicate()
+	known["x"] = 0.0
+	if not parse(both, known.keys()):
+		return ["", NAN]
+	if not _code.any(func(e: Variant) -> bool: return str(e).contains("x")) and not "x" in line:
+		error = "There is no x to look for"
+		return ["", NAN]
+	var f := func(x: float) -> float:
+		known["x"] = x
+		return value(known)
+	var roots: Array[float] = []
+	# Closer steps near zero, wider ones further out.
+	var more := false
+	for side: float in [1.0, -1.0]:
+		var last_x := NAN
+		var last := NAN
+		var before := NAN
+		var before_x := NAN
+		var found := 0
+		for i in range(-1, 2401):
+			var u := i / 600.0
+			var x := side * signf(u) * (pow(10.0, absf(u)) - 1.0)
+			var y: float = f.call(x)
+			var had := roots.size()
+			if is_finite(y):
+				if y == 0.0:
+					_root(roots, x)
+				elif is_finite(last) and last != 0.0 and signf(y) != signf(last):
+					var a := last_x
+					var b := x
+					var fa := last
+					for k in 80:
+						var m := (a + b) * 0.5
+						var fm: float = f.call(m)
+						if signf(fm) == signf(fa):
+							a = m
+							fa = fm
+						else:
+							b = m
+					# A jump, as in 1/x, is not a solution.
+					if absf(float(f.call((a + b) * 0.5))) < maxf(absf(last), absf(y)) + 1e-9:
+						_root(roots, (a + b) * 0.5)
+				elif is_finite(before) and absf(last) < absf(before) and absf(last) < absf(y):
+					# It may only touch zero, as in x^2 = 0.
+					var a := before_x
+					var b := x
+					for k in 90:
+						var m1 := lerpf(a, b, 0.382)
+						var m2 := lerpf(a, b, 0.618)
+						if absf(f.call(m1)) < absf(f.call(m2)):
+							b = m2
+						else:
+							a = m1
+					if absf(float(f.call((a + b) * 0.5))) < 1e-10:
+						_root(roots, (a + b) * 0.5)
+			before = last
+			before_x = last_x
+			last = y
+			last_x = x
+			found += roots.size() - had
+			if found > 5:
+				more = true
+				break
+	# The ones nearest to zero, in order.
+	roots.sort_custom(func(a: float, b: float) -> bool: return absf(a) < absf(b))
+	more = more or roots.size() > 6
+	roots = roots.slice(0, 6)
+	roots.sort()
+	if roots.is_empty():
+		error = "No x found"
+		return ["", NAN]
+	error = ""
+	var out := PackedStringArray()
+	for r in roots:
+		out.append(text(r))
+	return ["x = " + ",  ".join(out) + (" ..." if more else ""), roots[0]]
+
+
+static func _root(list: Array[float], x: float) -> void:
+	var nice := snappedf(x, 1e-6)
+	if absf(nice - x) < 1e-9:
+		x = nice
+	for r in list:
+		if absf(r - x) < 1e-6 * maxf(1.0, absf(x)):
+			return
+	list.append(x)
+
+
+## A number as a fraction, with whole parts in front, or "" if it is not a simple one.
+static func fraction(v: float) -> String:
+	if not is_finite(v) or absf(v) > 1e6 or absf(v - roundf(v)) < 1e-12:
+		return ""
+	var x := absf(v)
+	var a := [0, 1]
+	var b := [1, 0]
+	var y := x
+	for i in 12:
+		var n := int(floorf(y))
+		a = [a[1], n * int(a[1]) + int(a[0])]
+		b = [b[1], n * int(b[1]) + int(b[0])]
+		if b[1] > 5000:
+			return ""
+		if absf(x - float(a[1]) / float(b[1])) < 1e-10 * maxf(1.0, x):
+			var whole := int(a[1]) / int(b[1])
+			var top := "%d/%d" % [a[1], b[1]]
+			return ("-" if v < 0.0 else "") + top + ("   = %s%d %d/%d" % ["-" if v < 0.0 else "", whole, int(a[1]) % int(b[1]), b[1]] if whole > 0 else "")
+		y = 1.0 / maxf(y - n, 1e-15)
+	return ""

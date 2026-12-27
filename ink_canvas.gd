@@ -78,6 +78,7 @@ var _last_reported_outline_sel: bool = false
 const InkBrush := preload("res://ink_brush.gd")
 const Paint := preload("res://paint.gd")
 const PaperGrain := preload("res://paper_grain.gd")
+const BrushCursor := preload("res://brush_cursor.gd")
 var pen_look := {}
 var hl_look := {}
 ## What changes the width in the Own Mix, see PenDynamics.MIX.
@@ -124,6 +125,7 @@ var _tab_hibernated: bool = false
 var _hl_active_slots: int = 0
 @export var hide_os_cursor := true
 @export var show_pen_tip := true
+var cursor_style := 0              # 0: the shape of the brush, 1: a circle, 2: a dot
 @export var selection_fill_enabled := false
 @export var select_strokes := true
 @export var select_highlights := true
@@ -680,6 +682,12 @@ var _pan_vel_px := Vector2.ZERO
 var _pan_inertia_active := false
 var cursor_pos := Vector2(-100, -100)
 var cursor_inside := false
+# How the pen is held while it only hovers, and where it was going.
+var _hover_tilt := Vector2.ZERO
+var _hover_roll := 0.0
+var _hover_has_roll := false
+var _hover_dir := 0.0
+var _hover_from := Vector2.INF
 
 var hl_composite: ColorRect
 var _hl_mat: ShaderMaterial
@@ -2713,6 +2721,8 @@ func set_live_stroke_aa(level: int) -> void:
 func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	if live == null and _joined != null:
 		_leave_wash()
+	if live == null and rewet.on:
+		rewet.cancel()
 	var inked := live != null and not live.is_highlighter
 	var need_live := _uses_live_ink_viewport() and (inked or not _held.is_empty())
 	var need_sel := _has_sel_live_aa_ink()
@@ -2786,6 +2796,11 @@ func _draw_live_ink() -> void:
 	if _live_mode != 2:
 		_draw_held(live_ink_layer, _live_stored)
 	if live == null or live.is_highlighter:
+		return
+	if rewet.on:
+		for e in rewet.looks():
+			live_ink_layer.draw_mesh(e[0], null, Transform2D.IDENTITY, e[1])
+		live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
 	live.update_mesh()
 	if not live.has_geometry():
@@ -2946,6 +2961,10 @@ func _live_area() -> Rect2:
 		out = out.merge(all) if out.has_area() else all
 	if _joined != null:
 		out = out.merge(_joined.bounds) if out.has_area() else _joined.bounds
+	if rewet.on:
+		var b := rewet.bounds()
+		if b.has_area():
+			out = out.merge(b) if out.has_area() else b
 	return out
 
 
@@ -3106,6 +3125,8 @@ func _ask_ink() -> void:
 		_ink_add = []
 		_ink_add_node.visible = false
 		_clear_add_node.visible = false
+		for k: Array in _kept.values():
+			(k[1] as Node2D).visible = false
 		ink_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 		_glaze_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	ink_layer.visible = true
@@ -3161,13 +3182,69 @@ func _add_to_ink(list: Array[Stroke]) -> bool:
 		if n.visible:
 			n.queue_redraw()
 	if not glaze:
-		ink_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
-		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_go_on_drawing(ink_viewport)
 	if _ink_glazed:
-		_glaze_viewport.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
-		_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		_go_on_drawing(_glaze_viewport)
 	_flat_keep(area)
 	return true
+
+
+var _kept := {}                    # viewport -> [copy, node that puts it back]
+
+
+# The next frame is drawn on top of what the picture shows now. With smooth edges (MSAA) the graphics
+# card may forget everything between two frames, and those in phones and tablets do. Leaving out the
+# clearing then shows noise. So the picture is copied first, and put back below what is new.
+func _go_on_drawing(vp: SubViewport) -> void:
+	if vp.msaa_2d == Viewport.MSAA_DISABLED:
+		if _kept.has(vp):
+			(_kept[vp][1] as Node2D).visible = false
+		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_NEVER
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+		return
+	if not _kept.has(vp):
+		if _keep_mat == null:
+			_keep_mat = ShaderMaterial.new()
+			_keep_mat.shader = Shader.new()
+			_keep_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_disabled, unshaded;\nvoid fragment() {\n	COLOR = textureLod(TEXTURE, UV, 0.0);\n}\n"
+		# Inside the picture itself, because what is inside is always drawn first.
+		var copy := SubViewport.new()
+		copy.transparent_bg = true
+		copy.disable_3d = true
+		copy.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		vp.add_child(copy)
+		var take := _put_node(vp)
+		copy.add_child(take)
+		var put := _put_node(copy)
+		vp.add_child(put)
+		vp.move_child(put, 0)
+		_kept[vp] = [copy, put, take]
+	var copy: SubViewport = _kept[vp][0]
+	copy.use_hdr_2d = vp.use_hdr_2d
+	if copy.size != vp.size:
+		copy.size = vp.size
+	for n: Node2D in [_kept[vp][1], _kept[vp][2]]:
+		n.visible = true
+		n.queue_redraw()
+	copy.render_target_update_mode = SubViewport.UPDATE_ONCE
+	vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+# Draws another picture just as it is.
+func _put_node(from: SubViewport) -> Node2D:
+	var n := Node2D.new()
+	n.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	n.material = _keep_mat
+	n.draw.connect(func() -> void:
+		var on := n.get_viewport() as SubViewport
+		var all := Vector2(on.size_2d_override if on.size_2d_override.x > 0 else on.size)
+		n.draw_texture_rect(from.get_texture(), Rect2(Vector2.ZERO, all), false)
+	)
+	return n
+
+
+var _keep_mat: ShaderMaterial
 
 
 func _draw_ink_add(on: Node2D) -> void:
@@ -6290,6 +6367,7 @@ var wet_time := 1.0                       # how long watercolor stays wet, compa
 var watch_dry := true                     # watercolor dries on screen after the pen is lifted
 var _wet: Array[Stroke] = []              # strokes that may still be wet
 var _wash_jobs := {}                      # task -> [wash, its brush once it is ready]
+var rewet := Rewet.new(self)
 var _joined: Stroke = null                # the wash that the stroke being drawn ran into
 var _wash_a := 1.0                        # how much ink it brings, compared to that wash
 var _last_done: Stroke = null             # what the pen drew last
@@ -6301,6 +6379,17 @@ var _dirty_look := 0                      # the pen that _on_brush was picked up
 
 
 # ---- Wet watercolor
+
+# For every move of the pen, the finger or the mouse: what it does to watercolor at the tip.
+func _meet_wet() -> void:
+	if rewet.on:
+		rewet.step(live_tip, _target_width() * 0.42, _raw_p.size())
+		var lift := rewet.to_hide()
+		if not lift.is_empty():
+			_lift_out(lift)
+	elif _joined == null and (not _wet.is_empty() or live.look.has("rewet")):
+		_look_for_wash(live_tip, _target_width() * 0.42)
+
 
 # Whether what is being drawn touches a wash that is still wet. If so, it becomes part of it.
 func _look_for_wash(p: Vector2, r: float) -> void:
@@ -6315,6 +6404,14 @@ func _look_for_wash(p: Vector2, r: float) -> void:
 			continue
 		var size_of := s.full_width() / maxf(live.full_width(), 0.01)
 		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and s.comes_near(p, r):
+			_join_wash(s)
+			return
+	if not live.look.has("rewet"):
+		return
+	# A wet brush with its own color runs into dried paint as well.
+	for s in _under_brush:
+		var size_of := s.full_width() / maxf(live.full_width(), 0.01)
+		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and s.points.size() < Rewet.MOST_POINTS and s.comes_near(p, r):
 			_join_wash(s)
 			return
 
@@ -6362,18 +6459,67 @@ func _join_wash(s: Stroke) -> void:
 					row[i] = roundi(row[i] * _wash_a)
 	live._lv = null
 	live._dirty = true
-	_set_hidden(s, true)
-	if _held.has(s):
-		s.later = []
-		_held.erase(s)
-	else:
+	_lift_out([s])
+
+
+# These are drawn with the stroke of the pen from now on, not with the page.
+func _lift_out(list: Array) -> void:
+	var again := false
+	for s: Stroke in list:
+		_set_hidden(s, true)
+		if _held.has(s):
+			s.later = []
+			_held.erase(s)
+		else:
+			again = true
+	if again:
 		_redraw_ink_picture()
+
+
+# Water went over some washes: each is replaced by what became of it. One step to undo.
+func _wash_over(s: Stroke) -> int:
+	var ops := []
+	var mask := 4
+	var done := rewet.finish(s)
+	_last_done = null
+	for e: Array in done:
+		var old: Stroke = e[0]
+		var all: Stroke = e[1]
+		var si := strokes.size()
+		var oi := draw_order.size()
+		if old != null:
+			_set_hidden(old, false)
+			si = _find_stroke(old)
+			oi = _find_in_order(old)
+			if si < 0 or oi < 0:
+				continue
+			old.wet_until = 0
+			_wet.erase(old)
+		var was: Array = [old] if old != null else []
+		ops.append({"k": "s", "old": was, "new": [all], "i": si, "o": oi})
+		mask |= _swap_strokes(was, [all], si, oi)
+	if ops.is_empty():
+		_sync_live_ink_viewport()
+		return 0
+	undo_stack.append({"type": "ops", "ops": ops})
+	redo_stack.clear()
+	for op: Dictionary in ops:
+		var all: Stroke = op["new"][0]
+		if _last_done != null and not _hold_stroke(_last_done, 4):
+			_refresh_erase_mask(4, _last_done.bounds)
+		_last_done = all
+		_keep_wet(all)
+	return mask
 
 
 func _set_hidden(s: Stroke, on: bool) -> void:
 	s.hidden = on
 	if _stroke_to_chunk.has(s):
-		_touch_chunk(_stroke_to_chunk[s])
+		var ch: Dictionary = _stroke_to_chunk[s]
+		_touch_chunk(ch)
+		if not on:
+			# While everything in it was hidden, it had no place on the page.
+			ch["bounds"] = (ch["bounds"] as Rect2).merge(s.bounds) if (ch["bounds"] as Rect2).has_area() else s.bounds
 
 
 # The stroke was given up: the wash is itself again.
@@ -6609,6 +6755,12 @@ func _fill_tones() -> void:
 		var all := _raw_p.size()
 		var v := clampi(roundi(maxf(0.0, float(_sense_now[k]) if float(_sense_now[k]) >= 0.0 else _sensed(k)) * 255.0), 0, 255)
 		var last := int(row[had - 1]) if had > 0 else v
+		if had > 0 and k.begins_with("mix") and not k.ends_with("a"):
+			# A brush without anything on it has no color to come from.
+			var full: PackedByteArray = _raw_sense.get(k.substr(0, k.length() - 1) + "a", PackedByteArray())
+			if full.size() >= had and full[had - 1] < 4:
+				last = v
+				row[had - 1] = v
 		row.resize(all)
 		for i in range(had, all):
 			row[i] = roundi(lerpf(last, v, float(i - had + 1) / (all - had)))
@@ -6900,8 +7052,56 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		"pdf_locked": pdf_locked,
 		"images_locked": images_locked,
 		"pen_preset_size": saved_pen_preset_size,
-		"custom_outline": _serialize_custom_outline()
+		"custom_outline": _serialize_custom_outline(),
+		"textures": _textures_in(items_out)
 	}
+
+
+## The selected strokes in black on nothing, for a tip of one's own. Null if there are none.
+func selection_picture() -> Image:
+	var list: Array = selected_strokes.filter(func(s: Stroke) -> bool: return not s.hidden)
+	if list.is_empty():
+		return null
+	var area: Rect2 = list[0].bounds
+	for s: Stroke in list:
+		area = area.merge(s.bounds)
+	area = area.grow(maxf(area.size.x, area.size.y) * 0.03 + 1.0)
+	var k := 768.0 / maxf(area.size.x, area.size.y)
+	var vp := SubViewport.new()
+	vp.size = Vector2i((area.size * k).ceil()).max(Vector2i(8, 8))
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.msaa_2d = Viewport.MSAA_4X
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var n := Node2D.new()
+	n.material = Paint.material()
+	n.draw.connect(func():
+		n.draw_set_transform(-area.position * k, 0.0, Vector2(k, k))
+		for s: Stroke in list:
+			s.ensure_mesh()
+			if s.has_fill_geometry():
+				n.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color, s.fill_alpha))
+			if s.mesh != null:
+				n.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+			_draw_stroke_extra_colors(n, s, Transform2D.IDENTITY, false)
+	)
+	vp.add_child(n)
+	add_child(vp)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img := vp.get_texture().get_image()
+	vp.queue_free()
+	return img
+
+
+# The papers and tips of one's own that are used here go along with the note.
+static func _textures_in(items: Array) -> Dictionary:
+	var ids := {}
+	for it: Dictionary in items:
+		if it["t"] == "s" and (it["d"] as Dictionary).has("lk"):
+			for id: String in PaperGrain.Own.used_by(it["d"]["lk"]):
+				ids[id] = true
+	return PaperGrain.Own.packed(ids.keys()) if not ids.is_empty() else {}
 
 
 func _update_title_label() -> void:
@@ -7113,6 +7313,7 @@ func load_notes() -> void:
 		if typeof(parsed_raw) != TYPE_DICTIONARY:
 			return
 		parsed = parsed_raw
+		PaperGrain.Own.take_in(parsed.get("textures"))
 
 	_cancel_async_asset_tasks(false)
 	_stop_pan_inertia()
@@ -7621,6 +7822,7 @@ func _gui_input(event: InputEvent) -> void:
 
 
 const Keymap := preload("res://keymap.gd")
+const Rewet := preload("res://rewet.gd")
 const PageAids := preload("res://page_aids.gd")
 var aids := PageAids.new(self)
 
@@ -7672,6 +7874,23 @@ func insert_items(new_strokes: Array, new_texts: Array, at: Vector2) -> void:
 	_invalidate_render_batches()
 	_refresh()
 	tool_changed.emit()
+
+
+## Adds finished things without selecting them. One step to undo.
+func add_items(new_strokes: Array[Stroke], new_texts: Array[NoteText]) -> void:
+	var gid := "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000] if new_strokes.size() + new_texts.size() > 1 else ""
+	for s in new_strokes:
+		s.group_id = gid
+		strokes.append(s)
+		draw_order.append(s)
+	for t in new_texts:
+		t.group_id = gid
+		texts.append(t)
+		draw_order.append(t)
+	undo_stack.append({"type": "paste_selection", "strokes": new_strokes.duplicate(), "images": [], "texts": new_texts.duplicate()})
+	redo_stack.clear()
+	_invalidate_render_batches()
+	_refresh()
 
 
 func _set_tool_quietly(t: Tool) -> void:
@@ -8827,6 +9046,7 @@ func _extend_finger_stroke(raw: Vector2, input_pressure: float = -1.0, input_til
 			_stylus_start_width_provisional = false
 		elif sampler.cp.size() >= 3:
 			_stylus_start_width_provisional = false
+	_meet_wet()
 
 	if not sampler.cp.is_empty() and to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist:
 		var pw := to_world(p)
@@ -9091,13 +9311,70 @@ func _wheel(e: InputEventMouseButton, dir: float) -> void:
 		_refresh_navigation()
 
 
-func update_external_hover(active: bool, local_pos: Vector2) -> void:
+# Takes note of how the pen is held and moves. True if the cursor has to turn.
+func _note_hover(pos: Vector2, tilt: Vector2, roll := 0.0, has_roll := false) -> bool:
+	var turned := absf(angle_difference(_hover_roll, roll)) > 0.01 or _hover_tilt.distance_squared_to(tilt) > 0.0001
+	_hover_tilt = tilt
+	_hover_roll = roll
+	_hover_has_roll = has_roll
+	if _hover_from == Vector2.INF or pos.distance_to(_hover_from) > 260.0:
+		_hover_from = pos
+	var way := pos - _hover_from
+	if way.length() > 3.0:
+		_hover_dir = lerp_angle(_hover_dir, way.angle(), clampf(way.length() / 26.0, 0.12, 0.6))
+		_hover_from = pos
+	return turned
+
+
+# The pen as the cursor sees it.
+func _cursor_pose() -> Dictionary:
+	if live == null:
+		return {"dir": _hover_dir, "tilt": _hover_tilt, "roll": _hover_roll, "has_roll": _hover_has_roll}
+	if _stroke_has_angle:
+		_hover_dir = _stroke_angle
+	return {"dir": _hover_dir, "tilt": _stroke_tilt, "roll": _stroke_roll, "has_roll": _stroke_has_roll, "pressure": _sensed("pressure"), "speed": _sensed("speed")}
+
+
+func _draw_brush_cursor(at: Vector2) -> void:
+	var marks := current_tool == Tool.HIGHLIGHTER
+	var ink := _display_color(_safe_color(highlighter_color_index if marks else color_index))
+	var look := hl_look if marks else pen_look
+	var width := highlighter_size if marks else brush_size
+	var px := width * zoom
+	var contrast := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
+	if cursor_style == 2:
+		overlay.draw_circle(at, 3.2, contrast, true, -1.0, true)
+		overlay.draw_circle(at, 2.2, ink, true, -1.0, true)
+		return
+	var st := {} if marks else {"mode": width_dynamics_mode, "strength": width_dynamics_strength, "nib_deg": nib_angle_deg, "least": min_pressure_scale, "mix": width_mix, "width": brush_size}
+	if cursor_style == 1:
+		look = {}
+		st = {}
+	var pose := _cursor_pose()
+	var shaped := BrushCursor.has_shape(look, st)
+	if live != null and not shaped:
+		px = _target_width() * zoom
+	var lies := not shaped and BrushCursor.lies_down(look, pose)
+	if px < 7.0 and not shaped and not lies:
+		# Too thin for an outline.
+		overlay.draw_circle(at, maxf(1.0, px * 0.5), ink, true, -1.0, true)
+		overlay.draw_arc(at, maxf(1.0, px * 0.5) + 0.5, 0.0, TAU, 24, contrast, 1.0, true)
+		return
+	if shaped:
+		px = maxf(px, 9.0)
+	BrushCursor.draw(overlay, at, BrushCursor.outlines(look, st, pose, px), ink, px, dark_mode, live != null)
+
+
+func update_external_hover(active: bool, local_pos: Vector2, tilt := Vector2.ZERO, roll := 0.0, has_roll := false) -> void:
 	if _stylus_touch_idx != -1 or live != null or live_erasing or _stylus_erase_pending or _finger_drawing or _finger_erase_pending or line_active or lasso_active or text_drag_active:
 		return
 	var moved := (cursor_inside != active) or (active and cursor_pos.distance_squared_to(local_pos) > 0.25)
 	cursor_inside = active
 	if active:
 		cursor_pos = local_pos
+		moved = _note_hover(local_pos, tilt, roll, has_roll) or moved
+	else:
+		_hover_from = Vector2.INF
 	if moved and overlay != null:
 		overlay.queue_redraw()
 
@@ -9106,6 +9383,8 @@ func _on_motion(e: InputEventMouseMotion) -> void:
 	cursor_inside = true
 	cursor_pos = e.position
 	pen_inverted = e.pen_inverted
+	if live == null:
+		_note_hover(e.position, e.tilt)
 	var prev_hover_cursor := _hover_select_cursor
 
 	if current_tool == Tool.LASSO_SELECT and selection_drag_mode == 0:
@@ -9472,6 +9751,10 @@ func _begin_stroke(screen_p: Vector2) -> void:
 			_sense_now[k] = -1.0
 		if _sense_now.has("mix_r"):
 			_load_brush(live.color, InkBrush.value(look, "paint"))
+			rewet.start(_under_brush)
+			if InkBrush.value(look, "paint") <= 0.0:
+				# What lies right under the tip is on the brush from the start.
+				_pick_up_color(to_world(screen_p))
 	if aids.special == "laser":
 		aids.dress_laser(live)
 		_raw_sense = {}
@@ -9681,8 +9964,7 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 	if smoothing > 0.01:
 		p = filter.filter(raw)
 	live_tip = to_world(p)
-	if not _wet.is_empty() and _joined == null:
-		_look_for_wash(live_tip, _target_width() * 0.42)
+	_meet_wet()
 
 	if to_screen(sampler.last_control()).distance_to(p) >= Tuning.point_dist:
 		var pw := to_world(p)
@@ -9694,6 +9976,8 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 # Works out how the finished stroke looks, or lets that happen in the background when it takes long.
 func _finish_live() -> void:
 	var on_dark := live.on_dark
+	if rewet.on:
+		return
 	if _joined != null:
 		# Worked out as a whole, together with what it ran into.
 		live.later = live.live_draw_list().duplicate()
@@ -9774,6 +10058,9 @@ func _end_stroke(screen_p: Vector2) -> int:
 		return 0
 	var committed := live
 	_last_done = committed
+	if rewet.on:
+		live = null
+		return _wash_over(committed)
 	if _joined != null:
 		live = null
 		var changed := _flow_together(committed)
@@ -19261,7 +19548,9 @@ func _draw_overlay() -> void:
 	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
 		var tip_pos := cursor_pos
 		var contrast_col := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
-		if current_tool == Tool.PEN:
+		if current_tool in [Tool.PEN, Tool.HIGHLIGHTER] and not aids.special in ["laser", "gauge", "spot", "pick"]:
+			_draw_brush_cursor(tip_pos)
+		elif current_tool == Tool.PEN:
 			var pen_w := _target_width() if live != null else brush_size
 			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)
 			overlay.draw_circle(tip_pos, tip_r, _display_color(_safe_color(color_index)))
@@ -19280,12 +19569,6 @@ func _draw_overlay() -> void:
 			overlay.draw_line(cursor_pos + Vector2(0, -hh), cursor_pos + Vector2(0, hh), tc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(-serif, -hh), cursor_pos + Vector2(serif, -hh), tc, 1.5, true)
 			overlay.draw_line(cursor_pos + Vector2(-serif, hh), cursor_pos + Vector2(serif, hh), tc, 1.5, true)
-		elif current_tool == Tool.HIGHLIGHTER:
-			var hl_w := _target_width() if live != null else highlighter_size
-			var hl_r := maxf(2.0, hl_w * 0.5 * zoom)
-			var hc := _safe_color(highlighter_color_index)
-			overlay.draw_circle(tip_pos, hl_r, Color(hc.r, hc.g, hc.b, 0.45))
-			overlay.draw_arc(tip_pos, hl_r, 0.0, TAU, 24, Color(hc.r * 0.7, hc.g * 0.7, hc.b * 0.7, 0.65), 1.0, true)
 		elif current_tool == Tool.HULL_HIGHLIGHTER:
 			var hc := _safe_color(highlighter_color_index)
 			overlay.draw_circle(cursor_pos, 3.0, Color(hc.r, hc.g, hc.b, 0.85))

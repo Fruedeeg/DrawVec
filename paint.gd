@@ -33,6 +33,7 @@ uniform bool turned = false;             // the picture gets its dark version af
 uniform sampler2D thick : repeat_enable, filter_linear_mipmap;
 uniform sampler2D skin : repeat_enable, filter_linear_mipmap;
 uniform sampler2DArray tips : repeat_disable, filter_linear_mipmap;
+uniform sampler2DArray own_tips : repeat_disable, filter_linear_mipmap;
 uniform float damp = 0.0;                // how wet watercolor still is, while it is being drawn and just after
 uniform float detail = 1.0;              // 1: light on every ridge, 0: paint only gets lighter and darker
 varying flat vec4 b0;
@@ -211,7 +212,7 @@ const CODE_FRAGMENT := """
 		bool printed = b10.x > 0.5;
 		float mark = 0.0;
 		if (printed) {
-			mark = texture(tips, vec3(way.xy * 0.5 + 0.5, b10.x - 1.0)).r;
+			mark = b10.x > 24.5 ? texture(own_tips, vec3(way.xy * 0.5 + 0.5, b10.x - 25.0)).r : texture(tips, vec3(way.xy * 0.5 + 0.5, b10.x - 1.0)).r;
 			mark = clamp(mark - b5.x * (1.0 - push) * 0.75, 0.0, 1.0);
 			inner = (mark - 0.45) * r;
 		} else if (b10.y > 0.0) {
@@ -299,7 +300,11 @@ const CODE_FRAGMENT := """
 				vec2 to = vec2(dFdx(way.x), dFdy(way.x) * sign(dFdy(page.y)));
 				behind = to / max(length(to), 1e-6) * (0.012 + 0.02 * push);
 			}
-			if (paper_no > 3.5) {
+			if (paper_no > 7.5) {
+				paper_at = vec4(texture(own_papers, vec3(on_it, paper_no - 8.0)).r);
+				if (b11.w > 0.0) before_at = vec4(texture(own_papers, vec3(on_it + behind, paper_no - 8.0)).r);
+				paper_no = 0.0;
+			} else if (paper_no > 3.5) {
 				paper_no -= 4.0;
 				paper_at = texture(paper_b, on_it);
 				if (b11.w > 0.0) before_at = texture(paper_b, on_it + behind);
@@ -633,6 +638,13 @@ static func code_head() -> String:
 	return PaperGrain.CODE_VERTEX.replace("void vertex() {", CODE_VERTEX + "void vertex() {").replace("vec2(0.0);\n}", "vec2(0.0);\n" + CODE_VERTEX_BODY + "}")
 
 
+## The picture of one of the tips that come with the app.
+static func tip_picture(no: int) -> Image:
+	var all: Image = load("res://paint_tips.res")
+	var side := all.get_width()
+	return all.get_region(Rect2i(0, clampi(no, 0, all.get_height() / side - 1) * side, side, side))
+
+
 static func dress(m: ShaderMaterial) -> void:
 	if _marks == null:
 		_marks = _texture(marks_picture())
@@ -658,6 +670,8 @@ static func dress(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("thick", _thick)
 	m.set_shader_parameter("skin", _skin)
 	m.set_shader_parameter("tips", _tips)
+	m.set_shader_parameter("own_tips", PaperGrain.Own.array("tip"))
+	m.set_shader_parameter("own_papers", PaperGrain.Own.array("paper"))
 	m.set_shader_parameter("book", _book)
 	m.set_shader_parameter("detail", _detail)
 
@@ -790,6 +804,7 @@ static func row(values: PackedFloat32Array) -> int:
 
 ## Hands new rows to the graphics card. On the main thread, before drawing.
 static func turn_page() -> void:
+	PaperGrain.Own.refresh()
 	if not _changed or _book == null:
 		return
 	_lock.lock()

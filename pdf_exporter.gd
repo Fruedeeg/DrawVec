@@ -729,17 +729,19 @@ static func _grain_pattern(grain: Dictionary, kind: int, size: float, level: int
 	var pic := "%d %d %s" % [kind, level, pits]
 	if not grain["pics"].has(pic):
 		var side: int = Stroke.PaperGrain.SIDE
-		var data := Stroke.PaperGrain.picture(kind > 3).get_data()
+		var own: Image = Stroke.PaperGrain.Own.picture(Stroke.PaperGrain.Own.id_of("paper", kind)) if kind > 7 else null
+		var data := own.get_data() if own != null else Stroke.PaperGrain.picture(kind > 3 and kind < 8).get_data()
+		var every := 1 if own != null else 4
 		var bits := PackedByteArray()
 		bits.resize(side * side / 8)
 		var line := level * 255 / 20
-		var i := kind % 4
+		var i := kind % 4 if own == null else 0
 		for b in bits.size():
 			var x := 0
 			for n in 8:
 				# A zero is painted.
 				x = x << 1 | int((data[i] < line) != pits)
-				i += 4
+				i += every
 			bits[b] = x
 		var packed := bits.compress(FileAccess.COMPRESSION_DEFLATE)
 		grain["pics"][pic] = writer.add_stream_obj("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ImageMask true /BitsPerComponent 1 /Interpolate true /Filter /FlateDecode /Length %d >>" % [side, side, packed.size()], packed)
