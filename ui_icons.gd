@@ -65,6 +65,9 @@ const SVG_DATA: Dictionary = {
 	"redo": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"m15 14 5-5-5-5\" /><path d=\"M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13\" /></svg>",
 	"rotate_cw": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\" /><path d=\"M21 3v5h-5\" /></svg>",
 	"rotate_ccw": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 12a9 9 0 1 0 9-9c-2.52 0-4.93 1-6.74 2.74L3 8\" /><path d=\"M3 3v5h5\" /></svg>",
+	"backspace": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M10 5a2 2 0 0 0-1.344.519l-6.328 5.74a1 1 0 0 0 0 1.481l6.328 5.741A2 2 0 0 0 10 19h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z\" /><path d=\"m12 9 6 6\" /><path d=\"m18 9-6 6\" /></svg>",
+	"corner_point": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 20 12 6l9 14\" /><rect x=\"9.5\" y=\"3.5\" width=\"5\" height=\"5\" fill=\"#ffffff\" /></svg>",
+	"smooth_point": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" ><path d=\"M3 20C6 4 18 4 21 20\" /><circle cx=\"12\" cy=\"8\" r=\"2.5\" fill=\"#ffffff\" /></svg>",
 	"color_swatch": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"13.5\" cy=\"6.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"17.5\" cy=\"10.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"8.5\" cy=\"7.5\" r=\".5\" fill=\"#ffffff\"/><circle cx=\"6.5\" cy=\"12.5\" r=\".5\" fill=\"#ffffff\"/><path d=\"M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z\"/></svg>",
 	"fill_bucket": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z\"/><path d=\"m5 2 5 5\"/><path d=\"M2 13h15\"/><path d=\"M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4Z\"/></svg>",
 	"bring_forward": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"8\" y=\"8\" width=\"12\" height=\"12\" rx=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/><path d=\"m11 13 3-3 3 3\"/><path d=\"M14 10v7\"/></svg>",
@@ -428,10 +431,11 @@ static func with_symbol_fallback(base: Font) -> FontVariation:
 
 
 static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
+	size_px *= icon_scale
 	var tool_key := ""
 	if current_icon_set == "colorful_lucide" and icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text", "highlighter", "lasso_highlighter"]:
 		tool_key = "_%s_%s" % [dynamic_pen_color.to_html(false), dynamic_hl_color.to_html(false)]
-	var key := "%s_%d_%s_%s%s_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px]
+	var key := "%s_%d_%s_%s%s_%.2f_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px, icon_line]
 	if _cache.has(key):
 		return _cache[key]
 	if _cache.size() > 1024:
@@ -449,10 +453,26 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	if raw_svg.is_empty():
 		return null
 	var svg := _styled_svg(icon_name, raw_svg)
+	if icon_line != 1.0:
+		svg = _thicker(svg)
 	var scale := maxf(0.25, size_px / 24.0)
 	var tex := DPITexture.create_from_string(svg, scale)
 	_cache[key] = tex
 	return tex
+
+
+static var _stroke_re: RegEx
+
+
+static func _thicker(svg: String) -> String:
+	if _stroke_re == null:
+		_stroke_re = RegEx.create_from_string("stroke-width=\"([0-9.]+)\"")
+	var out := ""
+	var at := 0
+	for m in _stroke_re.search_all(svg):
+		out += svg.substr(at, m.get_start() - at) + "stroke-width=\"%.2f\"" % (m.get_string(1).to_float() * icon_line)
+		at = m.get_end()
+	return out + svg.substr(at)
 
 
 static func apply_button_icon(btn: Button, icon_name: String, size_px: float = 20.0, text: String = "") -> void:
@@ -473,7 +493,7 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	tr.set_meta("_ui_icon_name", icon_name)
 	tr.set_meta("_ui_icon_size", size_px)
 	tr.texture = get_icon(icon_name, size_px)
-	tr.custom_minimum_size = Vector2(size_px, size_px)
+	tr.custom_minimum_size = Vector2(size_px, size_px) * icon_scale
 	tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	tr.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -512,10 +532,50 @@ static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> vo
 	elif root_node is TextureRect and root_node.has_meta("_ui_icon_name"):
 		var tr := root_node as TextureRect
 		tr.texture = get_icon(str(tr.get_meta("_ui_icon_name")), float(tr.get_meta("_ui_icon_size", 16.0)))
+		if tr.expand_mode == TextureRect.EXPAND_IGNORE_SIZE and tr.stretch_mode == TextureRect.STRETCH_KEEP_ASPECT_CENTERED:
+			tr.custom_minimum_size = Vector2.ONE * float(tr.get_meta("_ui_icon_size", 16.0)) * icon_scale
 	elif root_node is LineEdit and root_node.has_meta("_ui_icon_name"):
 		(root_node as LineEdit).right_icon = get_icon(str(root_node.get_meta("_ui_icon_name")), 16.0)
 	for ch in root_node.get_children():
 		refresh_tree_icons(ch, skip_hidden)
+
+
+## A button that does something else when it is held down. held(was_on) hears whether the button was lit
+## when the finger came down.
+static func tap_or_hold(b: Button, tap: Callable, held: Callable, lit: Callable) -> void:
+	var t := Timer.new()
+	t.one_shot = true
+	t.wait_time = 0.45
+	b.add_child(t)
+	var done := [false, false]
+	b.button_down.connect(func():
+		done[0] = false
+		done[1] = bool(lit.call())
+		t.start())
+	b.button_up.connect(t.stop)
+	t.timeout.connect(func():
+		if not b.is_pressed() or b.disabled:
+			return
+		done[0] = true
+		if OS.has_feature("mobile"):
+			Input.vibrate_handheld(14)
+		held.call(done[1]))
+	b.pressed.connect(func():
+		if done[0]:
+			done[0] = false
+			return
+		tap.call())
+
+
+## How round things are that have no value of their own in the themes, compared to usual.
+static var round_all := 1.0
+## Sizes of icons and thickness of their lines, compared to usual.
+static var icon_scale := 1.0
+static var icon_line := 1.0
+
+
+static func soft(n: float) -> int:
+	return roundi(n * round_all)
 
 
 ## Calls it once for a tap, and again and again while the button is held.
@@ -552,26 +612,37 @@ static func make_slider_step_button(slider: HSlider, delta_sign: float, on_stepp
 	repeat_while_held(b, func():
 		if not is_instance_valid(slider):
 			return
-		var st: float = slider.get_meta("nudge") if slider.has_meta("nudge") else (slider.step if slider.step > 0.0 else 1.0)
-		var nv := clampf(snappedf(slider.value + delta_sign * st, minf(st, slider.step) if slider.step > 0.0 else st), slider.min_value, slider.max_value)
-		slider.value = nv
+		if slider.has_method("nudge"):
+			slider.call("nudge", delta_sign)
+		else:
+			var st: float = slider.step if slider.step > 0.0 else 1.0
+			slider.value = clampf(snappedf(slider.value + delta_sign * st, st), slider.min_value, slider.max_value)
 		if on_stepped.is_valid():
-			on_stepped.call(nv)
+			on_stepped.call(slider.value)
 	)
+	if slider.has_method("replaces"):
+		slider.call("replaces", b)
 	return b
 
 
-static func make_slider_grabber(fill_col: Color, border_col: Color, radius_px: int, highlighted: bool = false) -> Texture2D:
+static func make_slider_grabber(fill_col: Color, border_col: Color, radius_px: int, highlighted: bool = false, look := 0, much := 1.0) -> Texture2D:
 	var fh := "#" + fill_col.to_html(false)
 	var bh := "#" + border_col.to_html(false)
-	var key := "grab_%s_%s_%d_%d" % [fh, bh, radius_px, 1 if highlighted else 0]
+	var key := "grab_%s_%s_%d_%d_%d_%.2f" % [fh, bh, radius_px, 1 if highlighted else 0, look, much]
 	if _cache.has(key):
 		return _cache[key]
-	var sz := 16
-	var r := clampi(radius_px, 0, 7)
 	var bw := 2.2 if highlighted else 1.6
-	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%d\" height=\"%d\" viewBox=\"0 0 16 16\"><rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%.1f\"/></svg>" % [sz, sz, r, r, fh, bh, bw]
-	var tex := DPITexture.create_from_string(svg, 1.0)
+	var body := ""
+	match look:
+		2: body = "<circle cx=\"8\" cy=\"8\" r=\"6\" fill=\"%s\"/>" % bh
+		3: body = "<rect x=\"2.5\" y=\"2.5\" width=\"11\" height=\"11\" rx=\"1.5\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%.1f\"/>" % [fh, bh, bw]
+		4: body = "<rect x=\"5.5\" y=\"0.5\" width=\"5\" height=\"15\" rx=\"2.5\" fill=\"%s\"/>" % bh
+		5: body = ""
+		_:
+			var r := 7 if look == 1 else clampi(radius_px, 0, 7)
+			body = "<rect x=\"2\" y=\"2\" width=\"12\" height=\"12\" rx=\"%d\" ry=\"%d\" fill=\"%s\" stroke=\"%s\" stroke-width=\"%.1f\"/>" % [r, r, fh, bh, bw]
+	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\" viewBox=\"0 0 16 16\">%s</svg>" % body
+	var tex := DPITexture.create_from_string(svg, much)
 	_cache[key] = tex
 	return tex
 
@@ -784,7 +855,8 @@ static func apply_centered(btn: Button, icon_name: String, size_px: float, text:
 	(box.get_child(1) as Label).add_theme_font_size_override("font_size", font_size)
 
 
-static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 1.2) -> StyleBoxFlat:
+# Smoother than the outline is wide, and Godot draws a line through round buttons.
+static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 0.95) -> StyleBoxFlat:
 	if sb == null:
 		return null
 	sb.corner_detail = detail
@@ -794,7 +866,7 @@ static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 
 	return sb
 
 
-static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float = 1.2) -> void:
+static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float = 0.95) -> void:
 	if t == null:
 		return
 	# Every stylebox setter makes the Theme emit `changed`, and every emission queues a
@@ -811,7 +883,7 @@ static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float
 		t.emit_changed()
 
 
-static func create_smooth_theme(detail: int = 8, aa_size: float = 1.2) -> Theme:
+static func create_smooth_theme(detail: int = 8, aa_size: float = 0.95) -> Theme:
 	var t := Theme.new()
 	var def_t := ThemeDB.get_default_theme()
 	if def_t != null:
@@ -826,7 +898,7 @@ static func create_smooth_theme(detail: int = 8, aa_size: float = 1.2) -> Theme:
 	return t
 
 
-static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 1.2) -> void:
+static func apply_smooth_theme(ctrl: Control, detail: int = 8, aa_size: float = 0.95) -> void:
 	if ctrl == null:
 		return
 	ctrl.theme = create_smooth_theme(detail, aa_size)

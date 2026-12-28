@@ -4,6 +4,8 @@ extends PanelContainer
 
 signal closed
 
+const FineToggle := preload("res://fine_toggle.gd")
+const NumPad := preload("res://num_pad.gd")
 const Pages := preload("res://settings_pages.gd")
 const SwatchRow := preload("res://swatch_row.gd")
 const Aids := preload("res://page_aids.gd")
@@ -209,6 +211,7 @@ func _units(titled := false) -> void:
 	sp.step = 0.0001
 	sp.custom_minimum_size.x = 110
 	sp.tooltip_text = "For drawings to scale"
+	NumPad.hook(sp.get_line_edit(), sp.min_value, sp.max_value, 1.0)
 	sp.value_changed.connect(func(v: float):
 		if not ui._busy:
 			_set_aid("unit_size", v)
@@ -480,9 +483,10 @@ func _graph() -> void:
 				_when(n, func() -> bool: return not _g["data_mode"])
 	var ch := GridContainer.new()
 	ch.columns = 2
+	ch.add_theme_constant_override("h_separation", 18)
 	_box.add_child(ch)
 	for e in [["Grid", "grid"], ["Numbers", "numbers"], ["Zeros and Turns", "special"], ["Same Scale", "equal"]]:
-		var b := CheckBox.new()
+		var b := FineToggle.new()
 		b.text = e[0]
 		b.focus_mode = Control.FOCUS_NONE
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -646,7 +650,7 @@ func _draw_graph() -> void:
 	var c := _c()
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	sb.bg_color = ws._sample_paper(c)
-	sb.set_corner_radius_all(6)
+	sb.set_corner_radius_all(UiIcons.soft(6))
 	_view.draw_style_box(sb, Rect2(Vector2.ZERO, _view.size))
 	if _made == null:
 		return
@@ -1136,6 +1140,7 @@ func _convert() -> void:
 			)
 			e.add_theme_font_size_override("font_size", 20)
 			e.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
+			NumPad.hook(e)
 			h.add_child(e)
 		else:
 			res.add_theme_font_size_override("font_size", 20)

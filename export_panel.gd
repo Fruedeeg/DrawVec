@@ -1,6 +1,8 @@
 extends PanelContainer
 ## Asks how to export: the format, and the few choices that go with it.
 
+const FineToggle := preload("res://fine_toggle.gd")
+
 signal export_requested(opts: Dictionary)
 signal close_requested
 
@@ -106,7 +108,7 @@ func _choice(row: Control, text: String, cb: Callable) -> Button:
 
 
 func _toggle(parent: Control, text: String, key: String) -> CheckButton:
-	var b := CheckButton.new()
+	var b := FineToggle.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
 	b.custom_minimum_size.y = 38

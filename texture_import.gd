@@ -3,6 +3,7 @@ extends PanelContainer
 
 signal finished(kind: String, id: String)
 
+const FineToggle := preload("res://fine_toggle.gd")
 const Own := preload("res://brush_textures.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const Motion := preload("res://motion.gd")
@@ -86,13 +87,10 @@ func _build(title: String) -> void:
 	row.add_theme_constant_override("h_separation", 16)
 	v.add_child(row)
 	for e: Array in [["Invert", "invert", "Swaps light and dark"], ["Even Light", "even", "Takes out the shadows of a photo"], ["Seamless", "seamless", "Hides the edges where the picture repeats"]]:
-		var b := CheckButton.new()
+		var b := FineToggle.new()
 		b.text = e[0]
 		b.tooltip_text = e[2]
 		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size.y = 36
-		for st in ["normal", "hover", "pressed", "hover_pressed"]:
-			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
 		b.button_pressed = _opts[e[1]]
 		b.toggled.connect(func(on: bool):
 			_opts[e[1]] = on

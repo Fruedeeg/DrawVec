@@ -19,6 +19,9 @@ const SwatchRow := preload("res://swatch_row.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const CurveEditor := preload("res://curve_editor.gd")
 const Curves := preload("res://curves.gd")
+const LinkPane := preload("res://link_pane.gd")
+const FineToggle := preload("res://fine_toggle.gd")
+const Tuning := preload("res://tuning.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
 const ToolBox := preload("res://tool_box.gd")
 
@@ -155,8 +158,9 @@ var _origin_name := ""
 var _origin_own := ""                    # its id, if it is one of one's own
 var _hist := {}                          # tool -> [steps, place]
 var _hist_timer: Timer
-var _open_link := ""                     # the link whose curve is open, on the page for them
-var _adding := ""                        # the setting that is about to get one
+var _side_pane: PanelContainer           # what the chosen setting follows, beside the settings in a wide window
+var _links_pane: LinkPane
+var _row_keys: Array = []                # the settings on this page that can follow an input
 static var _link_clip: Array = []        # a copied link: [input, amount, bend, curve]
 static var _page_clip: Array = []        # a copied page: [page, settings]
 var _cw := WIDTH - 46.0                  # room for the content
@@ -352,7 +356,7 @@ func _init() -> void:
 	_side_style.content_margin_bottom = 6
 	_side_frame = PanelContainer.new()
 	_side_frame.add_theme_stylebox_override("panel", _side_style)
-	_side_frame.custom_minimum_size.x = SIDE
+	_side_frame.custom_minimum_size.x = _side_w()
 	_side_frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_side = VBoxContainer.new()
 	_side.add_theme_constant_override("separation", 2)
@@ -372,6 +376,23 @@ func _init() -> void:
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	mid.add_child(_scroll)
 	TouchScroll.attach(_scroll)
+	_side_pane = PanelContainer.new()
+	_side_pane.visible = false
+	_side_pane.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mid.add_child(_side_pane)
+	var ps := ScrollContainer.new()
+	ps.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	ps.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_side_pane.add_child(ps)
+	TouchScroll.attach(ps)
+	_links_pane = LinkPane.new()
+	# Room for the scroll bar.
+	var pm := MarginContainer.new()
+	pm.add_theme_constant_override("margin_right", 8)
+	pm.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pm.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pm.add_child(_links_pane)
+	ps.add_child(pm)
 	_foot_sep = ColorRect.new()
 	_foot_sep.custom_minimum_size.y = 1
 	_foot_sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -492,6 +513,7 @@ func _grip(right: bool) -> Control:
 				_pull = g.get_global_transform() * ev.position
 				_full = false
 				set_meta("pull_from", Rect2(position, size))
+				set_meta("columns_were", _side_pane.visible)
 				_pause_sheets(true)
 				if not pinned:
 					set_pinned(true)
@@ -500,7 +522,7 @@ func _grip(right: bool) -> Control:
 				_pause_sheets(false)
 				resized_to.emit(_which(), wins.get(_which(), size))
 				var new_cw := _room_for(size.x)
-				var flipped_compact := (_cw < 360.0) != (new_cw < 360.0)
+				var flipped_compact := (_cw < 360.0) != (new_cw < 360.0) or _side_pane.visible != bool(get_meta("columns_were", _side_pane.visible))
 				_cw = new_cw
 				var cur_t := str(_tab.get(kind, ""))
 				if flipped_compact and not (cur_t in ["pen", "find", "new"]):
@@ -529,6 +551,7 @@ func _pull_to(by: Vector2, right: bool) -> void:
 	var want_tabs := not want_side and _tab_row.get_child_count() > 1
 	if _tab_scroll.visible != want_tabs:
 		_tab_scroll.visible = want_tabs
+	_show_columns()
 	_reflow_grids(_room_for(to.x))
 	custom_minimum_size = to
 	_scroll.custom_minimum_size.y = 0.0
@@ -576,7 +599,46 @@ func _place_grips() -> void:
 
 
 func _room_for(w: float) -> float:
-	return floorf((w - (SIDE + 52.0 if w >= 560.0 and _large() else 46.0)) / 10.0) * 10.0
+	var all := w - (_side_w() + 52.0 if w >= 560.0 and _large() else 46.0)
+	return floorf((all - (_pane_width(w) + 10.0 if _in_columns(w) else 0.0)) / 10.0) * 10.0
+
+
+const PANE_PAGES := ["quick", "tip", "edge", "width", "tips", "color", "ink", "mix", "grain", "inputs", "vary", "line"]
+
+
+# In a wide window the curves stand beside the settings, so nothing has to open and close.
+func _in_columns(w: float) -> bool:
+	return Tuning.wide_editor > 0.5 and _large() and not simple and w - _side_w() - 52.0 >= 610.0 and str(_tab.get(kind, "")) in PANE_PAGES
+
+
+func _pane_width(w: float) -> float:
+	return clampf((w - _side_w() - 52.0) * 0.52, 300.0, 760.0)
+
+
+func _show_columns() -> void:
+	var w := _window().x if _can_resize() else 0.0
+	var on := _can_resize() and _in_columns(w)
+	if _side_pane.visible != on:
+		_side_pane.visible = on
+	if on:
+		_side_pane.custom_minimum_size.x = _pane_width(w)
+		_choose_row()
+
+
+# There is always one setting to show, of this page if possible.
+func _choose_row() -> void:
+	if _open_by != "" and _row_keys.has(_open_by) and _can(_open_by):
+		return
+	var by: Dictionary = _look().get("by", {})
+	var able := _row_keys.filter(_can)
+	var used := able.filter(func(k: String) -> bool: return by.has(k))
+	_open_by = str((used + able + [""])[0])
+
+
+## After other sliders or columns were chosen in the settings.
+func new_layout() -> void:
+	show_tool(kind, _base_title)
+	refit()
 
 
 # Fills the page anew for the room there is now.
@@ -600,8 +662,7 @@ func keep_inside() -> void:
 func show_tool(p_kind: String, title: String) -> void:
 	if kind != p_kind:
 		_origin = {}
-		_open_link = ""
-		_adding = ""
+		_open_by = ""
 		_notes_swap_idx = -1
 		_notes_width_dd_open = false
 	_close_inline_name()
@@ -720,7 +781,7 @@ func show_tool(p_kind: String, title: String) -> void:
 								var pr := Rect2(rx - pw, (b.size.y - 16.0) * 0.5, pw, 16.0)
 								var psb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 								psb.bg_color = Color(acc, 0.22)
-								psb.set_corner_radius_all(8)
+								psb.set_corner_radius_all(UiIcons.soft(8))
 								b.draw_style_box(psb, pr)
 								b.draw_string(f, pr.position + Vector2((pw - tw) * 0.5, 12.0), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, acc)
 								rx -= pw + 5.0
@@ -737,17 +798,22 @@ func show_tool(p_kind: String, title: String) -> void:
 func _style_chrome() -> void:
 	var light := bool(pal.get("is_light", false))
 	var bw := int(pal.get("border_w", 1))
-	var rad := mini(10, int(pal.get("hud_radius", 10)))
-	var sep_col := Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.35 if bw <= 1 else 0.7)
+	var rad := int(pal.get("card_radius", 10))
+	var sep_col := Color(pal.get("border", Color(0.5, 0.5, 0.5)), clampf((0.35 if bw <= 1 else 0.7) * Tuning.ui_lines, 0.0, 1.0))
 	_top_sep.color = sep_col
 	_foot_sep.color = sep_col
-	_side_style.bg_color = Color(1, 1, 1, 0.35) if light else Color(0, 0, 0, 0.16)
+	_side_style.bg_color = pal.get("group_bg", Color(0, 0, 0, 0.16))
 	_side_style.set_corner_radius_all(rad)
 	_side_style.border_color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.32 if bw <= 1 else 0.75)
 	_side_style.set_border_width_all(1 if bw > 1 or int(pal.get("hud_radius", 10)) == 0 else 0)
 	_side_frame.add_theme_stylebox_override("panel", _side_style)
+	var pane_style := _side_style.duplicate() as StyleBoxFlat
+	pane_style.set_content_margin_all(12)
+	_side_pane.add_theme_stylebox_override("panel", pane_style)
 	if mark.is_valid():
 		mark.call(_layer_pill, true)
+		if _links_pane.panel == null:
+			_links_pane.setup(self, true)
 	_mod_dot.queue_redraw()
 	_pad_grip.queue_redraw()
 
@@ -799,11 +865,12 @@ var _foot_for := ""
 func _page_key() -> int:
 	var c := canvas
 	var cw_bucket := 1 if _cw < 360.0 else 2
+	var how := [Tuning.slider_field > 0.5, _in_columns(_window().x) if _can_resize() else false]
 	if _tab.get(kind, "") == "inputs":
-		return hash([app_mode, cw_bucket, _layer, _adding, _open_link, _links_key(), kind, pal, dark, UiIcons.touch_ui(), Curves.own, _link_clip.is_empty()])
+		return hash([app_mode, cw_bucket, _layer, _links_key(), kind, pal, dark, UiIcons.touch_ui(), how, canvas.stroke_taper_mode, canvas.width_dynamics_mode, canvas.line_dashed, canvas.pen_fill_enabled, canvas.use_pressure, int(Brush.value(_look(), "body"))])
 	var more: Array = (canvas.pen_look.get("more", []) as Array).map(func(l: Dictionary) -> Array: return [l.get("body", 0), l.has("off"), l.has("under"), l.has("art"), Brush.value(l, "opacity")])
 	var cur_tab := str(_tab.get(kind, ""))
-	return hash([app_mode, [notes_tag_pens, _notes_swap_idx, _notes_swap_cat, _notes_width_dd_open] if _notes_simple() else [], [pen_names, style_overrides, pen_tags, cat_tag_added, cat_tag_removed] if cur_tab in ["pen", "find"] or _notes_simple() else [], _color_jitter_tab if cur_tab == "color" else 0, cw_bucket, _layer, more, _aim if cur_tab == "color" else "", simple, own_pens if _cat in ["All", "Untagged", "Mine"] or _notes_simple() else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens if cur_tab in ["pen", "find"] else [], loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, cur_tab, _cat if cur_tab == "pen" else "", _find.text if cur_tab == "find" else "", Brush.Own.list("paper") if cur_tab == "grain" else [], Brush.Own.list("tip") if cur_tab == "tip" else [], _page_clip.is_empty() or _page_clip[0] != cur_tab, pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
+	return hash([app_mode, how, [notes_tag_pens, _notes_swap_idx, _notes_swap_cat, _notes_width_dd_open] if _notes_simple() else [], [pen_names, style_overrides, pen_tags, cat_tag_added, cat_tag_removed] if cur_tab in ["pen", "find"] or _notes_simple() else [], _color_jitter_tab if cur_tab == "color" else 0, cw_bucket, _layer, more, _aim if cur_tab == "color" else "", simple, own_pens if _cat in ["All", "Untagged", "Mine"] or _notes_simple() else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens if cur_tab in ["pen", "find"] else [], loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, cur_tab, _cat if cur_tab == "pen" else "", _find.text if cur_tab == "find" else "", Brush.Own.list("paper") if cur_tab == "grain" else [], Brush.Own.list("tip") if cur_tab == "tip" else [], _page_clip.is_empty() or _page_clip[0] != cur_tab, pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
 		c.line_shape_mode if kind == "shape" else "", UiIcons.current_icon_set, UiIcons.touch_ui(),
 		[my_shape, c.pen_look.has("art"), c.hl_look.has("art"), c._safe_color(c.highlighter_color_index) if kind == "highlighter" else (c._safe_color(c.color_index) if cur_tab != "color" else 0), c.nib_angle_deg, c.ink_color2 if cur_tab != "color" else "", PP.min_pressure, PP.pressure_on, PP.dash_scale, PP.gap_scale] if kind in ["pen", "highlighter"] else []])
 
@@ -817,6 +884,8 @@ func _notification(what: int) -> void:
 
 
 func _build() -> void:
+	if _can_resize() and _pull == Vector2.INF:
+		_cw = _room_for(_window().x)
 	var key := _page_key()
 	var known := _pages.has(key)
 	var stays: bool = known and _pages[key]["pad"] == _pad
@@ -829,8 +898,10 @@ func _build() -> void:
 		_pad = pg["pad"]
 		_body = pg["body"]
 		_sync_list = pg["sync"]
+		_row_keys = pg["keys"]
 	else:
 		_sync_list = []
+		_row_keys = []
 		_body = VBoxContainer.new()
 		_body.add_theme_constant_override("separation", 5)
 		_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -846,16 +917,17 @@ func _build() -> void:
 			mark.call(b, b.get_meta("tab") == _tab.get(kind, ""))
 	if not known:
 		_fill_page()
-		_pages[key] = {"pad": _pad, "body": _body, "sync": _sync_list}
+		_pages[key] = {"pad": _pad, "body": _body, "sync": _sync_list, "keys": _row_keys}
 		if _pages.size() > 13:
 			var oldest: int = _pages.keys()[0]
 			(_pages[oldest]["pad"] as Control).queue_free()
 			_pages.erase(oldest)
 	_renew_foot()
-	_sample.visible = kind in ["pen", "highlighter", "hull_highlighter", "shape", "eraser", "text"]
+	_sample.visible = kind in ["pen", "highlighter", "hull_highlighter", "shape", "eraser", "text"] or (kind == "size" and _sizes_a_tool())
 	_pad_grip.visible = _sample.visible and _can_resize()
 	_top_sep.visible = _sample.visible or _tab_scroll.visible or _side_frame.visible
 	_foot_sep.visible = _foot.visible
+	_show_columns()
 	sync()
 
 
@@ -961,7 +1033,7 @@ func refit() -> void:
 		var win := _window()
 		_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if _pull != Vector2.INF else ScrollContainer.SCROLL_MODE_DISABLED
 		_scroll.custom_minimum_size.y = 0.0
-		_side_frame.custom_minimum_size.y = 0.0
+		_side_frame.custom_minimum_size = Vector2(_side_w(), 0.0)
 		if simple and not wins.has(_which()) and not _full:
 			custom_minimum_size = Vector2(win.x, 0.0)
 			_scroll.custom_minimum_size.y = minf(maxf(60.0, win.y - _height_of_rest()), maxf(want, 90.0))
@@ -1004,6 +1076,11 @@ func sync() -> void:
 	_syncing = true
 	for f in _sync_list:
 		f.call()
+	if _side_pane.visible:
+		_choose_row()
+		_links_pane.visible = _open_by != ""
+		if _open_by != "":
+			_links_pane.show_for(_open_by)
 	_syncing = false
 	var any_mod := (kind == "pen" or _can_resize()) and _any_change()
 	_mod_dot.visible = any_mod
@@ -1036,6 +1113,11 @@ func sync() -> void:
 	refresh_sample()
 
 
+# The size popup belongs to whatever tool is in use.
+func _sizes_a_tool() -> bool:
+	return sample_of.is_valid() and not (sample_of.call() as Dictionary).is_empty()
+
+
 func refresh_sample() -> void:
 	if not _sample.visible or not sample_of.is_valid():
 		return
@@ -1049,6 +1131,11 @@ func refresh_sample() -> void:
 			h = clampf(win.y * 0.17, 68.0, 260.0) if win.y >= 480.0 else 68.0
 	elif kind == "hull_highlighter" or (kind == "shape" and canvas.line_shape_mode != "line"):
 		h = 92.0
+	_pad_view.for_size = kind == "size"
+	if kind == "size":
+		_pad_view.size_now = size_value
+		_pad_view.zoom = canvas.zoom
+		h = 112.0
 	if not is_equal_approx(_sample.custom_minimum_size.y, h):
 		_sample.custom_minimum_size.y = h
 	_pad_view.pal = pal
@@ -1131,8 +1218,8 @@ func _card(title := "", subtitle := "", parent: Control = null) -> VBoxContainer
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	var light := bool(pal.get("is_light", false))
 	var bw := int(pal.get("border_w", 1))
-	sb.bg_color = Color(1, 1, 1, 0.5) if light else Color(0, 0, 0, 0.17)
-	sb.set_corner_radius_all(mini(12, int(pal.get("hud_radius", 10))))
+	sb.bg_color = pal.get("group_bg", Color(0, 0, 0, 0.17))
+	sb.set_corner_radius_all(int(pal.get("card_radius", 10)))
 	sb.set_border_width_all(1 if bw > 1 or int(pal.get("hud_radius", 10)) == 0 else 0)
 	sb.border_color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.35 if bw <= 1 else 0.75)
 	sb.content_margin_left = 10
@@ -1268,7 +1355,7 @@ static func _steps(step: float) -> Array:
 
 
 func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt := Callable(), parent: Control = null) -> Control:
-	var compact := _cw < 360.0
+	var compact := _cw < 360.0 and Tuning.slider_field < 0.5
 	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 	var f := fmt if fmt.is_valid() else _pct
 	var whole := key.begins_with("look:") and Brush.PARAMS.has(key.substr(5)) and Brush.PARAMS[key.substr(5)][4] is int
@@ -1285,6 +1372,8 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 	s.set_meta("nudge", s.coarse)
 	s.tint = pal.get("text", Color.WHITE)
 	s.accent = acc
+	s.own_colors = true
+	s.text_of = f
 	s.bipolar = (lo < 0.0 and hi > 0.0)
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
@@ -1323,7 +1412,8 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 		row.set_meta("slider", s)
 		val_holder = row
 		container = row
-	var val := _value_label(val_holder, s, f)
+	var val := _value_label(val_holder, s)
+	s.with(l, val)
 	var do_reset := func():
 		var was := _origin_value(key)
 		if is_nan(was) and key.begins_with("look:"):
@@ -1361,7 +1451,7 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 
 
 # The number at the end of a slider. A tap on it allows typing one.
-func _value_label(row: Control, s: FineSlider, f: Callable, small := false) -> Label:
+func _value_label(row: Control, s: FineSlider, small := false) -> Label:
 	var val := Label.new()
 	val.custom_minimum_size.x = 50
 	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -1384,58 +1474,12 @@ func _value_label(row: Control, s: FineSlider, f: Callable, small := false) -> L
 		if hov[0]:
 			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 			sb.bg_color = Color(pal.get("text", Color.WHITE), 0.1)
-			sb.set_corner_radius_all(5)
+			sb.set_corner_radius_all(UiIcons.soft(5))
 			val.draw_style_box(sb, Rect2(Vector2(2, 1), val.size - Vector2(2, 2)))
 	)
 	row.add_child(val)
 	s.fine_changed.connect(func(on: bool): val.modulate = Color(pal.get("accent", Color.SKY_BLUE), 1.0) if on else Color.WHITE)
-	val.gui_input.connect(func(ev: InputEvent):
-		if not (ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and not ev.pressed) or not Rect2(Vector2.ZERO, val.size).has_point(ev.position):
-			return
-		# What is shown may be a hundredth of a percent or a part of a turn.
-		var probe := lerpf(s.min_value, s.max_value, 0.73)
-		var shown := _number_in(f.call(probe))
-		var part := 1.0
-		for x: float in [0.01, 1.0 / 360.0]:
-			if absf(shown * x - probe) < absf(shown * part - probe):
-				part = x
-		var e := LineEdit.new()
-		e.text = _trim(s.value / part, 2)
-		e.alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		e.custom_minimum_size = Vector2(val.size.x + 6.0, 0)
-		e.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
-		e.select_all_on_focus = true
-		e.add_theme_font_size_override("font_size", 13)
-		row.add_child(e)
-		row.move_child(e, val.get_index())
-		val.visible = false
-		e.grab_focus()
-		var done := [false]
-		var end := func(take: bool):
-			if done[0]:
-				return
-			done[0] = true
-			if take and e.text.strip_edges() != "":
-				s.value = clampf(_number_in(e.text) * part, s.min_value, s.max_value)
-			val.visible = true
-			e.queue_free()
-		e.gui_input.connect(func(kev: InputEvent):
-			if kev is InputEventKey and kev.pressed and kev.keycode == KEY_ESCAPE:
-				e.accept_event()
-				end.call(false)
-		)
-		e.text_submitted.connect(func(_t: String): end.call(true))
-		e.focus_exited.connect(func(): end.call(true))
-	)
 	return val
-
-
-static func _number_in(t: String) -> float:
-	var out := ""
-	for ch in t.replace(",", "."):
-		if ch in "0123456789." or (ch == "-" and out == ""):
-			out += ch
-	return out.to_float()
 
 
 # ---------------------------------------------------------------- What was changed
@@ -1899,14 +1943,23 @@ static func _no_box(b: Control) -> void:
 
 
 func _toggle(text: String, key: String, parent: Control = null) -> CheckButton:
-	var b := CheckButton.new()
-	_no_box(b)
+	var b := FineToggle.new()
 	b.text = text
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size.y = 32 if UiIcons.touch_ui() else 28
 	(parent if parent != null else _body).add_child(b)
 	b.toggled.connect(func(on: bool): _emit(key, on))
 	_sync_list.append(func(): b.set_pressed_no_signal(bool(canvas.get(key))))
+	return b
+
+
+func _switch(text: String, now: Callable, put: Callable, parent: Control = null) -> CheckButton:
+	var b := FineToggle.new()
+	b.text = text
+	(parent if parent != null else _body).add_child(b)
+	b.toggled.connect(func(on: bool):
+		if not _syncing:
+			put.call(on))
+	_sync_list.append(func(): b.set_pressed_no_signal(bool(now.call())))
 	return b
 
 
@@ -2117,6 +2170,9 @@ func _size_row(parent: Control = null) -> void:
 		if s != null:
 			s.exp_edit = true
 			s.coarse = 0.05
+			s.kind = "size"
+			s.open_ended = true
+	_follows("pen_size", row, parent)
 
 
 func _x(v: float) -> String:
@@ -2507,6 +2563,7 @@ const QUICK_MOST := 9
 # ---- Which way the tip lies
 
 # Widths that come from a nib without the pen drawing with a real edge: [stays, tilt, roll].
+const NIB_WIDTHS := [5, 7, 8, 15, 19, 23, 29]    # ways to change the width that have a nib angle
 const NIB_MODES := [PenDynamics.Mode.CALLIGRAPHY_NIB, PenDynamics.Mode.TILT_ROTATION_NIB, PenDynamics.Mode.BARREL_ROLL_NIB]
 const TURNS := [[0, "", "Fixed", "Always the same angle"], [1, "", "Line", "Lies across the line"], [2, "", "Tilt", "Follows the way you hold the pen"], [3, "", "Roll", "Turn the pen between your fingers. For Apple Pencil Pro"]]
 
@@ -2574,9 +2631,11 @@ func _turn_rows(with_angle: bool, parent: Control = null) -> void:
 	_when(_hint(func() -> String: return ["The tip always lies at the angle below.", "", "The tip turns when you lean the pen another way.", "The tip turns when you turn the pen. Other pens use tilt."][_turns_with()], host), func() -> bool: return there.call() and _turns_with() != 1)
 	if with_angle:
 		var free := func() -> bool: return _turns_with() != 1
-		_param("nib_turn", "Tip Angle", func() -> bool: return _tip_kind() == "nib" and free.call(), false, host)
-		_param("turn", "Tip Angle", func() -> bool: return _tip_kind() == "shape", false, host)
-		_when(_slider("Tip Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return _trim(v, 1) + "°", host), func() -> bool: return _tip_kind() == "width")
+		_param("nib_turn", "Tip Angle", func() -> bool: return _tip_kind() == "nib" and free.call(), true, host)
+		_param("turn", "Tip Angle", func() -> bool: return _tip_kind() == "shape", true, host)
+		var na := _slider("Tip Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return _trim(v, 1) + "°", host)
+		_when(na, func() -> bool: return _tip_kind() == "width")
+		_follows("pen_nib", na, host)
 
 
 # The few settings that make this pen what it is, all in one place.
@@ -2585,15 +2644,19 @@ func _pen_quick() -> void:
 	_pen_name(false, true)
 	var basics := _card("Basics")
 	_size_row(basics)
-	_when(_slider("Opacity", "look:opacity", 0.02, 1.0, 0.02, Callable(), basics), func() -> bool: return _can("opacity"))
-	_slider("Pressure", "width_dynamics_strength", 0.0, 1.0, 0.05, Callable(), basics)
-	_slider("Smoothing", "smoothing", 0.0, 1.0, 0.01, Callable(), basics)
+	var op := _slider("Opacity", "look:opacity", 0.02, 1.0, 0.02, Callable(), basics)
+	_when(op, func() -> bool: return _can("opacity"))
+	_follows("opacity", op, basics)
+	_follows("pen_press", _slider("Pressure", "width_dynamics_strength", 0.0, 1.0, 0.05, Callable(), basics), basics)
+	_follows("pen_smooth", _slider("Smoothing", "smoothing", 0.0, 1.0, 0.01, Callable(), basics), basics)
 	var line_toggles := HBoxContainer.new()
 	line_toggles.add_theme_constant_override("separation", 14)
 	basics.add_child(line_toggles)
 	for t: Array in [["Fill Inside", "pen_fill_enabled"], ["Dashed", "line_dashed"]]:
 		_toggle(str(t[0]), str(t[1]), line_toggles).size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_when(_slider("Fill Opacity", "fill_opacity", 0.05, 1.0, 0.05, Callable(), basics), func() -> bool: return canvas.pen_fill_enabled)
+	var fo := _slider("Fill Opacity", "fill_opacity", 0.05, 1.0, 0.05, Callable(), basics)
+	_when(fo, func() -> bool: return canvas.pen_fill_enabled)
+	_follows("pen_fill", fo, basics)
 	_dash_sliders(basics)
 	var angle_card := _card("Tip Angle")
 	_turn_rows(true, angle_card)
@@ -2610,8 +2673,8 @@ func _pen_quick() -> void:
 	var this_card := _card("This Pen")
 	_when(this_card.get_parent(), some)
 	for k: String in QUICK:
-		_param(k, "", func() -> bool: return app_mode != "notes" and k in chosen[0], false, this_card)
-	_hint(func() -> String: return "Turn off Simple Mode at the top for more." if simple else ("Changed settings are highlighted. Double-tap a label or slider to reset." if _any_change() else "Drag away from a slider for finer steps, or tap a number to type."))
+		_param(k, "", func() -> bool: return app_mode != "notes" and k in chosen[0], true, this_card)
+	_hint(func() -> String: return "Turn off Simple Mode at the top for more." if simple else (("Changed settings have a dot. Double-tap one to reset it." if Tuning.slider_field > 0.5 else "Changed settings are highlighted. Double-tap a label or slider to reset.") if _any_change() else "Drag away from a slider for finer steps, or tap a number to type."))
 
 
 # What the pen leaves behind.
@@ -2853,9 +2916,19 @@ func _part_rows(page: String, only := -1, parent: Control = null) -> void:
 # Whether a setting means anything for the brush as it is.
 func _can(k: String) -> bool:
 	var l := _look()
+	if k in Brush.OF_PEN:
+		if _layer >= 0 or (kind == "highlighter" and not k in ["pen_size", "pen_smooth", "pen_dash", "pen_gap"]):
+			return false
+		match k:
+			"pen_least": return canvas.use_pressure
+			"pen_nib": return canvas.width_dynamics_mode in NIB_WIDTHS
+			"pen_taper", "pen_taper_len": return canvas.stroke_taper_mode != 0
+			"pen_fill": return canvas.pen_fill_enabled
+			"pen_dash", "pen_gap": return canvas.line_dashed
+		return true
 	if k == "build" and Brush.value(l, "stay") > 0.0 and Brush.value(l, "glaze") > 0.5:
 		return false
-	if k in ["water", "stay", "split", "smear"] and not Brush.is_painted(l):
+	if k in ["water", "stay", "split", "smear", "melt", "deepen"] and not Brush.is_painted(l):
 		return false
 	if k == "hair_tint":
 		return int(Brush.value(l, "body")) == Brush.Body.WASH and Brush.value(l, "streak") > 0.0
@@ -2892,7 +2965,7 @@ func _param(k: String, title := "", there := Callable(), with_inputs := true, pa
 	if k == "cross":
 		row = _segment(title, [[0, "", "Off"], [1, "", "1"], [2, "", "2"]], func() -> int: return int(Brush.value(_look(), k)), func(v: int): _emit("look:" + k, v), parent)
 	elif k in ["follow", "flip", "paper_fix", "under", "snap", "stem", "glaze", "nib", "web_all"]:
-		row = _segment(title, [[1, "", "On"], [0, "", "Off"]], func() -> int: return int(Brush.value(_look(), k)), func(v: int): _emit("look:" + k, v), parent)
+		row = _switch(title, func() -> bool: return Brush.value(_look(), k) > 0.5, func(on: bool): _emit("look:" + k, int(on)), parent)
 	else:
 		var f := func(v: float) -> String: return _trim(v, 3)
 		if k in ["count", "amount", "fork", "hairs", "threads"]:
@@ -2918,14 +2991,11 @@ func _param(k: String, title := "", there := Callable(), with_inputs := true, pa
 		if c is Label:
 			c.mouse_filter = Control.MOUSE_FILTER_PASS
 	_when(row, there)
-	if with_inputs and k in Brush.DRIVEN:
-		_inputs(k, title, row, there, parent)
-	elif with_inputs and row.has_meta("slider") and top_row == row:
-		# Keep slider widths aligned with rows that have a dynamics button at their end.
-		row.add_theme_constant_override("separation", 4)
-		var gap := Control.new()
-		gap.custom_minimum_size.x = 26
-		row.add_child(gap)
+	if with_inputs and not simple and row.has_meta("slider"):
+		if k in Brush.DRIVEN:
+			_inputs(k, title, row, there, parent)
+		else:
+			_no_inputs(row)
 
 
 func _pen_grain() -> void:
@@ -2976,7 +3046,7 @@ func _layer_note() -> void:
 	sb.bg_color = Color(acc, 0.14)
 	sb.border_color = Color(acc, 0.5)
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(mini(10, int(pal.get("hud_radius", 10))))
+	sb.set_corner_radius_all(int(pal.get("card_radius", 10)))
 	sb.content_margin_left = 10
 	sb.content_margin_right = 10
 	sb.content_margin_top = 6
@@ -3132,108 +3202,135 @@ func _change_layers(how: Callable) -> void:
 
 
 # The inputs that control a slider: pressure, speed and so on. Opened with the button at its end.
+## What a setting is called.
+func name_of(k: String) -> String:
+	return str({"hue_rand": "Random Hue", "sat_rand": "Random Saturation", "val_rand": "Random Brightness", "hue_each": "Hue per Stroke", "sat_each": "Saturation per Stroke", "val_each": "Brightness per Stroke"}.get(k, Brush.PARAMS[k][0]))
+
+
+# Lets a setting of the pen itself follow the inputs too.
+func _follows(k: String, row: Control, parent: Control) -> void:
+	if kind in ["pen", "highlighter"] and not _notes_simple() and not simple:
+		_inputs(k, name_of(k), row, _can.bind(k), parent)
+
+
+# Keeps a slider as wide as those that have a button at their end.
+func _no_inputs(row: Control) -> void:
+	if row.get_meta("top_row", row) != row or simple or not kind in ["pen", "highlighter"] or _notes_simple():
+		return
+	row.add_theme_constant_override("separation", 4)
+	var gap := Control.new()
+	gap.custom_minimum_size.x = _dyn_size().x
+	row.add_child(gap)
+
+
+func _dyn_size() -> Vector2:
+	return Vector2(32, 32) if UiIcons.touch_ui() else Vector2(26, 28)
+
+
+# The button that shows what a setting follows. In a small window that opens below it.
 func _inputs(k: String, title: String, row: Control, there: Callable, parent: Control = null) -> void:
 	var top_row: Control = row.get_meta("top_row", row)
 	top_row.add_theme_constant_override("separation", 4)
+	_row_keys.append(k)
 	var b := Button.new()
 	UiIcons.apply_button_icon(b, "pen_dynamics", 14.0)
 	b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(26, 28) if not UiIcons.touch_ui() else Vector2(32, 32)
+	b.custom_minimum_size = _dyn_size()
 	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	b.tooltip_text = "Let the pen control " + title
 	top_row.add_child(b)
 	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
-	var wrap := PanelContainer.new()
-	var wsb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	wsb.bg_color = Color(acc, 0.06)
-	wsb.border_color = Color(acc, 0.6)
-	wsb.border_width_left = 2
-	wsb.content_margin_left = 8
-	wsb.content_margin_right = 8
-	wsb.content_margin_top = 8
-	wsb.content_margin_bottom = 8
-	wsb.set_corner_radius_all(6)
-	wrap.add_theme_stylebox_override("panel", wsb)
-	wrap.visible = false
-	(parent if parent != null else _body).add_child(wrap)
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 6)
-	wrap.add_child(box)
-	b.pressed.connect(func():
-		_open_by = "" if _open_by == k else k
+	b.draw.connect(func():
+		if _open_by == k:
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			sb.draw_center = false
+			sb.border_color = Color(pal.get("text", Color.WHITE), 0.75)
+			sb.set_border_width_all(2)
+			sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))
+			b.draw_style_box(sb, Rect2(Vector2.ZERO, b.size)))
+	var columns := _in_columns(_window().x) if _can_resize() else false
+	var wrap: PanelContainer = null
+	if not columns:
+		wrap = PanelContainer.new()
+		var wsb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		wsb.bg_color = Color(acc, 0.06)
+		wsb.border_color = Color(acc, 0.6)
+		wsb.border_width_left = 2
+		wsb.set_content_margin_all(8)
+		wsb.set_corner_radius_all(UiIcons.soft(6))
+		wrap.add_theme_stylebox_override("panel", wsb)
+		wrap.visible = false
+		(parent if parent != null else _body).add_child(wrap)
+	UiIcons.tap_or_hold(b, func():
+		_open_by = "" if _open_by == k and not columns else k
 		sync()
 		refit()
-	)
-	var list := func() -> Array: return (_look().get("by", {}) as Dictionary).get(k, [])
-	var shown := [null]
+	, func(_was: bool): _all_inputs(k), func() -> bool: return (_look().get("by", {}) as Dictionary).has(k))
+	if columns and row.has_meta("slider"):
+		# Whoever changes a setting wants to see what it follows.
+		(row.get_meta("slider") as FineSlider).drag_started.connect(func():
+			if _open_by != k:
+				_open_by = k
+				sync.call_deferred()
+		)
 	_sync_list.append(func():
-		var now: Array = list.call()
+		var now: Array = (_look().get("by", {}) as Dictionary).get(k, [])
 		mark.call(b, not now.is_empty())
+		b.queue_redraw()
 		if now.is_empty():
-			b.tooltip_text = "Let the pen control " + title
+			b.tooltip_text = "Let the pen control " + title + (". Hold to switch back on" if (_look().get("idle", {}) as Dictionary).has(k) else "")
 		else:
-			var parts := PackedStringArray()
-			for e: Array in now:
-				if Brush.INPUTS.has(e[0]):
-					parts.append("%s (%s)" % [Brush.INPUTS[e[0]][0], _signed(float(e[1]))])
-			b.tooltip_text = "Controlled by: " + ", ".join(parts)
+			b.tooltip_text = "Hold to switch off. Follows: " + ", ".join(PackedStringArray(now.map(func(e: Array) -> String: return "%s (%s)" % [Brush.INPUTS[e[0]][0], _signed(float(e[1]))])))
+		if wrap == null:
+			return
 		var on: bool = _open_by == k and there.call()
+		if on and wrap.get_child_count() == 0:
+			var pane := LinkPane.new()
+			pane.setup(self, false)
+			wrap.add_child(pane)
 		if wrap.visible != on:
 			wrap.visible = on
 			refit.call_deferred()
-		if not on:
-			return
-		var names := now.map(func(e: Array) -> String: return e[0])
-		names.append(str(_links_shown))
-		if shown[0] == names:
-			return
-		shown[0] = names
-		_fill_inputs.call_deferred(box, k, list)
+		if on:
+			(wrap.get_child(0) as LinkPane).show_for(k)
 	)
 
 
-func _fill_inputs(box: VBoxContainer, k: String, list: Callable) -> void:
-	for ch in box.get_children():
-		box.remove_child(ch)
-		ch.queue_free()
-	_input_chips(box, k)
-	for e: Array in list.call():
-		_link(box, k, e[0], true)
-	refit()
+# Switches off everything a setting follows, and the next time on again. Strengths and curves stay.
+func _all_inputs(k: String) -> void:
+	var by: Dictionary = (_look().get("by", {}) as Dictionary).duplicate()
+	var idle: Dictionary = (_look().get("idle", {}) as Dictionary).duplicate()
+	if by.has(k):
+		var rest: Array = (idle.get(k, []) as Array).filter(func(e: Array) -> bool: return not (by[k] as Array).any(func(x: Array) -> bool: return x[0] == e[0]))
+		# Those that were on stand first, so they are the ones that come back.
+		idle[k] = (by[k] as Array).map(func(e: Array) -> Array: return _marked(e, true)) + rest.map(func(e: Array) -> Array: return _marked(e, false))
+		by.erase(k)
+	elif idle.has(k):
+		var all: Array = idle[k]
+		var back := all.filter(func(e: Array) -> bool: return e.size() > 4 and e[4])
+		if back.is_empty():
+			back = all
+		by[k] = back.map(func(e: Array) -> Array: return _marked(e, false))
+		var left := all.filter(func(e: Array) -> bool: return not back.has(e))
+		idle[k] = left
+		if left.is_empty():
+			idle.erase(k)
+	else:
+		return
+	_set_look({"by": by, "idle": idle})
+	sync()
 
 
-# The inputs to choose from, those in use lit up.
-func _input_chips(box: Control, k: String) -> void:
-	var chips := HFlowContainer.new()
-	chips.add_theme_constant_override("h_separation", 4)
-	chips.add_theme_constant_override("v_separation", 4)
-	box.add_child(chips)
-	var list := func() -> Array: return (_look().get("by", {}) as Dictionary).get(k, [])
-	for id: String in Brush.INPUTS:
-		var on := (list.call() as Array).any(func(e: Array) -> bool: return e[0] == id)
-		var c := _chip(Brush.INPUTS[id][0], func():
-			var l: Array = (list.call() as Array).filter(func(e: Array) -> bool: return e[0] != id)
-			if not on:
-				l.append([id, 0.8, 0.0])
-				_make_visible(k)
-				_open_link = k + ":" + id
-			_set_inputs(k, l)
-			_links_changed()
-		, on)
-		c.tooltip_text = Brush.INPUTS[id][1]
-		chips.add_child(c)
-	if not _link_clip.is_empty():
-		var p := _chip("Paste Link", func():
-			var l: Array = (list.call() as Array).filter(func(e: Array) -> bool: return e[0] != _link_clip[0])
-			l.append(_link_clip.duplicate(true))
-			_make_visible(k)
-			_open_link = "%s:%s" % [k, _link_clip[0]]
-			_set_inputs(k, l)
-			_links_changed()
-		, false)
-		UiIcons.apply_button_icon(p, "paste", 13.0, "Paste Link")
-		chips.add_child(p)
+# A link with a note whether it was on when everything was switched off.
+func _marked(e: Array, on: bool) -> Array:
+	var out: Array = e.slice(0, 4).duplicate(true)
+	if on:
+		if out.size() < 4:
+			out.append([])
+		out.append(true)
+	elif out.size() > 3 and (not out[3] is Array or (out[3] as Array).is_empty()):
+		out.resize(3)
+	return out
 
 
 func _chip(text: String, cb: Callable, on: bool) -> Button:
@@ -3253,121 +3350,6 @@ func _make_visible(k: String) -> void:
 		_set_look({k: {"tint": 1.0, "hue": 0.15, "wiggle": 0.8, "halo": 0.6, "shadow": 0.6, "scatter": 0.8, "turn": 1.0}.get(k, float(Brush.PARAMS[k][2]) * 0.5)})
 
 
-func _links_changed() -> void:
-	if _tab.get(kind, "") == "inputs":
-		var at := _scroll.scroll_vertical
-		_build()
-		refit()
-		_scroll.set_deferred("scroll_vertical", at)
-
-
-# One link between an input and a setting: how strong it is, and its curve.
-func _link(box: Control, k: String, id: String, inside: bool) -> void:
-	var part := func(n: int) -> Variant:
-		for x: Array in (_look().get("by", {}) as Dictionary).get(k, []):
-			if x[0] == id:
-				return x[n] if n < x.size() else null
-		return null
-	var put := func(n: int, v: Variant):
-		var l: Array = ((_look().get("by", {}) as Dictionary).get(k, []) as Array).duplicate(true)
-		for x: Array in l:
-			if x[0] == id:
-				if n < x.size():
-					x[n] = v
-				else:
-					x.append(v)
-		_set_inputs(k, l)
-	var curve := func() -> Array:
-		if part.call(3) is Array:
-			return part.call(3)
-		var bend := float(part.call(2)) if part.call(2) != null else 0.0
-		return [0.0, pow(0.25, pow(4.0, -bend)), pow(0.5, pow(4.0, -bend)), pow(0.75, pow(4.0, -bend)), 1.0]
-	var name := "%s:%s" % [k, id]
-	var card_v: VBoxContainer = box if inside else _card("", "", box)
-	var head := HBoxContainer.new()
-	head.add_theme_constant_override("separation", 4)
-	card_v.add_child(head)
-	var lbl := Label.new()
-	lbl.text = Brush.INPUTS[id][0] if inside else "%s  →  %s" % [Brush.INPUTS[id][0], Brush.PARAMS[k][0]]
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl.clip_text = true
-	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	lbl.add_theme_font_size_override("font_size", 13)
-	lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	head.add_child(lbl)
-	var show := Button.new()
-	show.focus_mode = Control.FOCUS_NONE
-	show.custom_minimum_size = Vector2(44, 30)
-	show.tooltip_text = "Curve"
-	show.draw.connect(func():
-		var cur: Variant = curve.call()
-		var tab := Curves.table(cur if Curves.is_curve(cur) else Curves.READY[0][1])
-		var pts := PackedVector2Array()
-		for i in range(0, tab.size(), 4):
-			pts.append(Vector2(7 + (show.size.x - 14) * i / (tab.size() - 1.0), show.size.y - 6 - (show.size.y - 12) * tab[i]))
-		show.draw_polyline(pts, Color(pal.get("text", Color.WHITE), 0.9), 2.0, true)
-	)
-	head.add_child(show)
-	var tools: Array = [["copy", "Copy Link", func():
-		for x: Array in (_look().get("by", {}) as Dictionary).get(k, []):
-			if x[0] == id:
-				_link_clip = x.duplicate(true)
-		_tab_refresh()
-	], ["trash", "Remove", func():
-		_set_inputs(k, ((_look().get("by", {}) as Dictionary).get(k, []) as Array).filter(func(e: Array) -> bool: return e[0] != id))
-		_links_changed()
-	]]
-	for t: Array in tools:
-		var b := Button.new()
-		UiIcons.apply_button_icon(b, t[0], 14.0)
-		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		b.focus_mode = Control.FOCUS_NONE
-		b.custom_minimum_size = Vector2(30, 30) if not UiIcons.touch_ui() else Vector2(34, 34)
-		b.tooltip_text = t[1]
-		b.pressed.connect(t[2])
-		mark.call(b, false)
-		head.add_child(b)
-	_small_slider(card_v, "Amount", func() -> float: return float(part.call(1)) if part.call(1) != null else 0.0, put.bind(1), _signed, -1.0, 1.0, 0.05, 64.0)
-	if Brush.INPUT_LENGTHS.has(id):
-		var len_key: String = Brush.INPUT_LENGTHS[id]
-		var p: Array = Brush.PARAMS[len_key]
-		_small_slider(card_v, "Length", func() -> float: return Brush.value(_look(), len_key), func(v: float): _set_look({len_key: v}), _int, p[1], p[2], p[3], 64.0)
-	var hold := VBoxContainer.new()
-	card_v.add_child(hold)
-	var open := func(on: bool):
-		for ch in hold.get_children():
-			hold.remove_child(ch)
-			ch.queue_free()
-		if on:
-			_curve(hold, curve, func(c: Array):
-				put.call(3, c)
-				show.queue_redraw()
-			, id, Brush.PARAMS[k][0])
-		mark.call(show, on)
-	show.pressed.connect(func():
-		_open_link = "" if _open_link == name else name
-		open.call(_open_link == name)
-		refit()
-	)
-	open.call(_open_link == name)
-
-
-func _tab_refresh() -> void:
-	if _open_by != "":
-		# The chips under the open setting get one to paste it.
-		var was := _open_by
-		_open_by = ""
-		sync()
-		_open_by = was
-		_links_shown += 1
-		sync()
-	else:
-		_links_changed()
-
-
-var _links_shown := 0
-
-
 # Everything that belongs on the page of links, apart from the values.
 func _links_key() -> Array:
 	var by: Dictionary = _look().get("by", {})
@@ -3377,33 +3359,81 @@ func _links_key() -> Array:
 	return out
 
 
-# All links of the pen in one place.
+# Every setting that follows something, and all that could.
 func _pen_inputs() -> void:
 	_layer_note()
 	_page_header("inputs")
-	var by: Dictionary = _look().get("by", {})
-	if by.is_empty():
-		var empty_c := _card()
-		_hint(func() -> String: return "No links yet. Pick a setting below, then choose what should drive it.", empty_c)
-	else:
-		_label("Active Links")
-		for k: String in by:
-			for e: Array in by[k]:
-				_link(_body, k, e[0], false)
-	var add_card := _card("Add a Link", "1. Choose a setting to drive.")
-	var chips := HFlowContainer.new()
-	chips.add_theme_constant_override("h_separation", 4)
-	chips.add_theme_constant_override("v_separation", 4)
-	add_card.add_child(chips)
-	for k: String in Brush.DRIVEN:
-		if _can(k):
-			chips.add_child(_chip(Brush.PARAMS[k][0], func():
-				_adding = "" if _adding == k else k
-				_links_changed()
-			, _adding == k))
-	if _adding != "" and _can(_adding):
-		_label("2. %s follows:" % Brush.PARAMS[_adding][0], add_card)
-		_input_chips(add_card, _adding)
+	var used: Array = []
+	for which in ["by", "idle"]:
+		for k: String in _look().get(which, {}):
+			if not used.has(k) and _can(k):
+				used.append(k)
+	var card := _card("Follows the Pen")
+	if used.is_empty():
+		_hint(func() -> String: return "Nothing yet. Pick a setting below.", card)
+	for k: String in used:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.mouse_filter = Control.MOUSE_FILTER_STOP
+		row.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		row.custom_minimum_size.y = 34
+		card.add_child(row)
+		var l := Label.new()
+		l.text = name_of(k)
+		l.custom_minimum_size.x = 114
+		l.clip_text = true
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row.add_child(l)
+		var what := Label.new()
+		what.add_theme_font_size_override("font_size", 12)
+		what.modulate.a = 0.65
+		what.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		what.clip_text = true
+		what.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		row.add_child(what)
+		_sync_list.append(func():
+			var now: Array = (_look().get("by", {}) as Dictionary).get(k, [])
+			what.text = "Off" if now.is_empty() else ", ".join(PackedStringArray(now.map(func(e: Array) -> String: return "%s %s" % [Brush.INPUTS[e[0]][0], _signed(float(e[1]))])))
+		)
+		row.gui_input.connect(func(ev: InputEvent):
+			if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and not ev.pressed and Rect2(Vector2.ZERO, row.size).has_point(ev.position):
+				_open_by = "" if _open_by == k and not _side_pane.visible else k
+				sync()
+				refit()
+		)
+		_inputs(k, name_of(k), row, _can.bind(k), card)
+	var add_card := _card("Add")
+	var seen := used.duplicate()
+	var pages: Array = [["Pen", Brush.OF_PEN + ["opacity"]]]
+	for t: Array in TABS["pen"]:
+		var ks: Array = []
+		for g: Array in PARTS.get(t[0], []):
+			ks.append_array(g[1])
+		if t[0] == "color":
+			ks = PAGE_LOOK["color"]
+		pages.append([t[1], ks])
+	for pg: Array in pages:
+		var free: Array = (pg[1] as Array).filter(func(k: String) -> bool: return k in Brush.DRIVEN and not seen.has(k) and _can(k))
+		if free.is_empty():
+			continue
+		seen.append_array(free)
+		_label(pg[0], add_card)
+		var chips := HFlowContainer.new()
+		chips.add_theme_constant_override("h_separation", 4)
+		chips.add_theme_constant_override("v_separation", 4)
+		add_card.add_child(chips)
+		for k: String in free:
+			chips.add_child(_chip(name_of(k), func():
+				_open_by = k
+				LinkPane.last[k] = "pressure"
+				_make_visible(k)
+				var by: Dictionary = (_look().get("by", {}) as Dictionary).duplicate()
+				by[k] = [["pressure", 0.8, 0.0]]
+				_set_look({"by": by})
+				_build()
+				refit()
+				_scroll.scroll_vertical = 0
+			, false))
 
 
 # A curve to change. now: the curve; put: takes it over; id: the input it is for.
@@ -3424,15 +3454,13 @@ func _coming_in(id: String) -> float:
 	return -1.0
 
 
-func _set_inputs(k: String, l: Array) -> void:
-	var by: Dictionary = (_look().get("by", {}) as Dictionary).duplicate()
-	by[k] = l
-	if l.is_empty():
-		by.erase(k)
-	_set_look({"by": by})
+## A slider that isn't part of a page. Gives back what has to be called to show the value anew.
+# The list of pages gets wider with larger text and icons.
+func _side_w() -> float:
+	return SIDE + maxf(0.0, Tuning.ui_text - 1.0) * 80.0 + maxf(0.0, Tuning.ui_icon - 1.0) * 20.0
 
 
-func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05, wide := 104.0) -> void:
+func small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05, wide := 104.0) -> Callable:
 	var row: HBoxContainer = box if box is HBoxContainer else HBoxContainer.new()
 	if row != box:
 		row.add_theme_constant_override("separation", 6)
@@ -3441,9 +3469,10 @@ func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt
 	l.text = text
 	l.add_theme_font_size_override("font_size", 12)
 	l.modulate.a = 0.85
-	l.custom_minimum_size.x = wide
-	l.clip_text = true
-	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.custom_minimum_size.x = wide * maxf(1.0, Tuning.ui_text)
+	if wide > 70.0:
+		l.clip_text = true
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(l)
 	var s := FineSlider.new()
 	s.min_value = lo
@@ -3454,27 +3483,28 @@ func _small_slider(box: Control, text: String, now: Callable, put: Callable, fmt
 	s.accent = Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 	s.tint = pal.get("text", Color.WHITE)
 	s.bipolar = (lo < 0.0 and hi > 0.0)
+	s.own_colors = true
+	s.text_of = fmt
 	s.value = now.call()
 	s.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	s.custom_minimum_size = Vector2(70, 30)
 	row.add_child(s)
-	var val := _value_label(row, s, fmt, true)
+	var val := _value_label(row, s, true)
+	s.with(l, val)
 	val.text = fmt.call(s.value)
 	s.value_changed.connect(func(v: float):
 		val.text = fmt.call(v)
-		if _syncing:
-			return
-		# At exactly zero the input would be taken out.
-		put.call(v if absf(v) > 0.01 or text.begins_with(" ") else 0.011)
+		if not _syncing:
+			put.call(v)
 	)
-	_sync_list.append(func():
+	return func():
 		if is_instance_valid(s):
 			var v: float = now.call()
 			if v != s.value:
 				s.set_value_no_signal(v)
+				s.queue_redraw()
 				val.text = fmt.call(v)
-	)
 
 
 func _uses_color2() -> bool:
@@ -3559,18 +3589,21 @@ func _pen_width() -> void:
 	_page_header("width")
 	var pcard := _card("Pressure & Width")
 	_toggle("Pen Pressure", "use_pressure", pcard)
-	_slider("Amount", "width_dynamics_strength", 0.0, 1.0, 0.05, Callable(), pcard)
+	_follows("pen_press", _slider("Amount", "width_dynamics_strength", 0.0, 1.0, 0.05, Callable(), pcard), pcard)
 	var minr := _slider("Min Width", "min_pressure_scale", 0.05, 0.9, 0.05, Callable(), pcard)
 	_when(minr, func() -> bool: return canvas.use_pressure)
-	_slider("Response", "width_response", 0.0, 1.0, 0.05, func(v: float) -> String: return "Lazy" if v < 0.3 else ("Instant" if v > 0.75 else "Normal"), pcard)
+	_follows("pen_least", minr, pcard)
+	_follows("pen_react", _slider("Response", "width_response", 0.0, 1.0, 0.05, func(v: float) -> String: return "Lazy" if v < 0.3 else ("Instant" if v > 0.75 else "Normal"), pcard), pcard)
 	var own := func() -> bool: return canvas.width_dynamics_mode == PenDynamics.Mode.OWN_MIX
 	for k: String in PenDynamics.MIX:
 		var row := _slider(PenDynamics.MIX[k][0], "mix:" + k, -1.0, 1.0, 0.05, func(v: float) -> String: return "Off" if absf(v) < 0.0005 else _signed(v), pcard)
 		row.tooltip_text = PenDynamics.MIX[k][1]
+		_no_inputs(row)
 		_when(row, own)
 	_when(_hint(func() -> String: return "Right makes it thicker, left thinner.", pcard), own)
 	var nib := _slider("Nib Angle", "nib_angle_deg", 0.0, 180.0, 5.0, func(v: float) -> String: return _trim(v, 1) + "°", pcard)
-	_when(nib, func() -> bool: return canvas.width_dynamics_mode in [5, 7, 8, 15, 19, 23, 29])
+	_when(nib, func() -> bool: return canvas.width_dynamics_mode in NIB_WIDTHS)
+	_follows("pen_nib", nib, pcard)
 	for g: Array in PenDynamics.MODE_GROUPS:
 		if app_mode == "notes" and not (str(g[0]) in ["Everyday", "Calligraphy"] or (str(g[0]) == "Your Own" and canvas.width_dynamics_mode == PenDynamics.Mode.OWN_MIX)):
 			continue
@@ -3624,8 +3657,8 @@ func _pen_tips() -> void:
 	_page_header("tips")
 	var tcard := _card("Taper Tuning")
 	_when(tcard.get_parent(), func() -> bool: return canvas.stroke_taper_mode != 0)
-	_slider("Amount", "stroke_taper_strength", 0.0, 1.0, 0.05, Callable(), tcard)
-	_slider("Length", "stroke_taper_length", 0.3, 3.0, 0.1, _x, tcard)
+	_follows("pen_taper", _slider("Amount", "stroke_taper_strength", 0.0, 1.0, 0.05, Callable(), tcard), tcard)
+	_follows("pen_taper_len", _slider("Length", "stroke_taper_length", 0.3, 3.0, 0.1, _x, tcard), tcard)
 	var scard := _card("Taper Style")
 	var opts: Array = []
 	for i in PenDynamics.TAPER_MODE_NAMES.size():
@@ -3688,7 +3721,7 @@ func _pen_color() -> void:
 		board_on = func() -> bool: return which.call() == "color"
 	elif _aim == "g":
 		var on := func() -> bool: return _look().has("grad")
-		_segment("Gradient", [[true, "", "On"], [false, "", "Off"]], on, func(v: bool):
+		_switch("Gradient", on, func(v: bool):
 			if v:
 				_gradient(GradientBar.READY[0][1])
 			else:
@@ -3808,7 +3841,7 @@ func _effects() -> void:
 func _pen_line() -> void:
 	_page_header("line")
 	var sc := _card("Stroke Smoothing")
-	_slider("Smoothing", "smoothing", 0.0, 1.0, 0.01, Callable(), sc)
+	_follows("pen_smooth", _slider("Smoothing", "smoothing", 0.0, 1.0, 0.01, Callable(), sc), sc)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
 	sc.add_child(row)
@@ -3837,9 +3870,11 @@ func _pen_line() -> void:
 # Smoothing trails behind the pen; this is how much of the gap is closed at the end.
 func _catch_up(parent: Control = null) -> void:
 	var on := func() -> bool: return canvas.smoothing > 0.01 and not (canvas.smoothing_algorithm in [2, 12]) and not (canvas.smoothing_algorithm in [5, 9, 10, 14, 15, 16])
-	_when(_slider("Catch-Up", "end_catchup_strength", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v), parent), on)
+	var cu := _slider("Catch-Up", "end_catchup_strength", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v), parent)
+	_when(cu, on)
+	_no_inputs(cu)
 	_when(_hint(func() -> String: return "How far the line catches up when you lift the pen", parent), on)
-	_slider("Clean-Up", "line_cleanup", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v), parent)
+	_no_inputs(_slider("Clean-Up", "line_cleanup", 0.0, 1.0, 0.05, func(v: float) -> String: return "Off" if v < 0.0005 else _pct(v), parent))
 	_hint(func() -> String: return "Evens out small wobbles as you write" if canvas.smoothing > 0.01 else "Evens out the width. Turn on Smoothing to even out the line too.", parent)
 
 
@@ -3850,8 +3885,10 @@ func _dashes(_for_kind: String) -> void:
 
 func _dash_sliders(parent: Control = null) -> void:
 	var on := func() -> bool: return canvas.line_dashed
-	_when(_slider("Dash Length", "dash_length_scale", 0.4, 3.0, 0.1, _x, parent), on)
-	_when(_slider("Gap", "dash_gap_scale", 0.4, 3.0, 0.1, _x, parent), on)
+	for e: Array in [["Dash Length", "dash_length_scale", "pen_dash"], ["Gap", "dash_gap_scale", "pen_gap"]]:
+		var row := _slider(e[0], e[1], 0.4, 3.0, 0.1, _x, parent)
+		_when(row, on)
+		_follows(e[2], row, parent)
 
 
 func _notes_pen() -> void:
@@ -4250,7 +4287,7 @@ func _width_preset_dropdown(parent: Control) -> void:
 	var lsb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	var light := bool(pal.get("is_light", false))
 	lsb.bg_color = Color(0, 0, 0, 0.06) if light else Color(0, 0, 0, 0.22)
-	lsb.set_corner_radius_all(mini(10, int(pal.get("hud_radius", 8))))
+	lsb.set_corner_radius_all(int(pal.get("card_radius", 8)))
 	lsb.content_margin_left = 6
 	lsb.content_margin_right = 6
 	lsb.content_margin_top = 6
@@ -4524,7 +4561,7 @@ func _select() -> void:
 	if app_mode != "art":
 		sep_opts.append(["Add Space", "vspace"])
 	for e: Array in sep_opts:
-		var b := CheckButton.new()
+		var b := FineToggle.new()
 		b.text = e[0]
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size.y = 34
@@ -4532,7 +4569,6 @@ func _select() -> void:
 			if not _syncing:
 				action.emit("separate:" + e[1])
 		)
-		_no_box(b)
 		_body.add_child(b)
 		_sync_list.append(func(): b.set_pressed_no_signal(bool(separate.get(e[1], false))))
 	_label("Selection Controls")

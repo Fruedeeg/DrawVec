@@ -6,6 +6,8 @@ enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER
 enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
 enum GridType { NONE, DOTS, LINES, GRID, ISO, ISO_DOTS, HEX, ENGINEERING, MILLIMETER, SEMI_LOG, LOG_LOG, MUSIC, NOTEBOOK, HANDWRITING, STORYBOARD, POLAR }
+const FineToggle := preload("res://fine_toggle.gd")
+const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
@@ -6549,9 +6551,19 @@ func _zoom_at(screen_p: Vector2, factor: float) -> void:
 	_refresh_navigation()
 
 
+# How wide the line should be right now. A size that follows an input is part of it.
 func _target_width() -> float:
 	if aids.special == "laser":
 		return float(aids.value("laser_size")) / zoom
+	var w := _pressed_width()
+	if live == null or _links.is_empty():
+		return w
+	w *= _linked("pen_size", 1.0)
+	_wide_now = w / maxf(0.01, live.full_width())
+	return w
+
+
+func _pressed_width() -> float:
 	if current_tool == Tool.HIGHLIGHTER:
 		if not use_pressure or not pen_stroke or not _stylus_has_pressure:
 			return highlighter_size
@@ -6561,15 +6573,15 @@ func _target_width() -> float:
 	return PenDynamics.compute_width(
 		brush_size,
 		width_dynamics_mode,
-		width_dynamics_strength,
-		min_pressure_scale,
+		_linked("pen_press", width_dynamics_strength),
+		_linked("pen_least", min_pressure_scale),
 		use_pressure,
 		pressure,
 		_stylus_has_pressure,
 		_stroke_speed_px,
 		_stroke_angle,
 		_stroke_tilt,
-		nib_angle_deg,
+		_linked("pen_nib", nib_angle_deg),
 		_stroke_curvature,
 		_stroke_accel_px,
 		_stroke_distance_px,
@@ -6577,6 +6589,53 @@ func _target_width() -> float:
 		_stroke_has_roll,
 		width_mix
 	)
+
+
+# Settings of the pen that follow an input: setting -> [[input, amount, bend, curve], ...]
+var _links := {}
+var _links_look := {}                    # the look they come from
+var _links_wait := false                 # what counts for the whole stroke isn't settled yet
+var _wide_now := 1.0
+var _link_seed := 0
+var _at_start := {}                      # the same, as they were when the stroke began
+
+
+func _linked(k: String, v: float) -> float:
+	return InkBrush.pushed(k, v, _links[k], _drive) if _links.has(k) else v
+
+
+# A setting that stays the same for the whole stroke.
+func _fixed(k: String, v: float) -> float:
+	return v * float(_at_start.get(k, 1.0))
+
+
+# What an input says right now, 0 to 1.
+func _drive(what: String) -> float:
+	if InkBrush.INPUTS[what][2]:
+		var got: float = _sense_now.get(what, -1.0)
+		return got if got >= 0.0 else _sensed(what)
+	var full := maxf(0.01, brush_size if live == null else live.full_width())
+	return InkBrush.outer_input(what, _links_look, _stroke_distance_px / maxf(zoom, 0.001) / full, _stroke_angle, live_tip, _wide_now, _link_seed)
+
+
+# Takes over what the inputs say for the settings that can't change on the way. The first moments of a
+# stroke are too light and slow to tell, so it is done again a little later.
+func _settle_links(first: bool) -> void:
+	_at_start.clear()
+	for k: String in _links:
+		if k in InkBrush.AT_START and k in InkBrush.OF_PEN:
+			_at_start[k] = InkBrush.pushed(k, 1.0, _links[k], _drive)
+	live.dash_scale = _fixed("pen_dash", dash_length_scale)
+	live.gap_scale = _fixed("pen_gap", dash_gap_scale)
+	if live.fill_alpha > 0.0:
+		live.fill_alpha = _fixed("pen_fill", fill_opacity)
+	if first or _joined != null:
+		return
+	var look := InkBrush.for_stroke(_links_look, _drive)
+	if look != live.look and live.look != {}:
+		live.look = _with_near(look) if int(look.get("body", 0)) == InkBrush.Body.SKETCH and look.has("web_all") else look
+		live._lv = null
+		live._dirty = true
 
 
 func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
@@ -6644,6 +6703,12 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 				continue
 			var was: float = _sense_now[k]
 			_sense_now[k] = x if was < 0.0 or k in ["aim", "barrel"] or k in ["lean", "roll"] and absf(x - was) > 0.5 else lerpf(was, x, 0.35)
+	if live != null and not _links_look.is_empty():
+		if _links_wait and _raw_p.size() >= 5:
+			_links_wait = false
+			_settle_links(false)
+		if _links.has("pen_smooth"):
+			filter.configure(smoothing_algorithm, _linked("pen_smooth", smoothing))
 	if live != null and live.tone_kind != 0:
 		var p_tone := pressure if (_stylus_has_pressure and use_pressure) else 0.6
 		var want := PenDynamics.ink_tone(ink_effect, ink_strength, p_tone, _stroke_speed_px, _stroke_angle, _stroke_tilt, _stroke_distance_px, ink_length)
@@ -7013,9 +7078,9 @@ func _load_brush(own: Color, paint: float) -> void:
 # The brush moved on: it takes some of the ink below it and gives away some of what it had.
 func _pick_up_color(p: Vector2) -> void:
 	var look := pen_look
-	var pick := InkBrush.value(look, "pick")
-	var paint := InkBrush.value(look, "paint")
-	var far := maxf(0.5, InkBrush.value(look, "drag") * brush_size)
+	var pick := _linked("pick", InkBrush.value(look, "pick"))
+	var paint := _linked("paint", InkBrush.value(look, "paint"))
+	var far := maxf(0.5, _linked("drag", InkBrush.value(look, "drag")) * brush_size)
 	if _joined != null and pick <= 0.0:
 		# A wet brush always takes a little of the wash along.
 		pick = 0.3
@@ -7033,14 +7098,14 @@ func _pick_up_color(p: Vector2) -> void:
 	_brush_way += way
 	if paint > 0.0:
 		# Paint that ran out, or a light touch: the brush only mixes what is there.
-		var blend := InkBrush.value(look, "blend")
+		var blend := _linked("blend", InkBrush.value(look, "blend"))
 		if blend > 0.0:
 			# Paint first, then ease off to blend: what counts is how much lighter it got since.
 			_press_top = maxf(_press_top, pressure if _stylus_has_pressure else 0.6)
 			var soft := blend * (1.0 - smoothstep(0.35, 0.92, (pressure if _stylus_has_pressure else 0.6) / maxf(_press_top, 0.5)))
 			paint = maxf(paint * (1.0 - 0.95 * soft), 0.001)
 			pick = lerpf(pick, maxf(pick, 0.85), soft)
-		var spend := InkBrush.value(look, "spend")
+		var spend := _linked("spend", InkBrush.value(look, "spend"))
 		if spend > 0.0:
 			var gone := 1.0 - exp(-pow(_brush_way / (spend * brush_size), 2.0))
 			paint = maxf(paint * (1.0 - 0.97 * gone), 0.001)
@@ -10171,6 +10236,19 @@ func _begin_stroke(screen_p: Vector2) -> void:
 		live.tone_kind = Stroke.TONE_HUE if ink_effect == PenDynamics.Ink.RAINBOW else Stroke.TONE_BLEND
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
 	var look: Dictionary = hl_look if live.is_highlighter else pen_look
+	_links = {}
+	_links_look = {}
+	_links_wait = false
+	_at_start.clear()
+	_wide_now = 1.0
+	if (look.has("by") or look.has("idle") or look.has("more")) and aids.special != "laser":
+		_link_seed = randi() & 1023
+		_links_look = look
+		for k: String in look.get("by", {}):
+			if k in InkBrush.OF_PEN or k in InkBrush.OF_MIXING:
+				_links[k] = look["by"][k]
+		_links_wait = true
+		look = InkBrush.for_stroke(look, func(what: String) -> float: return 0.5 if InkBrush.INPUTS[what][2] else _drive(what))
 	if not look.is_empty():
 		live.look = _with_near(look) if int(look.get("body", 0)) == InkBrush.Body.SKETCH and look.has("web_all") else look
 		live.look_seed = randi() & 1023
@@ -10222,6 +10300,13 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
 
+	if not _links.is_empty():
+		_settle_links(true)
+		for k: String in _links:
+			for e: Array in _links[k]:
+				if InkBrush.INPUTS[e[0]][2] and not _sense_now.has(e[0]):
+					# Only to have it evened out, it isn't written down.
+					_sense_now[e[0]] = -1.0
 	var adaptive_spacing := clampf(Tuning.curve_step / zoom, MIN_SPACING, MAX_SPACING)
 	sampler.reset(adaptive_spacing)
 
@@ -10234,7 +10319,7 @@ func _width_reach() -> float:
 	if not live.is_highlighter and PenDynamics.has_pattern(width_dynamics_mode):
 		return 0.0
 	var size_px := (highlighter_size if live.is_highlighter else brush_size) * zoom
-	return clampf(size_px * 1.1, 5.0, 18.0) * pow(4.0, 1.0 - 2.0 * width_response)
+	return clampf(size_px * 1.1, 5.0, 18.0) * pow(4.0, 1.0 - 2.0 * _linked("pen_react", width_response))
 
 
 # The width follows pressure, speed and angle, but only ever in a soft curve: sensors jitter,
@@ -10322,11 +10407,11 @@ func _settle_live(count: int) -> void:
 
 
 func _live_tapers() -> bool:
-	return aids.special != "laser" and not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01
+	return aids.special != "laser" and not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and _fixed("pen_taper", stroke_taper_strength) > 0.01
 
 
 func _start_taper(len_px: float) -> float:
-	return PenDynamics.live_start_taper(stroke_taper_mode, stroke_taper_strength, stroke_taper_length, len_px)
+	return PenDynamics.live_start_taper(stroke_taper_mode, _fixed("pen_taper", stroke_taper_strength), _fixed("pen_taper_len", stroke_taper_length), len_px)
 
 
 # Shows the open end of the stroke: up to the smoothed pen position p and on to the real one.
@@ -10507,8 +10592,8 @@ func _end_stroke(screen_p: Vector2) -> int:
 				live.widths = smoothed["widths"]
 				live.fit_tones()
 				live._dirty = true
-			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01:
-				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01), stroke_taper_length)
+			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and _fixed("pen_taper", stroke_taper_strength) > 0.01:
+				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, _fixed("pen_taper", stroke_taper_strength), 1.0 / maxf(zoom, 0.01), _fixed("pen_taper_len", stroke_taper_length))
 				live._dirty = true
 		if tapped and Tuning.dot_size != 1.0 and not live.is_highlighter:
 			for i in live.widths.size():
@@ -16430,7 +16515,7 @@ func apply_ui_theme(pal: Dictionary, refresh_icons: bool = true) -> void:
 		var sb: StyleBox = pc.get_theme_stylebox("panel")
 		if sb is StyleBoxFlat:
 			var sf := sb as StyleBoxFlat
-			sf.bg_color = hud_bg
+			sf.bg_color = pal.get("menu_bg", hud_bg)
 			sf.border_color = border_col
 			sf.set_border_width_all(bw)
 			sf.set_corner_radius_all(rad)
@@ -17275,89 +17360,229 @@ func set_pdf_locked(locked: bool) -> void:
 	tool_changed.emit()
 
 
+# Lays the PDF pages out again after a change of width, gap or pages per row.
+# Everything on, beside and below a page goes with it and keeps its size next
+# to it; room for pages between the PDF pages stays.
 func reflow_pdf_pages(record_undo: bool = true) -> void:
-	var groups: Dictionary = {}
-	var group_order: Array[String] = []
+	var by_key: Dictionary = {}
 	for img in images:
 		if img.is_pdf_document_page():
 			var key := img.get_pdf_group_key()
-			if not groups.has(key):
-				groups[key] = []
-				group_order.append(key)
-			groups[key].append(img)
-	if group_order.is_empty():
+			if not by_key.has(key):
+				by_key[key] = []
+			by_key[key].append(img)
+	if by_key.is_empty():
 		_refresh()
 		return
+	var groups: Array[Dictionary] = []
+	for key: String in by_key:
+		groups.append(_pdf_group_now(by_key[key]))
+	groups.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["area"].position.y < b["area"].position.y)
+
+	# whose is what
+	var things: Array = []          # [stroke, picture, text or outline entry, its page]
+	for s in strokes:
+		things.append([s, _pdf_page_for(groups, s.bounds)])
+	for img in images:
+		if not img.is_pdf_document_page():
+			things.append([img, _pdf_page_for(groups, img.get_bounds())])
+	for txt in texts:
+		things.append([txt, _pdf_page_for(groups, txt.get_bounds())])
+	var see := origin + size * 0.5 / maxf(0.001, zoom)
+	var see_page := _pdf_page_for(groups, Rect2(see, Vector2.ZERO), false)
+	var marks: Array = []
+	for e in custom_outline:
+		marks.append([e, _pdf_page_for(groups, Rect2(float(e.get("cx", 0.0)), float(e.get("top_y", e.get("cy", 0.0))) + 1.0, 0.0, 0.0), false)])
+
+	for i in groups.size():
+		var g := groups[i]
+		var area: Rect2 = g["area"]
+		var y := area.position.y
+		var above: Dictionary = {}
+		for j in i:
+			var end := (groups[j]["area"] as Rect2).end.y
+			if end <= area.position.y + 1.0 and (above.is_empty() or end > (above["area"] as Rect2).end.y):
+				above = groups[j]
+		if not above.is_empty():
+			var last: Dictionary = above["pages"][-1]
+			y = (last["to"] as Rect2).position.y + (y - (last["from"] as Rect2).position.y) * float(last["k"])
+		_place_pdf_group(g, y)
 
 	var img_records: Array = []
-	var old_rects_map: Dictionary = {}
-	var old_rects_list: Array = []
-
-	for key in group_order:
-		var g: Array[NoteImage] = []
-		for item in groups[key]:
-			g.append(item)
-		g.sort_custom(func(a: NoteImage, b: NoteImage) -> bool:
-			return a.pdf_page_index < b.pdf_page_index
-		)
-		var min_x := INF
-		var max_x := -INF
-		var min_y := INF
-		for p in g:
-			old_rects_map[p] = p.rect
-			old_rects_list.append({"img": p, "old_rect": p.rect})
-			min_x = minf(min_x, p.rect.position.x)
-			max_x = maxf(max_x, p.rect.position.x + p.rect.size.x)
-			min_y = minf(min_y, p.rect.position.y)
-		var center_x := (min_x + max_x) * 0.5
-		_layout_pdf_group(g, min_y, center_x)
-		for p in g:
-			var old_r: Rect2 = old_rects_map[p]
-			if not old_r.is_equal_approx(p.rect):
-				img_records.append({"image": p, "old_rect": old_r, "new_rect": p.rect})
-
+	for g in groups:
+		for pg: Dictionary in g["pages"]:
+			if not (pg["from"] as Rect2).is_equal_approx(pg["to"]):
+				(pg["img"] as NoteImage).rect = pg["to"]
+				img_records.append({"image": pg["img"], "old_rect": pg["from"], "new_rect": pg["to"]})
 	if img_records.is_empty():
 		_refresh()
 		return
-
-	var stroke_records: Array = []
-	for s in strokes:
-		var sc := s.bounds.get_center()
-		for rec in old_rects_list:
-			var old_r: Rect2 = rec["old_rect"]
-			if old_r.grow(8.0).has_point(sc):
-				var p: NoteImage = rec["img"]
-				var delta := p.rect.position - old_r.position
-				if not delta.is_zero_approx():
-					s.translate(delta)
-					stroke_records.append({"stroke": s, "delta": delta})
-				break
-
-	var text_records: Array = []
-	for txt in texts:
-		var tc := txt.get_bounds().get_center()
-		for rec in old_rects_list:
-			var old_r: Rect2 = rec["old_rect"]
-			if old_r.grow(8.0).has_point(tc):
-				var p: NoteImage = rec["img"]
-				var delta := p.rect.position - old_r.position
-				if not delta.is_zero_approx():
-					txt.translate(delta)
-					text_records.append({"text": txt, "delta": delta})
-				break
+	var moved: Array = []
+	for t: Array in things + marks:
+		var pg: Dictionary = t[1]
+		var p0: Vector2 = pg["from"].position
+		var p1: Vector2 = pg["to"].position
+		if p0.is_equal_approx(p1) and is_equal_approx(float(pg["k"]), 1.0):
+			continue
+		var m := [t[0], p0, p1, float(pg["k"])]
+		_move_with_page(m, false)
+		moved.append(m)
+	origin = (see_page["to"] as Rect2).position + (see - (see_page["from"] as Rect2).position) * float(see_page["k"]) - size * 0.5 / maxf(0.001, zoom)
 
 	if record_undo:
-		undo_stack.append({
-			"type": "pdf_layout",
-			"images": img_records,
-			"strokes": stroke_records,
-			"texts": text_records
-		})
+		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved})
 		redo_stack.clear()
-
+	mark_content_dirty()
 	_recalculate_selection_bounds()
 	_invalidate_render_batches()
 	_refresh()
+
+
+# m: [what, where its page was, where it is now, how much larger]
+func _move_with_page(m: Array, back: bool) -> void:
+	var from: Vector2 = m[2] if back else m[1]
+	var to: Vector2 = m[1] if back else m[2]
+	var k: float = 1.0 / float(m[3]) if back else float(m[3])
+	if m[0] is Dictionary:
+		var e: Dictionary = m[0]
+		e["cx"] = to.x + (float(e.get("cx", 0.0)) - from.x) * k
+		for key in ["cy", "top_y"]:
+			if e.has(key):
+				e[key] = to.y + (float(e[key]) - from.y) * k
+		if e.has("rect"):
+			var r: Array = e["rect"]
+			e["rect"] = [to.x + (r[0] - from.x) * k, to.y + (r[1] - from.y) * k, r[2] * k, r[3] * k]
+		_custom_outline_ver += 1
+		return
+	if not is_equal_approx(k, 1.0):
+		m[0].scale_around(from, Vector2(k, k))
+	m[0].translate(to - from)
+
+
+# The pages of one PDF from top to bottom, with the rows they are in now.
+func _pdf_group_now(imgs: Array) -> Dictionary:
+	var pages: Array[Dictionary] = []
+	var area: Rect2 = imgs[0].rect
+	var widths: Array[float] = []
+	for img: NoteImage in imgs:
+		pages.append({"img": img, "from": img.rect, "k": 1.0, "reach": 0.0, "side": 0.0, "extra": 0.0})
+		area = area.merge(img.rect)
+		widths.append(img.rect.size.x)
+	widths.sort()
+	pages.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa: Vector2 = a["from"].position
+		var pb: Vector2 = b["from"].position
+		return pa.y < pb.y if absf(pa.y - pb.y) > 1.0 else pa.x < pb.x)
+	var rows: Array = []
+	var tops: PackedFloat32Array = []
+	for pg in pages:
+		var r: Rect2 = pg["from"]
+		if not rows.is_empty():
+			var before: Rect2 = rows[-1][-1]["from"]
+			if absf(before.position.y - r.position.y) <= 1.0 and r.position.x >= before.end.x - 1.0:
+				rows[-1].append(pg)
+				continue
+		rows.append([pg])
+		tops.append(r.position.y)
+	# the gap between pages that nothing was put between
+	var gap := INF
+	for i in rows.size() - 1:
+		var d := tops[i + 1] - _row_end(rows[i])
+		if d >= -0.5:
+			gap = minf(gap, d)
+	if gap > 200.0:
+		gap = clampf(pdf_page_gap, 0.0, 200.0)
+	gap = maxf(gap, 0.0)
+	return {"pages": pages, "rows": rows, "tops": tops, "area": area, "gap": gap, "usual": widths[widths.size() / 2]}
+
+
+func _row_end(row: Array) -> float:
+	var y := -INF
+	for pg: Dictionary in row:
+		y = maxf(y, (pg["from"] as Rect2).end.y)
+	return y
+
+
+# The page that something belongs to: the one it is on, beside or below.
+func _pdf_page_for(groups: Array[Dictionary], what: Rect2, note_reach := true) -> Dictionary:
+	var c := what.get_center()
+	var g := groups[0]
+	if groups.size() > 1:
+		var best := Vector2(INF, INF)
+		for o in groups:
+			var a: Rect2 = o["area"]
+			var d := Vector2(maxf(0.0, maxf(a.position.y - 20.0 - c.y, c.y - a.end.y)), maxf(0.0, maxf(a.position.x - c.x, c.x - a.end.x)))
+			if d < best:
+				best = d
+				g = o
+	var tops: PackedFloat32Array = g["tops"]
+	var row: Array = g["rows"][maxi(0, tops.bsearch(c.y + minf(20.0, float(g["gap"]) * 0.5), false) - 1)]
+	var pg: Dictionary = row[0]
+	for i in range(1, row.size()):
+		if (row[i]["from"] as Rect2).position.x - 8.0 <= c.x:
+			pg = row[i]
+	if note_reach:
+		var r: Rect2 = pg["from"]
+		pg["side"] = maxf(pg["side"], what.end.x - r.end.x)
+		if c.y > r.end.y:
+			pg["reach"] = maxf(pg["reach"], what.end.y - r.end.y)
+	return pg
+
+
+func _place_pdf_group(g: Dictionary, y: float) -> void:
+	var pages: Array[Dictionary] = g["pages"]
+	var rows: Array = g["rows"]
+	var target := clampf(pdf_page_width, 300.0, 2000.0)
+	var row_gap := clampf(pdf_page_gap, 0.0, 200.0)
+	var col_gap := clampf(pdf_column_gap, 0.0, 200.0)
+	for i in rows.size() - 1:
+		var extra := float(g["tops"][i + 1]) - _row_end(rows[i]) - float(g["gap"])
+		if extra > 1.0:
+			var at: Dictionary = rows[i][-1]
+			for pg: Dictionary in rows[i]:
+				if pg["reach"] > at["reach"]:
+					at = pg
+				if pg["reach"] > float(g["gap"]):
+					pg["extra"] = extra
+			at["extra"] = extra
+	var center: float = (pages[0]["from"] as Rect2).get_center().x
+	for row: Array in rows:
+		if row.size() > 1:
+			center = (row[0]["from"] as Rect2).end.x + col_gap * 0.5
+			break
+	for pg in pages:
+		var r: Rect2 = pg["from"]
+		# much wider or narrower pages stay so
+		var rel := r.size.x / float(g["usual"])
+		if absf(rel - 1.0) < 0.25:
+			rel = 1.0
+		var base: Vector2 = (pg["img"] as NoteImage).pdf_base_size
+		var w := target * rel
+		pg["k"] = w / maxf(1.0, r.size.x)
+		var tall := r.size.y / maxf(1.0, r.size.x)
+		if base.x > 0.0 and absf(base.y / base.x - tall) > 0.02:   # was stretched
+			tall = base.y / base.x
+		pg["to"] = Rect2(0.0, 0.0, w, w * tall)
+	var i := 0
+	while i < pages.size():
+		var left := pages[i]
+		var a: Rect2 = left["to"]
+		var h := a.size.y + float(left["extra"]) * float(left["k"])
+		if not pdf_dual_page or (i == 0 and pdf_cover_alone and pages.size() > 1):
+			a.position = Vector2(center - a.size.x * 0.5, y)
+			i += 1
+		else:
+			a.position = Vector2(center - col_gap * 0.5 - a.size.x, y)
+			if i + 1 < pages.size():
+				var right := pages[i + 1]
+				var b: Rect2 = right["to"]
+				var side := float(left["side"]) * float(left["k"])
+				b.position = Vector2(center + col_gap * 0.5 + (side + 20.0 if side > 20.0 else 0.0), y)
+				right["to"] = b
+				h = maxf(h, b.size.y + float(right["extra"]) * float(right["k"]))
+			i += 2
+		left["to"] = a
+		y += h + row_gap
 
 
 func import_pdf_pages(pages: Array[Image]) -> void:
@@ -18221,10 +18446,8 @@ func undo() -> void:
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["old_rect"]
-			for item in a["strokes"]:
-				item["stroke"].translate(-item["delta"])
-			for item in a["texts"]:
-				item["text"].translate(-item["delta"])
+			for m: Array in a["moved"]:
+				_move_with_page(m, true)
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -18528,10 +18751,8 @@ func redo() -> void:
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["new_rect"]
-			for item in a["strokes"]:
-				item["stroke"].translate(item["delta"])
-			for item in a["texts"]:
-				item["text"].translate(item["delta"])
+			for m: Array in a["moved"]:
+				_move_with_page(m, false)
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -20018,13 +20239,13 @@ func _draw_overlay() -> void:
 			_pdf_badge_style_light.bg_color = Color(0.10, 0.12, 0.16, 0.72)
 			_pdf_badge_style_light.border_color = Color(1.0, 1.0, 1.0, 0.18)
 			_pdf_badge_style_light.set_border_width_all(1)
-			_pdf_badge_style_light.set_corner_radius_all(5)
+			_pdf_badge_style_light.set_corner_radius_all(UiIcons.soft(5))
 		if _pdf_badge_style_dark == null:
 			_pdf_badge_style_dark = StyleBoxFlat.new()
 			_pdf_badge_style_dark.bg_color = Color(0.92, 0.94, 0.98, 0.78)
 			_pdf_badge_style_dark.border_color = Color(0.0, 0.0, 0.0, 0.20)
 			_pdf_badge_style_dark.set_border_width_all(1)
-			_pdf_badge_style_dark.set_corner_radius_all(5)
+			_pdf_badge_style_dark.set_corner_radius_all(UiIcons.soft(5))
 		var b_style := _pdf_badge_style_themed if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (_pdf_badge_style_dark if dark_mode else _pdf_badge_style_light)
 		var b_txt_col := _pdf_badge_text_color if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (Color(0.10, 0.12, 0.16, 0.95) if dark_mode else Color(0.96, 0.97, 0.99, 0.95))
 		var b_rng := _find_pdf_page_range(view_ov.position.y, view_ov.end.y)
@@ -21028,7 +21249,7 @@ func _setup_gui() -> void:
 	l_sz.custom_minimum_size = Vector2.ZERO
 	selection_size_row.add_child(l_sz)
 
-	selection_size_slider = HSlider.new()
+	selection_size_slider = FineSlider.new()
 	selection_size_slider.focus_mode = Control.FOCUS_NONE
 	selection_size_slider.min_value = 0.2
 	selection_size_slider.max_value = 25.0
@@ -21068,7 +21289,7 @@ func _setup_gui() -> void:
 	l_op.custom_minimum_size = Vector2.ZERO
 	selection_opacity_row.add_child(l_op)
 
-	selection_opacity_slider = HSlider.new()
+	selection_opacity_slider = FineSlider.new()
 	selection_opacity_slider.focus_mode = Control.FOCUS_NONE
 	selection_opacity_slider.min_value = 0.05
 	selection_opacity_slider.max_value = 1.0
@@ -21108,7 +21329,7 @@ func _setup_gui() -> void:
 	l_fop.custom_minimum_size = Vector2.ZERO
 	selection_fill_opacity_row.add_child(l_fop)
 
-	selection_fill_opacity_slider = HSlider.new()
+	selection_fill_opacity_slider = FineSlider.new()
 	selection_fill_opacity_slider.focus_mode = Control.FOCUS_NONE
 	selection_fill_opacity_slider.min_value = 0.05
 	selection_fill_opacity_slider.max_value = 1.0
@@ -21149,7 +21370,7 @@ func _setup_gui() -> void:
 	l_ah.custom_minimum_size = Vector2.ZERO
 	selection_arrow_size_row.add_child(l_ah)
 
-	selection_arrow_size_slider = HSlider.new()
+	selection_arrow_size_slider = FineSlider.new()
 	selection_arrow_size_slider.focus_mode = Control.FOCUS_NONE
 	selection_arrow_size_slider.min_value = 0.4
 	selection_arrow_size_slider.max_value = 2.5
@@ -21215,7 +21436,7 @@ func _setup_gui() -> void:
 	l_scr.custom_minimum_size = Vector2.ZERO
 	selection_corner_radius_row.add_child(l_scr)
 
-	selection_corner_radius_slider = HSlider.new()
+	selection_corner_radius_slider = FineSlider.new()
 	selection_corner_radius_slider.focus_mode = Control.FOCUS_NONE
 	selection_corner_radius_slider.min_value = 0.0
 	selection_corner_radius_slider.max_value = 48.0
@@ -21285,7 +21506,7 @@ func _setup_gui() -> void:
 	l_gr.text = "Rows"
 	l_gr.custom_minimum_size = Vector2(44, 0)
 	gr_row.add_child(l_gr)
-	slider_sel_grid_rows = HSlider.new()
+	slider_sel_grid_rows = FineSlider.new()
 	slider_sel_grid_rows.min_value = 1
 	slider_sel_grid_rows.max_value = 24
 	slider_sel_grid_rows.step = 1
@@ -21315,7 +21536,7 @@ func _setup_gui() -> void:
 	l_gc.text = "Cols"
 	l_gc.custom_minimum_size = Vector2(44, 0)
 	gc_row.add_child(l_gc)
-	slider_sel_grid_cols = HSlider.new()
+	slider_sel_grid_cols = FineSlider.new()
 	slider_sel_grid_cols.min_value = 1
 	slider_sel_grid_cols.max_value = 24
 	slider_sel_grid_cols.step = 1
@@ -21363,7 +21584,7 @@ func _setup_gui() -> void:
 	var ct_row := HBoxContainer.new()
 	ct_row.add_theme_constant_override("separation", 8)
 	selection_coords_box.add_child(ct_row)
-	chk_sel_coord_ticks = CheckButton.new()
+	chk_sel_coord_ticks = FineToggle.new()
 	chk_sel_coord_ticks.text = "Ticks"
 	chk_sel_coord_ticks.focus_mode = Control.FOCUS_NONE
 	chk_sel_coord_ticks.toggled.connect(func(on: bool):
@@ -21374,7 +21595,7 @@ func _setup_gui() -> void:
 	)
 	ct_row.add_child(chk_sel_coord_ticks)
 
-	chk_sel_coord_grid = CheckButton.new()
+	chk_sel_coord_grid = FineToggle.new()
 	chk_sel_coord_grid.text = "Grid"
 	chk_sel_coord_grid.focus_mode = Control.FOCUS_NONE
 	chk_sel_coord_grid.toggled.connect(func(on: bool):
@@ -21393,7 +21614,7 @@ func _setup_gui() -> void:
 	l_cs.text = "Step"
 	l_cs.custom_minimum_size = Vector2.ZERO
 	cs_row.add_child(l_cs)
-	slider_sel_coord_step = HSlider.new()
+	slider_sel_coord_step = FineSlider.new()
 	slider_sel_coord_step.focus_mode = Control.FOCUS_NONE
 	slider_sel_coord_step.min_value = 12.0
 	slider_sel_coord_step.max_value = 120.0
@@ -21886,7 +22107,7 @@ func _setup_gui() -> void:
 	l_fsz.text = "Size"
 	tf_size_row.add_child(l_fsz)
 
-	slider_fmt_size = HSlider.new()
+	slider_fmt_size = FineSlider.new()
 	slider_fmt_size.min_value = 8.0
 	slider_fmt_size.max_value = 96.0
 	slider_fmt_size.step = 1.0
@@ -21947,7 +22168,7 @@ func _setup_gui() -> void:
 	lt_sz.text = "Size"
 	top_size_row.add_child(lt_sz)
 
-	top_size_slider = HSlider.new()
+	top_size_slider = FineSlider.new()
 	top_size_slider.focus_mode = Control.FOCUS_NONE
 	top_size_slider.min_value = 0.2
 	top_size_slider.max_value = 25.0
@@ -21984,7 +22205,7 @@ func _setup_gui() -> void:
 	lt_op.text = "Opacity"
 	top_opacity_row.add_child(lt_op)
 
-	top_opacity_slider = HSlider.new()
+	top_opacity_slider = FineSlider.new()
 	top_opacity_slider.focus_mode = Control.FOCUS_NONE
 	top_opacity_slider.min_value = 0.05
 	top_opacity_slider.max_value = 1.0
@@ -22020,7 +22241,7 @@ func _setup_gui() -> void:
 	touch_context_menu.mouse_filter = Control.MOUSE_FILTER_STOP
 	var tm_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	tm_sb.bg_color = Color(0.14, 0.14, 0.16, 0.94)
-	tm_sb.set_corner_radius_all(8)
+	tm_sb.set_corner_radius_all(UiIcons.soft(8))
 	tm_sb.content_margin_left = 6
 	tm_sb.content_margin_right = 6
 	tm_sb.content_margin_top = 4
@@ -22230,11 +22451,11 @@ func _setup_gui() -> void:
 	_popup_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_popup_drag_ghost.visible = false
 	_popup_drag_ghost.z_index = 130
-	var pg_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+	var pg_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6)
 	pg_sb.bg_color = Color(0.12, 0.14, 0.18, 0.94)
 	pg_sb.border_color = Color(1, 1, 1, 0.25)
 	pg_sb.set_border_width_all(1)
-	pg_sb.set_corner_radius_all(6)
+	pg_sb.set_corner_radius_all(UiIcons.soft(6))
 	pg_sb.content_margin_left = 8
 	pg_sb.content_margin_right = 8
 	pg_sb.content_margin_top = 4
@@ -22727,11 +22948,11 @@ func _wrap_popup_edit_slot(kind: String, slot_idx: int, item_id: String, inner: 
 	wrap.mouse_filter = Control.MOUSE_FILTER_STOP
 	wrap.mouse_default_cursor_shape = Control.CURSOR_MOVE
 	wrap.tooltip_text = "Drag to reorder (%s)" % item_id
-	var ws := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+	var ws := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6)
 	ws.bg_color = Color(acc.r, acc.g, acc.b, 0.14 if item_id != "spacer" else 0.08)
 	ws.border_color = Color(acc.r, acc.g, acc.b, 0.72)
 	ws.set_border_width_all(1)
-	ws.set_corner_radius_all(5)
+	ws.set_corner_radius_all(UiIcons.soft(5))
 	ws.content_margin_left = 2
 	ws.content_margin_right = 2
 	ws.content_margin_top = 2
@@ -22765,9 +22986,9 @@ func _wrap_popup_edit_slot(kind: String, slot_idx: int, item_id: String, inner: 
 		rm.size = Vector2(14, 14)
 		rm.add_theme_font_size_override("font_size", 10)
 		rm.tooltip_text = "Remove from popup"
-		var rs := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+		var rs := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6)
 		rs.bg_color = Color(0.86, 0.24, 0.24, 0.96)
-		rs.set_corner_radius_all(7)
+		rs.set_corner_radius_all(UiIcons.soft(7))
 		rs.content_margin_left = 0
 		rs.content_margin_right = 0
 		rs.content_margin_top = 0

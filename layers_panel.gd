@@ -329,7 +329,7 @@ func _apply_pin_style() -> void:
 	if pinned:
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		sb.bg_color = Color(accent, 0.22)
-		sb.set_corner_radius_all(6)
+		sb.set_corner_radius_all(UiIcons.soft(6))
 		_btn_pin.add_theme_stylebox_override("normal", sb)
 		_btn_pin.add_theme_color_override("icon_normal_color", accent)
 		_btn_pin.modulate = Color.WHITE
@@ -342,11 +342,11 @@ func _apply_pin_style() -> void:
 func apply_look(theme_pal: Dictionary) -> void:
 	pal = theme_pal.duplicate()
 	var is_light := bool(pal.get("is_light", true))
-	var bg_col: Color = Color(1, 1, 1, 0.55) if is_light else Color(0, 0, 0, 0.22)
+	var bg_col: Color = pal.get("group_bg", Color(1, 1, 1, 0.55) if is_light else Color(0, 0, 0, 0.22))
 	var bd_col: Color = pal.get("border", Color(0.5, 0.5, 0.55, 0.35))
 	var csb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	csb.bg_color = bg_col
-	csb.set_corner_radius_all(8)
+	csb.set_corner_radius_all(UiIcons.soft(8))
 	csb.set_border_width_all(1)
 	csb.border_color = Color(bd_col, 0.28)
 	csb.content_margin_left = 10
@@ -503,7 +503,7 @@ func _fill_row(row: Control, ly: Dictionary, i: int) -> void:
 	var clipped := bool(ly["clip_below"]) and i > 0
 	var tag := str(ly.get("tag", ""))
 	var sb: StyleBoxFlat = row.get_theme_stylebox("panel")
-	sb.set_corner_radius_all(8)
+	sb.set_corner_radius_all(UiIcons.soft(8))
 	sb.content_margin_left = 4
 	sb.content_margin_right = 2
 	sb.content_margin_top = 4

@@ -177,7 +177,7 @@ func _draw_card(b: Button, e: Dictionary, own: bool) -> void:
 	# The toolbar in small: the same order, the same icons, the palette that comes with it.
 	var bar := Rect2(10, 30, b.size.x - (58.0 if own else 20.0), 32)
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	sb.bg_color = Color(pal.get("hud_bg", Color(0.12, 0.14, 0.18)), 1.0)
+	sb.bg_color = pal.get("menu_bg", pal.get("hud_bg", Color(0.12, 0.14, 0.18)))
 	sb.border_color = Color(txt, 0.14)
 	sb.set_border_width_all(1)
 	sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))

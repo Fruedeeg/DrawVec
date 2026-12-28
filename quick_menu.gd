@@ -9,6 +9,7 @@ signal preset_picked(id: String)
 signal config_changed(cfg: Dictionary)
 signal closed
 
+const FineToggle := preload("res://fine_toggle.gd")
 const Tuning := preload("res://tuning.gd")
 const Motion := preload("res://motion.gd")
 const UiThemes := preload("res://ui_themes.gd")
@@ -118,7 +119,7 @@ func rebuild() -> void:
 
 func _card_style(on: PanelContainer) -> void:
 	var bw := int(pal.get("border_w", 1))
-	var bg := Color(pal["hud_bg"], 1.0)
+	var bg: Color = pal.get("menu_bg", Color(pal["hud_bg"], 1.0))
 	var bd: Color = pal["border"]
 	var sb := _box(bg, int(pal.get("hud_radius", 10)) + (4 if int(pal.get("hud_radius", 10)) > 4 else 0), bg.lerp(Color(bd, 1.0), bd.a), bw)
 	sb.set_content_margin_all(8)
@@ -367,7 +368,7 @@ func _build_ring() -> void:
 	_panel.add_child(c)
 	var mid := Vector2.ONE * outer
 	c.draw.connect(func():
-		var bg := Color(pal["hud_bg"], 1.0)
+		var bg: Color = pal.get("menu_bg", Color(pal["hud_bg"], 1.0))
 		var bd: Color = pal["border"]
 		for i in 6:
 			c.draw_arc(mid + Vector2(0, 2), outer + i, 0, TAU, 96, Color(0, 0, 0, 0.1 - i * 0.016), 1.6, true)
@@ -511,14 +512,11 @@ func _build_editor() -> void:
 	for k in [["colors", "Colors"], ["sizes", "Sizes"], ["presets", "Tool Presets"]]:
 		if k[0] == "sizes" and cfg["style"] == "ring":
 			continue
-		var cb := CheckButton.new()
+		var cb := FineToggle.new()
 		cb.text = k[1]
 		cb.focus_mode = Control.FOCUS_NONE
 		cb.button_pressed = bool(cfg[k[0]])
-		cb.custom_minimum_size.y = 34
 		cb.add_theme_font_size_override("font_size", 14)
-		for s in ["normal", "hover", "pressed", "hover_pressed"]:
-			cb.add_theme_stylebox_override(s, StyleBoxEmpty.new())
 		cb.toggled.connect(func(on: bool):
 			cfg[k[0]] = on
 			_changed()

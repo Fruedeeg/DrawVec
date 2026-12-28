@@ -5,6 +5,7 @@ extends VBoxContainer
 signal kept                              # a curve was added to one's own or taken out
 
 const Curves := preload("res://curves.gd")
+const NumPad := preload("res://num_pad.gd")
 
 var pal: Dictionary = {}
 var now := Callable()                    # the curve as it is
@@ -24,7 +25,9 @@ var _vals: Array = []
 var _tiles: HFlowContainer
 var _btn_paste: Button
 var _seen := -1.0
-var _was_table := 0
+var _corner: Button
+var _hold: Timer
+var _from := Vector2.ZERO
 
 
 func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_names: Array, p_live := Callable()) -> void:
@@ -46,7 +49,7 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	_row.add_theme_constant_override("separation", 3)
 	add_child(_row)
 	_tip = Label.new()
-	_tip.text = "Tap to add a point. Drag it out to remove it."
+	_tip.text = "Tap to add a point. Hold one to make it straight."
 	_tip.add_theme_font_size_override("font_size", 12)
 	_tip.modulate.a = 0.6
 	_tip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -57,8 +60,13 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	_row.add_child(_tip)
 	for axis in 2:
 		var l := Label.new()
+		l.mouse_filter = Control.MOUSE_FILTER_STOP
+		l.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if NumPad.wanted() else Control.CURSOR_ARROW
+		l.gui_input.connect(func(ev: InputEvent):
+			if ev is InputEventMouseButton and not ev.pressed and _sel >= 0 and NumPad.wanted():
+				NumPad.open(l, {"value": _pts[_sel][axis] * 100.0, "low": 0.0, "high": 100.0, "step": 1.0, "unit": "%", "name": ["In", "Out"][axis], "reset": NAN}, func(v: float): _set_axis(axis, v / 100.0)))
 		l.add_theme_font_size_override("font_size", 12)
-		l.custom_minimum_size.x = 50
+		l.custom_minimum_size.x = 62
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		_row.add_child(l)
 		var minus := _step(axis, -1)
@@ -67,7 +75,17 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	var gap := Control.new()
 	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_row.add_child(gap)
-	_vals.append([gap, _icon(_row, "trash", "Remove Point", _remove_selected)])
+	_corner = _icon(_row, "corner_point", "Straight Corner", func(): _turn_corner(_sel))
+	_vals.append([gap, _icon(_row, "trash", "Remove Point", _remove_selected), _corner])
+	_hold = Timer.new()
+	_hold.one_shot = true
+	_hold.wait_time = 0.42
+	_hold.timeout.connect(func():
+		if _held >= 0:
+			_turn_corner(_held)
+			if OS.has_feature("mobile"):
+				Input.vibrate_handheld(12))
+	add_child(_hold)
 	_tiles = HFlowContainer.new()
 	_tiles.add_theme_constant_override("h_separation", 5)
 	_tiles.add_theme_constant_override("v_separation", 5)
@@ -98,6 +116,20 @@ func _icon(box: Control, icon: String, tip: String, cb: Callable) -> Button:
 	return b
 
 
+## The curve gets as tall as there is room.
+func fill_height() -> void:
+	_pad.size_flags_vertical = Control.SIZE_EXPAND_FILL
+
+
+# The line goes straight to such a point and on from it, or bends through it again.
+func _turn_corner(i: int) -> void:
+	if i < 0 or i >= _pts.size():
+		return
+	var p: Array = _pts[i]
+	_pts[i] = [p[0], p[1]] if Curves.is_corner(p) else [p[0], p[1], 1]
+	_give()
+
+
 ## Shows the curve as it is now.
 func refresh() -> void:
 	if _held < 0 and now.is_valid():
@@ -122,11 +154,16 @@ func _show_row() -> void:
 		for c: Control in _vals[i]:
 			c.visible = on
 		if on:
-			(_vals[i][0] as Label).text = "%s %d%%" % [["In", "Out"][i], roundi(_pts[_sel][i] * 100.0)]
+			(_vals[i][0] as Label).text = "%s %s%%" % [["In", "Out"][i], NumPad.trim(_pts[_sel][i] * 100.0, 1)]
 	for c: Control in _vals[2]:
 		c.visible = on
 	if on:
 		(_vals[2][1] as Button).disabled = _pts.size() <= 2
+		var bent := not Curves.is_corner(_pts[_sel])
+		if bool(_corner.get_meta("bent", not bent)) != bent:
+			_corner.set_meta("bent", bent)
+			UiIcons.apply_button_icon(_corner, "corner_point" if bent else "smooth_point", 16.0)
+			_corner.tooltip_text = "Make This Point Straight" if bent else "Make This Point Round"
 
 
 func _give() -> void:
@@ -183,11 +220,14 @@ func _draw_pad() -> void:
 	var line := PackedVector2Array()
 	for i in tab.size():
 		line.append(b.position + Vector2(b.size.x * i / (tab.size() - 1.0), b.size.y * (1.0 - tab[i])))
-	var area := line.duplicate()
-	area.append(b.end)
-	area.append(Vector2(b.position.x, b.end.y))
-	if not Geometry2D.triangulate_polygon(area).is_empty():
-		_pad.draw_colored_polygon(area, Color(acc, 0.12))
+	var area := PackedVector2Array()
+	var idx := PackedInt32Array()
+	for i in line.size():
+		area.append(line[i])
+		area.append(Vector2(line[i].x, b.end.y))
+		if i > 0:
+			idx.append_array(PackedInt32Array([i * 2 - 2, i * 2 - 1, i * 2, i * 2, i * 2 - 1, i * 2 + 1]))
+	RenderingServer.canvas_item_add_triangle_array(_pad.get_canvas_item(), idx, area, PackedColorArray([Color(acc, 0.12)]))
 	_pad.draw_polyline(line, acc, 2.5, true)
 	if _seen >= 0.0:
 		var y := Curves.at(tab, clampf(_seen, 0.0, 1.0))
@@ -204,11 +244,17 @@ func _draw_pad() -> void:
 			_pad.draw_circle(p, big + 5.0, Color(acc, 0.25), true, -1.0, true)
 		elif i == _hover:
 			_pad.draw_circle(p, big + 4.0, Color(acc, 0.16), true, -1.0, true)
-		_pad.draw_circle(p, big, Color(0.94, 0.33, 0.33) if gone else acc, true, -1.0, true)
-		_pad.draw_circle(p, big - 3.0, hole, true, -1.0, true)
+		var ring := Color(0.94, 0.33, 0.33) if gone else acc
+		if Curves.is_corner(_pts[i]):
+			# Corners are square, as in splines.
+			for e: Array in [[big, ring], [big - 3.0, hole]]:
+				_pad.draw_rect(Rect2(p - Vector2.ONE * e[0] * 0.92, Vector2.ONE * e[0] * 1.84), e[1], true, -1.0, true)
+		else:
+			_pad.draw_circle(p, big, ring, true, -1.0, true)
+			_pad.draw_circle(p, big - 3.0, hole, true, -1.0, true)
 	if _held >= 0:
 		# The value stands beside the point, where no finger covers it.
-		var t := "Remove" if _out else "%d → %d%%" % [roundi(_pts[_held][0] * 100.0), roundi(_pts[_held][1] * 100.0)]
+		var t := "Remove" if _out else "%s → %s%%" % [NumPad.trim(_pts[_held][0] * 100.0, 1), NumPad.trim(_pts[_held][1] * 100.0, 1)]
 		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 16.0
 		var q := _to_pad(_pts[_held])
 		var r := Rect2(clampf(q.x - w * 0.5, 2.0, _pad.size.x - w - 2.0), q.y - 58.0 if q.y > 66.0 else q.y + 34.0, w, 24)
@@ -216,7 +262,7 @@ func _draw_pad() -> void:
 		sb.bg_color = hole
 		sb.border_color = Color(acc, 0.8)
 		sb.set_border_width_all(1)
-		sb.set_corner_radius_all(6)
+		sb.set_corner_radius_all(UiIcons.soft(6))
 		_pad.draw_style_box(sb, r)
 		_pad.draw_string(f, r.position + Vector2(8, 17), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt)
 
@@ -251,7 +297,7 @@ func _on_pad(ev: InputEvent) -> void:
 				_held = 0
 				while _held < _pts.size() and _pts[_held][0] < x:
 					_held += 1
-				_pts.insert(_held, [snappedf(x, 0.01), snappedf(y, 0.01)])
+				_pts.insert(_held, [_free_place(snappedf(x, 0.001)), snappedf(y, 0.001)])
 				_off = Vector2.ZERO
 				_sel = _held
 				_give()
@@ -259,8 +305,11 @@ func _on_pad(ev: InputEvent) -> void:
 				# It moves along with the finger and doesn't jump below it.
 				_off = _to_pad(_pts[_held]) - ev.position
 				_sel = _held
+				_from = ev.position
+				_hold.start()
 			_show_row()
 		elif _held >= 0:
+			_hold.stop()
 			var gone := _out
 			_held = -1
 			_out = false
@@ -278,30 +327,48 @@ func _on_pad(ev: InputEvent) -> void:
 				_pad.queue_redraw()
 			return
 		_pad.accept_event()
+		if not _hold.is_stopped():
+			# A finger that only rests always moves a little.
+			if ev.position.distance_to(_from) < 7.0:
+				return
+			_hold.stop()
 		var b := _box()
 		var p: Vector2 = ev.position + _off
 		_out = _pts.size() > 2 and not Rect2(Vector2.ZERO, _pad.size).grow(26.0).has_point(ev.position)
-		var least: float = _pts[_held - 1][0] + 0.01 if _held > 0 else 0.0
-		var most: float = _pts[_held + 1][0] - 0.01 if _held < _pts.size() - 1 else 1.0
-		var x := snappedf(clampf((p.x - b.position.x) / b.size.x, minf(least, most), maxf(least, most)), 0.005)
+		var least: float = _pts[_held - 1][0] + Curves.CLOSEST if _held > 0 else 0.0
+		var most: float = _pts[_held + 1][0] - Curves.CLOSEST if _held < _pts.size() - 1 else 1.0
+		var x := snappedf(clampf((p.x - b.position.x) / b.size.x, minf(least, most), maxf(least, most)), 0.001)
 		# The ends like to stay at the ends.
 		if _held == 0 and x < 0.025:
 			x = 0.0
 		elif _held == _pts.size() - 1 and x > 0.975:
 			x = 1.0
-		_pts[_held] = [x, snappedf(clampf((b.end.y - p.y) / b.size.y, 0.0, 1.0), 0.005)]
+		_pts[_held][0] = x
+		_pts[_held][1] = snappedf(clampf((b.end.y - p.y) / b.size.y, 0.0, 1.0), 0.001)
 		if _out:
 			_pad.queue_redraw()
 		else:
 			_give()
 
 
+# No two points may stand on top of each other.
+func _free_place(x: float) -> float:
+	for p: Array in _pts:
+		if absf(p[0] - x) < Curves.CLOSEST:
+			x = p[0] + (Curves.CLOSEST if x >= p[0] and p[0] < 1.0 - Curves.CLOSEST else -Curves.CLOSEST)
+	return clampf(x, 0.0, 1.0)
+
+
 func _nudge(axis: int, dir: int) -> void:
 	if _sel < 0 or _sel >= _pts.size():
 		return
-	var v := clampf(snappedf(_pts[_sel][axis] + dir * 0.01, 0.01), 0.0, 1.0)
+	_set_axis(axis, snappedf(_pts[_sel][axis] + dir * 0.01, 0.01))
+
+
+func _set_axis(axis: int, to: float) -> void:
+	var v := clampf(to, 0.0, 1.0)
 	if axis == 0:
-		v = clampf(v, _pts[_sel - 1][0] + 0.01 if _sel > 0 else 0.0, _pts[_sel + 1][0] - 0.01 if _sel < _pts.size() - 1 else 1.0)
+		v = clampf(v, _pts[_sel - 1][0] + Curves.CLOSEST if _sel > 0 else 0.0, _pts[_sel + 1][0] - Curves.CLOSEST if _sel < _pts.size() - 1 else 1.0)
 	_pts[_sel][axis] = v
 	_give()
 
@@ -361,7 +428,7 @@ func _tile(c: Array, tip: String, own: int) -> void:
 		b.draw_style_box(sb, Rect2(Vector2.ZERO, b.size))
 		var tab := Curves.table(c)
 		var pts := PackedVector2Array()
-		for i in range(0, tab.size(), 4):
+		for i in range(0, tab.size(), 16):
 			pts.append(Vector2(9 + (b.size.x - 18) * i / (tab.size() - 1.0), b.size.y - 8 - (b.size.y - 16) * tab[i]))
 		b.draw_polyline(pts, acc if on or own >= 0 else Color(txt, 0.85), 2.0, true)
 	)

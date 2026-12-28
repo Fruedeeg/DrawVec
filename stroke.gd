@@ -970,18 +970,16 @@ func add_point(p: Vector2, w: float) -> void:
 func translate(delta: Vector2) -> void:
 	if is_rich():
 		look_m = Transform2D(0.0, delta) * look_m
-	for i in range(points.size()):
-		points[i] += delta
+	var by := Transform2D(0.0, delta)
+	points = by * points
 	for i in range(shape_control_points.size()):
 		shape_control_points[i] += delta
 	if shape_type != "":
 		shape_center += delta
 	bounds.position += delta
 	if not _stale and not cached_tris.is_empty():
-		for i in range(cached_tris.size()):
-			cached_tris[i] += delta
-		for i in range(cached_fill_tris.size()):
-			cached_fill_tris[i] += delta
+		cached_tris = by * cached_tris
+		cached_fill_tris = by * cached_fill_tris
 		for extra_e in cached_extra_color_tris:
 			if extra_e.has("cust") and not extra_e.has("own"):
 				extra_e["own"] = extra_e["tris"]
@@ -1003,8 +1001,8 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 		look = look.duplicate()
 		look["near"] = Brush.pack_near(m * Brush.unpack_near(look["near"]))
 	var avg_factor := (absf(factor.x) + absf(factor.y)) * 0.5
-	for i in range(points.size()):
-		points[i] = pivot + (points[i] - pivot) * factor
+	points = Transform2D(Vector2(factor.x, 0.0), Vector2(0.0, factor.y), pivot) * (Transform2D(0.0, -pivot) * points)
+	for i in range(widths.size()):
 		widths[i] = maxf(0.2, widths[i] * avg_factor)
 	if shape_type == "rect" or shape_type == "circle":
 		if not is_zero_approx(shape_rotation) and not is_equal_approx(absf(factor.x), absf(factor.y)):
@@ -1028,7 +1026,11 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 			sum_c += shape_control_points[i]
 		if not shape_control_points.is_empty():
 			shape_center = sum_c / float(shape_control_points.size())
-	_recalculate_bounds()
+	if shape_type == "" and factor.x > 0.0 and factor.x == factor.y and bounds.has_area() and not has_look():
+		var inner := bounds.grow(-2.0)
+		bounds = Rect2(pivot + (inner.position - pivot) * factor.x, inner.size * factor.x).grow(2.0)
+	else:
+		_recalculate_bounds()
 	_stale = true
 	_reset_incremental_bake()
 

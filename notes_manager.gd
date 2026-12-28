@@ -3495,7 +3495,7 @@ func _build_header(vbox: VBoxContainer) -> void:
 
 	_search_box = PanelContainer.new()
 	_search_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	_search_style.set_corner_radius_all(10)
+	_search_style.set_corner_radius_all(UiIcons.soft(10))
 	_search_style.content_margin_left = 12
 	_search_style.content_margin_right = 4
 	_search_box.add_theme_stylebox_override("panel", _search_style)
@@ -3558,7 +3558,7 @@ func _build_bulk_bar(vbox: VBoxContainer) -> void:
 	bulk_action_bar = PanelContainer.new()
 	bulk_action_bar.visible = false
 	var st := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	st.set_corner_radius_all(10)
+	st.set_corner_radius_all(UiIcons.soft(10))
 	st.content_margin_left = 14
 	st.content_margin_right = 6
 	st.content_margin_top = 5
@@ -3604,7 +3604,7 @@ func _build_sidebar(parent: Control) -> void:
 	_left_panel.custom_minimum_size = Vector2(220, 0)
 	_left_panel_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	_left_panel_style.set_content_margin_all(8)
-	_left_panel_style.set_corner_radius_all(12)
+	_left_panel_style.set_corner_radius_all(UiIcons.soft(12))
 	_left_panel.add_theme_stylebox_override("panel", _left_panel_style)
 	parent.add_child(_left_panel)
 	_tree_scroll = ScrollContainer.new()
@@ -3656,7 +3656,7 @@ func _build_content(parent: Control) -> void:
 	_right_panel = PanelContainer.new()
 	_right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_right_panel_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	_right_panel_style.set_corner_radius_all(12)
+	_right_panel_style.set_corner_radius_all(UiIcons.soft(12))
 	_right_panel.add_theme_stylebox_override("panel", _right_panel_style)
 	parent.add_child(_right_panel)
 	var col := VBoxContainer.new()
@@ -4292,7 +4292,7 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	# The one button that matters most is filled with the theme's accent color.
 	_primary_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	_primary_style.bg_color = Color(accent, 1.0)
-	_primary_style.set_corner_radius_all(40 if str(pal.get("btn_style", "")) == "pill" else btn_rad)
+	_primary_style.set_corner_radius_all(int(pal.get("pill_radius", 40)) if str(pal.get("btn_style", "")) == "pill" else btn_rad)
 	_primary_style.border_color = border
 	_primary_style.set_border_width_all(bw if bw > 1 else 0)
 	_primary_style.content_margin_left = 14
@@ -4326,20 +4326,20 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	frame.call(_NoteCard._sb_check, Color(accent, 1.0), Color.WHITE, 2, 13)
 	frame.call(_NoteCard._sb_uncheck, Color(0, 0, 0, 0.28), Color(1, 1, 1, 0.9), 2, 13)
 	_NoteCard._sb_shadow.border_color = Color(accent, 0.0)
-	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, 10))
+	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))))
 	# Outlined themes draw their outline around the pages too, with the same hard shadow.
 	var hard := bw > 1 and int(pal.get("shadow_size", 0)) > 0
 	var edge := bw if bw > 1 or built == "outline" else 0
 	_NoteCard._sb_shadow.set_border_width_all(edge)
 	_NoteCard._sb_shadow.set_expand_margin_all(edge)
 	_NoteCard._sb_shadow.border_color = Color(border, 1.0 if edge > 0 else 0.0)
-	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, 10) + edge if rad > 0 else 0)
+	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))) + edge if rad > 0 else 0)
 	_NoteCard._sb_shadow.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, (0.16 if is_light else 0.34) if rad > 0 or edge == 0 else 0.0)
 	_NoteCard._sb_shadow.shadow_size = int(pal["shadow_size"]) if hard else 7
 	_NoteCard._sb_shadow.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 3)
 	_NoteCard._sb_open_ring.border_color = accent
-	_NoteCard._sb_open_ring.set_corner_radius_all(mini(rad, 10) + 2)
-	_thumb_mat.set_shader_parameter("rad", float(mini(rad, 10)))
+	_NoteCard._sb_open_ring.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))) + 2)
+	_thumb_mat.set_shader_parameter("rad", float(mini(rad, maxi(10, int(pal.get("card_radius", 10))))))
 	frame.call(_FolderCard._sb_normal, card_bg, border, bw, rad)
 	frame.call(_FolderCard._sb_selected, sel_bg, accent, maxi(2, bw), rad)
 	frame.call(_FolderCard._sb_drop, hover, accent, 2, rad)
@@ -5932,7 +5932,7 @@ class _FolderRow:
 		_shared_ready = true
 		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_normal.bg_color = Color(0, 0, 0, 0)
-		_sb_normal.set_corner_radius_all(8)
+		_sb_normal.set_corner_radius_all(UiIcons.soft(8))
 		_sb_normal.content_margin_left = 6
 		_sb_normal.content_margin_right = 2
 		_sb_selected = _sb_normal.duplicate()
@@ -6179,7 +6179,7 @@ class _NoteCard:
 		_sb_uncheck = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_sb_badge.bg_color = Color(0.96, 0.70, 0.16)
-		_sb_badge.set_corner_radius_all(13)
+		_sb_badge.set_corner_radius_all(UiIcons.soft(13))
 
 	static func make_check() -> PanelContainer:
 		var p := PanelContainer.new()

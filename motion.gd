@@ -25,6 +25,11 @@ static func _fresh_tween(c: Node, key: String) -> Tween:
 	return tw
 
 
+## Moves a number from one value to another, for things that draw themselves.
+static func run(c: Node, key: String, from: float, to: float, step: Callable) -> void:
+	_fresh_tween(c, key).tween_method(step, from, to, NORMAL)
+
+
 ## Makes a floating panel pop in from its button whenever it becomes visible.
 static func attach_popup(p: Control) -> void:
 	if p == null or p.has_meta("_motion_popup"):
@@ -78,7 +83,7 @@ static func press(c: Control, down: bool) -> void:
 		c.scale = Vector2.ONE
 		return
 	c.pivot_offset = c.size * 0.5
-	_fresh_tween(c, "press").tween_property(c, "scale", Vector2(0.97, 0.97) if down else Vector2.ONE, QUICK if down else NORMAL)
+	_fresh_tween(c, "press").tween_property(c, "scale", Vector2.ONE * (1.0 - 0.03 * Tuning.ui_press) if down else Vector2.ONE, QUICK if down else NORMAL)
 
 
 static func slide_in_x(c: Control, from_offset: float) -> void:

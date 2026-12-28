@@ -23,6 +23,8 @@ func _get_webdav_script():
 	return _webdav_script
 
 
+const FineToggle := preload("res://fine_toggle.gd")
+const FineSlider := preload("res://fine_slider.gd")
 const Tuning := preload("res://tuning.gd")
 const WEBDAV_PATH := "res://webdav_sync.gd"
 
@@ -3919,7 +3921,7 @@ func _wrap_toolbar_edit_slot(slot_idx: int, item_id: String, inner: Control, can
 		rm.tooltip_text = "Remove from Toolbar"
 		var rs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		rs.bg_color = Color(0.86, 0.24, 0.24, 0.96)
-		rs.set_corner_radius_all(8)
+		rs.set_corner_radius_all(UiIcons.soft(8))
 		rs.content_margin_left = 0
 		rs.content_margin_right = 0
 		rs.content_margin_top = 0
@@ -5626,7 +5628,7 @@ func _rebuild_popup_toolbar_editor(kind: String) -> void:
 			_tb_edit_popup_box.add_child(sl_flow)
 
 	if kind == "text":
-		var chk_sz := CheckButton.new()
+		var chk_sz := FineToggle.new()
 		chk_sz.text = "Show Size Slider"
 		chk_sz.focus_mode = Control.FOCUS_NONE
 		chk_sz.set_pressed_no_signal(bool(cfg.get("text_show_size", true)))
@@ -6734,7 +6736,7 @@ func _get_active_theme_def() -> Dictionary:
 	var hex := str((accents as Dictionary).get(tid, "")) if accents is Dictionary else ""
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
-	var key := "%s:%d:%s:%s:%s:%.2f:%.2f:%.2f" % [tid, 1 if dark else 0, hex, decor, own_tabs, Tuning.ui_round, Tuning.ui_solid, Tuning.ui_shadow]
+	var key := "%s:%d:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, Tuning.version]
 	if _cached_theme_key != key or _cached_theme_def.is_empty():
 		_cached_theme_key = key
 		_cached_theme_def = UiThemes.with_accent(_theme_variant(tid, dark), hex)
@@ -6745,17 +6747,7 @@ func _get_active_theme_def() -> Dictionary:
 		if not own_tabs and _cached_theme_def.has("tab_style"):
 			_cached_theme_def = _cached_theme_def.duplicate()
 			_cached_theme_def.erase("tab_style")
-		if Tuning.ui_round != 1.0 or Tuning.ui_solid != 1.0 or Tuning.ui_shadow != 1.0:
-			var d := _cached_theme_def.duplicate()
-			for k in ["hud_radius", "btn_radius"]:
-				# Square themes get round corners too when asked for.
-				var r0 := float(d.get(k, 6))
-				d[k] = roundi(r0 * Tuning.ui_round if Tuning.ui_round <= 1.0 else maxf(r0, 4.0) * Tuning.ui_round)
-			if d.has("hud_corners") and Tuning.ui_round != 1.0:
-				d.erase("hud_corners")
-			d["shadow_size"] = roundi(float(d.get("shadow_size", 0)) * Tuning.ui_shadow)
-			d["hud_bg"] = Color(d["hud_bg"], (d["hud_bg"] as Color).a * Tuning.ui_solid)
-			_cached_theme_def = d
+		_cached_theme_def = UiThemes.tuned(_cached_theme_def)
 	return _cached_theme_def
 
 
@@ -7771,7 +7763,7 @@ func _make_color_channel_row(parent: VBoxContainer, ch_name: String, on_change: 
 	l.text = ch_name
 	l.custom_minimum_size = Vector2(20, 0)
 	row.add_child(l)
-	var s := HSlider.new()
+	var s := FineSlider.new()
 	s.focus_mode = Control.FOCUS_NONE
 	s.min_value = 0.0
 	s.max_value = 255.0
@@ -8037,11 +8029,11 @@ func _style_settings_list() -> void:
 	var accent: Color = pal["accent"]
 	var light := bool(pal.get("is_light", false))
 	var bw := int(pal.get("border_w", 1))
-	var rad := mini(10, int(pal.get("hud_radius", 10)))
+	var rad := int(pal.get("card_radius", 10))
 	if _settings_top_sep != null:
-		_settings_top_sep.color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.35 if bw <= 1 else 0.7)
+		_settings_top_sep.color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), clampf((0.35 if bw <= 1 else 0.7) * Tuning.ui_lines, 0.0, 1.0))
 	if _settings_side_style != null and _settings_side_frame != null:
-		_settings_side_style.bg_color = Color(1, 1, 1, 0.35) if light else Color(0, 0, 0, 0.16)
+		_settings_side_style.bg_color = pal.get("group_bg", Color(0, 0, 0, 0.16))
 		_settings_side_style.set_corner_radius_all(rad)
 		_settings_side_style.border_color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.32 if bw <= 1 else 0.75)
 		_settings_side_style.set_border_width_all(1 if bw > 1 or int(pal.get("hud_radius", 10)) == 0 else 0)
@@ -8211,7 +8203,7 @@ func _add_labeled_slider(parent: VBoxContainer, label_text: String, min_v: float
 	lbl.custom_minimum_size = Vector2(96, 0)
 	row.add_child(lbl)
 
-	var sld := HSlider.new()
+	var sld := FineSlider.new()
 	sld.focus_mode = Control.FOCUS_NONE
 	sld.min_value = min_v
 	sld.max_value = max_v
@@ -8262,6 +8254,8 @@ func _on_settings_search(query: String) -> void:
 				var name_txt := _setting_name(row)
 				if name_txt == "":
 					continue
+				if row.has_meta("search"):
+					name_txt = "%s: %s" % [str(row.get_meta("search")).get_slice("|", 0), name_txt]
 				var hay := (_setting_words(row) + " " + str(sec["title"])).to_lower()
 				var in_name := true
 				var in_text := true
@@ -8323,7 +8317,7 @@ func _setting_name(n: Node) -> String:
 
 
 func _setting_words(n: Node) -> String:
-	var out := ""
+	var out := str(n.get_meta("search", ""))
 	if n is Label:
 		out = (n as Label).text
 	elif n is Button:
@@ -8495,7 +8489,7 @@ func _setup_settings_popup() -> void:
 	# Sync, backup and storage
 	var sec_sync := _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (WebDAV)")
 
-	chk_sync_enabled = CheckButton.new()
+	chk_sync_enabled = FineToggle.new()
 	chk_sync_enabled.text = "Sync Automatically"
 	chk_sync_enabled.focus_mode = Control.FOCUS_NONE
 	chk_sync_enabled.toggled.connect(func(_on: bool):
@@ -9443,7 +9437,7 @@ func _apply_smooth_corners_only() -> void:
 	var btn_rad := int(pal.get("btn_radius", 6))
 	var smooth_ui := bool(workspace_settings.get("smooth_ui_corners", true))
 	var detail := (10 if smooth_ui else 5) if btn_rad > 0 else 1
-	UiIcons.update_theme_corner_detail(theme, detail, (1.2 if smooth_ui and btn_rad > 0 else 0.0))
+	UiIcons.update_theme_corner_detail(theme, detail, (0.95 if smooth_ui and btn_rad > 0 else 0.0))
 
 
 func _apply_theme_decorations_only() -> void:
@@ -9590,20 +9584,21 @@ var _ui_icon_epoch := 0
 func _restyle_hud_box(sb: StyleBoxFlat, bg: Color, border: Color, bw: int, rad: int, sh_sz: int, sh_off: Vector2, sh_col: Color) -> void:
 	if sb == null:
 		return
+	var corners := "bar_corners" if sb == _toolbox_style_floating or sb == _top_menu_style_floating else "hud_corners"
 	if bw == 1:
 		if _hairlines():
 			# Mixed with the panel, so the page behind it can't shine through as a pale seam.
 			border = Color(bg.lerp(Color(border, 1.0), border.a), bg.a)
 		else:
 			bw = 0
-	if sb.bg_color == bg and sb.border_color == border and sb.border_width_left == bw and sb.corner_radius_top_right == (_get_active_theme_def()["hud_corners"][1] if _get_active_theme_def().has("hud_corners") else rad) and sb.shadow_size == sh_sz and sb.shadow_offset == sh_off and sb.shadow_color == sh_col:
+	if sb.bg_color == bg and sb.border_color == border and sb.border_width_left == bw and sb.corner_radius_top_right == (_get_active_theme_def()[corners][1] if _get_active_theme_def().has(corners) and rad > 0 else rad) and sb.shadow_size == sh_sz and sb.shadow_offset == sh_off and sb.shadow_color == sh_col:
 		return
 	# One `changed` per panel instead of one per property.
 	sb.set_block_signals(true)
 	sb.bg_color = bg
 	sb.border_color = border
 	sb.set_border_width_all(bw)
-	UiThemes.set_corners(sb, _get_active_theme_def(), "hud_corners", rad)
+	UiThemes.set_corners(sb, _get_active_theme_def(), corners, rad)
 	sb.shadow_size = sh_sz
 	sb.shadow_offset = sh_off
 	sb.shadow_color = sh_col
@@ -9677,7 +9672,7 @@ func _style_lazy_popup(popup_node: PanelContainer) -> void:
 	var hud_bg: Color = pal["hud_bg"]
 	var border_col: Color = pal["border"]
 	for sb in _hud_styles:
-		_restyle_hud_box(sb, pal.get("bar_bg", hud_bg) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else Color(hud_bg, maxf(hud_bg.a, 0.98)), border_col, bw, hud_rad, sh_sz, sh_off, sh_col)
+		_restyle_hud_box(sb, pal.get("bar_bg", hud_bg) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else pal.get("win_bg", hud_bg), border_col, bw, int(pal.get("bar_radius", hud_rad)) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else hud_rad, sh_sz, sh_off, sh_col)
 	_style_settings_list()
 	var show_decor := bool(workspace_settings.get("theme_decorations", true))
 	var whimsy := str(pal.get("whimsy", "")) if show_decor else ""
@@ -9689,14 +9684,48 @@ func _style_lazy_popup(popup_node: PanelContainer) -> void:
 	popup_node.set_meta("_icon_epoch", _ui_icon_epoch)
 
 
+var _last_icon_scale := 1.0
+var _th_seps := {}                       # the dividing lines before they were changed
+
+
+## After a change under Interface: the theme, and all that is only set up now and then.
+func restyle_look() -> void:
+	_apply_ui_theme_and_icons()
+	_fit_all(self)
+	_update_top_menus_docking()
+	_sync_toolbar()
+	restyle_sliders()
+	if _settings_pages != null:
+		_settings_pages.sync()
+	_style_settings_list()
+	for prev in size_preset_previews:
+		if prev != null:
+			prev.queue_redraw()
+
+
 func _apply_ui_theme_and_icons() -> void:
 	if _is_initializing:
 		return
+	# Tabs may be higher in another theme. Open windows stay open then.
+	_ui_scale_apply_msec = Time.get_ticks_msec()
 	var pal := _get_active_theme_def()
 	var is_light := bool(pal.get("is_light", false))
 	var icon_hex := str(pal.get("icon_hex", ""))
 	var icon_set := str(workspace_settings.get("icon_set", "lucide"))
 	var icons_changed := (UiIcons.light_ui_mode != is_light) or (UiIcons.custom_mono_hex != icon_hex) or (UiIcons.current_icon_set != icon_set)
+	UiIcons.round_all = Tuning.ui_round * Tuning.ui_round_win
+	UiIcons.icon_scale = Tuning.ui_icon
+	if UiIcons.icon_line != Tuning.ui_icon_line or _last_icon_scale != Tuning.ui_icon:
+		UiIcons.icon_line = Tuning.ui_icon_line
+		_last_icon_scale = Tuning.ui_icon
+		icons_changed = true
+	FineToggle.pal = pal
+	FineToggle.restyle_all()
+	FineSlider.pal = pal
+	FineSlider.NumPad.pal = pal
+	FineSlider.NumPad.host = self
+	if is_inside_tree():
+		get_tree().call_group.call_deferred("fine_sliders", "queue_redraw")
 	UiIcons.set_light_ui_mode(is_light, icon_hex)
 	UiIcons.set_icon_set(icon_set)
 	var active_c := get_active_canvas()
@@ -9712,7 +9741,7 @@ func _apply_ui_theme_and_icons() -> void:
 	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
 	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
 	var detail := (10 if smooth_ui else 5) if btn_rad > 0 else 1
-	var aa_sz := 1.2 if (smooth_ui and btn_rad > 0) else 0.0
+	var aa_sz := 0.95 if (smooth_ui and btn_rad > 0) else 0.0
 	var font_id := str(workspace_settings.get("ui_font", "default"))
 	if theme == null:
 		UiIcons.apply_smooth_theme(self, detail, aa_sz)
@@ -9728,9 +9757,17 @@ func _apply_ui_theme_and_icons() -> void:
 			UiIcons.update_theme_corner_detail(theme, detail, aa_sz)
 			_th_last_detail = detail
 			_th_last_aa = aa_sz
-		if _th_last_font_id != font_id:
-			_th_last_font_id = font_id
-			theme.default_font = _load_ui_font(font_id)
+		var font_key := "%s|%.2f|%.2f|%.2f" % [font_id, Tuning.ui_bold, Tuning.ui_track, Tuning.ui_text]
+		if _th_last_font_id != font_key:
+			_th_last_font_id = font_key
+			var font := _load_ui_font(font_id)
+			if Tuning.ui_bold != 0.0 or Tuning.ui_track != 0.0:
+				var fv: FontVariation = (font as FontVariation).duplicate() if font is FontVariation else UiIcons.with_symbol_fallback(font)
+				fv.variation_embolden = Tuning.ui_bold
+				fv.spacing_glyph = roundi(Tuning.ui_track)
+				font = fv
+			theme.default_font = font
+			theme.default_font_size = roundi(16.0 * Tuning.ui_text)
 		var txt_col: Color = pal["text"]
 		var btn_bg: Color = pal["btn_bg"]
 		var btn_hover: Color = pal["btn_hover"]
@@ -9764,10 +9801,17 @@ func _apply_ui_theme_and_icons() -> void:
 					elif state_name == "pressed":
 						sf.bg_color = btn_press
 					UiThemes.shape_button(sf, state_name, pal, btn_bw, btn_rad)
+					if not sf.has_meta("pad"):
+						sf.set_meta("pad", [sf.content_margin_left, sf.content_margin_top, sf.content_margin_right, sf.content_margin_bottom])
+					var pads: Array = sf.get_meta("pad")
+					sf.content_margin_left = pads[0] * Tuning.ui_pad if pads[0] > 0.0 else pads[0]
+					sf.content_margin_top = pads[1] * Tuning.ui_pad if pads[1] > 0.0 else pads[1]
+					sf.content_margin_right = pads[2] * Tuning.ui_pad if pads[2] > 0.0 else pads[2]
+					sf.content_margin_bottom = pads[3] * Tuning.ui_pad if pads[3] > 0.0 else pads[3]
 		var sb_pop := theme.get_stylebox("panel", "PopupMenu")
 		if sb_pop is StyleBoxFlat:
 			var sp := sb_pop as StyleBoxFlat
-			sp.bg_color = pal["hud_bg"]
+			sp.bg_color = pal["menu_bg"]
 			sp.border_color = border_col_t
 			sp.set_border_width_all(bw)
 			sp.set_corner_radius_all(hud_rad)
@@ -9782,7 +9826,7 @@ func _apply_ui_theme_and_icons() -> void:
 
 		var sharp_widgets := (btn_rad <= 2)
 		var w_aa := 1.0 if not sharp_widgets else 0.0
-		var sb_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 5)
+		var sb_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else ceili(maxf(5.0, Tuning.sb_width * 0.5)))
 		var sc_aa := 0.8 if sb_rad > 0 else 0.0
 
 		if not _theme_boxes_initialized:
@@ -9838,21 +9882,26 @@ func _apply_ui_theme_and_icons() -> void:
 		_th_sl_track.bg_color = pal["tab_inactive_bg"]
 		_th_sl_track.border_color = border_col_t
 		_th_sl_track.set_border_width_all(1)
-		_th_sl_track.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
+		var sl_h := Tuning.sl_thick * 0.5
+		var sl_rad := btn_rad if btn_rad <= 3 else ceili(maxf(4.0, sl_h + 1.0))
+		_th_sl_track.set_corner_radius_all(sl_rad)
+		for sl_box: StyleBoxFlat in [_th_sl_track, _th_sl_fill]:
+			sl_box.content_margin_top = sl_h
+			sl_box.content_margin_bottom = sl_h
 
 		UiIcons.smooth_stylebox(_th_sl_fill, detail, w_aa)
 		_th_sl_fill.bg_color = accent_col
 		_th_sl_fill.border_color = accent_col
 		_th_sl_fill.set_border_width_all(1)
-		_th_sl_fill.set_corner_radius_all(btn_rad if btn_rad <= 4 else 4)
+		_th_sl_fill.set_corner_radius_all(sl_rad)
 
 		var grab_fill: Color = pal["tab_active_bg"] if is_light else txt_col
 		var grab_rad := 0 if btn_rad == 0 else (2 if btn_rad <= 2 else 7)
-		var grab_key := "%s|%s|%s|%d" % [grab_fill.to_html(false), accent_col.to_html(false), txt_col.to_html(false), grab_rad]
+		var grab_key := "%s|%s|%s|%d|%.0f|%.2f" % [grab_fill.to_html(false), accent_col.to_html(false), txt_col.to_html(false), grab_rad, Tuning.sl_knob_look, Tuning.sl_knob]
 		if _th_last_grab_key != grab_key:
 			_th_last_grab_key = grab_key
-			theme.set_icon("grabber", "HSlider", UiIcons.make_slider_grabber(grab_fill, accent_col, grab_rad, false))
-			theme.set_icon("grabber_highlight", "HSlider", UiIcons.make_slider_grabber(accent_col, txt_col, grab_rad, true))
+			theme.set_icon("grabber", "HSlider", UiIcons.make_slider_grabber(grab_fill, accent_col, grab_rad, false, roundi(Tuning.sl_knob_look), Tuning.sl_knob))
+			theme.set_icon("grabber_highlight", "HSlider", UiIcons.make_slider_grabber(accent_col, txt_col, grab_rad, true, roundi(Tuning.sl_knob_look), Tuning.sl_knob))
 
 		var knob_on: Color = Color.WHITE if (0.299 * accent_col.r + 0.587 * accent_col.g + 0.114 * accent_col.b) < 0.68 else Color(0.10, 0.12, 0.16)
 		var knob_off: Color = txt_col
@@ -9866,10 +9915,20 @@ func _apply_ui_theme_and_icons() -> void:
 			theme.set_icon("checked_disabled", "CheckButton", tgl_on)
 			theme.set_icon("unchecked_disabled", "CheckButton", tgl_off)
 
+		var le_bw := int(pal.get("btn_border_w", bw))
+		for sep_kind: Array in [["VSeparator", true], ["HSeparator", false]]:
+			if not _th_seps.has(sep_kind[0]):
+				var made := theme.get_stylebox("separator", sep_kind[0])
+				_th_seps[sep_kind[0]] = made if made is StyleBoxLine else ThemeDB.get_default_theme().get_stylebox("separator", sep_kind[0])
+			var sl := _th_seps[sep_kind[0]] as StyleBoxLine
+			if sl != null:
+				var mine := sl.duplicate() as StyleBoxLine
+				mine.color = Color(sl.color, clampf(sl.color.a * Tuning.ui_lines, 0.0, 1.0)) if Tuning.ui_lines <= 1.0 else sl.color.lerp(Color(border_col_t, 1.0), (Tuning.ui_lines - 1.0) * 0.5)
+				theme.set_stylebox("separator", sep_kind[0], mine)
 		UiIcons.smooth_stylebox(_th_le_n, detail, w_aa)
 		_th_le_n.bg_color = pal["card_bg"]
 		_th_le_n.border_color = border_col_t
-		_th_le_n.set_border_width_all(bw)
+		_th_le_n.set_border_width_all(le_bw)
 		_th_le_n.set_corner_radius_all(btn_rad)
 		UiIcons.smooth_stylebox(_th_le_f, detail, w_aa)
 		_th_le_f.bg_color = pal["card_bg"]
@@ -9893,13 +9952,17 @@ func _apply_ui_theme_and_icons() -> void:
 				theme.set_color("touch_dragger_color", spt, subtext_col)
 
 		UiIcons.smooth_stylebox(_th_sc_bg, detail, sc_aa)
-		_th_sc_bg.bg_color = Color(pal["tab_inactive_bg"].r, pal["tab_inactive_bg"].g, pal["tab_inactive_bg"].b, 0.45)
+		_th_sc_bg.bg_color = Color(pal["tab_inactive_bg"], clampf(0.45 * Tuning.sb_ink, 0.0, 1.0))
+		_th_sc_bg.content_margin_left = Tuning.sb_width * 0.5
+		_th_sc_bg.content_margin_right = Tuning.sb_width * 0.5
+		_th_sc_bg.content_margin_top = Tuning.sb_width * 0.5
+		_th_sc_bg.content_margin_bottom = Tuning.sb_width * 0.5
 		_th_sc_bg.set_corner_radius_all(sb_rad)
 		UiIcons.smooth_stylebox(_th_sc_grab, detail, sc_aa)
-		_th_sc_grab.bg_color = Color(txt_col.r, txt_col.g, txt_col.b, 0.30)
+		_th_sc_grab.bg_color = Color(txt_col, clampf(0.30 * Tuning.sb_ink, 0.0, 1.0))
 		_th_sc_grab.set_corner_radius_all(sb_rad)
 		UiIcons.smooth_stylebox(_th_sc_grab_h, detail, sc_aa)
-		_th_sc_grab_h.bg_color = Color(accent_col.r, accent_col.g, accent_col.b, 0.72)
+		_th_sc_grab_h.bg_color = Color(accent_col, clampf(0.72 * maxf(Tuning.sb_ink, 0.3), 0.0, 1.0))
 		_th_sc_grab_h.set_corner_radius_all(sb_rad)
 		UiIcons.smooth_stylebox(_th_sc_grab_p, detail, sc_aa)
 		_th_sc_grab_p.bg_color = accent_col
@@ -9958,7 +10021,7 @@ func _apply_ui_theme_and_icons() -> void:
 	var hud_bg: Color = pal["hud_bg"]
 	var border_col: Color = pal["border"]
 	for sb in _hud_styles:
-		_restyle_hud_box(sb, pal.get("bar_bg", hud_bg) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else Color(hud_bg, maxf(hud_bg.a, 0.98)), border_col, bw, hud_rad, sh_sz, sh_off, sh_col)
+		_restyle_hud_box(sb, pal.get("bar_bg", hud_bg) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else pal.get("win_bg", hud_bg), border_col, bw, int(pal.get("bar_radius", hud_rad)) if sb == _toolbox_style_floating or sb == _top_menu_style_floating else hud_rad, sh_sz, sh_off, sh_col)
 	if _toolbox_style_docked != null:
 		_toolbox_style_docked.bg_color = pal["docked_bg"]
 		_toolbox_style_docked.border_color = border_col
@@ -9974,7 +10037,7 @@ func _apply_ui_theme_and_icons() -> void:
 		_single_tab_chip_style.border_color = pal["accent"]
 		_single_tab_chip_style.set_border_width_all(bw)
 		_single_tab_chip_style.border_width_bottom = maxi(2, bw)
-		_single_tab_chip_style.set_corner_radius_all(hud_rad)
+		_single_tab_chip_style.set_corner_radius_all(int(pal.get("tab_radius", hud_rad)))
 		_single_tab_chip_style.shadow_size = sh_sz
 		_single_tab_chip_style.shadow_offset = sh_off
 		_single_tab_chip_style.shadow_color = sh_col
@@ -10006,6 +10069,8 @@ func _apply_ui_theme_and_icons() -> void:
 		tool_popup.refit()
 	_sync_mode_ui()
 	_layout_theme_canvas_badge()
+	if settings_popup != null and settings_popup.visible and _settings_pages != null:
+		_settings_pages.sync()
 
 
 var _title_block: GridContainer
@@ -10245,8 +10310,57 @@ func _cached_tier() -> int:
 	return _tier_cache
 
 
+var _to_fit: Array = []
+
+
+func _fit_new() -> void:
+	var list := _to_fit
+	_to_fit = []
+	for n: Variant in list:
+		if is_instance_valid(n) and (n as Node).is_inside_tree() and is_ancestor_of(n):
+			_fit(n)
+
+
+# Many labels and rows have a size of their own. These follow the settings for text and spacing too.
+func _fit(c: Control) -> void:
+	_fit_one(c, "font_size", Tuning.ui_text, true)
+	if c is Container:
+		for k: String in ["separation", "h_separation", "v_separation"]:
+			_fit_one(c, k, Tuning.ui_gap, false)
+
+
+func _fit_one(c: Control, k: String, much: float, font: bool) -> void:
+	if not (c.has_theme_font_size_override(k) if font else c.has_theme_constant_override(k)):
+		return
+	var now := c.get_theme_font_size(k) if font else c.get_theme_constant(k)
+	var known: Array = c.get_meta("_fit_" + k, [])
+	# [as it was meant, as it was made]. If it is something else by now, that is what is meant.
+	var usual: int = known[0] if known.size() == 2 and known[1] == now else now
+	var want := maxi(7, roundi(usual * much)) if font else roundi(usual * much)
+	if want == now and known.is_empty():
+		return
+	c.set_meta("_fit_" + k, [usual, want])
+	if want != now:
+		if font:
+			c.add_theme_font_size_override(k, want)
+		else:
+			c.add_theme_constant_override(k, want)
+
+
+func _fit_all(n: Node) -> void:
+	if n is Control:
+		_fit(n)
+	for ch in n.get_children(true):
+		if not ch is SubViewport:
+			_fit_all(ch)
+
+
 # Every button gives a little when it is pressed, the same way everywhere.
 func _on_any_node_added(n: Node) -> void:
+	if n is Control and (Tuning.ui_text != 1.0 or Tuning.ui_gap != 1.0):
+		_to_fit.append(n)
+		if _to_fit.size() == 1:
+			_fit_new.call_deferred()
 	if n is Button and not (n is CheckButton or n is CheckBox) and not n.has_meta("_press_fx"):
 		n.set_meta("_press_fx", true)
 		n.button_down.connect(Motion.press.bind(n, true))
@@ -10425,6 +10539,7 @@ func _reset_settings_to_defaults() -> void:
 
 func _after_settings_replaced() -> void:
 	Tuning.take(workspace_settings.get("tuning"))
+	restyle_look.call_deferred()
 	PenDynamics.set_input_curves(workspace_settings.get("pen_curves"))
 	PageAids.load_cfg(workspace_settings.get("aids"))
 	Keymap.take(workspace_settings.get("keys"))
@@ -10680,7 +10795,7 @@ func _setup_tabbar_settings_popup() -> void:
 		_apply_ui_scale(slider_tab_quick_scale.value)
 	)
 
-	chk_tab_compact = CheckButton.new()
+	chk_tab_compact = FineToggle.new()
 	chk_tab_compact.text = "Compact Tabs"
 	chk_tab_compact.focus_mode = Control.FOCUS_NONE
 	chk_tab_compact.toggled.connect(func(on: bool):
@@ -10698,7 +10813,7 @@ func _setup_tabbar_settings_popup() -> void:
 	)
 	v.add_child(chk_tab_compact)
 
-	chk_tab_themed = CheckButton.new()
+	chk_tab_themed = FineToggle.new()
 	chk_tab_themed.text = "Themed Tabs"
 	chk_tab_themed.focus_mode = Control.FOCUS_NONE
 	chk_tab_themed.toggled.connect(func(on: bool):
@@ -10707,7 +10822,7 @@ func _setup_tabbar_settings_popup() -> void:
 	)
 	v.add_child(chk_tab_themed)
 
-	chk_tab_hide_single = CheckButton.new()
+	chk_tab_hide_single = FineToggle.new()
 	chk_tab_hide_single.text = "Hide with One Note"
 	chk_tab_hide_single.focus_mode = Control.FOCUS_NONE
 	chk_tab_hide_single.toggled.connect(func(on: bool):
@@ -10720,7 +10835,7 @@ func _setup_tabbar_settings_popup() -> void:
 	)
 	v.add_child(chk_tab_hide_single)
 
-	chk_tab_show_close = CheckButton.new()
+	chk_tab_show_close = FineToggle.new()
 	chk_tab_show_close.text = "Close Buttons"
 	chk_tab_show_close.focus_mode = Control.FOCUS_NONE
 	chk_tab_show_close.toggled.connect(func(on: bool):
@@ -10731,7 +10846,7 @@ func _setup_tabbar_settings_popup() -> void:
 	)
 	v.add_child(chk_tab_show_close)
 
-	chk_tab_show_rename = CheckButton.new()
+	chk_tab_show_rename = FineToggle.new()
 	chk_tab_show_rename.text = "Rename Buttons"
 	chk_tab_show_rename.focus_mode = Control.FOCUS_NONE
 	chk_tab_show_rename.toggled.connect(func(on: bool):
@@ -10883,31 +10998,31 @@ func _setup_export_pdf_popup() -> void:
 	lbl_export_pdf_mode_desc.add_theme_font_size_override("font_size", 11)
 	ev.add_child(lbl_export_pdf_mode_desc)
 
-	chk_export_pdf_bg = CheckButton.new()
+	chk_export_pdf_bg = FineToggle.new()
 	chk_export_pdf_bg.text = "Include Paper"
 	chk_export_pdf_bg.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_bg.button_pressed = true
 	ev.add_child(chk_export_pdf_bg)
 
-	chk_export_pdf_border = CheckButton.new()
+	chk_export_pdf_border = FineToggle.new()
 	chk_export_pdf_border.text = "Page Margin"
 	chk_export_pdf_border.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_border.button_pressed = true
 	ev.add_child(chk_export_pdf_border)
 
-	chk_export_pdf_const_w = CheckButton.new()
+	chk_export_pdf_const_w = FineToggle.new()
 	chk_export_pdf_const_w.text = "Same Page Width"
 	chk_export_pdf_const_w.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_const_w.button_pressed = false
 	ev.add_child(chk_export_pdf_const_w)
 
-	chk_export_pdf_annotated = CheckButton.new()
+	chk_export_pdf_annotated = FineToggle.new()
 	chk_export_pdf_annotated.text = "Only Pages with Notes"
 	chk_export_pdf_annotated.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_annotated.button_pressed = false
 	ev.add_child(chk_export_pdf_annotated)
 
-	chk_export_pdf_light = CheckButton.new()
+	chk_export_pdf_light = FineToggle.new()
 	chk_export_pdf_light.text = "Light Paper"
 	chk_export_pdf_light.focus_mode = Control.FOCUS_NONE
 	chk_export_pdf_light.button_pressed = true
@@ -10931,7 +11046,7 @@ func _setup_export_pdf_popup() -> void:
 	lbl_sp.text = "Side Margin"
 	lbl_sp.custom_minimum_size = Vector2(90, 0)
 	export_pdf_pad_row.add_child(lbl_sp)
-	slider_export_pdf_side_pad = HSlider.new()
+	slider_export_pdf_side_pad = FineSlider.new()
 	slider_export_pdf_side_pad.min_value = 0.0
 	slider_export_pdf_side_pad.max_value = 240.0
 	slider_export_pdf_side_pad.step = 4.0
@@ -12537,7 +12652,7 @@ func _draw_preset_preview(ctrl: Control, idx: int) -> void:
 		if sb == null:
 			if _preset_pill_styles_by_rad.size() > 64:
 				_preset_pill_styles_by_rad.clear()
-			sb = UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8, 1.0)
+			sb = UiIcons.smooth_stylebox(StyleBoxFlat.new(), 8)
 			sb.bg_color = line_col
 			sb.set_corner_radius_all(rad_i)
 			_preset_pill_styles_by_rad[key] = sb
@@ -12588,16 +12703,24 @@ func _act_on_touch(b: Button, is_active := Callable()) -> void:
 var _choice_box: StyleBoxFlat
 
 
+## After another look or other steps were chosen for sliders.
+func restyle_sliders() -> void:
+	FineSlider.restyle_all()
+	if tool_popup != null and tool_popup.visible:
+		tool_popup.new_layout()
+
+
 ## The one look for "this option is chosen", in the toolbar, in settings and in small windows.
 func _mark_choice(b: Control, on: bool) -> void:
 	if b == null:
 		return
 	if b is Button and not b.has_meta("_on_touch") and ((floating_toolbox != null and floating_toolbox.is_ancestor_of(b)) or (tool_popup != null and tool_popup.is_ancestor_of(b))):
 		_act_on_touch(b)
-	var solid := str(_get_active_theme_def().get("btn_style", "")) == "pop"
-	b.modulate = Color(1, 1, 1, 1.0 if on or solid else 0.8)
+	b.modulate.a = 1.0 if on or _solid_choices() else 0.8
 	if int(b.get_meta("_chosen", -1)) == int(on):
 		return
+	if not b.has_meta("_chosen"):
+		b.add_to_group("_choices")
 	b.set_meta("_chosen", int(on))
 	if not (b is Button):
 		return
@@ -12614,6 +12737,11 @@ func _mark_choice(b: Control, on: bool) -> void:
 		b.flat = bool(b.get_meta("_was_flat", b.flat))
 		for st in ["normal", "hover", "pressed", "hover_pressed"]:
 			b.remove_theme_stylebox_override(st)
+
+
+# A see-through button lets its own hard shadow show and turns gray.
+func _solid_choices() -> bool:
+	return str(_get_active_theme_def().get("btn_style", "")) == "pop"
 
 
 # Hairlines drawn over see-through edges look ragged on low resolution screens. A swatch only
@@ -12633,12 +12761,15 @@ func _rim_swatch(sb: StyleBoxFlat, pal: Dictionary) -> void:
 
 
 func _hairlines() -> bool:
-	return bool(workspace_settings.get("thin_outlines", true))
+	return roundi(Tuning.ui_border) == 2 or bool(workspace_settings.get("thin_outlines", true))
 
 
 func _style_choice_box() -> void:
 	if _choice_box == null:
 		return
+	var dim := 1.0 if _solid_choices() else 0.8
+	for b in get_tree().get_nodes_in_group("_choices") if is_inside_tree() else []:
+		(b as Control).modulate.a = 1.0 if int(b.get_meta("_chosen", 0)) == 1 else dim
 	var pal := _get_active_theme_def()
 	UiThemes.shape_choice(_choice_box, pal, _hairlines())
 
@@ -12979,19 +13110,8 @@ func _sync_toolbar() -> void:
 	var theme_border: Color = theme_pal.get("border", Color(1, 1, 1, 0.25))
 
 	if btn_finger_draw != null:
-		if active_c.finger_draw_mode:
-			var fd_sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-			fd_sb.bg_color = Color(theme_accent.r, theme_accent.g, theme_accent.b, 0.22)
-			fd_sb.border_color = theme_accent
-			fd_sb.set_border_width_all(2)
-			fd_sb.set_corner_radius_all(theme_btn_rad)
-			btn_finger_draw.add_theme_stylebox_override("normal", fd_sb)
-			btn_finger_draw.add_theme_stylebox_override("hover", fd_sb)
-			btn_finger_draw.modulate = Color.WHITE
-		else:
-			btn_finger_draw.remove_theme_stylebox_override("normal")
-			btn_finger_draw.remove_theme_stylebox_override("hover")
-			btn_finger_draw.modulate = Color(1, 1, 1, 0.65)
+		_mark_choice(btn_finger_draw, active_c.finger_draw_mode)
+		btn_finger_draw.modulate = Color.WHITE if active_c.finger_draw_mode else Color(1, 1, 1, 1.0 if _solid_choices() else 0.65)
 		btn_finger_draw.tooltip_text = "Draw with Finger: On" if active_c.finger_draw_mode else "Draw with Finger: Off"
 
 	if UiIcons.set_tool_colors(active_c._safe_color(active_c.color_index), active_c._safe_color(active_c.highlighter_color_index)):
@@ -13436,6 +13556,8 @@ func _rebuild_tabs_ui() -> void:
 	var sc_h := _get_tab_scroll_height()
 	if tab_scroll != null:
 		tab_scroll.custom_minimum_size.y = sc_h
+	if tab_strip != null:
+		tab_strip.add_theme_constant_override("separation", roundi(Tuning.ui_tab_gap))
 	if btn_new_tab != null:
 		btn_new_tab.custom_minimum_size = Vector2(26, 26) if compact_tabs else Vector2(38, 36)
 		btn_new_tab.add_theme_font_size_override("font_size", 14 if compact_tabs else 16)
@@ -13460,7 +13582,7 @@ func _rebuild_tabs_ui() -> void:
 		edit_pdf_page.custom_minimum_size.y = 22.0 if compact_tabs else 26.0
 	var show_ren_btn := bool(workspace_settings.get("tab_show_rename_btn", true))
 	var show_cls_btn := bool(workspace_settings.get("tab_show_close_btn", true))
-	var tab_font_sz := 13 if compact_tabs else 15
+	var tab_font_sz := maxi(8, roundi(Tuning.ui_tab_text) - (2 if compact_tabs else 0))
 	var tab_icon_px := 13.0 if compact_tabs else 15.0
 	var tab_btn_sz := Vector2(22, 22) if compact_tabs else Vector2(28, 28)
 
@@ -13484,8 +13606,9 @@ func _rebuild_tabs_ui() -> void:
 			pill.size_flags_vertical = Control.SIZE_SHRINK_END
 		ps.content_margin_left = 8 if compact_tabs else 14
 		ps.content_margin_right = 5 if compact_tabs else 8
-		ps.content_margin_top = 2 if compact_tabs else 6
-		ps.content_margin_bottom = 2 if compact_tabs else 6
+		var tab_v := maxf(0.0, (2.0 if compact_tabs else 6.0) + Tuning.ui_tab_h * 0.5)
+		ps.content_margin_top = tab_v
+		ps.content_margin_bottom = tab_v
 		pill.add_theme_stylebox_override("panel", ps)
 
 		var hb := HBoxContainer.new()
@@ -14031,12 +14154,8 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 	if is_np:
 		var np_imp = _get_np_importer_script()
 		var res: Dictionary = np_imp.import_np_into_canvas(c, pdf_path)
-		var cb: Rect2 = res.get("content_bounds", Rect2())
 		c.zoom = 0.8
-		if cb.has_area():
-			c.origin = cb.position - Vector2(40.0, 40.0)
-		else:
-			c.origin = Vector2.ZERO
+		c.origin = res.get("start", Vector2.ZERO) - Vector2(40.0, 40.0)
 	else:
 		c.import_pdf_file(pdf_path)
 		c.origin = Vector2.ZERO
@@ -14599,6 +14718,7 @@ func _load_workspace() -> void:
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
 		Tuning.take(workspace_settings.get("tuning"))
+		restyle_look.call_deferred()
 		PenDynamics.set_input_curves(workspace_settings.get("pen_curves"))
 		_offer_toolbox()
 		PageAids.load_cfg(workspace_settings.get("aids"))
@@ -15180,7 +15300,7 @@ func _draw_preset_badge(ov: Control) -> void:
 	if bool(st.get("line_dashed", false)):
 		var w3 := (x1 - x0) / 5.0
 		parts = [[x0, x0 + w3], [x0 + w3 * 2.0, x0 + w3 * 3.0], [x0 + w3 * 4.0, x1]]
-	var bar := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+	var bar := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6)
 	bar.bg_color = Color(col, clampf(float(pr.get("opacity", 1.0)) + 0.25, 0.4, 1.0))
 	bar.set_corner_radius_all(int(h * 0.5) if int(_get_active_theme_def().get("btn_radius", 6)) > 2 else 0)
 	for p in parts:
@@ -15197,7 +15317,7 @@ func _draw_fill_mark(ov: Control, icon: String, mid: Vector2, px: float, col: Co
 			var t := PackedVector2Array([mid + Vector2(0, -6.5) * k, mid + Vector2(7.2, 6.6) * k, mid + Vector2(-7.2, 6.6) * k])
 			ov.draw_colored_polygon(t, col)
 		"shape_rect", "shape_rect_rounded":
-			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6, 1.0)
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 6)
 			sb.bg_color = col
 			sb.set_corner_radius_all(int((1.5 if icon == "shape_rect" else 4.0) * k))
 			ov.draw_style_box(sb, Rect2(mid - Vector2(7.4, 7.4) * k, Vector2(14.8, 14.8) * k))

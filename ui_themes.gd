@@ -188,6 +188,99 @@ static func with_accent(pal: Dictionary, hex: String) -> Dictionary:
 	return out
 
 
+# ---------------------------------------------------------------- One's own look on top of the theme
+
+const Tuning := preload("res://tuning.gd")
+const BTN_LOOKS := ["", "flat", "outline", "pill", "chunky", "raised", "pop"]
+const TAB_LOOKS := ["", "box", "folder", "line", "marks", "pill"]
+const CHOICE_LOOKS := ["", "fill", "tint", "rim", "line"]
+const SURFACES := ["hud_bg", "bar_bg", "docked_bg", "tab_bg", "tab_active_bg", "tab_inactive_bg", "btn_bg", "btn_hover", "browser_bg", "sidebar_bg", "panel_bg", "card_bg"]
+
+
+# Square themes get round corners too when asked for.
+static func _rounder(r: float, m: float) -> int:
+	return roundi(r * m if m <= 1.0 else maxf(r, 4.0) * m)
+
+
+## The theme with everything from the settings under Interface worked in. Whatever draws a part of the app
+## takes its colors and sizes from the result, so each setting reaches all of it.
+static func tuned(pal: Dictionary) -> Dictionary:
+	var d := pal.duplicate()
+	var light := bool(d.get("is_light", false))
+	var acc := Color(d["accent"], 1.0)
+	# Corners. Each kind of thing has its own value on top of the one for all.
+	var all := Tuning.ui_round
+	var hud := float(d.get("hud_radius", 10))
+	d["bar_radius"] = _rounder(hud, all * Tuning.ui_round_bar)
+	d["card_radius"] = _rounder(minf(hud, 10.0), all * Tuning.ui_round_win)
+	d["pill_radius"] = roundi(40.0 * minf(1.0, all * Tuning.ui_round_btn))
+	for e: Array in [["hud_radius", 10, all * Tuning.ui_round_win], ["btn_radius", 6, all * Tuning.ui_round_btn], ["tab_radius", 7, all * Tuning.ui_round_tab]]:
+		d[e[0]] = _rounder(float(d.get(e[0], e[1])), e[2])
+	for e: Array in [["bar_corners", "hud_corners", all * Tuning.ui_round_bar], ["btn_corners", "btn_corners", all * Tuning.ui_round_btn], ["hud_corners", "hud_corners", all * Tuning.ui_round_win]]:
+		if pal.has(e[1]):
+			d[e[0]] = (pal[e[1]] as Array).map(func(x: float) -> int: return roundi(x * e[2]))
+	# Colors
+	if Tuning.ui_tint > 0.0 or Tuning.ui_sat != 1.0 or Tuning.ui_light != 0.0:
+		for k: String in SURFACES:
+			if d.has(k):
+				var c: Color = d[k]
+				var n := Color(c, 1.0).lerp(acc, Tuning.ui_tint * (0.6 if light else 0.5))
+				n = Color.from_hsv(n.h, clampf(n.s * Tuning.ui_sat, 0.0, 1.0), n.v)
+				n = n.lerp(Color.WHITE if Tuning.ui_light > 0.0 else Color.BLACK, absf(Tuning.ui_light))
+				d[k] = Color(n, c.a)
+	if Tuning.ui_contrast > 0.0:
+		var k := Tuning.ui_contrast
+		var ink := Color.BLACK if light else Color.WHITE
+		d["text"] = (d["text"] as Color).lerp(ink, k)
+		d["subtext"] = Color(d.get("subtext", d["border"])).lerp(Color(ink, 0.9), k * 0.8)
+		var b: Color = d["border"]
+		d["border"] = Color(Color(b, 1.0).lerp(ink, k * 0.8), lerpf(b.a, 1.0, k * 0.7))
+		for s: String in ["hud_bg", "docked_bg", "card_bg", "browser_bg"]:
+			d[s] = (d[s] as Color).lerp(Color(Color.WHITE if light else Color.BLACK, (d[s] as Color).a), k * 0.5)
+		if str(d.get("icon_hex", "")) != "":
+			d["icon_hex"] = "#" + Color.html(str(d["icon_hex"])).lerp(ink, k).to_html(false)
+	# Outlines
+	var border: Color = d["border"]
+	d["border"] = Color(border, clampf(border.a * Tuning.ui_border_ink, 0.0, 1.0)) if Tuning.ui_border_ink <= 1.0 else Color(Color(border, 1.0).lerp(Color.BLACK if light else Color.WHITE, (Tuning.ui_border_ink - 1.0) * 0.3), clampf(border.a * Tuning.ui_border_ink, 0.0, 1.0))
+	d["line"] = Color(d["border"], clampf(maxf(0.0, border.a) * Tuning.ui_lines, 0.0, 1.0))
+	if Tuning.ui_border > 0.5:
+		d["border_w"] = roundi(Tuning.ui_border) - 1
+	if Tuning.ui_border_btn > 0.5:
+		d["btn_border_w"] = roundi(Tuning.ui_border_btn) - 1
+	# How much shines through
+	var win: Color = d["hud_bg"]
+	d["bar_bg"] = Color(d.get("bar_bg", win), Color(d.get("bar_bg", win)).a * Tuning.ui_solid_bar)
+	d["win_bg"] = Color(win, maxf(win.a, 0.98) * Tuning.ui_solid)
+	d["menu_bg"] = Color(win, Tuning.ui_solid_menu)
+	d["btn_bg"] = Color(d["btn_bg"], (d["btn_bg"] as Color).a * Tuning.ui_solid_btn)
+	d["group_bg"] = Color(1, 1, 1, clampf(0.5 * Tuning.ui_card, 0.0, 1.0)) if light and Tuning.ui_card <= 1.0 else (Color(0, 0, 0, 0.035 * (Tuning.ui_card - 1.0)).blend(Color(1, 1, 1, 0.5)) if light else Color(0, 0, 0, clampf(0.17 * Tuning.ui_card, 0.0, 0.6)))
+	# Shadows
+	var size := float(d.get("shadow_size", 0))
+	var col: Color = d.get("shadow_color", Color(0, 0, 0, 0))
+	if Tuning.ui_shadow > 1.0 and (size < 2.0 or col.a < 0.02) and str(d.get("btn_style", "")) != "pop":
+		# This theme has none that could grow.
+		size = 6.0 * (Tuning.ui_shadow - 1.0)
+		d["shadow_offset"] = Vector2(0, 2.0 + size * 0.25)
+		col = Color(0, 0, 0, maxf(col.a, 0.22 if light else 0.4))
+	else:
+		size *= Tuning.ui_shadow
+		d["shadow_offset"] = Vector2(d.get("shadow_offset", Vector2.ZERO)) * minf(2.0, Tuning.ui_shadow)
+	d["shadow_size"] = roundi(size)
+	d["shadow_color"] = Color(col, clampf(col.a * Tuning.ui_shadow_ink, 0.0, 1.0))
+	# Shapes
+	var bl := clampi(roundi(Tuning.ui_btn), 0, BTN_LOOKS.size() - 1)
+	if bl > 0:
+		d["btn_style"] = BTN_LOOKS[bl]
+	var tl := clampi(roundi(Tuning.ui_tab), 0, TAB_LOOKS.size() - 1)
+	if tl > 0:
+		d["tab_look"] = TAB_LOOKS[tl]
+		d["tab_style"] = TAB_LOOKS[tl] if tl in [2, 3, 4] else ""
+	var cl := clampi(roundi(Tuning.ui_choice), 0, CHOICE_LOOKS.size() - 1)
+	if cl > 0:
+		d["choice_look"] = CHOICE_LOOKS[cl]
+	return d
+
+
 static func set_corners(sb: StyleBoxFlat, pal: Dictionary, key: String, rad: int) -> void:
 	var four: Variant = pal.get(key)
 	if four is Array and rad > 0:
@@ -223,17 +316,24 @@ static func shape_button(sb: StyleBoxFlat, state: String, pal: Dictionary, bw: i
 			sb.set_border_width_all(1)
 			sb.border_color = pal["accent"] if state in ["hover", "pressed"] else Color(pal["border"], (pal["border"] as Color).a * 0.55)
 		"pill":
-			sb.set_corner_radius_all(40)
+			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
 			sb.set_border_width_all(0)
 		"pop":
-			sb.set_border_width_all(2)
+			sb.set_border_width_all(int(pal.get("btn_border_w", 2)))
 			sb.border_color = pal["border"]
-			sb.shadow_size = 0 if down or state == "disabled" else 1
+			# The hard shadow would show through and turn a see-through button gray.
+			sb.shadow_size = 0 if down or state == "disabled" or sb.bg_color.a < 0.95 else 1
 			sb.shadow_offset = Vector2(2, 2)
 			sb.shadow_color = pal["shadow_color"]
 			return
 		_:
 			sb.set_border_width_all(bw)
+	if pal.has("btn_border_w"):
+		sb.set_border_width_all(int(pal["btn_border_w"]))
+		if state in ["hover", "pressed"]:
+			sb.border_color = pal["accent"]
+		elif sb.bg_color.a < 0.05 or str(pal.get("btn_style", "")) in ["raised", "chunky", "pill"]:
+			sb.border_color = pal["border"]
 
 
 ## How "this one is chosen" looks: the same everywhere in a theme, built like its buttons and
@@ -248,6 +348,36 @@ static func shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -
 	sb.skew = Vector2.ZERO
 	sb.border_blend = false
 	sb.shadow_size = 0
+	var ink := Tuning.ui_choice_ink
+	if pal.has("choice_look"):
+		if str(pal.get("btn_style", "")) == "pill":
+			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
+		sb.border_color = acc
+		match str(pal["choice_look"]):
+			"fill":
+				sb.bg_color = Color(acc, clampf(0.72 * ink, 0.1, 1.0))
+				sb.set_border_width_all(0)
+			"tint":
+				sb.bg_color = Color(acc, clampf(0.22 * ink, 0.04, 1.0))
+				sb.set_border_width_all(0)
+			"rim":
+				sb.bg_color = Color(acc, clampf(0.05 * ink, 0.0, 1.0))
+				sb.set_border_width_all(clampi(roundi(2.0 * ink), 1, 4))
+			"line":
+				sb.bg_color = Color(acc, clampf(0.08 * ink, 0.0, 1.0))
+				sb.set_border_width_all(0)
+				sb.border_width_bottom = clampi(roundi(3.0 * ink), 1, 5)
+				sb.corner_radius_bottom_left = 0
+				sb.corner_radius_bottom_right = 0
+		return
+	_shape_choice(sb, pal, hairlines, acc, light, bw, base)
+	if ink < 1.0:
+		sb.bg_color = Color(base, (pal["btn_bg"] as Color).a).lerp(sb.bg_color, ink)
+	elif ink > 1.0:
+		sb.bg_color = sb.bg_color.lerp(acc, (ink - 1.0) * 0.8)
+
+
+static func _shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines: bool, acc: Color, light: bool, bw: int, base: Color) -> void:
 	match str(pal.get("btn_style", "")):
 		"pop":
 			sb.bg_color = acc.lerp(Color.WHITE, 0.32) if light else acc.lerp(Color.BLACK, 0.18)
@@ -260,7 +390,7 @@ static func shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -
 			# No outline: around a full circle it never lines up with the fill.
 			sb.bg_color = acc.lerp(Color.WHITE, 0.52) if light else acc.lerp(Color(pal["hud_bg"], 1.0), 0.42)
 			sb.set_border_width_all(0)
-			sb.set_corner_radius_all(40)
+			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
 			if not light:
 				sb.shadow_size = 5
 				sb.shadow_offset = Vector2.ZERO
@@ -306,7 +436,7 @@ static func shape_tab(sb: StyleBoxFlat, pal: Dictionary, state: String) -> void:
 	sb.border_color = pal["accent"] if open else (Color(pal["accent"], 0.65) if state == "side" else pal["border"])
 	sb.set_border_width_all(bw)
 	sb.set_corner_radius_all(rad)
-	match str(pal.get("btn_style", "")):
+	match "" if pal.has("tab_look") and pal["tab_look"] != "pill" else ("pill" if pal.has("tab_look") else str(pal.get("btn_style", ""))):
 		"pop":
 			sb.border_color = pal["border"]
 			sb.set_border_width_all(2)
@@ -321,6 +451,10 @@ static func shape_tab(sb: StyleBoxFlat, pal: Dictionary, state: String) -> void:
 			return
 		"pill":
 			sb.set_border_width_all(0)
+			if pal.has("tab_look"):
+				sb.set_corner_radius_all(int(40.0 * minf(1.0, Tuning.ui_round * Tuning.ui_round_tab)))
+				if open:
+					sb.bg_color = Color(pal["accent"], 1.0).lerp(Color(pal["hud_bg"], 1.0), 0.45)
 			if open:
 				var acc := Color(pal["accent"], 1.0)
 				sb.shadow_size = 7
@@ -353,8 +487,8 @@ static func shape_tab(sb: StyleBoxFlat, pal: Dictionary, state: String) -> void:
 			sb.border_color = Color(pal["accent"], 0.95) if open else Color(pal["border"], (pal["border"] as Color).a * 0.6)
 		_:
 			sb.border_width_bottom = maxi(2, bw) if open else bw
-			sb.corner_radius_bottom_left = maxi(0, rad - 2)
-			sb.corner_radius_bottom_right = maxi(0, rad - 2)
+			sb.corner_radius_bottom_left = maxi(0, rad - 2 if rad < 9 else rad)
+			sb.corner_radius_bottom_right = maxi(0, rad - 2 if rad < 9 else rad)
 			if open:
 				sb.shadow_size = int(pal.get("shadow_size", 0))
 				sb.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
@@ -464,32 +598,33 @@ static func _scan(ci: Control, r: Rect2, col: Color, a: float) -> void:
 ## A faint pattern on toolbars and windows, between their background and what is on them.
 static func paint_surface(ci: Control, pal: Dictionary, is_bar := false) -> void:
 	var kind := str(pal.get("surface", ""))
-	if kind == "":
+	var much := Color(1, 1, 1, Tuning.ui_pattern)
+	if kind == "" or much.a <= 0.0:
 		return
 	var bw := float(pal.get("border_w", 1))
 	var r := Rect2(Vector2.ONE * bw, ci.size - Vector2.ONE * bw * 2.0)
 	match kind:
 		"grid":
 			var hx := "#" + Color(pal["border"], 1.0).to_html(false)
-			ci.draw_texture_rect(_tile("surfgrid|" + hx, 60, 60, "<path d=\"M12.5 0v60M24.5 0v60M36.5 0v60M48.5 0v60M0 12.5h60M0 24.5h60M0 36.5h60M0 48.5h60\" stroke=\"%s\" stroke-opacity=\".055\"/><path d=\"M.5 0v60M0 .5h60\" stroke=\"%s\" stroke-opacity=\".14\"/>" % [hx, hx]), r, true)
+			ci.draw_texture_rect(_tile("surfgrid|" + hx, 60, 60, "<path d=\"M12.5 0v60M24.5 0v60M36.5 0v60M48.5 0v60M0 12.5h60M0 24.5h60M0 36.5h60M0 48.5h60\" stroke=\"%s\" stroke-opacity=\".055\"/><path d=\"M.5 0v60M0 .5h60\" stroke=\"%s\" stroke-opacity=\".14\"/>" % [hx, hx]), r, true, much)
 			# An inner frame, like the border of a drawing sheet.
 			if not is_bar:
-				ci.draw_rect(r.grow(-3.0), Color(pal["border"], 0.22), false, 1.0)
+				ci.draw_rect(r.grow(-3.0), Color(pal["border"], minf(1.0, 0.22 * much.a)), false, 1.0)
 		"halftone":
 			var light := bool(pal.get("is_light", false))
 			var t := _halftone(Color(1, 1, 1, 0.55) if is_bar and light else (Color(1.0, 0.80, 0.10, 0.5) if light else Color(pal["accent"], 0.22)), 7 if is_bar else 12, 2.7)
 			var th := minf(t.get_height(), r.size.y)
-			ci.draw_texture_rect(t, Rect2(r.position.x + 3, r.end.y - th, r.size.x - 6, th), true)
+			ci.draw_texture_rect(t, Rect2(r.position.x + 3, r.end.y - th, r.size.x - 6, th), true, much)
 		"glass":
 			var g := _gradient("glass", [Color(1, 1, 1, 0.10), Color(1, 1, 1, 0.0)], true)
 			var rad := float(pal.get("hud_radius", 10))
-			ci.draw_texture_rect(g, Rect2(r.position.x + rad, r.position.y, r.size.x - rad * 2.0, minf(28.0, r.size.y)), false)
+			ci.draw_texture_rect(g, Rect2(r.position.x + rad, r.position.y, r.size.x - rad * 2.0, minf(28.0, r.size.y)), false, much)
 		"bevel":
 			var hi := (pal["btn_bg"] as Color).lightened(0.55 if bool(pal.get("is_light", false)) else 0.25)
 			ci.draw_rect(Rect2(r.position, Vector2(r.size.x, 2)), hi)
 			ci.draw_rect(Rect2(r.position, Vector2(2, r.size.y)), hi)
 		"scan":
-			_scan(ci, r, pal["accent"], 0.045)
+			_scan(ci, r, pal["accent"], 0.045 * much.a)
 
 
 static func _svg_tex(key: String, svg: String) -> Texture2D:

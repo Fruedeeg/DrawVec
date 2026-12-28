@@ -442,7 +442,7 @@ func _draw_ruler(o: CanvasItem, f: Font) -> void:
 	sb.bg_color = _glass()
 	sb.border_color = Color(0.5, 0.52, 0.56, 0.9)
 	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(5)
+	sb.set_corner_radius_all(UiIcons.soft(5))
 	o.draw_style_box(sb, Rect2(-half, half * 2.0))
 	_scale(o, f, Vector2(-half.x + 12.0, -half.y), Vector2.RIGHT, Vector2.DOWN, half.x * 2.0 - 24.0)
 	var m := _marks()

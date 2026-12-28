@@ -113,7 +113,7 @@ func _draw_bar() -> void:
 		sb.bg_color = Color(pal.get("hud_bg", Color.BLACK), 0.92)
 		sb.border_color = Color(pal.get("accent", Color.SKY_BLUE), 0.85)
 		sb.set_border_width_all(1)
-		sb.set_corner_radius_all(5)
+		sb.set_corner_radius_all(UiIcons.soft(5))
 		_bar.draw_style_box(sb, r)
 		_bar.draw_string(f, r.position + Vector2(6, 14), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, pal.get("text", Color.WHITE))
 

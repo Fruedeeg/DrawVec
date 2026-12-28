@@ -152,16 +152,7 @@ static func _now(look: Dictionary, k: String, sense: Dictionary) -> float:
 	for e: Array in (look.get("by", {}) as Dictionary).get(k, []):
 		if not sense.has(e[0]):
 			continue
-		var x: float = sense[e[0]]
-		if e.size() > 3:
-			x = Brush._on_curve(Brush.Curves.table(e[3]) if e[3][0] is Array else e[3], x)
-		elif float(e[2]) != 0.0:
-			x = pow(x, pow(4.0, -float(e[2])))
-		var a := float(e[1])
-		if k == "turn":
-			v += 360.0 * a * x
-		else:
-			v *= 1.0 - absf(a) + absf(a) * (x if a > 0.0 else 1.0 - x)
+		v = Brush.pushed(k, v, [e], func(what: String) -> float: return sense[what])
 	return v
 
 

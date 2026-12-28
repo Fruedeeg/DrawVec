@@ -286,7 +286,7 @@ func _tag(o: CanvasItem, f: Font, at: Vector2, text: String) -> void:
 	at = at.clamp(Vector2(4, 4), (c.size - Vector2(w + 4, 28)).max(Vector2(4, 4)))
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.1, 0.12, 0.16, 0.85)
-	sb.set_corner_radius_all(6)
+	sb.set_corner_radius_all(UiIcons.soft(6))
 	o.draw_style_box(sb, Rect2(at, Vector2(w, 24)))
 	o.draw_string(f, at + Vector2(8, 17), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color.WHITE)
 
@@ -591,7 +591,7 @@ func draw_whole(k: String) -> void:
 	s.widths.resize(pts.size())
 	s.widths.fill(c.brush_size)
 	if not c.pen_look.is_empty() and Brush.value(c.pen_look, "pick") <= 0.0:
-		s.look = c.pen_look.duplicate(true)
+		s.look = Brush.for_stroke(c.pen_look, func(_what: String) -> float: return 0.5).duplicate(true)
 		s.look_seed = randi() & 1023
 		s.look_full = c.brush_size
 	s.finalize()

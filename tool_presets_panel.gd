@@ -600,8 +600,18 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 	var tones := PackedByteArray()
 	var tone := -1.0
 	var sense := {}
-	for k in PenDynamics.Brush.channels(st.get("pen_look", {})):
+	var Brush := PenDynamics.Brush
+	var full_look: Dictionary = Brush.tidy(st["pen_look"]) if st.get("pen_look") is Dictionary else {}
+	var links: Dictionary = full_look.get("by", {})
+	for k in Brush.channels(full_look):
 		sense[k] = PackedByteArray()
+	# What the inputs say right now, for settings of the pen that follow one.
+	var says := {"pressure": 0.6, "speed": 0.4, "tilt": 0.3, "wide": 1.0, "at": pts[0]}
+	var drive := func(what: String) -> float:
+		return says[what] if says.has(what) else (Brush.outer_input(what, full_look, says.get("way", 0.0), says.get("ang", 0.0), says["at"], says["wide"], seed_no) if not Brush.INPUTS[what][2] else 0.5)
+	var with := func(key: String, v: float) -> float:
+		return Brush.pushed(key, v, links[key], drive) if links.has(key) else v
+	var fixed := {}
 	for i in pts.size():
 		var t := i / float(maxi(1, n))
 		var raw := raws[i]
@@ -613,7 +623,17 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 		var v := vs[i]
 		var tilt := tilts[i]
 		var p := PenDynamics.shape_pressure(raw, curve)
-		var tw := PenDynamics.compute_width(size, mode, strength, min_p, use_p, p, true, v, ang, tilt, float(st.get("nib_angle_deg", 45.0)), curv, (v - last_v) * 60.0, run, 0.0, false, st.get("width_mix", {}))
+		if not links.is_empty():
+			says.merge({"pressure": p if use_p else 0.6, "speed": clampf(v / PenDynamics.Tuning.speed_full, 0.0, 1.0), "tilt": clampf(tilt.length(), 0.0, 1.0), "lean": fposmod(t * 0.5 + 0.1, 1.0), "roll": fposmod(t * 0.5 + 0.1, 1.0),
+				"bend": clampf(curv / 0.06, 0.0, 1.0), "time": t, "way": run / maxf(size, 0.01), "ang": ang, "at": pts[i]}, true)
+			if i == mini(5, n):
+				for key: String in ["pen_taper", "pen_taper_len", "pen_fill", "pen_dash", "pen_gap"]:
+					fixed[key] = with.call(key, 1.0)
+				fixed["look"] = Brush.for_stroke(full_look, drive)
+			slope = PenDynamics.width_slope_for_mode(mode) * pow(6.0, with.call("pen_react", float(st.get("width_response", 0.5))) * 2.0 - 1.0) * size
+		var tw := PenDynamics.compute_width(size, mode, with.call("pen_press", strength), with.call("pen_least", min_p), use_p, p, true, v, ang, tilt, with.call("pen_nib", float(st.get("nib_angle_deg", 45.0))), curv, (v - last_v) * 60.0, run, 0.0, false, st.get("width_mix", {}))
+		tw *= with.call("pen_size", 1.0)
+		says["wide"] = tw / maxf(size, 0.01)
 		last_v = v
 		w = tw if w < 0.0 else clampf(tw, w - slope * d.length(), w + slope * d.length())
 		ws[i] = w
@@ -640,7 +660,7 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 			var k := PenDynamics.ink_tone(fx, float(st.get("ink_strength", 1.0)), p if use_p else 0.6, v, ang, tilt, run, float(st.get("ink_length", 300.0)))
 			tone = k if tone < 0.0 or fx in [3, 4, 5, 8] else lerpf(tone, k, 0.4)
 			tones.append(clampi(roundi(tone * 255.0), 0, 255))
-	ws = PenDynamics.apply_stroke_taper(pts, ws, int(st.get("stroke_taper_mode", 0)), float(st.get("stroke_taper_strength", 1.0)), 1.0, float(st.get("stroke_taper_length", 1.0)))
+	ws = PenDynamics.apply_stroke_taper(pts, ws, int(st.get("stroke_taper_mode", 0)), float(st.get("stroke_taper_strength", 1.0)) * float(fixed.get("pen_taper", 1.0)), 1.0, float(st.get("stroke_taper_length", 1.0)) * float(fixed.get("pen_taper_len", 1.0)))
 	var s := Stroke.new()
 	s.points = pts
 	s.widths = ws
@@ -651,7 +671,7 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 		s.color2 = PenDynamics.second_color(col, str(st.get("ink_color2", "light")))
 	var look: Variant = st.get("pen_look")
 	if look is Dictionary and not look.is_empty():
-		s.look = PenDynamics.Brush.tidy(look)
+		s.look = fixed.get("look", Brush.for_stroke(full_look, drive))
 		s.look_seed = seed_no
 		s.look_full = size
 		s.sense = sense
@@ -660,9 +680,9 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 		s.seal_look()
 		s.on_dark = st.has("_dark")
 	s.is_dashed = bool(st.get("line_dashed", false))
-	s.dash_scale = dash_scale
-	s.gap_scale = gap_scale
-	s.fill_alpha = float(st.get("fill_opacity", 0.5)) if bool(st.get("pen_fill_enabled", false)) else 0.0
+	s.dash_scale = dash_scale * float(fixed.get("pen_dash", 1.0))
+	s.gap_scale = gap_scale * float(fixed.get("pen_gap", 1.0))
+	s.fill_alpha = float(st.get("fill_opacity", 0.5)) * float(fixed.get("pen_fill", 1.0)) if bool(st.get("pen_fill_enabled", false)) else 0.0
 	return s
 
 

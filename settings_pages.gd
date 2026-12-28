@@ -2,6 +2,7 @@ extends RefCounted
 ## What is on the pages of the settings window. Tool settings are not here: they live in the
 ## window of each tool, those of the toolbar and the tab bar in theirs.
 
+const FineToggle := preload("res://fine_toggle.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const Motion := preload("res://motion.gd")
 const SwatchRow := preload("res://swatch_row.gd")
@@ -73,8 +74,8 @@ func card(page: VBoxContainer, title: String) -> VBoxContainer:
 	pc.add_theme_stylebox_override("panel", sb)
 	_sync.append(func():
 		var pal: Dictionary = ws._get_active_theme_def()
-		sb.bg_color = Color(1, 1, 1, 0.5) if bool(pal.get("is_light", false)) else Color(0, 0, 0, 0.17)
-		sb.set_corner_radius_all(mini(12, int(pal.get("hud_radius", 10))))
+		sb.bg_color = pal.get("group_bg", Color(0, 0, 0, 0.17))
+		sb.set_corner_radius_all(int(pal.get("card_radius", 10)))
 		var bw := int(pal.get("border_w", 1))
 		sb.set_border_width_all(1 if bw > 1 or int(pal.get("hud_radius", 10)) == 0 else 0)
 		sb.border_color = Color(pal["border"], 0.35)
@@ -83,6 +84,7 @@ func card(page: VBoxContainer, title: String) -> VBoxContainer:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 4)
 	pc.add_child(v)
+	v.set_meta("title", title)
 	if title != "":
 		var l := Label.new()
 		l.text = title
@@ -110,7 +112,7 @@ func row(box: VBoxContainer, text: String) -> HBoxContainer:
 
 
 func toggle(box: VBoxContainer, text: String, now: Callable, on_set: Callable, tip := "") -> CheckButton:
-	var b := CheckButton.new()
+	var b := FineToggle.new()
 	b.text = text
 	b.tooltip_text = tip
 	b.focus_mode = Control.FOCUS_NONE
@@ -137,6 +139,7 @@ func put(key: String, value: Variant) -> void:
 func slider(box: VBoxContainer, text: String, lo: float, hi: float, step: float, now: Callable, on_set: Callable, fmt: Callable) -> Dictionary:
 	var r: Dictionary = ws._add_labeled_slider(box, text, lo, hi, step, lo, func(_v2: float): pass)
 	var s: HSlider = r["slider"]
+	s.text_of = fmt
 	s.value_changed.connect(func(x: float):
 		r["val"].text = fmt.call(x)
 		if not _busy:
@@ -392,12 +395,12 @@ func _theme_tile(tid: String) -> Button:
 		var r := Rect2(3, 3, b.size.x - 6, b.size.y - 24)
 		var bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		bg.bg_color = Color(pal["browser_bg"], 1.0)
-		bg.set_corner_radius_all(8)
+		bg.set_corner_radius_all(UiIcons.soft(8))
 		if on or b.is_hovered():
 			bg.border_color = Color(now["accent"], 1.0 if on else 0.4)
 			bg.set_border_width_all(3)
 			bg.set_expand_margin_all(3)
-			bg.set_corner_radius_all(11)
+			bg.set_corner_radius_all(UiIcons.soft(11))
 		b.draw_style_box(bg, r)
 		var pat := UiThemes.pattern(pal)
 		if pat != null:
@@ -407,7 +410,7 @@ func _theme_tile(tid: String) -> Button:
 		bar.bg_color = Color(pal.get("bar_bg", pal["hud_bg"]), 1.0)
 		bar.border_color = pal["border"]
 		bar.set_border_width_all(bw)
-		UiThemes.set_corners(bar, pal, "hud_corners", mini(12, int(pal["hud_radius"])))
+		UiThemes.set_corners(bar, pal, "hud_corners", int(pal.get("card_radius", 10)))
 		if bw > 1:
 			bar.shadow_size = int(pal["shadow_size"])
 			bar.shadow_offset = (pal["shadow_offset"] as Vector2) * 0.6
@@ -830,6 +833,20 @@ func _general(p: VBoxContainer) -> void:
 	, "While you zoom")
 	tune(pg, "notice_top")
 
+	var f := card(p, "Sliders and Numbers")
+	tune(f, "slider_field")
+	for k: String in ["slider_arrows", "slider_bar", "slider_type"]:
+		var had := f.get_child_count()
+		tune(f, k)
+		for i in range(had, f.get_child_count()):
+			var line: Control = f.get_child(i)
+			_sync.append(func(): line.visible = Tuning.slider_field > 0.5)
+	pick(f, "num_pad")
+	var st := card(p, "Slider Steps")
+	for k: String in ["step_size", "step_percent", "step_angle"]:
+		pick(st, k)
+	hint(st, "One step while dragging and for the + and - buttons. Move the finger away from a slider for the finest steps.")
+
 	var w := card(p, "Window")
 	toggle(w, "Full Screen", func() -> bool:
 		if OS.get_name() == "iOS":
@@ -1079,6 +1096,8 @@ func tune(box: VBoxContainer, key: String) -> void:
 	var r := slider(box, t[4], t[1], t[2], t[3], func() -> float: return Tuning.now(key), func(v: float): _set_tune(key, v), func(v: float) -> String: return Tuning.text(key, v))
 	var line: Control = r["slider"].get_parent()
 	line.tooltip_text = t[6]
+	if key in look_keys():
+		line.set_meta("search", "%s| look interface %s" % [box.get_meta("title", ""), t[6]])
 	(r["slider"] as Control).tooltip_text = t[6]
 	var back := Button.new()
 	back.flat = true
@@ -1098,6 +1117,15 @@ func tune(box: VBoxContainer, key: String) -> void:
 	(r["slider"] as HSlider).value_changed.connect(func(_v2: float): show_back.call())
 
 
+# A choice from tuning.gd as a list to open, for those with many options.
+func pick(box: VBoxContainer, key: String) -> void:
+	var t: Array = Tuning.ALL[key]
+	var opts: Array = []
+	for i in (t[7] as Array).size():
+		opts.append([i, t[7][i]])
+	choice(box, t[4], opts, func() -> int: return roundi(Tuning.now(key)), func(i: int): _set_tune(key, i))
+
+
 func tunes(p: VBoxContainer, title: String, keys: Array) -> VBoxContainer:
 	var c := card(p, title)
 	for k: String in keys:
@@ -1113,8 +1141,10 @@ func _set_tune(key: String, v: float) -> void:
 	else:
 		stored[key] = snappedf(v, 0.001)
 	ws.workspace_settings["tuning"] = stored
-	if key.begins_with("ui_"):
-		_later("look", ws._apply_ui_theme_and_icons)
+	if key.begins_with("slider_") or key == "wide_editor":
+		_later("sliders", ws.restyle_sliders)
+	elif key.get_slice("_", 0) in ["ui", "toggle", "sl", "sb", "row"]:
+		_later("look", ws.restyle_look, 0.05)
 	elif key.begins_with("quick_") and ws._quick_menu != null:
 		_later("quick", ws._quick_menu.rebuild)
 	elif key == "back_button" and _c() != null:
@@ -1125,11 +1155,11 @@ var _waiting := {}
 
 
 # Runs what is too slow for every step of a slider once it has come to rest.
-func _later(id: String, what: Callable) -> void:
+func _later(id: String, what: Callable, rest := 0.25) -> void:
 	if not _waiting.has(id):
 		var t := Timer.new()
 		t.one_shot = true
-		t.wait_time = 0.25
+		t.wait_time = rest
 		t.timeout.connect(what)
 		ws.add_child(t)
 		_waiting[id] = t
@@ -1294,12 +1324,114 @@ func _adv_tools(p: VBoxContainer) -> void:
 		func(): _back_to_usual(["min_selection_box_px", "rotate_zone_px", "theme_selection_handles", "select_strokes", "select_highlights", "select_images", "select_pdfs", "eraser_radius_px", "eraser_affects_highlighters", "eraser_partial", "pen_inverted_uses_whole_stroke"]))
 
 
+## Whole looks to start from. What isn't named is as in the theme.
+const READY_LOOKS := [
+	["As in the Theme", {}],
+	["Clean", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_choice": 2, "ui_lines": 0.4, "ui_shadow": 0.6, "ui_card": 0.5, "ui_pattern": 0.0}],
+	["Soft", {"ui_round": 1.8, "ui_btn": 3, "ui_border": 1, "ui_shadow": 1.8, "ui_shadow_ink": 0.7, "ui_tab": 5, "ui_choice": 1, "sl_thick": 10, "ui_gap": 1.1}],
+	["Sharp", {"ui_round": 0.0, "ui_border": 2, "ui_border_btn": 2, "ui_shadow": 0.0, "ui_choice": 3, "ui_tab": 1, "toggle_look": 4}],
+	["Glass", {"ui_solid": 0.72, "ui_solid_bar": 0.6, "ui_solid_menu": 0.9, "ui_solid_btn": 0.5, "ui_round": 1.5, "ui_shadow": 1.6, "ui_choice": 2}],
+	["Bold", {"ui_bold": 0.35, "ui_icon_line": 1.3, "ui_border": 3, "ui_border_ink": 1.6, "ui_contrast": 0.5, "ui_choice": 1, "sl_thick": 10, "sl_knob": 1.2}],
+	["Compact", {"ui_gap": 0.6, "ui_pad": 0.7, "ui_text": 0.9, "row_height": 26, "ui_tab_h": -5, "ui_tab_text": 13, "toggle_size": 0.85}],
+	["Roomy", {"ui_gap": 1.4, "ui_pad": 1.4, "row_height": 44, "ui_tab_h": 6, "ui_text": 1.05, "toggle_size": 1.1}],
+]
+const LOOK_CARDS := [
+	["Corners", ["ui_round", "ui_round_win", "ui_round_bar", "ui_round_btn", "ui_round_tab"]],
+	["Opacity", ["ui_solid", "ui_solid_menu", "ui_solid_bar", "ui_solid_btn", "ui_card"]],
+	["Colors", ["ui_tint", "ui_sat", "ui_light", "ui_contrast", "ui_pattern"]],
+	["Outlines", ["ui_border", "ui_border_btn", "ui_border_ink", "ui_lines"]],
+	["Shadows", ["ui_shadow", "ui_shadow_ink"]],
+	["Buttons", ["ui_btn", "ui_choice", "ui_choice_ink", "ui_pad", "ui_press"]],
+	["Switches", ["toggle_look", "toggle_side", "toggle_back", "toggle_size"]],
+	["Sliders and Scroll Bars", ["slider_field", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
+	["Tabs", ["ui_tab", "ui_tab_h", "ui_tab_gap", "ui_tab_text"]],
+	["Text and Icons", ["ui_text", "ui_bold", "ui_track", "ui_icon", "ui_icon_line"]],
+	["Spacing", ["ui_gap", "row_height"]],
+]
+
+
+static func look_keys() -> Array:
+	var out: Array = []
+	for c: Array in LOOK_CARDS:
+		out.append_array(c[1])
+	return out
+
+
+func _ready_looks(p: VBoxContainer) -> void:
+	var c := card(p, "Start From")
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	c.add_child(grid)
+	_sync.append(func(): grid.columns = 2 if ws._settings_narrow else 4)
+	for e: Array in READY_LOOKS:
+		var b := button(grid, e[0], func():
+			for k: String in look_keys():
+				_set_tune(k, float((e[1] as Dictionary).get(k, Tuning.usual(k))))
+			sync()
+		)
+		b.custom_minimum_size.y = 40
+		b.clip_text = true
+		b.add_theme_font_size_override("font_size", 13)
+		_sync.append(func(): ws._mark_choice(b, look_keys().all(func(k: String) -> bool: return is_equal_approx(Tuning.now(k), float((e[1] as Dictionary).get(k, Tuning.usual(k)))))))
+	hint(c, "Works on top of every theme. Change anything below to make it yours.")
+
+
+# Every look a switch can have, to try out right there.
+func _switch_looks(c: VBoxContainer) -> void:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	c.add_child(grid)
+	for i in FineToggle.LOOKS.size():
+		var frame := PanelContainer.new()
+		frame.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb.draw_center = false
+		sb.set_content_margin_all(4)
+		sb.content_margin_left = 10
+		sb.content_margin_right = 10
+		frame.add_theme_stylebox_override("panel", sb)
+		grid.add_child(frame)
+		var t := FineToggle.new()
+		t.look = i
+		t.text = FineToggle.LOOKS[i]
+		t.button_pressed = true
+		frame.add_child(t)
+		t.toggled.connect(func(_on: bool):
+			if roundi(Tuning.toggle_look) != i:
+				t.set_pressed_no_signal(true)
+				_set_tune("toggle_look", i)
+				sync()
+		)
+		_sync.append(func():
+			var pal: Dictionary = ws._get_active_theme_def()
+			sb.border_color = Color(pal["accent"], 1.0 if roundi(Tuning.toggle_look) == i else 0.0)
+			sb.set_border_width_all(2)
+			sb.set_corner_radius_all(int(pal.get("btn_radius", 6)) + 3)
+		)
+
+
 func _adv_interface(p: VBoxContainer) -> void:
-	tunes(p, "Windows and Buttons", ["ui_round", "ui_solid", "ui_shadow"])
+	_ready_looks(p)
+	for e: Array in LOOK_CARDS:
+		var lc := card(p, e[0])
+		for k: String in e[1]:
+			if k == "toggle_look":
+				_switch_looks(lc)
+			elif Tuning.ALL[k][5] == "pick" and (Tuning.ALL[k][7] as Array).size() > 3:
+				pick(lc, k)
+			else:
+				tune(lc, k)
+		if e[0] == "Text and Icons":
+			hint(lc, "Font, icon style and overall size are under Appearance.")
 	var b := card(p, "Toolbar")
 	slider(b, "Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("toolbar_scale", 1.0)), func(v: float): _later("bar", func(): ws._apply_toolbar_scale(v)), _perc)
 	tune(b, "dock_in")
 	tune(b, "dock_out")
+	tune(card(p, "Pen Settings"), "wide_editor")
 	tunes(p, "Quick Menu", ["quick_cell", "quick_cols"])
 	tunes(p, "Messages", ["notice_scale"])
 	var o := card(p, "Outline")
@@ -1316,7 +1448,7 @@ func _adv_interface(p: VBoxContainer) -> void:
 		toggle(t, "Show Tooltips", func() -> bool: return bool(_v("tooltips", true)), func(on: bool): ws.workspace_settings["tooltips"] = on)
 		tune(t, "tip_delay")
 		own_toggle(t, "Hide the Mouse Pointer over Notes", "hide_os_cursor", true)
-	_reset_row(p, ["ui_round", "ui_solid", "ui_shadow", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
+	_reset_row(p, look_keys() + ["wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
 
 
 func _adv_engine(p: VBoxContainer) -> void:

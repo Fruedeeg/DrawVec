@@ -189,7 +189,29 @@ const PARAMS := {
 	"halo": ["Border", 0.0, 2.0, 0.05, 0.0, "A border in the second color around the line"],
 	"shadow": ["Shadow", 0.0, 2.0, 0.05, 0.0, ""],
 	"mix": ["Color Mix", 0.0, 1.0, 0.05, 0.0, "Pieces get random colors between the pen color and the second color"],
+	# settings of the pen itself, only here so they can follow an input
+	"pen_size": ["Size", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_press": ["Pressure Amount", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_least": ["Min Width", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_react": ["Response", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_nib": ["Nib Angle", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_smooth": ["Smoothing", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_taper": ["Taper Amount", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_taper_len": ["Taper Length", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_fill": ["Fill Opacity", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_dash": ["Dash Length", 0.0, 1.0, 0.05, 1.0, ""],
+	"pen_gap": ["Dash Gap", 0.0, 1.0, 0.05, 1.0, ""],
 }
+
+## Of the pen itself: worked out by the canvas while drawing, not by the brush.
+const OF_PEN := ["pen_size", "pen_press", "pen_least", "pen_react", "pen_nib", "pen_smooth", "pen_taper", "pen_taper_len", "pen_fill", "pen_dash", "pen_gap"]
+## So is what a brush does with the color it crosses.
+const OF_MIXING := ["pick", "paint", "drag", "blend", "spend"]
+## These can't change in the middle of a stroke. What the inputs say when it begins counts for all of it.
+const AT_START := ["edge_len", "pulse_len", "wiggle_len", "count", "hairs", "threads", "twist", "hatch_turn", "hatch_gap", "tile_len", "paper_size", "grit_size",
+	"dab", "water", "stay", "rewet", "deepen", "keep", "build", "spin", "press", "hue_each", "sat_each", "val_each", "pen_taper", "pen_taper_len", "pen_fill", "pen_dash", "pen_gap"]
+## Angles are turned further by an input instead of getting smaller.
+const TURNED := {"turn": 360.0, "hatch_turn": 180.0, "drip_turn": 360.0, "pen_nib": 180.0}
 
 ## What every body can do with its ink. Any of these, or the ones in FINE, needs a color of its own for
 ## every corner; without them a brush is drawn the simpler and faster way.
@@ -230,7 +252,11 @@ const USES := [
 ## What can follow the pen: a parameter's value is multiplied by what an input says.
 const DRIVEN := ["edge", "pulse", "wiggle", "core", "halo", "shadow", "mix", "line", "thick", "spread", "dry", "fray", "gap", "size", "size_rand",
 	"scatter", "amount", "turn", "turn_rand", "squash", "density", "sides", "tile_h", "offset", "paper", "web", "web_amt", "web_ink",
-	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "water", "split", "hair_tint", "smear", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl"]
+	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "water", "split", "hair_tint", "smear", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl",
+	"edge_len", "pulse_len", "wiggle_len", "count", "load", "spin", "amount_rand", "model", "press", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each",
+	"grow_turn", "fork", "chaos", "twist", "hatch_turn", "hatch_gap", "tile_len", "paper_size", "threads", "hairs", "nib_thin", "dab", "grit_size",
+	"lead", "deepen", "drip", "drip_len", "drip_turn", "blob", "stay", "rewet", "pick", "paint", "drag", "blend", "spend", "keep",
+	"pen_size", "pen_press", "pen_least", "pen_react", "pen_nib", "pen_smooth", "pen_taper", "pen_taper_len", "pen_fill", "pen_dash", "pen_gap"]
 
 ## What turns the tip besides its own angle: nothing (or the line, for shapes that follow it), the line for
 ## a broad nib, the way the pen leans, or turning the pen between the fingers. For the last two the canvas
@@ -403,7 +429,7 @@ static func value(look: Dictionary, key: String) -> float:
 
 ## Everything a kind of brush can be set to.
 static func uses(body: int) -> Array:
-	return USES[clampi(body, 0, 11)] + INK + SHARED
+	return USES[clampi(body, 0, 11)] + INK + SHARED + OF_PEN
 
 
 ## Whether a brush needs a color of its own for every corner.
@@ -414,7 +440,7 @@ static func is_rich(look: Dictionary) -> bool:
 	for k: String in INK + FINE:
 		if look.has(k) or by.has(k):
 			return true
-	return false
+	return by.has("web_ink") or by.has("load") or by.has("lift")
 
 
 ## Lengths that belong to an input: they are only kept while that input is used.
@@ -434,26 +460,33 @@ static func tidy(look: Dictionary, layer := false) -> Dictionary:
 			continue
 		if k in can or k in ["body", "cap", "shape", "tile"] or k in INPUT_LENGTHS.values() or (layer and k in ["wide", "under"]):
 			t[k] = int(v) if p[4] is int else snappedf(v, 0.001)
-	var by := {}
 	var asked := {}
-	var had: Variant = look.get("by")
-	if had is Dictionary:
+	for which in ["by", "idle"]:
+		var had: Variant = look.get(which)
+		if not had is Dictionary:
+			continue
+		var by := {}
 		for k: String in DRIVEN:
-			if not (had.has(k) and k in can and had[k] is Array):
+			if not (had.has(k) and k in can and had[k] is Array) or (layer and k in OF_PEN):
 				continue
 			var list: Array = []
 			for e: Variant in had[k]:
-				if e is Array and e.size() >= 3 and INPUTS.has(str(e[0])) and absf(float(e[1])) > 0.01:
-					var one := [str(e[0]), snappedf(clampf(float(e[1]), -1.0, 1.0), 0.01), snappedf(clampf(float(e[2]), -1.0, 1.0), 0.01)]
+				if e is Array and e.size() >= 3 and INPUTS.has(str(e[0])):
+					var one := [str(e[0]), snappedf(clampf(float(e[1]), -1.0, 1.0), 0.001), snappedf(clampf(float(e[2]), -1.0, 1.0), 0.01)]
 					var curve := Curves.tidy(e[3]) if e.size() >= 4 else []
 					if not curve.is_empty():
 						one.append(curve)
+					if which == "idle" and e.size() > 4 and e[4]:
+						# Was on when all inputs of a setting were switched off together.
+						if curve.is_empty():
+							one.append([])
+						one.append(true)
 					list.append(one)
 					asked[INPUT_LENGTHS.get(one[0], "")] = true
 			if not list.is_empty():
 				by[k] = list
-	if not by.is_empty():
-		t["by"] = by
+		if not by.is_empty():
+			t[which] = by
 	for k: String in INPUT_LENGTHS.values():
 		if t.has(k) and not asked.has(k):
 			t.erase(k)
@@ -1070,19 +1103,7 @@ func _follow(u: float, dir: Vector2, no: int) -> void:
 	for k: String in _by:
 		var v: float = _base[k]
 		for e: Array in _by[k]:
-			var x := _input(e[0], u, dir, no * 31 + k.length() * 7 + k.unicode_at(0))
-			var bend := float(e[2])
-			if e.size() > 3:
-				x = _on_curve(e[3], x)
-			elif bend != 0.0:
-				x = pow(x, pow(4.0, -bend))
-			var a := float(e[1])
-			if k in SIGNED and e[0] in ["dab", "stroke", "drift"]:
-				v *= absf(a) * (x * 2.0 - 1.0)
-			elif k == "turn":
-				v += 360.0 * a * x
-			else:
-				v *= 1.0 - absf(a) + absf(a) * (x if a > 0.0 else 1.0 - x)
+			v = _pushed(k, v, e, _input(e[0], u, dir, no * 31 + k.length() * 7 + k.unicode_at(0)))
 		_v[k] = v
 		match k:
 			"edge": _edge = v
@@ -1102,8 +1123,99 @@ func _follow(u: float, dir: Vector2, no: int) -> void:
 			"side": _side = v
 			"twin": _twin = v
 			"relief": _relief = v
+			"hue_rand": _jit.x = v
+			"sat_rand": _jit.y = v
+			"val_rand": _jit.z = v
 	if _row_moves:
 		_page = _book_row(0.08)
+
+
+# What one input makes of a value. x: the input, 0 to 1.
+static func _pushed(k: String, v: float, e: Array, x: float) -> float:
+	if e.size() > 3:
+		x = _on_curve(e[3], x)
+	elif float(e[2]) != 0.0:
+		x = pow(x, pow(4.0, -float(e[2])))
+	var a := float(e[1])
+	if k in SIGNED and e[0] in ["dab", "stroke", "drift"]:
+		return v * absf(a) * (x * 2.0 - 1.0)
+	if TURNED.has(k):
+		return v + float(TURNED[k]) * a * x
+	return v * (1.0 - absf(a) + absf(a) * (x if a > 0.0 else 1.0 - x))
+
+
+## The same for someone outside of a brush. links: as in look["by"]; input: gives an input from 0 to 1.
+static func pushed(k: String, v: float, links: Array, input: Callable) -> float:
+	for e: Array in links:
+		if e.size() > 3 and not e[3] is PackedFloat32Array:
+			e = [e[0], e[1], e[2], Curves.table(e[3])]
+		v = _pushed(k, v, e, clampf(input.call(e[0]), 0.0, 1.0))
+	return v
+
+
+## Inputs that don't come from the pen but from where it is. way: how far the stroke got, in widths.
+static func outer_input(what: String, look: Dictionary, way: float, angle: float, at: Vector2, wide: float, seed_no: int) -> float:
+	match what:
+		"angle":
+			return fposmod(angle / TAU, 1.0)
+		"fade":
+			return clampf(way / value(look, "fade_len"), 0.0, 1.0)
+		"repeat":
+			return 0.5 - 0.5 * cos(way * TAU / value(look, "beat_len"))
+		"page_x":
+			return pingpong(at.x / value(look, "page_len"), 1.0)
+		"page_y":
+			return pingpong(at.y / value(look, "page_len"), 1.0)
+		"width":
+			return clampf(wide, 0.0, 1.0)
+		"stroke":
+			return _hash(seed_no * 7 + 3)
+		"dab", "drift":
+			var x := way / (1.5 if what == "dab" else value(look, "drift_len"))
+			var i := floori(x)
+			var f := x - i
+			return lerpf(_hash(seed_no * 31 + i), _hash(seed_no * 31 + i + 1), f * f * (3.0 - 2.0 * f))
+	return 0.5
+
+
+static func _hash(n: int) -> float:
+	return fposmod(sin(n * 12.9898 + 4.137) * 43758.5453, 1.0)
+
+
+## The look a stroke gets. Everything the canvas works out itself is taken out, and what can't change on
+## the way is set to what the inputs say now.
+static func for_stroke(look: Dictionary, input: Callable) -> Dictionary:
+	var more: Array = look.get("more", [])
+	if not (look.has("by") or look.has("idle") or more.any(func(l: Dictionary) -> bool: return l.has("by") or l.has("idle"))):
+		return look
+	var out := look.duplicate()
+	out.erase("idle")
+	if look.has("by"):
+		var by: Dictionary = (look["by"] as Dictionary).duplicate()
+		for k: String in look["by"]:
+			# Without paint, the grain is one for the whole stroke.
+			var once: bool = k in AT_START or (k in ["tooth", "settle"] and not is_painted(look))
+			if once and not k in OF_PEN:
+				var p: Array = PARAMS[k]
+				var v := pushed(k, value(look, k), by[k], input)
+				v = fposmod(v, 180.0) if k == "hatch_turn" else clampf(v, p[1], p[2])
+				out[k] = roundi(v) if p[4] is int else v
+			if once or k in OF_PEN or k in OF_MIXING:
+				by.erase(k)
+		if by.is_empty():
+			out.erase("by")
+		else:
+			out["by"] = by
+	var left: Array = []
+	for list: Array in (out.get("by", {}) as Dictionary).values():
+		left.append_array(list.map(func(e: Array) -> String: return e[0]))
+	for what: String in INPUT_LENGTHS:
+		var length: String = INPUT_LENGTHS[what]
+		if out.has(length) and not left.any(func(w: String) -> bool: return INPUT_LENGTHS.get(w, "") == length):
+			out.erase(length)
+	if not more.is_empty():
+		out["more"] = more.map(func(l: Dictionary) -> Dictionary: return for_stroke(l, input))
+	return out
 
 
 # 0 to 1.

@@ -77,10 +77,65 @@ static var save_rest := 2.0
 static var save_gap := 12.0
 # Interface
 static var ui_round := 1.0
+static var ui_round_win := 1.0
+static var ui_round_bar := 1.0
+static var ui_round_btn := 1.0
+static var ui_round_tab := 1.0
 static var ui_solid := 1.0
+static var ui_solid_bar := 1.0
+static var ui_solid_btn := 1.0
+static var ui_solid_menu := 1.0
+static var ui_card := 1.0
+static var ui_border := 0.0
+static var ui_border_btn := 0.0
+static var ui_border_ink := 1.0
+static var ui_lines := 1.0
 static var ui_shadow := 1.0
+static var ui_shadow_ink := 1.0
+static var ui_btn := 0.0
+static var ui_choice := 0.0
+static var ui_choice_ink := 1.0
+static var ui_press := 1.0
+static var ui_pad := 1.0
+static var ui_gap := 1.0
+static var ui_text := 1.0
+static var ui_bold := 0.0
+static var ui_track := 0.0
+static var ui_icon := 1.0
+static var ui_icon_line := 1.0
+static var ui_tab := 0.0
+static var ui_tab_h := 0.0
+static var ui_tab_gap := 8.0
+static var ui_tab_text := 15.0
+static var ui_tint := 0.0
+static var ui_sat := 1.0
+static var ui_light := 0.0
+static var ui_contrast := 0.0
+static var ui_pattern := 1.0
+static var row_height := 0.0
+static var sl_thick := 6.0
+static var sl_knob := 1.0
+static var sl_knob_look := 0.0
+static var sb_width := 6.0
+static var sb_ink := 1.0
+static var toggle_look := 0.0
+static var toggle_side := 0.0
+static var toggle_back := 1.0
+static var toggle_size := 1.0
+## Goes up with every change, for things that are worked out from these values.
+static var version := 0
 static var tip_delay := 0.5
 static var quick_cell := 48.0
+# Sliders and numbers
+static var slider_field := 0.0
+static var slider_arrows := 1.0
+static var slider_bar := 1.0
+static var slider_type := 1.0
+static var step_size := 0.0
+static var step_percent := 0.0
+static var step_angle := 0.0
+static var num_pad := 1.0
+static var wide_editor := 1.0
 static var quick_cols := 6.0
 static var dock_in := 46.0
 static var dock_out := 96.0
@@ -163,10 +218,62 @@ const ALL := {
 	"trash_keep": [100.0, 0.0, 1000.0, 10.0, "Notes in the Trash", "", "The oldest ones go first"],
 	"save_rest": [2.0, 0.5, 30.0, 0.5, "Save After a Pause Of", " s", ""],
 	"save_gap": [12.0, 5.0, 180.0, 1.0, "Time Between Saves", " s", "At least"],
-	"ui_round": [1.0, 0.0, 2.5, 0.05, "Corner Roundness", "x", ""],
-	"ui_solid": [1.0, 0.4, 1.0, 0.02, "Window Opacity", "%", ""],
-	"ui_shadow": [1.0, 0.0, 3.0, 0.1, "Shadows", "x", ""],
+	"ui_round": [1.0, 0.0, 3.0, 0.05, "Everything", "x", "The others below work on top of this"],
+	"ui_round_win": [1.0, 0.0, 3.0, 0.05, "Windows and Menus", "x", ""],
+	"ui_round_bar": [1.0, 0.0, 3.0, 0.05, "Toolbars", "x", ""],
+	"ui_round_btn": [1.0, 0.0, 3.0, 0.05, "Buttons and Fields", "x", ""],
+	"ui_round_tab": [1.0, 0.0, 3.0, 0.05, "Tabs", "x", ""],
+	"ui_solid": [1.0, 0.2, 1.0, 0.02, "Windows", "%", "Lower lets the page shine through"],
+	"ui_solid_menu": [1.0, 0.2, 1.0, 0.02, "Menus", "%", ""],
+	"ui_solid_bar": [1.0, 0.1, 1.0, 0.02, "Toolbars", "%", ""],
+	"ui_solid_btn": [1.0, 0.0, 1.0, 0.02, "Buttons", "%", "0% leaves only the icon or text"],
+	"ui_card": [1.0, 0.0, 3.0, 0.1, "Groups in Windows", "x", "How much groups of settings stand out"],
+	"ui_border": [0.0, 0.0, 4.0, 1.0, "Windows and Bars", "pick", "", ["As in the Theme", "None", "Thin", "Medium", "Thick"]],
+	"ui_border_btn": [0.0, 0.0, 4.0, 1.0, "Buttons and Fields", "pick", "", ["As in the Theme", "None", "Thin", "Medium", "Thick"]],
+	"ui_border_ink": [1.0, 0.0, 3.0, 0.1, "Strength", "x", "How dark or bright outlines are"],
+	"ui_lines": [1.0, 0.0, 3.0, 0.1, "Dividing Lines", "x", "Between groups of buttons"],
+	"ui_shadow": [1.0, 0.0, 4.0, 0.1, "Size", "x", ""],
+	"ui_shadow_ink": [1.0, 0.0, 3.0, 0.1, "Darkness", "x", ""],
+	"ui_btn": [0.0, 0.0, 6.0, 1.0, "Shape", "pick", "", ["As in the Theme", "Flat", "Outlined", "Pill", "Soft Edge", "Raised", "Pop"]],
+	"ui_choice": [0.0, 0.0, 4.0, 1.0, "Selected Buttons", "pick", "", ["As in the Theme", "Filled", "Tinted", "Outlined", "Underlined"]],
+	"ui_choice_ink": [1.0, 0.2, 2.0, 0.05, "Selection Strength", "x", "How much of the accent color selected buttons get"],
+	"ui_press": [1.0, 0.0, 4.0, 0.1, "Give When Pressed", "x", "How much buttons shrink under the finger"],
+	"ui_pad": [1.0, 0.4, 2.0, 0.05, "Space in Buttons", "x", ""],
+	"ui_gap": [1.0, 0.4, 2.0, 0.05, "Space Between Things", "x", ""],
+	"row_height": [0.0, 0.0, 56.0, 1.0, "Height of Switches and Fields", " px", "0 decides by itself"],
+	"ui_text": [1.0, 0.75, 1.5, 0.05, "Text Size", "%", "Interface Size under Appearance makes everything larger"],
+	"ui_bold": [0.0, -0.5, 1.0, 0.05, "Weight", "", "Thinner to the left, bolder to the right"],
+	"ui_track": [0.0, -1.0, 4.0, 0.25, "Letter Spacing", " px", ""],
+	"ui_icon": [1.0, 0.7, 1.5, 0.05, "Icon Size", "%", ""],
+	"ui_icon_line": [1.0, 0.5, 1.8, 0.05, "Icon Line Thickness", "x", ""],
+	"ui_tab": [0.0, 0.0, 5.0, 1.0, "Shape", "pick", "", ["As in the Theme", "Boxes", "Folders", "Underline", "Corner Marks", "Pills"]],
+	"ui_tab_h": [0.0, -5.0, 14.0, 1.0, "Extra Height", " px", ""],
+	"ui_tab_gap": [8.0, 0.0, 24.0, 1.0, "Space Between Tabs", " px", ""],
+	"ui_tab_text": [15.0, 10.0, 22.0, 1.0, "Text Size", " px", ""],
+	"ui_tint": [0.0, 0.0, 0.5, 0.02, "Accent Tint", "%", "Mixes the accent color into windows and bars"],
+	"ui_sat": [1.0, 0.0, 2.0, 0.05, "Saturation", "x", "Of windows, bars and buttons"],
+	"ui_light": [0.0, -0.3, 0.3, 0.02, "Brightness", "%", ""],
+	"ui_contrast": [0.0, 0.0, 1.0, 0.05, "Contrast", "%", "Clearer text, outlines and selections"],
+	"ui_pattern": [1.0, 0.0, 3.0, 0.1, "Theme Patterns", "x", "On bars and windows, in themes that have one"],
+	"sl_thick": [6.0, 2.0, 18.0, 1.0, "Line Thickness", " px", ""],
+	"sl_knob": [1.0, 0.6, 2.0, 0.05, "Knob Size", "x", ""],
+	"sl_knob_look": [0.0, 0.0, 5.0, 1.0, "Knob", "pick", "", ["As in the Theme", "Ring", "Dot", "Square", "Bar", "None"]],
+	"sb_width": [6.0, 2.0, 16.0, 1.0, "Scroll Bar Width", " px", ""],
+	"sb_ink": [1.0, 0.0, 3.0, 0.1, "Scroll Bar Strength", "x", ""],
+	"toggle_look": [0.0, 0.0, 6.0, 1.0, "Look", "pick", "", ["Switch", "Slim", "Check Box", "Filled Row", "On / Off", "Lamp", "Plain"]],
+	"toggle_side": [0.0, 0.0, 2.0, 1.0, "Position", "pick", "", ["Right", "Left", "After the Text"]],
+	"toggle_back": [1.0, 0.0, 1.0, 1.0, "Shade Behind the Row", "on", ""],
+	"toggle_size": [1.0, 0.7, 1.6, 0.05, "Size", "x", ""],
 	"tip_delay": [0.5, 0.1, 2.0, 0.05, "Tooltip Delay", " s", ""],
+	"slider_field": [0.0, 0.0, 1.0, 1.0, "Sliders as Fields, like in Blender", "on", "Drag anywhere on a field to change its value"],
+	"slider_arrows": [1.0, 0.0, 1.0, 1.0, "Arrows for Single Steps", "on", ""],
+	"slider_bar": [1.0, 0.0, 1.0, 1.0, "Fill Shows the Value", "on", ""],
+	"slider_type": [1.0, 0.0, 1.0, 1.0, "Tap to Type a Number", "on", ""],
+	"step_size": [0.0, 0.0, 8.0, 1.0, "Size", "pick", "Steps of size sliders and their buttons", ["Auto", "0.01", "0.05", "0.1", "0.25", "0.5", "1", "2", "5"]],
+	"step_percent": [0.0, 0.0, 6.0, 1.0, "Percent", "pick", "Opacity, smoothing and everything else in percent", ["Auto", "0.1%", "0.5%", "1%", "2%", "5%", "10%"]],
+	"step_angle": [0.0, 0.0, 6.0, 1.0, "Angle", "pick", "", ["Auto", "0.1°", "0.5°", "1°", "5°", "15°", "45°"]],
+	"num_pad": [1.0, 0.0, 2.0, 1.0, "Number Pad", "pick", "Opens next to the number instead of the system keyboard", ["Off", "On Touch Screens", "Always"]],
+	"wide_editor": [1.0, 0.0, 1.0, 1.0, "Pen Settings in Columns", "on", "Puts curves beside the settings when the window is wide enough"],
 	"quick_cell": [48.0, 36.0, 76.0, 2.0, "Quick Menu Size", " px", ""],
 	"quick_cols": [6.0, 3.0, 9.0, 1.0, "Quick Menu Columns", "", ""],
 	"dock_in": [46.0, 10.0, 140.0, 2.0, "Toolbar Docks Within", " px", ""],
@@ -194,6 +301,7 @@ static func now(key: String) -> float:
 static func put(key: String, v: float) -> void:
 	if ALL.has(key):
 		(load("res://tuning.gd") as GDScript).set(key, clampf(v, ALL[key][1], ALL[key][2]))
+		version += 1
 
 
 ## Takes over what is stored in the settings; everything else goes back to its usual value.

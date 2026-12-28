@@ -328,7 +328,7 @@ func _rebuild_row() -> void:
 		b.draw.connect(func():
 			var r := Rect2(Vector2(2, 5), b.size - Vector2(4, 10))
 			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-			sb.set_corner_radius_all(7)
+			sb.set_corner_radius_all(UiIcons.soft(7))
 			if add:
 				sb.bg_color = Color(txt, 0.08)
 				b.draw_style_box(sb, r)

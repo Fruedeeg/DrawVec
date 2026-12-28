@@ -42,7 +42,7 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 	var rad := int(pal.get("hud_radius", 10))
 	var brad := int(pal.get("btn_radius", 6))
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	sb.bg_color = Color(bg, 1.0)
+	sb.bg_color = pal.get("menu_bg", pal.get("hud_bg", Color(0.12, 0.14, 0.18)))
 	sb.border_color = pal.get("border", Color(1, 1, 1, 0.14))
 	sb.set_border_width_all(maxi(1, int(pal.get("border_w", 1))))
 	sb.set_corner_radius_all(rad)

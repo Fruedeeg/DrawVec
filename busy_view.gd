@@ -136,7 +136,7 @@ func _build_card() -> void:
 	for e in [["background", Color(txt, 0.14)], ["fill", acc]]:
 		var b := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		b.bg_color = e[1]
-		b.set_corner_radius_all(4)
+		b.set_corner_radius_all(UiIcons.soft(4))
 		_bar.add_theme_stylebox_override(e[0], b)
 
 

@@ -22,6 +22,10 @@ var original: Dictionary = {}            # the pen before the changes, to compar
 var _kind: Button
 var _old: Button
 var _shows_old := false
+var for_size := false                    # only shows how thick the tool is
+var size_now := 1.0
+var zoom := 1.0                          # of the page
+static var at_zoom := true               # as it looks on the page right now, or as at 100%
 static var sample := 0
 const SAMPLES := ["Wave", "Pressure", "Crossing", "Writing"]
 ## What the pen is doing right now, for the curves: input -> 0 to 1, or nothing.
@@ -104,6 +108,10 @@ func _init() -> void:
 
 	_kind = _chip("Another sample line")
 	_kind.pressed.connect(func():
+		if for_size:
+			at_zoom = not at_zoom
+			refresh()
+			return
 		tracks.clear()
 		sample = (sample + 1) % SAMPLES.size()
 		refresh()
@@ -254,6 +262,10 @@ func refresh() -> void:
 	_old.text = "Hold: Original" if size.x >= 380.0 else "Original"
 	_old.visible = can_draw and not original.is_empty() and size.y >= 62.0
 	_hint.add_theme_color_override("font_color", Color(0, 0, 0, 0.42) if paper.get_luminance() > 0.5 else Color(1, 1, 1, 0.48))
+	_kind.tooltip_text = "Another sample line"
+	if for_size:
+		_show_size()
+		return
 	var p := original if _shows_old and not original.is_empty() else preset
 	var pp := paper
 	var dk := dark
@@ -266,6 +278,46 @@ func refresh() -> void:
 		if r.size.x > most:
 			r = Rect2(r.get_center().x - most * 0.5, r.position.y, most, r.size.y)
 		PP.draw_sample(ci, r, p, dk, pp)
+	)
+
+
+# A line, a letter or a ring in the size it has on the screen. Nothing is made smaller to fit.
+func _show_size() -> void:
+	var what := str(preset.get("tool_kind", "pen"))
+	var ring := what in ["eraser", "lasso_eraser"]
+	var k := zoom if at_zoom and not ring else 1.0
+	_old.visible = false
+	_clear.visible = false
+	_kind.visible = not ring
+	_kind.text = "On the Page" if at_zoom else "At 100%"
+	_kind.tooltip_text = "As it looks at the zoom you are at" if at_zoom else "As it looks without zoom"
+	_hint.visible = true
+	_hint.text = ("Zoom %d%%" % roundi(zoom * 100.0)) if at_zoom and not ring else "Actual Size"
+	var px := size_now * k
+	var p := preset.duplicate(true)
+	_ink.show_with(func(ci: Control, r: Rect2):
+		var ink := PP.ink_of(p, dark)
+		var mid := r.get_center()
+		if ring:
+			ci.draw_arc(mid, px, 0.0, TAU, 64, Color(0.5, 0.52, 0.56), 1.5, true)
+			ci.draw_circle(mid, px, Color(0.5, 0.52, 0.56, 0.16), true, -1.0, true)
+		elif what == "text":
+			var f := ci.get_theme_font("font", "Label")
+			var fs := clampi(roundi(px), 1, 600)
+			var w := f.get_string_size("Aa", HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+			ci.draw_string(f, Vector2(mid.x - w * 0.5, mid.y + f.get_ascent(fs) * 0.36), "Aa", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
+		else:
+			var st: Dictionary = p.get("settings", {})
+			st["highlighter_size" if what == "highlighter" else "brush_size"] = px
+			var t := {"p": PackedVector2Array(), "raw": PackedFloat32Array(), "v": PackedFloat32Array(), "tilt": PackedVector2Array(), "seed": 41}
+			var side := minf(px * 0.5 + 12.0, r.size.x * 0.3)
+			for i in 61:
+				var x := i / 60.0
+				t["p"].append(Vector2(lerpf(r.position.x + side, r.end.x - side, x), mid.y - sin(x * TAU) * clampf((r.size.y - px) * 0.3, 0.0, 14.0)))
+				t["raw"].append(0.75)
+				t["v"].append(420.0)
+				t["tilt"].append(Vector2.ZERO)
+			PP.draw_tracks(ci, [t], p, dark, paper)
 	)
 
 
