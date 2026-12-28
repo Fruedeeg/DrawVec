@@ -9,9 +9,9 @@ const EDIT := [["undo", "Undo", "Ctrl+Z"], ["redo", "Redo", "Ctrl+Y"], ["copy", 
 	["rotate", "Rotate 90°", "Ctrl+R"], ["all", "Select All", "Ctrl+A"], ["delete", "Delete Selection", "Delete"], ["save", "Save Now", "Ctrl+S"]]
 const VIEW := [["zoom_in", "Zoom In", "Ctrl+="], ["zoom_out", "Zoom Out", "Ctrl+-"], ["zoom_100", "Zoom to 100%", "Ctrl+0"], ["zoom_fit", "Fit Everything", "Ctrl+9"], ["home", "Back to the Start", "Home"],
 	["new", "New Note", "Ctrl+N"], ["open", "All Notes", "Ctrl+O"], ["close", "Close Tab", "Ctrl+W"], ["next_tab", "Next Tab", "Ctrl+Tab"], ["help", "Shortcuts", "F1"]]
-const MORE := [["aids", "Drawing Aids", "A"], ["ruler", "Ruler", "R"], ["sym", "Symmetry", "M"], ["pick", "Pick a Color", "I"], ["laser", "Laser Pointer", "N"], ["tape", "Tape", "J"], ["graph", "Graph", "U"], ["calc", "Calculator", "C"],
+const MORE := [["aids", "Drawing Aids", "A"], ["ruler", "Ruler", "R"], ["sym", "Symmetry", "M"], ["pick", "Pick a Color", "I"], ["tip_left", "Turn Tip Left", ","], ["tip_right", "Turn Tip Right", "."], ["laser", "Laser Pointer", "N"], ["tape", "Tape", "J"], ["graph", "Graph", "U"], ["calc", "Calculator", "C"],
 	["timer", "Timer", ""], ["toolbox", "All Tools", ""], ["triangle", "Set Square", ""], ["protractor", "Protractor", ""], ["compass", "Compass", ""], ["curve", "Curve Ruler", ""], ["guide", "Drawing Guides", ""], ["gauge", "Measure", ""], ["convert", "Unit Converter", ""],
-	["elements", "Periodic Table", ""], ["dice", "Random", ""], ["spot", "Spotlight", ""], ["reference", "Reference Picture", ""], ["dark", "Dark Page", "D"], ["sticker", "Stickers", ""], ["image", "Insert Image", ""], ["presets", "Tool Presets", ""], ["outline", "Outline", "O"], ["finger", "Draw with Finger", ""], ["last_tool", "Previous Tool", "X"]]
+	["elements", "Periodic Table", ""], ["dice", "Random", ""], ["spot", "Spotlight", ""], ["reference", "Reference Picture", ""], ["brushes", "Brushes", ""], ["dark", "Dark Page", "D"], ["sticker", "Stickers", ""], ["image", "Insert Image", ""], ["outline", "Outline", "O"], ["layers", "Layers", "Shift+L"], ["layer_new", "New Layer", "Ctrl+Shift+N"], ["layer_up", "Layer Above", "Alt+]"], ["layer_down", "Layer Below", "Alt+["], ["layer_solo", "Show Only This Layer", ""], ["layer_pick", "Find Layer by Tapping", ""], ["zoom_lock", "Lock Zoom", ""], ["finger", "Draw with Finger", ""], ["last_tool", "Previous Tool", "X"]]
 const GROUPS := [["Tools", TOOLS], ["Art and Study", MORE], ["Edit", EDIT], ["View and Notes", VIEW]]
 
 static var own := {}                     # id -> keys, "" for none
@@ -42,6 +42,16 @@ static func name_of(id: String) -> String:
 			if a[0] == id:
 				return a[1]
 	return id
+
+
+static func allows_action(id: String, mode: String) -> bool:
+	if mode == "all":
+		return true
+	if mode == "notes":
+		return not (id in ["brushes", "reference", "sym", "guide", "pick", "tip_left", "tip_right"])
+	if mode == "art":
+		return not (id in ["highlighter", "hull_highlighter", "vspace", "outline", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape"])
+	return true
 
 
 ## A key press as text, such as "Ctrl+Shift+V". "" for a modifier on its own.

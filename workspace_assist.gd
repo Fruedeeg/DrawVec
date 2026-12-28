@@ -7,10 +7,11 @@ signal zoom_reset_requested
 signal back_to_content_requested
 
 const Motion := preload("res://motion.gd")
+const Tuning := preload("res://tuning.gd")
 const EDGE := 14.0
-const ZOOM_SHOW_SEC := 1.6
 
 var bottom_inset := 0.0
+var top_inset := 48.0
 var panel_style: StyleBox
 
 var _zoom_btn: Button
@@ -94,11 +95,12 @@ func show_zoom(z: float) -> void:
 	_zoom_btn.text = "%d%%" % roundi(z * 100.0)
 	if not _zoom_btn.visible:
 		_zoom_btn.visible = true
-	_zoom_timer.start(ZOOM_SHOW_SEC)
+	_zoom_timer.start(Tuning.zoom_secs)
 	_place()
 
 
 func set_off_content(off: bool) -> void:
+	off = off and Tuning.back_button > 0.5
 	if _back_btn.visible != off:
 		_back_btn.visible = off
 		_place()
@@ -117,7 +119,7 @@ func notify_user(text: String, action := "", cb := Callable(), sticky := false, 
 	if sticky:
 		_notice_timer.stop()
 	else:
-		_notice_timer.start(secs if secs > 0.0 else (4.5 if action != "" else 1.8))
+		_notice_timer.start((secs if secs > 0.0 else (4.5 if action != "" else 1.8)) * Tuning.notice_scale)
 	_place()
 
 
@@ -137,6 +139,9 @@ func _place() -> void:
 			continue
 		n.reset_size()
 		var sz := n.get_combined_minimum_size()
+		if n == _notice and Tuning.notice_top > 0.5:
+			n.position = Vector2(roundf((size.x - sz.x) * 0.5), top_inset + EDGE)
+			continue
 		y -= sz.y
 		n.position = Vector2(roundf((size.x - sz.x) * 0.5), roundf(y))
 		y -= 8.0

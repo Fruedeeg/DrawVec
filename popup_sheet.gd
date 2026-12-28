@@ -8,7 +8,11 @@ signal color_chosen(hex: String)
 const Motion := preload("res://motion.gd")
 const SwatchRow := preload("res://swatch_row.gd")
 
+const TouchScroll := preload("res://touch_scroll.gd")
+
 var _closing := false
+var _scroll: ScrollContainer
+var _list: VBoxContainer
 var _anchor := Rect2()
 var _lean := 0                          # at a finger: -1 up and to the left of it, 1 up and to the right
 var _beside := Rect2()                  # a window to stand next to instead of covering it
@@ -50,9 +54,14 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 	sb.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 4)
 	add_theme_stylebox_override("panel", sb)
 	draw.connect(func(): preload("res://ui_themes.gd").paint_surface(self, pal))
+	_scroll = ScrollContainer.new()
+	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	add_child(_scroll)
 	var v := VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	v.add_theme_constant_override("separation", 0)
-	add_child(v)
+	_scroll.add_child(v)
+	_list = v
 	if title != "":
 		var l := Label.new()
 		l.text = title
@@ -125,8 +134,14 @@ func _line(pal: Dictionary) -> Control:
 
 
 func _place() -> void:
-	reset_size()
 	var host := get_parent_control()
+	# Long lists can be scrolled.
+	var high := _list.get_combined_minimum_size().y
+	var most := maxf(host.size.y - 40.0, 120.0)
+	_scroll.custom_minimum_size.y = minf(high, most)
+	if high > most:
+		TouchScroll.attach(_scroll)
+	reset_size()
 	var area := host.size
 	var a := _anchor
 	a.position -= host.global_position

@@ -196,6 +196,7 @@ func looks() -> Array:
 func _begin(q: Pool) -> void:
 	var live := c.live
 	q.s = Stroke.new()
+	q.s.layer_id = live.layer_id
 	q.took = 0
 	q.s.color = live.color
 	if q.old == null:
@@ -215,8 +216,9 @@ func _begin(q: Pool) -> void:
 		q.s.wash_ink = ink
 	for k: String in live.sense:
 		q.s.sense[k] = PackedByteArray()
-	for k: String in Stroke.MIX:
-		q.s.sense[k] = PackedByteArray()
+	if q.old != null:
+		for k: String in Stroke.MIX:
+			q.s.sense[k] = PackedByteArray()
 	q.s.sense["gap"] = PackedByteArray()
 
 
@@ -230,6 +232,7 @@ func _feed(q: Pool) -> void:
 		if from >= to:
 			continue
 		var had := q.s.points.size()
+		var mixed := _mixed(q, from, to) if q.old != null else {}
 		q.s.points.append_array(live.points.slice(from, to))
 		q.s.widths.append_array(live.widths.slice(from, to))
 		for k: String in q.s.sense:
@@ -243,13 +246,39 @@ func _feed(q: Pool) -> void:
 				q.s.sense[k] = gaps
 				continue
 			var row: PackedByteArray = live.sense.get(k, PackedByteArray())
-			var more := row.slice(from, to)
-			if k.ends_with("_a") and q.part < 0.999:
-				for i in more.size():
-					more[i] = roundi(more[i] * q.part)
-			q.s.sense[k].append_array(more)
+			q.s.sense[k].append_array(mixed[k] if mixed.has(k) else row.slice(from, to))
 		q.took = to
 	q.s._dirty = true
+
+
+# The color on the brush for a wash. It takes some of it up at the very first touch, or there would be a
+# white spot where the water goes in.
+func _mixed(q: Pool, from: int, to: int) -> Dictionary:
+	var out := {}
+	for side: String in ["mix", "mix2"]:
+		var rows: Array[PackedByteArray] = []
+		for part: String in ["_r", "_g", "_b", "_a"]:
+			# Thin brushes have one color, not one for each side.
+			var row: PackedByteArray = c.live.sense.get(side + part, PackedByteArray())
+			rows.append((row if not row.is_empty() else c.live.sense.get("mix" + part, PackedByteArray()) as PackedByteArray).slice(from, to))
+		if rows[3].size() < to - from:
+			continue
+		for i in to - from:
+			var a := rows[3][i] / 255.0
+			if a < 0.6:
+				var there := q.old.ink_at(c.live.points[from + i])
+				if there.a > 0.02:
+					# What it lacks comes from right below.
+					var own := a / 0.6
+					var mix := Brush.mix_paint(Color(rows[0][i] / 255.0, rows[1][i] / 255.0, rows[2][i] / 255.0), Color(there, 1.0), 1.0 - own)
+					rows[0][i] = roundi(mix.r * 255.0)
+					rows[1][i] = roundi(mix.g * 255.0)
+					rows[2][i] = roundi(mix.b * 255.0)
+					a = lerpf(minf(there.a / 0.45, 1.0) * 0.6, a, own)
+			rows[3][i] = clampi(roundi(a * q.part * 255.0), 0, 255)
+		for n in 4:
+			out[side + ["_r", "_g", "_b", "_a"][n]] = rows[n]
+	return out
 
 
 static func _shows(s: Stroke) -> bool:

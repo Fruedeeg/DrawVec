@@ -269,12 +269,23 @@ static func is_notes_zip(path: String) -> bool:
 	var z := ZIPReader.new()
 	if z.open(ProjectSettings.globalize_path(path)) != OK:
 		return false
+	var found := false
 	for f in z.get_files():
-		if f.get_extension().to_lower() == "json" and not f.get_file().begins_with(".") and not f.contains("_assets/"):
-			var head := z.read_file(f).slice(0, 4096).get_string_from_utf8()
-			z.close()
-			return head.contains("\"items\"") or head.contains("\"version\"") or head.contains("\"strokes\"")
+		if f.get_extension().to_lower() == "json" and not f.get_file().begins_with(".") and not f.contains("_assets/") and _is_note(z.read_file(f)):
+			found = true
+			break
 	z.close()
+	return found
+
+
+static func _is_note(data: PackedByteArray) -> bool:
+	# Usually the beginning is enough. A long outline with its pictures comes before everything else though.
+	for part: PackedByteArray in [data.slice(0, 4096), data]:
+		var text := part.get_string_from_utf8() if part.size() == data.size() else part.get_string_from_ascii()
+		if not text.strip_edges(true, false).begins_with("{"):
+			return false
+		if text.contains("\"items\":") or text.contains("\"version\":") or text.contains("\"strokes\":"):
+			return true
 	return false
 
 

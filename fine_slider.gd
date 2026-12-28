@@ -3,10 +3,13 @@ extends HSlider
 ## A small mark shows the value one started from.
 
 signal fine_changed(on: bool)
+signal reset_requested
 
 var coarse := 0.0                        # steps while dragging normally, 0: like step
 var origin := NAN                        # where the mark is
 var tint := Color.WHITE
+var accent := Color(0.42, 0.68, 1.0)
+var bipolar := false
 var _held := false
 var _fine := false
 var _raw := 0.0
@@ -49,6 +52,11 @@ func _gui_input(ev: InputEvent) -> void:
 		return
 	if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
 		accept_event()
+		if ev.double_click and ev.pressed:
+			_held = false
+			_be_fine(false)
+			reset_requested.emit()
+			return
 		if ev.pressed:
 			_held = true
 			_raw = _ratio_of(value)
@@ -82,10 +90,20 @@ func _be_fine(on: bool) -> void:
 	if _fine != on:
 		_fine = on
 		fine_changed.emit(on)
+		queue_redraw()
 
 
 func _draw() -> void:
-	if is_nan(origin) or is_equal_approx(origin, value) or max_value <= min_value:
+	if max_value <= min_value:
+		return
+	var cy := size.y * 0.5
+	if _fine:
+		draw_line(Vector2(8.0, cy), Vector2(8.0 + _span(), cy), Color(accent, 0.35), 3.0)
+	if bipolar or (min_value < 0.0 and max_value > 0.0):
+		var zx := 8.0 + _span() * clampf(_ratio_of(0.0), 0.0, 1.0)
+		draw_line(Vector2(zx, cy - 6.0), Vector2(zx, cy + 6.0), Color(tint, 0.30), 1.5)
+	if is_nan(origin) or is_equal_approx(origin, value):
 		return
 	var x := 8.0 + _span() * clampf(_ratio_of(clampf(origin, min_value, max_value)), 0.0, 1.0)
-	draw_line(Vector2(x, size.y * 0.5 - 8.0), Vector2(x, size.y * 0.5 + 8.0), Color(tint, 0.55), 2.0)
+	draw_line(Vector2(x, cy - 7.0), Vector2(x, cy + 7.0), Color(accent, 0.75), 2.0)
+	draw_circle(Vector2(x, cy - 8.5), 2.2, Color(accent, 0.85), true, -1.0, true)

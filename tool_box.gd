@@ -29,6 +29,8 @@ const TOOLS := {
 	"laser": ["laser", "Laser Pointer", "Laser", 2, "Writes and fades away"],
 	"spot": ["spot", "Spotlight", "Spotlight", 2, "Dims all but one spot or line"],
 	"tape": ["tape", "Tape", "Tape", 2, "Cover answers, tap to look"],
+	"brushes": ["brushes", "Brushes", "Brushes", 2, "Your brushes next to the page, sorted by tag"],
+	"layers": ["layers", "Layers", "Layers", 2, "What lies on top of what"],
 	"pick": ["pick", "Pick a Color", "Pick Color", 2, "Take a color from the page"],
 	"reference": ["reference", "Reference Picture", "Reference", 2, "A picture that stays next to your page"],
 }
@@ -37,12 +39,33 @@ const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
 ## While one of these is on, the pen does something else.
 const MODES := ["laser", "tape", "pick", "gauge", "spot"]
 
+const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape"]
+const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge"]
+const NOTE_GROUPS := [
+	["Study", ["calc", "convert", "graph", "elements", "timer", "dice"]],
+	["Present & Review", ["laser", "spot", "tape"]],
+	["Rulers & Measure", ["ruler", "triangle", "protractor", "compass", "curve", "gauge"]],
+]
+const ART_GROUPS := [
+	["Art Studio", ["brushes", "layers", "pick", "reference", "sym", "guide"]],
+	["Rulers & Curves", ["ruler", "triangle", "protractor", "compass", "curve", "gauge"]],
+]
+
 var pal := {}
+var app_mode := "notes"
 var state_of: Callable
 var in_bar: Callable
 var _pins := false
 var _box: VBoxContainer
 var _scroll: ScrollContainer
+
+
+static func allows(id: String, mode: String) -> bool:
+	if mode == "all" or not TOOLS.has(id):
+		return true
+	if mode == "art":
+		return id in ART_TOOLS
+	return id in NOTE_TOOLS
 
 
 static func icon_of(id: String) -> String:
@@ -102,20 +125,37 @@ func build() -> void:
 	_box.add_theme_constant_override("separation", 6)
 	_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroll.add_child(_box)
-	for g in GROUPS.size():
-		var t := Label.new()
-		t.text = GROUPS[g]
-		t.add_theme_font_size_override("font_size", 13)
-		t.modulate.a = 0.7
-		_box.add_child(t)
-		var grid := GridContainer.new()
-		grid.columns = _wide
-		grid.add_theme_constant_override("h_separation", 6)
-		grid.add_theme_constant_override("v_separation", 6)
-		_box.add_child(grid)
-		for id: String in TOOLS:
-			if TOOLS[id][3] == g:
-				grid.add_child(_tile(id))
+	var mode_groups: Array = NOTE_GROUPS if app_mode == "notes" else (ART_GROUPS if app_mode == "art" else [])
+	if not mode_groups.is_empty():
+		for mg: Array in mode_groups:
+			var t := Label.new()
+			t.text = str(mg[0])
+			t.add_theme_font_size_override("font_size", 13)
+			t.modulate.a = 0.7
+			_box.add_child(t)
+			var grid := GridContainer.new()
+			grid.columns = _wide
+			grid.add_theme_constant_override("h_separation", 6)
+			grid.add_theme_constant_override("v_separation", 6)
+			_box.add_child(grid)
+			for id: String in mg[1]:
+				if TOOLS.has(id):
+					grid.add_child(_tile(id))
+	else:
+		for g in GROUPS.size():
+			var t := Label.new()
+			t.text = GROUPS[g]
+			t.add_theme_font_size_override("font_size", 13)
+			t.modulate.a = 0.7
+			_box.add_child(t)
+			var grid := GridContainer.new()
+			grid.columns = _wide
+			grid.add_theme_constant_override("h_separation", 6)
+			grid.add_theme_constant_override("v_separation", 6)
+			_box.add_child(grid)
+			for id: String in TOOLS:
+				if TOOLS[id][3] == g:
+					grid.add_child(_tile(id))
 	TouchScroll.attach(_scroll)
 	_scroll.custom_minimum_size.y = _high
 	reset_size()

@@ -35,6 +35,7 @@ uniform sampler2D skin : repeat_enable, filter_linear_mipmap;
 uniform sampler2DArray tips : repeat_disable, filter_linear_mipmap;
 uniform sampler2DArray own_tips : repeat_disable, filter_linear_mipmap;
 uniform float damp = 0.0;                // how wet watercolor still is, while it is being drawn and just after
+uniform vec2 corner = vec2(0.0);           // where the picture begins on the page
 uniform float detail = 1.0;              // 1: light on every ridge, 0: paint only gets lighter and darker
 varying flat vec4 b0;
 varying flat vec4 b1;
@@ -283,8 +284,8 @@ const CODE_FRAGMENT := """
 
 		// Where wet colors meet, they reach into each other in fingers.
 		if (b11.x > 0.0 && who.x < 0.0) {
-			vec2 off = (vec2(middle.r, middle.b) - 0.5) * (0.34 * whole * b11.x / max(px, 0.0001)) * smoothstep(0.0, 0.5 * r, inner);
-			COLOR = clamp(COLOR + clamp(dFdx(COLOR) * off.x + dFdy(COLOR) * off.y, vec4(-0.14), vec4(0.14)), 0.0, 1.0);
+			vec2 off = (vec2(middle.r, middle.b) - 0.5) * (0.1 * whole * b11.x / max(px, 0.0001)) * smoothstep(0.0, 0.5 * r, inner);
+			COLOR = clamp(COLOR + clamp(dFdx(COLOR) * off.x + dFdy(COLOR) * off.y, vec4(-0.06), vec4(0.06)), 0.0, 1.0);
 		}
 		// Pigment
 		float ink = COLOR.a;
@@ -460,7 +461,7 @@ const CODE_FRAGMENT := """
 			if (b8.z > 0.0) {
 				// Metal mirrors bands of light. They move over it when the page moves.
 				float turn = dot(across_way, vec2(0.6, 0.8)) * v;
-				float where = dot(FRAGCOORD.xy * px, vec2(0.8, 0.6)) / (90.0 + whole * 3.0) + dot(own, vec2(0.31, -0.2)) / 160.0;
+				float where = dot(page - corner, vec2(0.8, 0.6)) / (90.0 + whole * 3.0) + dot(own, vec2(0.31, -0.2)) / 160.0;
 				float band = sin(where * 6.2832 + turn * 2.4) * 0.6 + sin(where * 14.7 + turn * 1.3 + 1.0) * 0.4;
 				float sharp = smoothstep(0.35, 0.95, band);
 				light.x *= mix(1.0, 0.78 + 0.42 * band - turn * 0.35 + (fine - 0.5) * 0.12, b8.z);
@@ -535,7 +536,7 @@ const CODE_FRAGMENT := """
 			vec2 spot = vec2(chance(cell + who.y), chance(cell + 41.3)) * 0.6 + 0.2;
 			float lies = chance(cell + 17.7);
 			float dot_at = 1.0 - smoothstep(0.24, 0.46, length(fract(own / size) - spot));
-			float move = dot(FRAGCOORD.xy * px, vec2(0.7, 0.71)) / 60.0;
+			float move = dot(page - corner, vec2(0.7, 0.71)) / 60.0;
 			float flash = pow(abs(sin(lies * 47.0 + move * (2.0 + 4.0 * lies))), 9.0);
 			float there = step(1.0 - 0.75 * b8.w, chance(cell + 5.1)) * dot_at * (1.0 - smoothstep(0.7, 2.2, px / size));
 			vec3 tone = mix(vec3(1.0), 0.55 + 0.45 * cos(6.2832 * (lies * 5.0 + vec3(0.0, 0.33, 0.67))), 0.55);
@@ -607,6 +608,7 @@ static var _tips: Texture2DArray
 static var _rows := {}
 static var _changed := false
 static var _detail := 1.0
+static var _corner := Vector2.ZERO
 static var _lock := Mutex.new()
 static var _over: ShaderMaterial
 static var _over_turned: ShaderMaterial
@@ -674,6 +676,7 @@ static func dress(m: ShaderMaterial) -> void:
 	m.set_shader_parameter("own_papers", PaperGrain.Own.array("paper"))
 	m.set_shader_parameter("book", _book)
 	m.set_shader_parameter("detail", _detail)
+	m.set_shader_parameter("corner", _corner)
 
 
 ## For everything that draws ink. turned: for pictures that become their dark version as a whole.
@@ -729,6 +732,8 @@ static func wet_material(drying := false) -> ShaderMaterial:
 		_wet = stored_material(true).duplicate()
 		_wet.set_shader_parameter("damp", 1.0)
 		_drying = _wet.duplicate()
+		# Only wet once something starts to dry, or strokes would stay wet where drying is turned off.
+		_drying.set_shader_parameter("damp", 0.0)
 	turn_page()
 	return _drying if drying else _wet
 
@@ -754,6 +759,15 @@ static func set_detail(d: float) -> void:
 	for m: ShaderMaterial in [_over, _over_turned, _mul, _stored, _stored_turned, _stored_clear, _wet, _drying, _cover]:
 		if m != null:
 			m.set_shader_parameter("detail", d)
+
+
+## Where the picture begins on the page. What glitters or shines depends on where it is on the screen.
+static func set_corner(at: Vector2) -> void:
+	if at != _corner:
+		_corner = at
+		for m: ShaderMaterial in [_over, _over_turned, _mul, _stored, _stored_turned, _stored_clear, _wet, _drying, _cover]:
+			if m != null:
+				m.set_shader_parameter("corner", at)
 
 
 ## For glazes that lie on a picture without transparency.
@@ -828,6 +842,8 @@ class Painter:
 	var _wait: Array = []                # the last piece of a nib, until it is known whether more follows
 	var _opens := true
 	var flows := false                   # colors that meet in it mix, as they do while they are wet
+	var turn := 0                        # how many strokes ran into the first one
+	var wave := 1.0                      # how wide the fingers of wet color are
 	var runs := false                    # there is wet paint of an earlier stroke that this one can run into
 	var strongest := 0.0                 # the most ink any stroke of it brought
 	var _base2 := {}                     # and the ones that one went on from
@@ -868,6 +884,8 @@ class Painter:
 		c._opens = _opens
 		c._mid = _mid
 		c.cell = cell
+		c.wave = wave
+		c.turn = turn
 		c._base = tiles
 		c._base2 = _base
 		c.flows = flows
@@ -976,6 +994,17 @@ class Painter:
 
 	# Pens send many places close together. Where the stroke runs straight and even, one long piece
 	# looks the same as many short ones and takes a fraction of the time.
+	## The edge of the nib turns. What is waiting was drawn with it as it lay before.
+	func turn_edge(to_edge: Vector2) -> void:
+		if to_edge == edge:
+			return
+		if not _wait.is_empty() and absf(edge.cross(to_edge)) > 0.004:
+			_sweep(_wait, _opens, false)
+			_opens = false
+			_wait = []
+			_mid = []
+		edge = to_edge
+
 	func _join(p: Vector2, r: float, u: float, push: float, ca: Color, cb: Color, row_no: int, off: float) -> bool:
 		if _wait.is_empty() or _wait[12] != row_no or _wait[1] != p0:
 			return false
@@ -1272,6 +1301,12 @@ class Painter:
 				var uv := t.uvs
 				var cu := t.cust
 				var we := t.weight
+				if turn > 0 and t.turn != turn:
+					# What lay there before this stroke says how far it can change.
+					t.turn = turn
+					t.before = _faded(t)
+					t.wetted = PackedFloat32Array()
+					t.wetted.resize(CORNERS)
 				var i0 := maxi(0, ceili((minf(a.x, b.x) - reach - corner.x) / cell))
 				var i1 := mini(SIDE - 1, floori((maxf(a.x, b.x) + reach - corner.x) / cell))
 				for j in range(maxi(0, ceili((minf(a.y, b.y) - reach - corner.y) / cell)), mini(SIDE - 1, floori((maxf(a.y, b.y) + reach - corner.y) / cell)) + 1):
@@ -1289,13 +1324,23 @@ class Painter:
 								_run_on(t, k, (inner - edge_of) / (-beyond - edge_of), beyond, ca.lerp(ca2, f), lid, part)
 							continue
 						var w := inner + beyond
+						var soft := false
+						if turn > 0 and flows and t.before[k].a > 0.004:
+							soft = true
+							# Strong in the middle and nothing at the edge, in waves wider than the grid.
+							var d := clampf(w / (r + beyond), 0.0, 1.0)
+							var at := t.verts[k] / wave
+							var n := _drift.get_noise_2d(at.x + number * 13.0, at.y)
+							d = clampf(d * 1.12 + n * d * (1.9 - 1.5 * d), 0.0, 1.0)
+							t.wetted[k] = maxf(t.wetted[k], d * d * (3.0 - 2.0 * d) * (0.8 + 0.35 * n))
 						w *= w
 						if flows:
 							w *= part
-						if flows and we[k] > 0.0 and cu[k * 4 + 3] > -beyond:
+						if flows and not soft and we[k] > 0.0 and cu[k * 4 + 3] > -beyond:
 							# One color gets further here, the other there.
-							var at := t.verts[k] / cell
-							w *= 0.3 + 1.4 * (0.5 + 0.5 * sin(at.x * 0.83 + 2.3 * sin(at.y * 0.61 + number)))
+							# In waves that are wider than the grid, or one would see its squares.
+							var at := t.verts[k] / wave
+							w *= clampf(1.0 + 1.1 * _drift.get_noise_2d(at.x + number * 13.0, at.y), 0.3, 1.7)
 						var all := we[k] + w
 						var share := w / all if all > 0.0 else 1.0
 						var side := (dir.y * ex - dir.x * ey) / r if not leans else (lean.x * ex + lean.y * ey) / r
@@ -1322,7 +1367,9 @@ class Painter:
 							c[k] = base
 						else:
 							var had := c[k]
-							if flows and we[k] > w and absf(had.r - ink.r) + absf(had.g - ink.g) + absf(had.b - ink.b) > 0.04 and had.a > 0.0:
+							if soft:
+								c[k] = had.lerp(_washed(t.before[k], ink, t.wetted[k]), 1.0 - exp(-3.5 * part))
+							elif flows and we[k] > w and absf(had.r - ink.r) + absf(had.g - ink.g) + absf(had.b - ink.b) > 0.04 and had.a > 0.0:
 								# Clear water thins the color, but has none of its own to give.
 								var much := share * ink.a
 								c[k] = Color(Pigment.mix(had, ink, much / maxf(much + (1.0 - share) * had.a, 0.0001)), lerpf(had.a, ink.a, share))
@@ -1336,6 +1383,37 @@ class Painter:
 							cu[o + 2] = number + clampf(pa + (pb - pa) * f, 0.0, 1.0) * 0.99
 							cu[o + 3] = inner
 
+	# The colors of a tile, running out along the edge of what is painted there. Water carries the edge
+	# further, and without this the color would end in steps where the grid does.
+	func _faded(t: Tile) -> PackedColorArray:
+		var out := t.cols.duplicate()
+		for k in CORNERS:
+			var a := out[k].a
+			if a > 0.0:
+				var d := clampf(t.cust[k * 4 + 3] / (cell * 1.8) + 0.5, 0.0, 1.0)
+				if d < 1.0:
+					out[k].a = a * d * d * (3.0 - 2.0 * d)
+		return out
+
+	# Where wet color gets further and where it stays behind. One wave is about as wide as the brush.
+	static var _drift := _make_drift()
+
+	static func _make_drift() -> FastNoiseLite:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.seed = 5
+		n.frequency = 0.12
+		n.fractal_octaves = 2
+		n.fractal_gain = 0.35
+		n.fractal_lacunarity = 1.9
+		return n
+
+	# What wet color becomes when some of another gets into it. Clear water thins it, but has no color of
+	# its own to give.
+	static func _washed(was: Color, ink: Color, m: float) -> Color:
+		var much := m * ink.a
+		return Color(Pigment.mix(was, ink, much / maxf(much + (1.0 - m) * was.a, 0.0001)), lerpf(was.a, ink.a, m))
+
 	# What reaches a wet place next to the brush. near: 1 at the brush, 0 where it ends.
 	func _run_on(t: Tile, k: int, near: float, beyond: float, ink: Color, lid: float, part: float) -> void:
 		var had := t.cols[k]
@@ -1344,14 +1422,19 @@ class Painter:
 		if had.a <= 0.0 or (other < 0.05 and not water):
 			return
 		# It gets much further at some places than at others.
-		var at := t.verts[k] / cell
-		var far := 0.5 + 0.5 * sin(at.x * 0.71 + 2.6 * sin(at.y * 0.53 + number) + 1.7 * sin((at.x + at.y) * 0.29))
-		var got := clampf((near - 0.75 * far) / (1.0 - 0.75 * far), 0.0, 1.0)
+		var at := t.verts[k] / wave
+		var far := clampf(0.5 + 0.9 * _drift.get_noise_2d(at.x + number * 13.0 + 71.0, at.y), 0.0, 1.0)
+		var got := smoothstep(0.0, 1.0, (near - 0.6 * far) / (1.0 - 0.6 * far))
 		if got <= 0.0:
 			return
 		if water:
 			# Water pushes the color away, and it piles up around it.
-			t.cols[k].a = minf(had.a + 0.35 * got * part * strongest, maxf(had.a, strongest * 1.5))
+			var most: float = t.before[k].a * (1.0 + 0.45 * got) if turn > 0 else maxf(had.a, strongest * 1.5 * got)
+			t.cols[k].a = maxf(had.a, minf(had.a + 0.35 * got * part * strongest, minf(most, 1.6)))
+			return
+		if turn > 0 and t.before[k].a > 0.004:
+			t.wetted[k] = maxf(t.wetted[k], 0.5 * got)
+			t.cols[k] = had.lerp(_washed(t.before[k], Color(ink, maxf(ink.a, had.a)), t.wetted[k]), 1.0 - exp(-2.0 * part))
 			return
 		var w := beyond * got
 		w *= w * 2.2 * part
@@ -1370,6 +1453,7 @@ class Painter:
 		var u := PackedVector2Array()
 		var x := PackedFloat32Array()
 		var idx := PackedInt32Array()
+		var all_runs := PackedByteArray()
 		var no := 0
 		for key: Vector2i in tiles:
 			var t: Tile = tiles[key]
@@ -1377,9 +1461,11 @@ class Painter:
 			c.append_array(t.cols)
 			u.append_array(t.uvs)
 			x.append_array(Mesher.whole(t.cust))
-			idx.append_array(Mesher.indices(no))
+			var runs := t.runs()
+			all_runs.append_array(runs)
+			Mesher.list_runs(idx, no, runs, 0)
 			no += 1
-		return [v, c, u, x, idx]
+		return [v, c, u, x, idx, null, all_runs]
 
 
 ## A piece of a field: what is known at 9 by 9 places.
@@ -1395,6 +1481,9 @@ class Tile:
 	var passing := PackedFloat32Array()
 	var seen := PackedFloat32Array()
 	var changed := true
+	var turn := 0
+	var before := PackedColorArray()     # the colors when the stroke that runs into them began
+	var wetted := PackedFloat32Array()   # how much of it got in, 0 to 1
 	var mesh: ArrayMesh = null           # while drawing
 
 	func _init(corner := Vector2.ZERO, cell := 0.0, builds := false, outside := 0.0) -> void:
@@ -1426,12 +1515,41 @@ class Tile:
 		t.uvs = uvs.duplicate()
 		t.cust = cust.duplicate()
 		t.weight = weight.duplicate()
+		t.turn = turn
+		# Never changed again, so it can be shared.
+		t.before = before
+		t.wetted = wetted.duplicate()
 		if not plain.is_empty():
 			t.plain = plain.duplicate()
 			t.passes = passes.duplicate()
 			t.passing = passing.duplicate()
 			t.seen = seen.duplicate()
 		return t
+
+	## Which squares of each row have any ink: from, to. About half of them have none, and the
+	## graphics chip would work through every pixel of them.
+	func runs() -> PackedByteArray:
+		var a := PackedByteArray()
+		a.resize(SIDE)
+		var b := a.duplicate()
+		for j in SIDE:
+			var o := j * SIDE
+			var lo := 0
+			while lo < SIDE and weight[o + lo] <= 0.0:
+				lo += 1
+			var hi := SIDE - 1
+			while hi > lo and weight[o + hi] <= 0.0:
+				hi -= 1
+			a[j] = lo
+			b[j] = hi if lo < SIDE else 0
+		var out := PackedByteArray()
+		out.resize((SIDE - 1) * 2)
+		for j in SIDE - 1:
+			var lo := mini(a[j], a[j + 1])
+			if lo < SIDE:
+				out[j * 2] = maxi(lo - 1, 0)
+				out[j * 2 + 1] = mini(maxi(b[j], b[j + 1]) + 1, SIDE - 1)
+		return out
 
 	func to_mesh() -> ArrayMesh:
 		if mesh == null or changed:
@@ -1479,6 +1597,24 @@ class Mesher:
 		_hold.unlock()
 		return got
 
+	## The same, only for the squares that have ink. at: where those of this tile begin in runs.
+	static func list_runs(idx: PackedInt32Array, no: int, runs: PackedByteArray, at: int) -> void:
+		var all := indices(no)
+		var from := -1
+		var to := -1
+		for j in SIDE - 1:
+			var a := (j * (SIDE - 1) + runs[at + j * 2]) * 6
+			var b := (j * (SIDE - 1) + runs[at + j * 2 + 1]) * 6
+			if a >= b:
+				continue
+			if a != to:
+				if to > from:
+					idx.append_array(all.slice(from, to))
+				from = a
+			to = b
+		if to > from:
+			idx.append_array(all if to - from == all.size() else all.slice(from, to))
+
 	## Adds where moved corners were drawn, if any were. Returns the format of the mesh.
 	static func own_into(arr: Array, own: Variant) -> int:
 		var format := Mesh.ARRAY_CUSTOM_RGBA_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
@@ -1507,6 +1643,10 @@ class Mesher:
 ## The triangles of tile no. in a list of tiles.
 static func indices(no: int) -> PackedInt32Array:
 	return Mesher.indices(no)
+
+
+static func list_runs(idx: PackedInt32Array, no: int, runs: PackedByteArray, at: int) -> void:
+	Mesher.list_runs(idx, no, runs, at)
 
 
 ## A mesh from what Painter.arrays() gives. On the main thread.

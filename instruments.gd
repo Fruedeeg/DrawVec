@@ -2,9 +2,8 @@ extends RefCounted
 ## Ruler, set square, protractor, compass and curve ruler. They lie on the page, are moved and turned
 ## with the fingers, and the pen follows their edges. One set per page.
 
+const Tuning := preload("res://tuning.gd")
 const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
-const RULER_H := 74.0                    # on the screen
-const NEAR := 24.0                       # how close the pen has to start to follow an edge
 const TRI_NAMES := ["45°", "30° / 60°"]
 const CURVE_NAMES := ["Bendable", "Ellipse", "French Curve"]
 const SIZES := {"ruler": [260.0, 1600.0], "triangle": [240.0, 1100.0], "protractor": [240.0, 1000.0]}
@@ -124,7 +123,7 @@ func _curve() -> PackedVector2Array:
 ## Everything on the page.
 func edge_at(p: Vector2) -> Dictionary:
 	var half := c.brush_size * c.zoom * 0.5
-	var best := NEAR
+	var best := Tuning.ruler_near
 	var out := {}
 	for k: String in LYING:
 		if not on(k):
@@ -135,9 +134,9 @@ func edge_at(p: Vector2) -> Dictionary:
 		match k:
 			"ruler":
 				var l := float(_size(k)) * 0.5
-				if absf(q.x) < l + 16.0 and absf(q.y) < RULER_H * 0.5 + NEAR:
+				if absf(q.x) < l + 16.0 and absf(q.y) < Tuning.ruler_h * 0.5 + Tuning.ruler_near:
 					var side := 1.0 if q.y >= 0.0 else -1.0
-					lines = [[Vector2(-l, side * RULER_H * 0.5), Vector2(l, side * RULER_H * 0.5), Vector2(0, side)]]
+					lines = [[Vector2(-l, side * Tuning.ruler_h * 0.5), Vector2(l, side * Tuning.ruler_h * 0.5), Vector2(0, side)]]
 			"triangle":
 				var v := _corners()
 				for i in 3:
@@ -214,7 +213,7 @@ static func along_way(lock: Dictionary, p: Vector2) -> Vector2:
 
 func _inside(k: String, q: Vector2) -> bool:
 	match k:
-		"ruler": return absf(q.x) < _size(k) * 0.5 and absf(q.y) < RULER_H * 0.5
+		"ruler": return absf(q.x) < _size(k) * 0.5 and absf(q.y) < Tuning.ruler_h * 0.5
 		"triangle": return Geometry2D.is_point_in_polygon(q, _corners())
 		"protractor": return q.length() < _size(k) * 0.5 and (q.y < 0.0 or a.value("prot_full"))
 	return false
@@ -437,7 +436,7 @@ func _angle_label(o: CanvasItem, f: Font, p: Vector2, k: String, more := "") -> 
 
 
 func _draw_ruler(o: CanvasItem, f: Font) -> void:
-	var half := Vector2(_size("ruler") * 0.5, RULER_H * 0.5)
+	var half := Vector2(_size("ruler") * 0.5, Tuning.ruler_h * 0.5)
 	o.draw_set_transform(_mid("ruler"), _rot("ruler"), Vector2.ONE)
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = _glass()

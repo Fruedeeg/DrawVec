@@ -3,6 +3,7 @@ extends RefCounted
 ## short, eased out, and never in the way of the next tap. `enabled` is the user's
 ## "Animations" setting; with it off every call jumps straight to the end state.
 
+const Tuning := preload("res://tuning.gd")
 const QUICK := 0.11
 const NORMAL := 0.17
 const SLOW := 0.26
@@ -115,4 +116,4 @@ static func stop_glide(c: Control) -> void:
 
 static func buzz(ms := 12) -> void:
 	if haptics:
-		Input.vibrate_handheld(ms)
+		Input.vibrate_handheld(maxi(1, roundi(ms * Tuning.buzz)))

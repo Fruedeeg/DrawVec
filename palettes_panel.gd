@@ -13,6 +13,7 @@ const MAX_COLORS := 10
 const CARD := Vector2(204, 66)
 
 var pal: Dictionary = {}
+var app_mode := "notes"
 var assist: Control
 var adapt := false                      # dark page: show colors the way they appear on it
 var builtin: Array = []
@@ -138,7 +139,27 @@ func rebuild() -> void:
 	var cols := 2 if get_parent_control() == null or get_parent_control().size.x > 480.0 else 1
 	if not custom.is_empty():
 		_section("My Palettes", custom, true, cols)
-	_section("Built-in", builtin, false, cols)
+	if app_mode == "art":
+		var studio: Array = []
+		var other: Array = []
+		for p in builtin:
+			var pm := str(p.get("mode", ""))
+			if pm == "art":
+				studio.append(p)
+			elif pm != "notes":
+				other.append(p)
+		if not studio.is_empty():
+			_section("Studio Palettes", studio, false, cols)
+		if not other.is_empty():
+			_section("More Palettes", other, false, cols)
+	elif app_mode == "notes":
+		var filtered: Array = []
+		for p in builtin:
+			if str(p.get("mode", "")) != "art":
+				filtered.append(p)
+		_section("Built-in", filtered, false, cols)
+	else:
+		_section("Built-in", builtin, false, cols)
 	var room := get_parent_control().size.y - 190.0 if get_parent_control() != null else 420.0
 	_scroll.custom_minimum_size = Vector2(cols * (CARD.x + 8.0) + 6.0, clampf(_list.get_combined_minimum_size().y, 80.0, minf(room, 440.0)))
 

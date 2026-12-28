@@ -24,6 +24,21 @@ var _ink_parts: Array[Node2D] = []       # what comes after the first glaze: one
 var _ink_plan: Array = []                # for each of them: [is a glaze, entries of _ink_batches]
 var _ink_glazed := false
 
+const DEFAULT_LAYER_ID := "layer_1"
+enum LayerBlendMode { NORMAL, MULTIPLY, SCREEN, ADD, OVERLAY, DARKEN, LIGHTEN }   # and those in LAYER_BLEND_NAMES that follow
+const LAYER_BLEND_NAMES: Array[String] = ["Normal", "Multiply", "Screen", "Add", "Overlay", "Darken", "Lighten",
+	"Soft Light", "Hard Light", "Color Dodge", "Color Burn", "Difference", "Hue", "Saturation", "Color", "Luminosity"]
+var layers: Array[Dictionary] = []       # bottom-to-top: [{id, name, visible, locked, opacity, blend_mode, clip_below}]
+var active_layer_id: String = DEFAULT_LAYER_ID
+var _layer_seq: int = 1
+var _layers_ver: int = 0
+var _layer_idx := {}                     # id -> place in layers
+var _stack: LayerStack
+signal layers_changed
+var picks_layer := false
+var fade_layers := 1.0                    # how much is seen of all other layers
+signal layer_blocked(reason: String)
+
 @export var grid_type: GridType = GridType.NONE
 @export var grid_spacing: float = 32.0
 @export var grid_color := Color(0.62, 0.62, 0.66, 0.45)
@@ -77,6 +92,8 @@ var _last_reported_outline_sel: bool = false
 ## What the pen leaves behind, see ink_brush.gd. Replaced as a whole, never changed in place.
 const InkBrush := preload("res://ink_brush.gd")
 const Paint := preload("res://paint.gd")
+const InkSteps := preload("res://ink_steps.gd")
+const LayerStack := preload("res://layer_stack.gd")
 const PaperGrain := preload("res://paper_grain.gd")
 const BrushCursor := preload("res://brush_cursor.gd")
 var pen_look := {}
@@ -150,6 +167,7 @@ var cursor_style := 0              # 0: the shape of the brush, 1: a circle, 2: 
 ## are those of the workspace's gesture list.
 var tap2_action := "undo"
 var tap3_action := "redo"
+var tap4_action := ""
 var hold_action := "menu"
 var left_handed := false                  # menus open away from the writing hand
 @export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords", "grid"
@@ -201,6 +219,8 @@ var left_handed := false                  # menus open away from the writing han
 var selection_top_bar_y: float = 14.0
 @export_range(0.05, 1.0) var highlighter_opacity := 0.48
 @export_range(0.05, 1.0) var hull_highlighter_opacity := 0.48
+@export var highlighter_straight_line := false
+var app_mode := "notes"
 @export var colors: Array[Color] = [
 	Color.BLACK, Color("1f4fd8"), Color("d12f2f"), Color("1c8a3a"), Color("e6a700")
 ]
@@ -257,7 +277,14 @@ var zoom := 1.0:
 			zoom = v
 
 # Drawing state
-var live: Stroke = null
+signal pen_down(on: bool)
+signal tool_done(what: String)            # "eraser", "highlighter" or "shape" was used once
+var live: Stroke = null:
+	set(v):
+		var was := live != null
+		live = v
+		if was != (v != null):
+			pen_down.emit(v != null)
 var live_tip := Vector2.ZERO
 var _kin_dist := 0.0
 var _kin_dt := 0.0
@@ -402,6 +429,7 @@ var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
 var btn_sel_use_brush: Button = null
 var btn_sel_add_outline: Button
+var btn_sel_to_formula: Button = null
 var btn_sel_color: Button
 var _sel_color_swatch_style: StyleBoxFlat
 var btn_sel_fill: Button
@@ -814,8 +842,8 @@ var _batch_build_count := 0
 # the geometry of chunks not seen recently is dropped again. Frame cost and memory thus
 # follow what is on screen, not how long the note is.
 const CHUNK_MAX_VERTS := 10000
-const CHUNK_SPLIT_VERTS := 1500      # a chunk may be closed early from here on...
-const CHUNK_SPLIT_DIST := 1600.0     # ...when the next stroke would stretch it past this
+const CHUNK_SPLIT_VERTS := 1000      # a chunk may be closed early from here on...
+const CHUNK_SPLIT_DIST := 600.0      # ...when the next stroke would stretch it past this
 # [use below this zoom (physical px per unit), drop points closer than this (units)]
 const LOD_LEVELS := [[1e9, 0.0], [0.5, 1.2], [0.2, 3.0], [0.08, 7.5]]
 const COLD_STROKES_SYNC_MAX := 6
@@ -1426,8 +1454,11 @@ void fragment() {
 	vec4 _clear = vec4(0.0);
 	if (glazed > 0.5) _clear = texture(glazes, _at);
 	if (_off) {
-		_ss_sample = vec4(0.0);
-		_clear = vec4(0.0);
+		// Beyond its edge there is a coarse picture of what is around, see ink_steps.gd.
+		vec2 _far = UV * far_at.xy + far_at.zw;
+		bool _none = far_on < 0.5 || _far.x < 0.0 || _far.y < 0.0 || _far.x > 1.0 || _far.y > 1.0;
+		_ss_sample = _none ? vec4(0.0) : texture(far_ink, _far);
+		_clear = _none || far_on < 1.5 ? vec4(0.0) : texture(far_clear, _far);
 	}
 	if (live_mode > 0.5) {
 		vec4 _live = texture(live_ink, UV);
@@ -1448,7 +1479,7 @@ void fragment() {
 	}
 	if (_ss_sample.a > 0.0005) _ss_sample.rgb = pigment_color(_ss_sample.rgb / _ss_sample.a) * _ss_sample.a;
 """
-	const INK_UNIFORMS := "uniform float ss_factor = 1.0;\nuniform float glazed = 0.0;\nuniform float live_mode = 0.0;\nuniform vec4 moved = vec4(1.0, 1.0, 0.0, 0.0);\nuniform sampler2D glazes : filter_linear, repeat_disable;\nuniform sampler2D live_ink : filter_linear, repeat_disable;\n" + Paint.Pigment.CODE
+	const INK_UNIFORMS := "uniform float ss_factor = 1.0;\nuniform float glazed = 0.0;\nuniform float live_mode = 0.0;\nuniform vec4 moved = vec4(1.0, 1.0, 0.0, 0.0);\nuniform float far_on = 0.0;\nuniform vec4 far_at = vec4(1.0, 1.0, 0.0, 0.0);\nuniform sampler2D far_ink : filter_linear, repeat_disable;\nuniform sampler2D far_clear : filter_linear, repeat_disable;\nuniform sampler2D glazes : filter_linear, repeat_disable;\nuniform sampler2D live_ink : filter_linear, repeat_disable;\n" + Paint.Pigment.CODE
 	var ss_body := SS_RESOLVE_BODY_GLSL
 	if _shared_ink_light_shader == null:
 		_shared_ink_light_shader = Shader.new()
@@ -1471,6 +1502,13 @@ void fragment() {
 	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
 	add_child(ink_shown)
+	_stack = LayerStack.new(self)
+	_stack.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	add_child(_stack)
+	_ensure_layers_valid()
+	_steps = InkSteps.new(self)
+	RenderingServer.frame_post_draw.connect(_on_frame_shown)
+	add_child(_steps)
 	_setup_flat_layer()
 
 	live_ink_viewport = SubViewport.new()
@@ -1598,7 +1636,7 @@ func _is_only_texts_selected() -> bool:
 func _find_text_at(wp: Vector2) -> NoteText:
 	var pad := 4.0 / zoom
 	for i in range(texts.size() - 1, -1, -1):
-		if texts[i].has_point(wp, pad):
+		if texts[i].has_point(wp, pad) and is_item_editable(texts[i]):
 			return texts[i]
 	return null
 
@@ -1615,6 +1653,9 @@ func _items_near(wp: Vector2, r: float) -> Array:
 	for img in images:
 		if img.get_bounds().grow(r).has_point(wp):
 			found.append([_find_in_order(img), img])
+	if layers.size() > 1:
+		for e: Array in found:
+			e[0] += get_layer_index(item_layer_id(e[1])) * (draw_order.size() + 1)
 	found.sort_custom(func(a, b): return a[0] < b[0])
 	var out: Array = []
 	for e in found:
@@ -1635,7 +1676,7 @@ func _select_at_click(wp: Vector2) -> void:
 	if select_highlights:
 		for i in range(near.size() - 1, -1, -1):
 			var item = near[i]
-			if item is Stroke and item.is_highlighter and item.hl_layer > 0:
+			if item is Stroke and item.is_highlighter and item.hl_layer > 0 and is_item_editable(item):
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
 					selected_strokes = [item]
@@ -1648,7 +1689,7 @@ func _select_at_click(wp: Vector2) -> void:
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
 		if item is Stroke and not item.is_highlighter:
-			if select_strokes and item.hit_select_click(wp, hit_r):
+			if select_strokes and is_item_editable(item) and item.hit_select_click(wp, hit_r):
 				_last_select_text_tap_item = null
 				selected_strokes = [item]
 				selected_images.clear()
@@ -1656,7 +1697,7 @@ func _select_at_click(wp: Vector2) -> void:
 				_recalculate_selection_bounds()
 				return
 		elif item is NoteText:
-			if item.has_point(wp, txt_pad):
+			if is_item_editable(item) and item.has_point(wp, txt_pad):
 				selected_strokes.clear()
 				selected_images.clear()
 				selected_texts = [item]
@@ -1668,7 +1709,7 @@ func _select_at_click(wp: Vector2) -> void:
 	if select_highlights:
 		for i in range(near.size() - 1, -1, -1):
 			var item = near[i]
-			if item is Stroke and item.is_highlighter and item.hl_layer == 0:
+			if item is Stroke and item.is_highlighter and item.hl_layer == 0 and is_item_editable(item):
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
 					selected_strokes = [item]
@@ -1683,7 +1724,7 @@ func _select_at_click(wp: Vector2) -> void:
 		if item is NoteImage and item.has_point(wp):
 			if item.is_pdf_document_page():
 				continue
-			if not select_images:
+			if not select_images or not is_item_editable(item):
 				continue
 			_last_select_text_tap_item = null
 			selected_strokes.clear()
@@ -1696,7 +1737,7 @@ func _select_at_click(wp: Vector2) -> void:
 	if select_highlights:
 		for i in range(near.size() - 1, -1, -1):
 			var item = near[i]
-			if item is Stroke and item.is_highlighter and item.hl_layer < 0:
+			if item is Stroke and item.is_highlighter and item.hl_layer < 0 and is_item_editable(item):
 				if item.hit_select_click(wp, hit_r):
 					_last_select_text_tap_item = null
 					selected_strokes = [item]
@@ -1719,7 +1760,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 	# 1. Shape border or filled/hull shape interior (topmost first)
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
-		if item is Stroke and item.shape_type != "":
+		if item is Stroke and item.shape_type != "" and is_item_editable(item):
 			var hit_border: bool = item.hit_select_click(wp, touch_hit_r)
 			var hit_filled: bool = item.shape_type != "coords" and (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
 			if hit_border or hit_filled:
@@ -1734,7 +1775,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 	if not images_locked:
 		for i in range(near.size() - 1, -1, -1):
 			var item = near[i]
-			if item is NoteImage and not item.is_pdf_document_page() and item.has_point(wp):
+			if item is NoteImage and not item.is_pdf_document_page() and is_item_editable(item) and item.has_point(wp):
 				_last_select_text_tap_item = null
 				selected_strokes.clear()
 				selected_images = [item]
@@ -1745,7 +1786,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 	# 3. Hollow shape interior (topmost first)
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
-		if item is Stroke and item.shape_type != "" and _is_point_on_editable_shape(item, wp):
+		if item is Stroke and item.shape_type != "" and is_item_editable(item) and _is_point_on_editable_shape(item, wp):
 			_last_select_text_tap_item = null
 			selected_strokes = [item]
 			selected_images.clear()
@@ -1812,8 +1853,8 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	selected_strokes.clear()
 	selected_images.clear()
 	selected_texts.clear()
-	for b in _ink_batches:
-		if b is Dictionary and b.has("mesh"):
+	for list: Array in _stack.lists(): for b: Dictionary in list:
+		if b.has("mesh"):
 			b["mesh"] = null
 			b["lods"] = {}
 	var old_st := strokes
@@ -1832,6 +1873,7 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	undo_stack = []
 	redo_stack = []
 	_ink_batches = []
+	_ink_blocks_gen = -1
 	_bg_hl_strokes = []
 	_mid_hl_strokes = []
 	_top_hl_strokes = []
@@ -1846,6 +1888,7 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	_erase_dynamic_ink = []
 	_erase_dynamic_mid_hl = []
 	_batches_dirty = true
+	_stack.reset()
 	_dispose_ref_arrays_async(old_st, old_do, old_u, old_r, extras)
 
 
@@ -1913,6 +1956,8 @@ func _sync_live_resize_offset() -> void:
 		hl_composite.position.x = off_x
 	if ink_shown != null:
 		ink_shown.position.x = off_x
+	if _stack != null:
+		_stack.position.x = off_x
 	origin.x = _live_resize_start_origin_x + (position.x - _live_resize_start_x) / zoom
 	if _is_editing_text():
 		_sync_text_editor_layout()
@@ -1938,6 +1983,8 @@ func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_
 		freeze_nodes.append(hl_composite)
 	if ink_shown != null:
 		freeze_nodes.append(ink_shown)
+	if _stack != null:
+		freeze_nodes.append(_stack)
 	if active:
 		if _resize_debounce_timer != null:
 			_resize_debounce_timer.stop()
@@ -2001,21 +2048,7 @@ func _commit_viewport_resize() -> void:
 	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
 	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
 	var target_base_vp := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
-	var win := get_window()
-	var win_scale := win.content_scale_factor if win != null else 1.0
-	var base_eff := win_scale * clampf(canvas_render_scale, 0.5, 1.0)
-	var eff_ss := float(supersample)
-	if supersample <= 2 and win_scale >= 1.5:
-		eff_ss = clampf(float(supersample), 1.0, maxf(1.0, 3.0 / maxf(1.0, base_eff)))
-	if _nav_ss_limit > 0.0:
-		eff_ss = minf(eff_ss, _nav_ss_limit)
-	if _rest_ss_limit > 0.0:
-		eff_ss = minf(eff_ss, _rest_ss_limit)
-	var max_ink_side := 4096 if (OS.get_name() in ["iOS", "Android"]) else 6144
-	var target_ink_vp := Vector2i(
-		mini(max_ink_side, maxi(1, roundi(float(phys.x) * eff_ss))),
-		mini(max_ink_side, maxi(1, roundi(float(phys.y) * eff_ss)))
-	)
+	var target_ink_vp := _ink_size()
 	if viewport.size != target_base_vp:
 		viewport.size = target_base_vp
 	if viewport.size_2d_override != s:
@@ -2027,11 +2060,7 @@ func _commit_viewport_resize() -> void:
 		if ink_viewport.size_2d_override != s:
 			ink_viewport.size_2d_override = s
 			_ink_vp_was_empty = false
-	var actual_ss := float(target_ink_vp.x) / maxf(1.0, float(phys.x))
-	if _ink_light_mat != null:
-		_ink_light_mat.set_shader_parameter("ss_factor", actual_ss)
-	if _ink_dark_mat != null:
-		_ink_dark_mat.set_shader_parameter("ss_factor", actual_ss)
+	_tell_ink_scale()
 	var target_hl := Vector2i(mini(4096, phys.x), mini(4096, phys.y))
 	for i in range(_hl_pool.size()):
 		var vp: SubViewport = _hl_pool[i]["vp"]
@@ -2046,6 +2075,13 @@ func _commit_viewport_resize() -> void:
 			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	_refresh()
 	
+
+func _tell_ink_scale() -> void:
+	var by := float(ink_viewport.size.x) / maxf(1.0, float(_get_physical_canvas_size(size.max(Vector2.ONE)).x))
+	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+		if m != null:
+			m.set_shader_parameter("ss_factor", by)
+
 
 func set_show_internal_toolbar(enable: bool) -> void:
 	show_internal_toolbar = enable
@@ -2155,6 +2191,8 @@ func _apply_dark_mode_materials() -> void:
 		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
 	if ink_layer != null:
 		ink_layer.material = Paint.stored_material(false, dark_mode)
+	if _stack != null:
+		_stack.soon()
 	if text_editor != null:
 		text_editor.dark_mode = dark_mode
 		text_editor.queue_redraw()
@@ -2319,6 +2357,8 @@ func _update_sel_live_transform() -> void:
 func _refresh_static_selection_layers() -> void:
 	if viewport == null:
 		return
+	_stack.touch_all()
+	_stack.soon()
 	var need_base := not selected_images.is_empty()
 	var need_ink := not selected_texts.is_empty()
 	var need_hl := false
@@ -2368,6 +2408,7 @@ func _end_selection_live_proxy() -> void:
 	if not _sel_live_active:
 		return
 	_sel_live_active = false
+	_stack.soon()
 	_sel_live_aa_translated_fast = false
 	_sel_live_aa_rendered_once = false
 	if live_ink_shown != null:
@@ -2483,10 +2524,17 @@ func _split_ordered_images() -> void:
 	_cached_non_pdf_images.clear()
 	_pdf_pages_y_sorted = true
 	_pdf_max_page_h = 0.0
+	if layers.size() > 1:
+		var pics := _ordered_images.filter(func(im: NoteImage) -> bool: return not im.is_pdf_document_page() and _stack.is_main(im))
+		for lid: String in _stack.main:
+			for im: NoteImage in pics:
+				if item_layer_id(im) == lid:
+					_cached_non_pdf_images.append(im)
 	var prev_y := -INF
 	for it: NoteImage in _ordered_images:
 		if not it.is_pdf_document_page():
-			_cached_non_pdf_images.append(it)
+			if layers.size() <= 1:
+				_cached_non_pdf_images.append(it)
 			continue
 		if not is_zero_approx(it.rotation) or it.rect.position.y < prev_y:
 			_pdf_pages_y_sorted = false
@@ -2545,7 +2593,9 @@ func _has_visible_ink(view: Rect2) -> bool:
 	_ensure_render_batches()
 	if not _erase_dynamic_ink.is_empty() or not _detached_selected_ink.is_empty():
 		return true
-	for entry in _ink_batches:
+	var near := _ink_near(view)
+	for ni in range(0, near.size(), 2): for ei in range(near[ni], mini(near[ni + 1], _ink_batches.size())):
+		var entry: Dictionary = _ink_batches[ei]
 		var kind: String = entry["kind"]
 		if kind == "mesh":
 			if (entry["mesh"] != null or bool(entry.get("dirty", false))) and view.intersects(entry["bounds"] as Rect2):
@@ -2559,7 +2609,7 @@ func _has_visible_ink(view: Rect2) -> bool:
 			if view.intersects(txt.get_bounds()):
 				return true
 	for s: Stroke in _top_hl_strokes:
-		if view.intersects(s.bounds):
+		if view.intersects(s.bounds) and _stack.is_main(s):
 			return true
 	return false
 
@@ -2580,6 +2630,8 @@ func _refresh() -> void:
 			_flat_invalidate()
 			_ask_ink()
 			_ink_vp_was_empty = ink_empty
+	_stack.touch_all()
+	_stack.refresh()
 	_sync_live_ink_viewport()
 	overlay.queue_redraw()
 	if _is_editing_text():
@@ -2620,6 +2672,7 @@ func _flush_navigation_refresh() -> void:
 			_flat_invalidate()
 			_ask_ink()
 			_ink_vp_was_empty = ink_empty
+	_stack.refresh(true)
 	_sync_live_ink_viewport()
 	overlay.queue_redraw()
 	if _is_editing_text():
@@ -2636,7 +2689,9 @@ func _refresh_live_stroke() -> void:
 	if viewport == null:
 		return
 	if live != null and live.is_highlighter:
-		if _live_hl_ref == live and _live_hl_slot >= 0 and _live_hl_slot < _hl_pool.size() and hl_composite != null and hl_composite.visible and not _batches_dirty:
+		if not _stack.is_main(live):
+			_stack.soon()
+		elif _live_hl_ref == live and _live_hl_slot >= 0 and _live_hl_slot < _hl_pool.size() and hl_composite != null and hl_composite.visible and not _batches_dirty:
 			var entry: Dictionary = _hl_pool[_live_hl_slot]
 			var vp: SubViewport = entry.get("vp", null)
 			var lyr: Node2D = entry.get("layer", null)
@@ -2678,8 +2733,7 @@ func _set_live_mode(mode: int) -> void:
 	live_ink_viewport.use_hdr_2d = mode == 2
 	live_ink_layer.material = Paint.material() if mode == 0 else (Paint.wet_material() if mode == 2 and watch_dry else Paint.stored_material(mode == 2, dark_mode))
 	_held_layer.material = Paint.wet_material(true)
-	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
-		m.set_shader_parameter("live_mode", float(mode))
+	_stack.sync_live()
 	if mode > 0:
 		_keep_live_area()
 
@@ -2730,7 +2784,9 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 		if live_ink_layer.visible and not need_live:
 			live_ink_layer.queue_redraw()
 		live_ink_layer.visible = need_live
-	_set_live_mode(maxi(_held_mode(live if inked else null), 0) if need_live and not need_sel else 0)
+	if inked and _stack.live_slot < 0 and not _stack.is_main(live):
+		_stack.refresh()
+	_set_live_mode(maxi(_held_mode(live if inked else null), 1 if inked and _stack.live_slot >= 0 else 0) if need_live and not need_sel else 0)
 	if not need_live and not need_sel:
 		if live_ink_shown != null:
 			live_ink_shown.visible = false
@@ -2751,6 +2807,7 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	if live_ink_viewport.msaa_2d != want_msaa:
 		live_ink_viewport.msaa_2d = want_msaa
 	live_ink_shown.visible = _live_mode == 0
+	_stack.sync_live()
 	if need_live and not need_sel:
 		_keep_live_area()
 	else:
@@ -2778,6 +2835,9 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 
 
 func _keep_live_area() -> void:
+	if _stack.live_slot >= 0 and live != null:
+		_clip_to(live_ink_shown, Rect2())
+		return
 	var area := _live_area()
 	if _live_mode > 0:
 		if area.has_area():
@@ -2799,7 +2859,7 @@ func _draw_live_ink() -> void:
 		return
 	if rewet.on:
 		for e in rewet.looks():
-			live_ink_layer.draw_mesh(e[0], null, Transform2D.IDENTITY, e[1])
+			live_ink_layer.draw_mesh(_shown(e[0]), null, Transform2D.IDENTITY, e[1])
 		live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 		return
 	live.update_mesh()
@@ -2809,16 +2869,19 @@ func _draw_live_ink() -> void:
 	var as_is := _live_stored
 	var disp_col := live.color if as_is else _display_color(live.color)
 	if live.has_fill_geometry():
-		live_ink_layer.draw_mesh(live.fill_mesh, null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+		live_ink_layer.draw_mesh(_shown(live.fill_mesh), null, Transform2D.IDENTITY, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
 	for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
 		if live.has_fill_geometry() and m != Transform2D.IDENTITY:
-			live_ink_layer.draw_mesh(live.fill_mesh, null, m, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
+			live_ink_layer.draw_mesh(_shown(live.fill_mesh), null, m, Color(disp_col.r, disp_col.g, disp_col.b, live.fill_alpha))
 		for e in live.live_draw_list():
-			live_ink_layer.draw_mesh(e[0], null, m, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
+			live_ink_layer.draw_mesh(_shown(e[0]), null, m, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
 	live_ink_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 
+# 1: paper, pictures. 2: highlighters. 4: ink. 8: a layer with a picture of its own.
 func _stroke_layer_mask(s: Stroke) -> int:
+	if not _stack.is_main(s):
+		return 8
 	if s.is_highlighter:
 		if s.hl_layer < 0:
 			return 1
@@ -2828,8 +2891,45 @@ func _stroke_layer_mask(s: Stroke) -> int:
 	return 4
 
 
+# Takes text, or a stroke that is on its own, out of whatever list it is in.
+func _drop_entry(item: Object) -> bool:
+	var list := _stack.list_of(item)
+	for bi in range(list.size() - 1, -1, -1):
+		if list[bi].get("stroke") == item or list[bi].get("text") == item:
+			list.remove_at(bi)
+			_ink_blocks_gen = -1
+			_stack.touch(item_layer_id(item))
+			return true
+	return false
+
+
+# Puts text or a stroke on top of what is in its layer.
+func _add_entry(item: Object) -> void:
+	_stack.welcome(item)
+	var entry := {"kind": "text", "text": item} if item is NoteText else {"kind": "dynamic_stroke", "stroke": item}
+	var list := _stack.list_of(item)
+	var at := list.size()
+	if layers.size() > 1:
+		var lid := item_layer_id(item)
+		entry["ly"] = lid
+		var mine := get_layer_index(lid)
+		while at > 0 and get_layer_index(_stack._layer_of(list[at - 1])) > mine:
+			at -= 1
+		_stack.touch(lid)
+	if at == list.size():
+		list.append(entry)
+	else:
+		list.insert(at, entry)
+		_ink_blocks_gen = -1
+
+
 func _remove_stroke_from_batches(s: Stroke) -> int:
 	var mask := _stroke_layer_mask(s)
+	if not _stack.of.is_empty():
+		var g: Variant = _stack.group_of(s)
+		if g != null:
+			g["mid"].erase(s)
+			_stack.touch(item_layer_id(s))
 	if _erase_dynamic_strokes.has(s):
 		_erase_dynamic_strokes.erase(s)
 		_erase_dynamic_ink.erase(s)
@@ -2866,21 +2966,14 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 		return mask
 	if _dynamic_ink_strokes.has(s):
 		_dynamic_ink_strokes.erase(s)
-		for bi in range(_ink_batches.size() - 1, -1, -1):
-			var ent: Dictionary = _ink_batches[bi]
-			if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
-				_ink_batches.remove_at(bi)
-				break
+		_drop_entry(s)
 		if not _batches_dirty:
 			_cached_draw_order_size = draw_order.size()
 		return mask
-	for bi in range(_ink_batches.size() - 1, -1, -1):
-		var ent: Dictionary = _ink_batches[bi]
-		if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
-			_ink_batches.remove_at(bi)
-			if not _batches_dirty:
-				_cached_draw_order_size = draw_order.size()
-			return mask
+	if _drop_entry(s):
+		if not _batches_dirty:
+			_cached_draw_order_size = draw_order.size()
+		return mask
 	if not _batches_dirty:
 		_invalidate_render_batches()
 	return mask
@@ -2889,7 +2982,6 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 # ---- Flattened page. Paper, highlighters and ink are three full-screen layers (two with
 # shaders) that would be composited again for every frame, even if only the cursor or the
 # pen tip moved. Once the page has been still for a moment they are baked into one image.
-const FLAT_DELAY := 0.12
 var _flat_vp: SubViewport = null
 var _flat_shown: TextureRect = null
 var _flat_parts: Array[Control] = []
@@ -2974,7 +3066,7 @@ func _flat_changed() -> void:
 		_history_check_queued = true
 		_check_history.call_deferred()
 	if _flat_timer != null and is_inside_tree():
-		_flat_timer.start(FLAT_DELAY)
+		_flat_timer.start(Tuning.rest_ms * 0.001)
 
 
 var _history_check_queued := false
@@ -2998,9 +3090,8 @@ func _check_history() -> void:
 
 # ---- Lower ink resolution while the page moves, only on devices that cannot keep up.
 # Weak graphics chips spend most of a panning frame on the supersampled ink image; nobody
-# can see that detail in motion. Sharpness returns as soon as the page rests.
+# can see that detail in motion. Sharpness returns as soon as the page rests, see ink_steps.gd.
 var move_mode := 1                 # 0: always sharp, 1: when the device needs it, 2: always the quick way
-var _nav_ss_limit := 0.0          # 0 = full quality
 var _nav_last_usec := 0
 var _nav_last_frame := 0
 var _nav_slow_score := 0
@@ -3029,24 +3120,33 @@ func _track_nav_speed() -> void:
 			_nav_is_slow = false   # try full quality again now and then
 	_nav_last_usec = now
 	_nav_last_frame = frame
-	if _nav_ss_limit == 0.0 and (_is_ink_slow() or move_mode == 2 or _ink_work() > _work_limit(true)):
-		# With really a lot of paint, softer still.
-		var to := 0.6 if _ink_work(1.0) > _work_limit(true) * 2.5 else 1.0
-		if to < supersample:
-			_nav_ss_limit = to
-			_commit_viewport_resize()
 
 
+# The page has come to rest.
 func _end_nav_quality() -> void:
-	var rest := _pick_rest_ss()
-	if _nav_ss_limit != 0.0 or rest != _rest_ss_limit:
-		_nav_ss_limit = 0.0
-		_ink_exact = true
-		_rest_ss_limit = rest
+	_rest_ss_limit = _pick_rest_ss()
+	if _carries_ink() or _steps.busy():
+		_steps.settle()
+		return
+	_ink_exact = true
+	if ink_viewport.size != _ink_size():
 		_commit_viewport_resize()
-	elif _carried:
-		_ink_exact = true
+	else:
 		_redraw_ink_picture()
+
+
+# The size of a sharp ink picture of the screen.
+func _ink_size() -> Vector2i:
+	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var win := get_window()
+	var win_scale := win.content_scale_factor if win != null else 1.0
+	var ss := float(supersample)
+	if supersample <= 2 and win_scale >= 1.5:
+		ss = clampf(float(supersample), 1.0, maxf(1.0, 3.0 / maxf(1.0, win_scale * clampf(canvas_render_scale, 0.5, 1.0))))
+	if _rest_ss_limit > 0.0:
+		ss = minf(ss, _rest_ss_limit)
+	var most := 4096 if (OS.get_name() in ["iOS", "Android"]) else 6144
+	return Vector2i(mini(most, maxi(1, roundi(float(phys.x) * ss))), mini(most, maxi(1, roundi(float(phys.y) * ss))))
 
 
 # ---- Keeping up with a lot of paint. Three things cost time on a graphics chip: many layers of
@@ -3064,13 +3164,18 @@ var _carried := false              # the picture on screen is an older one that 
 var _ink_area := Rect2()           # the part of the page in the ink picture
 var _ink_full := true              # a whole new picture has been asked for
 var _ink_add: Array[Stroke] = []   # strokes that are drawn into the one there is
-var _ink_add_done := false
+var _ink_add_frame := 1 << 60       # when they were
+var _ink_drawn_frame := -1         # when the picture was drawn as a whole. Until the frame is over it is only asked for
 var _ink_add_node: Node2D = null
 var _clear_add_node: Node2D = null
 var _ink_touched: Array = []       # parts of the page that got strokes this way
 var _ink_exact := false            # the next one shows just the screen, however the page moves
 var _ink_outdated := false         # there are finished strokes that are not in it yet
 var _moved_to := Vector4(1.0, 1.0, 0.0, 0.0)
+var _far_at := Vector4(1.0, 1.0, 0.0, 0.0)
+var _steps: InkSteps = null
+var _ink_rough := false            # something in it is only a stand-in for ink that is being built
+var _plan_ms := 0.0                # how long the processor needs for a whole ink picture
 var _view_was := Rect2()
 var _view_usec := 0
 var _view_move := Vector2.ZERO
@@ -3092,20 +3197,23 @@ var _watch_ms := 0.0
 var _watch_work := 0.0
 
 
-# Millions of pixels of paint for one new ink picture.
+# Millions of pixels of paint for one new ink picture, as sharp as it is at rest.
 func _ink_work(ss := -1.0) -> float:
 	if ink_viewport == null:
 		return 0.0
-	var px := float(ink_viewport.size.x) * ink_viewport.size.y if ss < 0.0 else _get_physical_canvas_size(size.max(Vector2.ONE)).x * float(_get_physical_canvas_size(size.max(Vector2.ONE)).y) * ss * ss
-	return _paint_layers * px / 1e6
+	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var px := Vector2(_ink_size()) if ss < 0.0 else Vector2(phys) * ss
+	return _paint_layers * px.x * px.y / 1e6
 
 
 func _is_ink_slow() -> bool:
 	return _nav_is_slow or _ink_slow >= 3
 
 
+# How much of that this device draws within a part of one frame, and in the time a page may take to
+# become sharp.
 func _work_limit(moving: bool) -> float:
-	return _paint_speed * (14.0 if moving else 110.0)
+	return _paint_speed * (InkSteps._frame_ms() * 0.45 if moving else 300.0)
 
 
 func _pick_rest_ss() -> float:
@@ -3121,6 +3229,9 @@ func _pick_rest_ss() -> float:
 # The whole ink picture will be drawn anew.
 func _ask_ink() -> void:
 	_ink_full = true
+	_steps.stop()
+	_steps.far_old = true
+	_show_put([])
 	if not _ink_add.is_empty():
 		_ink_add = []
 		_ink_add_node.visible = false
@@ -3133,10 +3244,90 @@ func _ask_ink() -> void:
 	ink_layer.queue_redraw()
 
 
+# Which nodes put a finished picture into the one on screen, see ink_steps.gd.
+func _show_put(nodes: Array) -> void:
+	for n: Node2D in _steps._front:
+		n.visible = nodes.has(n)
+
+
+# Something changed in one part of the page. On a full page only that part is drawn again.
+func _ask_ink_in(area: Rect2) -> bool:
+	if _live_resizing or not (_carries_ink(true) or _steps.busy()) or _ink_full:
+		return false
+	return _steps.edit(area)
+
+
+# Takes over a picture that was drawn in pieces.
+func _show_sheet(job: Dictionary, put: Array) -> void:
+	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
+	var kept := _ink_area
+	if ink_viewport.size != job["px"]:
+		ink_viewport.size = job["px"]
+	ink_viewport.size_2d_override = s
+	_glaze_on(job["glazed"])
+	if job["glazed"]:
+		if _glaze_viewport.size != job["gpx"]:
+			_glaze_viewport.size = job["gpx"]
+		_glaze_viewport.size_2d_override = s
+	_tell_ink_scale()
+	for n: Node2D in [ink_layer] + _ink_parts + _glaze_parts:
+		n.visible = false
+	if _ink_add_node != null:
+		_ink_add_node.visible = false
+		_clear_add_node.visible = false
+	for k: Array in _kept.values():
+		(k[1] as Node2D).visible = false
+	_ink_add = []
+	_ink_drawn_frame = Engine.get_process_frames()
+	for vp: SubViewport in [ink_viewport, _glaze_viewport]:
+		vp.canvas_transform = Transform2D.IDENTITY
+		vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
+		vp.render_target_update_mode = SubViewport.UPDATE_ONCE if vp == ink_viewport or job["glazed"] else SubViewport.UPDATE_DISABLED
+	_show_put(put)
+	for n: Node2D in put:
+		n.queue_redraw()
+	_ink_area = job["area"]
+	_ink_drawn_zoom = job["zoom"]
+	_ink_drawn_msec = Time.get_ticks_msec()
+	_ink_full = false
+	_ink_vp_was_empty = false
+	if not job["fix"]:
+		_ink_outdated = false
+		_paint_layers = job["plan"]["layers"]
+		_ink_entries = job["plan"]["count"]
+	_place_ink()
+	if job["fix"] and not _carried:
+		_flat_keep(job["part"])
+	else:
+		_flat_invalidate()
+	# Strokes that were waiting for it.
+	if not _held.is_empty():
+		for one in job["has"]:
+			if _held.has(one):
+				(one as Stroke).later = []
+				_held.erase(one)
+		if _held.is_empty():
+			_held_layers = 0.0
+			_held_verts = 0
+		elif _held_timer != null:
+			_held_timer.start(0.1)
+		_sync_live_ink_viewport()
+
+
+func _show_far_ink(vps: Array) -> void:
+	var on := 0.0 if vps.is_empty() else (2.0 if (vps[1] as SubViewport).size.x > 2 else 1.0)
+	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+		m.set_shader_parameter("far_on", on)
+		if on > 0.0:
+			m.set_shader_parameter("far_ink", (vps[0] as SubViewport).get_texture())
+			m.set_shader_parameter("far_clear", (vps[1] as SubViewport).get_texture())
+	_place_ink()
+
+
 # New strokes that lie on top of everything are simply drawn into the picture there is. However full
 # the page is, that costs no more than the strokes themselves.
 func _add_to_ink(list: Array[Stroke]) -> bool:
-	if list.is_empty() or _ink_full or _batches_dirty or _carried or _sel_live_active or _live_resizing or _ink_drawn_zoom != zoom or draw_order.size() < list.size():
+	if list.is_empty() or _ink_full or _ink_drawn_frame == Engine.get_process_frames() or _batches_dirty or _carried or _steps.busy() or ink_viewport.size != _ink_size() or _sel_live_active or _live_resizing or _ink_drawn_zoom != zoom or draw_order.size() < list.size():
 		return false
 	if not _detached_selected_ink.is_empty() or not _erase_dynamic_ink.is_empty() or not _top_hl_strokes.is_empty() or _is_editing_text() or not _ink_area.is_equal_approx(_visible_world_rect()):
 		return false
@@ -3156,14 +3347,18 @@ func _add_to_ink(list: Array[Stroke]) -> bool:
 			vp.add_child(n)
 		_ink_add_node = ink_viewport.get_child(-1)
 		_clear_add_node = _glaze_viewport.get_child(-1)
-	if _ink_add_done:
+	if _ink_add_frame < Engine.get_process_frames():
 		_ink_add = []
-		_ink_add_done = false
+	_ink_add_frame = 1 << 60
+	if _ink_add.is_empty():
+		pass
 	elif not _ink_add.is_empty() and _ink_add[0].is_glaze() != glaze:
 		return false
 	if _ink_add.is_empty():
 		for n: Node2D in [ink_layer] + _ink_parts + _glaze_parts:
 			n.visible = false
+		_show_put([])
+	_steps.far_old = true
 	var area := list[0].bounds
 	var screen := maxf(size.x * size.y, 1.0)
 	for s in list:
@@ -3203,10 +3398,7 @@ func _go_on_drawing(vp: SubViewport) -> void:
 		vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 		return
 	if not _kept.has(vp):
-		if _keep_mat == null:
-			_keep_mat = ShaderMaterial.new()
-			_keep_mat.shader = Shader.new()
-			_keep_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_disabled, unshaded;\nvoid fragment() {\n	COLOR = textureLod(TEXTURE, UV, 0.0);\n}\n"
+		_build_keep_mat()
 		# Inside the picture itself, because what is inside is always drawn first.
 		var copy := SubViewport.new()
 		copy.transparent_bg = true
@@ -3231,6 +3423,13 @@ func _go_on_drawing(vp: SubViewport) -> void:
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
 
+func _build_keep_mat() -> void:
+	if _keep_mat == null:
+		_keep_mat = ShaderMaterial.new()
+		_keep_mat.shader = Shader.new()
+		_keep_mat.shader.code = "shader_type canvas_item;\nrender_mode blend_disabled, unshaded;\nvoid fragment() {\n	COLOR = textureLod(TEXTURE, UV, 0.0);\n}\n"
+
+
 # Draws another picture just as it is.
 func _put_node(from: SubViewport) -> Node2D:
 	var n := Node2D.new()
@@ -3252,42 +3451,37 @@ func _draw_ink_add(on: Node2D) -> void:
 	for s in _ink_add:
 		s.ensure_mesh()
 		if s.has_fill_geometry():
-			on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+			on.draw_mesh(_shown(s.fill_mesh), null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
 		if s.mesh != null:
-			on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+			on.draw_mesh(_shown(s.mesh), null, Transform2D.IDENTITY, s.color)
 		_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, false)
-	_ink_add_done = true
+	_ink_add_frame = Engine.get_process_frames()
 
 
-func _redraw_ink_picture() -> void:
-	if ink_viewport == null:
+func _redraw_ink_picture(area := Rect2()) -> void:
+	_stack.soon()
+	if ink_viewport == null or (area.has_area() and _ask_ink_in(area)):
 		return
 	ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 	_flat_invalidate()
 	_ask_ink()
 
 
-# Moves the picture there is along with the page instead of drawing a new one. While the page moves,
-# each new picture shows more than the screen, mostly on the side the page is heading for, so there
-# is always ink waiting at the edges. It has no more pixels than usual and is a bit softer instead.
-func _carries_ink() -> bool:
-	if move_mode == 0 or _live_resizing or _sel_live_active or not _held.is_empty() or live != null:
+# On a page full of ink the picture there is moves along with the page, while a new one is drawn
+# bit by bit. The new one shows more than the screen, mostly on the side the page is heading for, so
+# there is always ink waiting at the edges.
+func _carries_ink(drawing := false) -> bool:
+	if move_mode == 0 or _live_resizing or _sel_live_active or (live != null and not drawing):
 		return false
-	return move_mode == 2 or _is_ink_slow() or _ink_work() >= _work_limit(true)
+	return move_mode == 2 or _is_ink_slow() or _ink_work() > _work_limit(true) or _plan_ms > InkSteps._frame_ms() * 0.4 or _ink_entries > 700
 
 
 func _carry_ink() -> bool:
 	_track_view()
-	if _batches_dirty or _ink_vp_was_empty or _ink_drawn_zoom <= 0.0 or not _carries_ink():
-		return false
-	var k := _ink_drawn_zoom / zoom
-	if k > 2.2 or k < 0.45 or not _ink_area.encloses(_visible_world_rect().grow(-0.75 / zoom)):
-		return false
-	var age := Time.get_ticks_msec() - _ink_drawn_msec
-	# Zoomed quite a bit since, or strokes have been finished in the background.
-	if (k < 0.7 or k > 1.5 or _ink_outdated) and age > clampf(_ink_frame_ms * 5.0, 150.0, 700.0):
+	if _batches_dirty or _ink_drawn_zoom <= 0.0 or (_ink_full and ink_layer.visible) or not _carries_ink():
 		return false
 	_place_ink()
+	_steps.follow()
 	return true
 
 
@@ -3314,7 +3508,8 @@ func _pick_ink_area() -> Rect2:
 	var view := _visible_world_rect()
 	if _ink_exact or Time.get_ticks_msec() - _last_nav_msec > 100 or not _carries_ink():
 		return view
-	var ahead := clampf(_ink_frame_ms * 5.0, 160.0, 600.0)
+	# How long until the next one is there, and it should last a while then.
+	var ahead := 260.0
 	var to := (_view_move * ahead).clamp(-view.size, view.size)
 	var out := clampf(exp(_view_zoom * ahead) - 1.0, 0.0, 0.8)
 	return view.merge(Rect2(view.position + to, view.size)).grow_individual(view.size.x * (0.05 + out * 0.5), view.size.y * (0.05 + out * 0.5), view.size.x * (0.05 + out * 0.5), view.size.y * (0.05 + out * 0.5))
@@ -3325,6 +3520,13 @@ func _place_ink() -> void:
 	var view := _visible_world_rect()
 	var to := Vector4(1.0, 1.0, 0.0, 0.0)
 	_carried = not _ink_area.is_equal_approx(view) or _ink_outdated
+	if _steps.far_on:
+		var far := _steps.far_area
+		var at := Vector4(view.size.x / far.size.x, view.size.y / far.size.y, (view.position.x - far.position.x) / far.size.x, (view.position.y - far.position.y) / far.size.y)
+		if at != _far_at:
+			_far_at = at
+			for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+				m.set_shader_parameter("far_at", at)
 	if _carried:
 		var k := view.size / _ink_area.size
 		var by := (view.position - _ink_area.position) / _ink_area.size
@@ -3342,8 +3544,10 @@ func _set_moved(to: Vector4) -> void:
 # A new ink picture is being drawn: from here on the frames show what it costs.
 func _note_ink_drawn() -> void:
 	_ink_area = _pick_ink_area()
+	Paint.set_corner(_ink_area.position)
 	_ink_exact = false
 	_ink_outdated = false
+	_ink_rough = false
 	_ink_drawn_zoom = zoom
 	_ink_drawn_msec = Time.get_ticks_msec()
 	# What the layers draw stays the same, only the picture looks at a larger part of the page.
@@ -3438,11 +3642,27 @@ func _held_mode(with: Stroke) -> int:
 
 
 func _hold_stroke(s: Stroke, mask: int) -> bool:
-	if mask != 4 or s == null or s.is_highlighter or _batches_dirty or _sel_live_active or _carried or not aids.matrices().is_empty():
+	if mask != 4 or s == null or s.is_highlighter or _batches_dirty or _sel_live_active or not aids.matrices().is_empty():
 		return false
+	if _carried and not _steps.busy():
+		if not _carries_ink(true):
+			return false
+		_steps.settle()
 	if draw_order.is_empty() or (draw_order[-1] != s and not s.is_glaze()) or live_ink_viewport == null or _live_resizing or _held.has(s):
 		return false
 	var dries := watch_dry and s.can_flow()
+	if _steps.busy():
+		# It joins the picture that is on its way.
+		if _held_mode(s) < 0:
+			return false
+		_held.append(s)
+		_held_verts += s.cached_tris.size()
+		_steps.edit(s.bounds)
+		if dries:
+			_start_drying()
+		_sync_live_ink_viewport()
+		overlay.queue_redraw()
+		return true
 	if fast_lift < 2 and not dries and _held.is_empty() and s.later.is_empty():
 		var just: Array[Stroke] = [s]
 		if _add_to_ink(just):
@@ -3493,14 +3713,23 @@ func _let_go_held() -> void:
 		if _add_to_ink(_held):
 			_forget_held()
 			return
-		_redraw_ink_picture()
+		var all := _held[0].bounds
+		for s in _held:
+			all = all.merge(s.bounds)
+		_redraw_ink_picture(all)
 
 
 # A new stroke begins. Clear ink and paint can't share the small picture.
 func _make_room_for_live() -> void:
 	if live == null or live.is_highlighter:
 		return
-	if _carried or (not _held.is_empty() and _held_mode(live) < 0):
+	if not _held.is_empty() and _held_mode(live) < 0:
+		_ink_exact = true
+		_redraw_ink_picture()
+	elif _carried:
+		if _carries_ink(true) or _steps.busy():
+			_steps.settle()
+			return
 		_ink_exact = true
 		_redraw_ink_picture()
 
@@ -3510,15 +3739,15 @@ func _draw_held(on: CanvasItem, as_is: bool) -> void:
 	for s in _held:
 		if not s.later.is_empty():
 			for e: Array in s.later:
-				on.draw_mesh(e[0], null, Transform2D.IDENTITY, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
+				on.draw_mesh(_shown(e[0]), null, Transform2D.IDENTITY, e[1] if as_is or e.size() > 2 and e[2] else _display_color(e[1]))
 			continue
 		s.ensure_mesh()
 		if not s.has_geometry():
 			continue
 		var c := s.color if as_is else _display_color(s.color)
 		if s.has_fill_geometry():
-			on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(c.r, c.g, c.b, s.fill_alpha))
-		on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, c)
+			on.draw_mesh(_shown(s.fill_mesh), null, Transform2D.IDENTITY, Color(c.r, c.g, c.b, s.fill_alpha))
+		on.draw_mesh(_shown(s.mesh), null, Transform2D.IDENTITY, c)
 		_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, not as_is)
 
 
@@ -3597,14 +3826,26 @@ func pan_by_pixels(d: Vector2) -> void:
 	_refresh_navigation()
 
 
-func select_all_items() -> void:
+func select_all_items(only := "") -> void:
 	if draw_order.is_empty():
 		return
 	_request_tool_shortcut(Tool.LASSO_SELECT)
 	_reattach_detached_selected_strokes()
-	selected_strokes = strokes.duplicate()
-	selected_images = images.duplicate()
-	selected_texts = texts.duplicate()
+	selected_strokes = []
+	for s: Stroke in strokes:
+		if is_item_editable(s) and (only == "" or item_layer_id(s) == only):
+			selected_strokes.append(s)
+	selected_images = []
+	for img: NoteImage in images:
+		if img.is_pdf_document_page():
+			if only == "" and not pdf_locked and select_pdfs:
+				selected_images.append(img)
+		elif not images_locked and is_item_editable(img) and (only == "" or item_layer_id(img) == only):
+			selected_images.append(img)
+	selected_texts = []
+	for txt: NoteText in texts:
+		if is_item_editable(txt) and (only == "" or item_layer_id(txt) == only):
+			selected_texts.append(txt)
 	_recalculate_selection_bounds()
 	_refresh()
 
@@ -3656,7 +3897,7 @@ func _setup_flat_layer() -> void:
 	move_child(_flat_shown, shown.get_index())
 	_flat_timer = Timer.new()
 	_flat_timer.one_shot = true
-	_flat_timer.wait_time = FLAT_DELAY
+	_flat_timer.wait_time = Tuning.rest_ms * 0.001
 	_flat_timer.timeout.connect(_bake_flat_layer)
 	add_child(_flat_timer)
 
@@ -3666,21 +3907,25 @@ func _bake_flat_layer() -> void:
 		return
 	# Count frames too: on a slow device one frame can outlast the timer mid-gesture.
 	if panning or _pan_inertia_active or live_erasing or _live_mode > 0 or not _chunk_jobs.is_empty() or Engine.get_process_frames() - _flat_dirty_frame < 5 or Time.get_ticks_msec() - _last_nav_msec < 160:
-		_flat_timer.start(FLAT_DELAY)
+		_flat_timer.start(Tuning.rest_ms * 0.001)
 		return
 	if _ink_work() > 1.0:
 		_keep_speed()
-	if _nav_ss_limit != 0.0 or _carried or _pick_rest_ss() != _rest_ss_limit:
+	if _carried or _steps.busy() or (_ink_rough and _chunk_want.is_empty()) or _pick_rest_ss() != _rest_ss_limit or ink_viewport.size != _ink_size():
+		_ink_rough = false
 		_end_nav_quality()   # redraws sharp, and comes back here afterwards
+		_flat_timer.start(Tuning.rest_ms * 0.001)
 		return
 	# Parts of the page that got new strokes are put in order now, or moving the page would have to do it.
 	while not _ink_touched.is_empty():
 		var ch: Dictionary = _ink_touched.pop_back()
 		if ch["dirty"] and ch["gen"] == _batch_build_count:
 			_rebuild_single_chunk(ch)
-			_flat_timer.start(FLAT_DELAY * 0.5)
+			_flat_timer.start(Tuning.rest_ms * 0.001 * 0.5)
 			return
 	_update_off_content()
+	_steps.rests()
+	_stack.settle()
 	if _sel_live_active or _sel_live_base_node.visible:
 		return
 	if _flat_vp == null:
@@ -3733,6 +3978,8 @@ func _show_flat_layer() -> void:
 func _touch_chunk(ch: Dictionary) -> void:
 	ch["dirty"] = true
 	ch["ver"] = int(ch["ver"]) + 1
+	if not _stack.of.is_empty() and ch.has("ly"):
+		_stack.touch(ch["ly"])
 
 
 # Finds item in a big array, starting from where it was last seen. Native search is the
@@ -3777,6 +4024,7 @@ func _extend_chunk(ch: Dictionary, add: Array) -> bool:
 	for s: Stroke in add:
 		_stroke_to_chunk[s] = ch
 	ch["bounds"] = b
+	_grow_ink_block(ch)
 	ch["vert_count"] = total
 	_touch_chunk(ch)
 	return true
@@ -3795,6 +4043,10 @@ func _insert_stroke_into_batches(s: Stroke, home: Dictionary, ci: int, oi: int) 
 		return mask
 	if s.is_highlighter:
 		return _append_stroke_to_batches(s)
+	_stack.welcome(s)
+	var lid := item_layer_id(s)
+	var list := _stack.list_of(s)
+	_stack.touch(lid)
 	# Next to its nearest neighbour below, or failing that above.
 	for dir: int in [-1, 1]:
 		for k in range(1, 65):
@@ -3802,6 +4054,8 @@ func _insert_stroke_into_batches(s: Stroke, home: Dictionary, ci: int, oi: int) 
 			if i < 0 or i >= draw_order.size():
 				break
 			var nb: Object = draw_order[i]
+			if layers.size() > 1 and item_layer_id(nb) != lid:
+				continue
 			if nb is Stroke:
 				if (nb as Stroke).is_highlighter:
 					continue
@@ -3811,10 +4065,11 @@ func _insert_stroke_into_batches(s: Stroke, home: Dictionary, ci: int, oi: int) 
 					return mask
 			elif not (nb is NoteText):
 				continue
-			for bi in range(_ink_batches.size() - 1, -1, -1):
-				var ent: Dictionary = _ink_batches[bi]
+			for bi in range(list.size() - 1, -1, -1):
+				var ent: Dictionary = list[bi]
 				if ent.get("stroke") == nb or ent.get("text") == nb:
-					_ink_batches.insert(bi + (1 if dir < 0 else 0), {"kind": "dynamic_stroke", "stroke": s})
+					list.insert(bi + (1 if dir < 0 else 0), {"kind": "dynamic_stroke", "stroke": s, "ly": lid})
+					_ink_blocks_gen = -1
 					_dynamic_ink_strokes[s] = true
 					return mask
 	_invalidate_render_batches()
@@ -3830,6 +4085,7 @@ func _put_in_chunk(s: Stroke, ch: Dictionary, ci: int) -> void:
 	_stroke_to_chunk[s] = ch
 	var cb: Rect2 = ch["bounds"]
 	ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
+	_grow_ink_block(ch)
 	_touch_chunk(ch)
 
 
@@ -4014,11 +4270,35 @@ func _rebuild_ordered_images() -> void:
 
 func _lod_level() -> int:
 	var win := get_window()
-	var px := zoom * (win.content_scale_factor if win != null else 1.0) * canvas_render_scale
+	return _lod_for(zoom * (win.content_scale_factor if win != null else 1.0) * canvas_render_scale)
+
+
+# How much simpler ink may be where a pixel of the page has that many pixels on the screen.
+static func _lod_for(px: float) -> int:
 	for l in range(LOD_LEVELS.size() - 1, 0, -1):
 		if px < LOD_LEVELS[l][0]:
 			return l
 	return 0
+
+
+# Whether a chunk can be drawn as it should be without holding up the frame. If not, it is being built.
+func _chunk_ready(ch: Dictionary, level: int, rough_will_do := false) -> bool:
+	if level > 0:
+		var e: Variant = (ch["lods"] as Dictionary).get(level)
+		if e != null and e[1] == ch["ver"]:
+			return true
+	if not ch["dirty"]:
+		if level > 0:
+			_want_chunk(ch, level)
+		return true
+	if rough_will_do:
+		_stand_in(ch)
+		return _rough_usec <= 3000
+	for s: Stroke in ch["strokes"]:
+		if s._cold:
+			_want_chunk(ch, level)
+			return false
+	return true
 
 
 func _begin_chunk_draw() -> void:
@@ -4046,6 +4326,7 @@ func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
 		_want_chunk(ch, level)
 		if not ch["dirty"]:
 			return ch["mesh"]
+		_ink_rough = true
 		return _stand_in(ch)
 	if ch["dirty"]:
 		var cold := 0
@@ -4057,6 +4338,7 @@ func _chunk_mesh(ch: Dictionary, level: int) -> ArrayMesh:
 		# A few strokes are built right away, but not for many parts of the page in a row.
 		if cold > 0 and not _sync_build_affordable(ch["vert_count"] if cold > COLD_STROKES_SYNC_MAX or Time.get_ticks_msec() - _last_nav_msec < 120 else 0):
 			_want_chunk(ch, 0)
+			_ink_rough = true
 			return _stand_in(ch)
 		var t0 := Time.get_ticks_usec()
 		_rebuild_single_chunk(ch)
@@ -4081,7 +4363,7 @@ func _stand_in(ch: Dictionary) -> ArrayMesh:
 	if e[1] == ch["ver"]:
 		return e[0]
 	var t0 := Time.get_ticks_usec()
-	if _rough_usec > 40000:
+	if _rough_usec > (4000 if _steps != null and not _steps.job.is_empty() else 40000):
 		return e[0]
 	var verts := PackedVector2Array()
 	var cols := PackedColorArray()
@@ -4106,6 +4388,7 @@ func _want_chunk(ch: Dictionary, level: int) -> void:
 
 
 var _last_pen_msec := -10000
+var _chunk_refresh_area := Rect2()
 var _rough_usec := 0
 
 
@@ -4258,6 +4541,7 @@ func _on_chunk_job_done(job: Dictionary) -> void:
 			continue
 		if view.intersects(ch["bounds"]):
 			_chunk_refresh_mask |= 2 if e["op"] else 4
+			_chunk_refresh_area = _chunk_refresh_area.merge(ch["bounds"]) if _chunk_refresh_area.has_area() else ch["bounds"]
 		if ch["ver"] * 8 + int(e["level"]) != e["tag"]:
 			continue    # edited meanwhile; the next draw asks again
 		var out: Dictionary = e["out"]
@@ -4271,6 +4555,7 @@ func _on_chunk_job_done(job: Dictionary) -> void:
 		ch["used"] = _chunk_draw_serial
 		_built_verts += (out["verts"] as PackedVector2Array).size()
 		ch["bounds"] = out["bounds"]
+		_grow_ink_block(ch)
 		ch["vert_count"] = (out["verts"] as PackedVector2Array).size()
 		_note_build_cost(job["usec"], ch["vert_count"] * (job["entries"] as Array).size())
 		var clones: Array = e["clones"]
@@ -4291,13 +4576,22 @@ func _flush_chunk_refresh() -> void:
 	_chunk_refresh_pending = false
 	var m := _chunk_refresh_mask
 	_chunk_refresh_mask = 0
-	if m & 4 and Time.get_ticks_msec() - _last_nav_msec < 100 and _carries_ink():
-		# One of the next pictures shows it, a new one just for this would only cost time.
-		m &= ~4
-		_ink_outdated = true
-		_carried = true
+	var where := _chunk_refresh_area
+	_chunk_refresh_area = Rect2()
+	_stack.ink_ready()
+	if m & 4:
+		if _steps.busy():
+			# It waits for them.
+			m &= ~4
+		elif not _ink_rough:
+			m &= ~4
+		elif Time.get_ticks_msec() - _last_nav_msec < 100 and _carries_ink():
+			# One of the next pictures shows it, a new one just for this would only cost time.
+			m &= ~4
+			_ink_outdated = true
+			_carried = true
 	if m != 0 and not _tab_hibernated:
-		_refresh_erase_mask(m)
+		_refresh_erase_mask(m, where)
 	_evict_far_chunks()
 
 
@@ -4326,9 +4620,11 @@ func _evict_far_chunks() -> void:
 	if now - _last_chunk_evict_msec < 500:
 		return
 	_last_chunk_evict_msec = now
+	if _built_verts <= _chunk_vert_budget():
+		return
 	var built: Array = []
 	var total := 0
-	var lists: Array = [_ink_batches]
+	var lists: Array = _stack.lists()
 	for key in _hl_color_batches:
 		lists.append(_hl_color_batches[key]["chunks"])
 	for list: Array in lists:
@@ -4376,13 +4672,16 @@ func _add_erase_dynamic_piece(piece: Stroke) -> int:
 func _refresh_erase_mask(mask: int, area := Rect2()) -> void:
 	if viewport == null:
 		return
+	if mask & 1:
+		_stack.touch_all()
+	_stack.soon()
 	if (mask & 1) != 0:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_flat_invalidate()
 		_queue_base_layers_redraw()
 	if (mask & 2) != 0:
 		_refresh_highlighters()
-	if (mask & 4) != 0 and ink_viewport != null:
+	if (mask & 4) != 0 and ink_viewport != null and not (area.has_area() and _ask_ink_in(area)):
 		ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		if mask == 4 and area.has_area() and not _carried:
 			_flat_keep(area)
@@ -4398,11 +4697,19 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 	var mask := _stroke_layer_mask(s)
 	if _batches_dirty:
 		return mask
+	_stack.welcome(s)
+	var apart: Variant = _stack.group_of(s)
+	if apart != null:
+		mask = 8
+		_stack.touch(item_layer_id(s))
 	if s.is_highlighter:
 		if s.hl_layer < 0:
 			_bg_hl_strokes.append(s)
 		elif s.hl_layer > 0:
 			_top_hl_strokes.append(s)
+		elif apart != null:
+			if not apart["mid"].has(s):
+				apart["mid"].append(s)
 		else:
 			if not _mid_hl_strokes.has(s):
 				_mid_hl_strokes.append(s)
@@ -4445,24 +4752,30 @@ func _append_stroke_to_batches(s: Stroke) -> int:
 	if _dynamic_ink_strokes.has(s) or _stroke_to_chunk.has(s):
 		_cached_draw_order_size = draw_order.size()
 		return mask
-	_ink_batches.append({"kind": "dynamic_stroke", "stroke": s})
+	_add_entry(s)
 	_dynamic_ink_strokes[s] = true
+	var list := _stack.list_of(s)
+	var ly: Variant = list[-1].get("ly")
 	var dyn_tail := 0
-	for bi in range(_ink_batches.size() - 1, -1, -1):
-		if _ink_batches[bi]["kind"] == "dynamic_stroke":
+	for bi in range(list.size() - 1, -1, -1):
+		if list[bi]["kind"] == "dynamic_stroke" and list[bi].get("ly") == ly:
 			dyn_tail += 1
 		else:
 			break
 	if dyn_tail >= 24:
-		var start_i := _ink_batches.size() - dyn_tail
+		var start_i := list.size() - dyn_tail
 		var to_merge: Array = []
-		for bi in range(start_i, _ink_batches.size()):
-			var ms: Stroke = _ink_batches[bi]["stroke"]
+		for bi in range(start_i, list.size()):
+			var ms: Stroke = list[bi]["stroke"]
 			_dynamic_ink_strokes.erase(ms)
 			to_merge.append(ms)
-		_ink_batches.resize(start_i)
-		if not _extend_chunk(_ink_batches[-1] if start_i > 0 else {}, to_merge):
-			_append_merged_stroke_chunks(to_merge, _ink_batches, false)
+		list.resize(start_i)
+		_ink_blocks_gen = -1
+		if start_i == 0 or (ly != null and _stack._layer_of(list[-1]) != ly) or not _extend_chunk(list[-1], to_merge):
+			_append_merged_stroke_chunks(to_merge, list, false)
+			if ly != null:
+				for bi in range(start_i, list.size()):
+					list[bi]["ly"] = ly
 	_cached_draw_order_size = draw_order.size()
 	return mask
 
@@ -4480,11 +4793,7 @@ func _detach_selected_strokes_for_edit() -> void:
 			_detached_selected_strokes[s] = ch
 		elif _dynamic_ink_strokes.has(s):
 			_dynamic_ink_strokes.erase(s)
-			for bi in range(_ink_batches.size() - 1, -1, -1):
-				var ent: Dictionary = _ink_batches[bi]
-				if ent["kind"] == "dynamic_stroke" and ent["stroke"] == s:
-					_ink_batches.remove_at(bi)
-					break
+			_drop_entry(s)
 			_detached_selected_strokes[s] = null
 		else:
 			_detached_selected_strokes[s] = null
@@ -4514,6 +4823,7 @@ func _reattach_detached_selected_strokes() -> int:
 					_touch_chunk(orig_ch)
 					var cb: Rect2 = orig_ch["bounds"]
 					orig_ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
+					_grow_ink_block(orig_ch)
 			elif not _stroke_to_chunk.has(s) and not _dynamic_ink_strokes.has(s):
 				_append_stroke_to_batches(s)
 		elif s.hl_layer == 0:
@@ -6224,6 +6534,13 @@ func to_screen(p: Vector2) -> Vector2:
 	return (p - origin) * zoom
 
 
+func _pinched(from: float, by: float) -> float:
+	if Tuning.zoom_lock > 0.5:
+		return from
+	var z := clampf(from * pow(by, Tuning.pinch_gain), minf(Tuning.zoom_min, from), maxf(minf(30.0, Tuning.zoom_max), from))
+	return 1.0 if absf(log(z)) < Tuning.zoom_catch else z
+
+
 func _zoom_at(screen_p: Vector2, factor: float) -> void:
 	_stop_pan_inertia(true)
 	var before := to_world(screen_p)
@@ -6303,6 +6620,20 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 	if IOSBridge.pencil_active and IOSBridge.pencil_has_roll:
 		_stroke_roll = lerp_angle(_stroke_roll, IOSBridge.pencil_roll, 0.45) if _stroke_has_roll else IOSBridge.pencil_roll
 		_stroke_has_roll = true
+	var unsure := _aim_new
+	_note_hold(eff_tilt, _stroke_roll, _stroke_has_roll, 0.3)
+	if unsure and not _aim_new and live != null:
+		# The first points were made before one knew how the pen is held.
+		for k: String in ["aim", "barrel"]:
+			if _raw_sense.has(k):
+				var v := clampi(roundi(_sensed(k) * 255.0), 0, 255)
+				for rows: Dictionary in [_raw_sense, live.sense]:
+					var row: PackedByteArray = rows[k]
+					row.fill(v)
+					rows[k] = row
+				_sense_now[k] = v / 255.0
+				live._lv = null
+				live._dirty = true
 	if live != null:
 		if _sense_now.has("mix_r"):
 			_pick_up_color(to_world(raw_screen))
@@ -6312,12 +6643,29 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 				_sense_now[k] = x
 				continue
 			var was: float = _sense_now[k]
-			_sense_now[k] = x if was < 0.0 or k in ["lean", "roll"] and absf(x - was) > 0.5 else lerpf(was, x, 0.35)
+			_sense_now[k] = x if was < 0.0 or k in ["aim", "barrel"] or k in ["lean", "roll"] and absf(x - was) > 0.5 else lerpf(was, x, 0.35)
 	if live != null and live.tone_kind != 0:
 		var p_tone := pressure if (_stylus_has_pressure and use_pressure) else 0.6
 		var want := PenDynamics.ink_tone(ink_effect, ink_strength, p_tone, _stroke_speed_px, _stroke_angle, _stroke_tilt, _stroke_distance_px, ink_length)
 		var by_length := ink_effect in [PenDynamics.Ink.ALONG, PenDynamics.Ink.RIPPLE, PenDynamics.Ink.RAINBOW, PenDynamics.Ink.MARBLED]
 		_tone = want if by_length else lerpf(_tone, want, 0.3)
+
+
+# Where the pen leans and how far it is turned, for tips that turn with it. Held almost upright, there
+# is no telling where it leans, so it keeps the last direction.
+var _aim := InkBrush.USUAL_LEAN
+var _barrel := 0.0
+var _aim_new := false
+
+
+func _note_hold(tilt: Vector2, roll: float, has_roll: bool, quick: float) -> void:
+	var sure := smoothstep(0.06, 0.3, tilt.length())
+	if sure > 0.0:
+		# A new line begins with the pen as it is held right then.
+		_aim = tilt.angle() if _aim_new and sure > 0.5 else lerp_angle(_aim, tilt.angle(), quick * sure)
+		_aim_new = false
+	# Pencils that can't tell how far they are turned use the way they lean.
+	_barrel = roll if has_roll else angle_difference(InkBrush.USUAL_LEAN, _aim)
 
 
 # What an input for brushes says right now, 0 to 1.
@@ -6326,13 +6674,17 @@ func _sensed(what: String) -> float:
 		"pressure":
 			return clampf(pressure, 0.0, 1.0) if _stylus_has_pressure and use_pressure else 0.6
 		"speed":
-			return clampf(_stroke_speed_px / Tuning.speed_full, 0.0, 1.0)
+			return PenDynamics.pen_speed(_stroke_speed_px)
 		"tilt":
-			return clampf(_stroke_tilt.length() * Tuning.tilt_gain, 0.0, 1.0)
+			return PenDynamics.pen_tilt(_stroke_tilt.length())
 		"lean":
 			return fposmod(_stroke_tilt.angle() / TAU, 1.0) if _stroke_tilt.length() > 0.02 else 0.0
 		"roll":
 			return fposmod(_stroke_roll / TAU, 1.0)
+		"aim":
+			return fposmod(_aim / TAU, 1.0) * 256.0 / 255.0
+		"barrel":
+			return fposmod(_barrel / TAU, 1.0) * 256.0 / 255.0
 		"bend":
 			return clampf(_stroke_curvature / 0.06, 0.0, 1.0)
 		"time":
@@ -6403,7 +6755,7 @@ func _look_for_wash(p: Vector2, r: float) -> void:
 			_wet.remove_at(i)
 			continue
 		var size_of := s.full_width() / maxf(live.full_width(), 0.01)
-		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and s.comes_near(p, r):
+		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and _in_scope(s, false) and s.comes_near(p, r):
 			_join_wash(s)
 			return
 	if not live.look.has("rewet"):
@@ -6411,7 +6763,7 @@ func _look_for_wash(p: Vector2, r: float) -> void:
 	# A wet brush with its own color runs into dried paint as well.
 	for s in _under_brush:
 		var size_of := s.full_width() / maxf(live.full_width(), 0.01)
-		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and s.points.size() < Rewet.MOST_POINTS and s.comes_near(p, r):
+		if size_of > 0.35 and size_of < 5.0 and s.can_flow() and _in_scope(s, false) and s.points.size() < Rewet.MOST_POINTS and s.comes_near(p, r):
 			_join_wash(s)
 			return
 
@@ -6514,12 +6866,16 @@ func _wash_over(s: Stroke) -> int:
 
 func _set_hidden(s: Stroke, on: bool) -> void:
 	s.hidden = on
+	if _stack.on():
+		_stack.touch(item_layer_id(s))
+		_stack.soon()
 	if _stroke_to_chunk.has(s):
 		var ch: Dictionary = _stroke_to_chunk[s]
 		_touch_chunk(ch)
 		if not on:
 			# While everything in it was hidden, it had no place on the page.
 			ch["bounds"] = (ch["bounds"] as Rect2).merge(s.bounds) if (ch["bounds"] as Rect2).has_area() else s.bounds
+			_grow_ink_block(ch)
 
 
 # The stroke was given up: the wash is itself again.
@@ -6591,7 +6947,6 @@ func _take_wet_brush(s: Stroke, b: RefCounted) -> void:
 		s.wet_brush = b
 
 
-const DRY_MSEC := 1500.0
 
 
 func _start_drying() -> void:
@@ -6607,7 +6962,7 @@ func _dry_some() -> void:
 		_dry_from = -1
 		Paint.dry_to(0.0)
 		return
-	var t := clampf((Time.get_ticks_msec() - _dry_from) / DRY_MSEC, 0.0, 1.0)
+	var t := clampf((Time.get_ticks_msec() - _dry_from) / Tuning.dry_ms, 0.0, 1.0)
 	Paint.dry_to(1.0 - t * t * (3.0 - 2.0 * t))
 	if _live_mode == 2 and not _tab_hibernated:
 		live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -6642,14 +6997,17 @@ func _load_brush(own: Color, paint: float) -> void:
 			add.call(strokes[i])
 		return
 	# The page is already sorted into parts, so the size of the note doesn't matter.
-	for i in range(_ink_batches.size() - 1, -1, -1):
-		var part: Dictionary = _ink_batches[i]
-		if part["kind"] == "dynamic_stroke":
-			add.call(part["stroke"])
-		elif part["kind"] == "mesh" and view.intersects(part["bounds"]):
-			var list: Array = part["strokes"]
-			for k in range(list.size() - 1, -1, -1):
-				add.call(list[k])
+	var seen := _stack.seen_lists()
+	seen.reverse()
+	for parts: Array in seen:
+		for i in range(parts.size() - 1, -1, -1):
+			var part: Dictionary = parts[i]
+			if part["kind"] == "dynamic_stroke":
+				add.call(part["stroke"])
+			elif part["kind"] == "mesh" and view.intersects(part["bounds"]):
+				var list: Array = part["strokes"]
+				for k in range(list.size() - 1, -1, -1):
+					add.call(list[k])
 
 
 # The brush moved on: it takes some of the ink below it and gives away some of what it had.
@@ -6762,8 +7120,12 @@ func _fill_tones() -> void:
 				last = v
 				row[had - 1] = v
 		row.resize(all)
+		var by := v - last
+		if absi(by) > 128 and k in ["aim", "barrel", "lean", "roll"]:
+			# The short way around.
+			by -= signi(by) * 256
 		for i in range(had, all):
-			row[i] = roundi(lerpf(last, v, float(i - had + 1) / (all - had)))
+			row[i] = posmod(roundi(last + by * float(i - had + 1) / (all - had)), 256)
 		_raw_sense[k] = row
 	var have := _raw_tones.size()
 	var n := _raw_p.size()
@@ -6954,8 +7316,9 @@ func _clear_canvas_for_new_note() -> void:
 	custom_outline.clear()
 	_custom_outline_ver = 0
 	_last_reported_custom_outline_idx = -1
+	_reset_layers_default()
 	origin = Vector2.ZERO
-	zoom = 1.0
+	zoom = Tuning.new_zoom
 	_content_dirty = true
 	_saved_state_sig.clear()
 	_last_saved_origin = Vector2.ZERO
@@ -6995,7 +7358,10 @@ func _capture_state_sig() -> Dictionary:
 		"ilk": images_locked,
 		"pps": saved_pen_preset_size,
 		"co_v": _custom_outline_ver,
-		"co_n": custom_outline.size()
+		"co_n": custom_outline.size(),
+		"ly_v": _layers_ver,
+		"ly_n": layers.size(),
+		"ly_a": active_layer_id
 	}
 
 
@@ -7053,6 +7419,8 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		"images_locked": images_locked,
 		"pen_preset_size": saved_pen_preset_size,
 		"custom_outline": _serialize_custom_outline(),
+		"layers": _serialize_layers(),
+		"active_layer_id": active_layer_id,
 		"textures": _textures_in(items_out)
 	}
 
@@ -7350,6 +7718,7 @@ func load_notes() -> void:
 		images_locked = bool(cached_snap.get("images_locked", false))
 		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
 		_load_custom_outline(cached_snap.get("custom_outline", []))
+		_load_layers(cached_snap.get("layers", []), str(cached_snap.get("active_layer_id", "")))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
 		zoom = clampf(float(cached_snap.get("view_zoom", 1.0)), 0.02, 90.0)
 
@@ -7393,6 +7762,7 @@ func load_notes() -> void:
 					s.gap_scale = float(ex.get("gs", 1.0))
 					s.fill_alpha = clampf(float(ex.get("fa", 0.0)), 0.0, 1.0)
 					s.group_id = str(ex.get("gid", ""))
+					s.layer_id = str(ex.get("ly", ""))
 					s.read_tones(ex)
 					s.shape_type = str(ex.get("st", ""))
 					if s.shape_type != "":
@@ -7483,11 +7853,15 @@ func load_notes() -> void:
 		images_locked = bool(parsed.get("images_locked", false))
 		saved_pen_preset_size = float(parsed.get("pen_preset_size", -1.0))
 		_load_custom_outline(parsed.get("custom_outline", []))
+		_load_layers(parsed.get("layers", []), str(parsed.get("active_layer_id", "")))
 
 		if parsed.has("view") and typeof(parsed["view"]) == TYPE_DICTIONARY:
 			var v: Dictionary = parsed["view"]
 			origin = Vector2(NotesManager.num(v.get("origin_x"), 0.0), NotesManager.num(v.get("origin_y"), 0.0))
 			zoom = clampf(NotesManager.num(v.get("zoom"), 1.0), 0.02, 90.0)
+			if Tuning.open_at > 0.5:
+				origin = Vector2.ZERO
+				zoom = Tuning.new_zoom
 
 		if parsed.has("items"):
 			var items_arr: Array = parsed["items"]
@@ -7683,7 +8057,7 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					return
 			var wp := to_world(gpos - global_position)
-			selection_move_offset = wp - selection_drag_start
+			selection_move_offset = _snapped_move(wp - selection_drag_start)
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
 			_schedule_selection_edit()
@@ -7708,7 +8082,7 @@ func _input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 					return
 			var wp := to_world(event.position - global_position)
-			selection_move_offset = wp - selection_drag_start
+			selection_move_offset = _snapped_move(wp - selection_drag_start)
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
 			_schedule_selection_edit()
@@ -7764,7 +8138,27 @@ func _input(event: InputEvent) -> void:
 				gesture_initial_dist = 0.0
 
 
+## How hard the pen is pressed right now, as it reports it.
+static var pen_pressure := 0.0
+static var pen_pressure_msec := -10000
+
+
+## What the pen does while it draws, 0 to 1, before any curve. -1: nothing.
+func live_input(k: String) -> float:
+	if live == null:
+		return -1.0
+	return clampf(_stroke_speed_px / Tuning.speed_full, 0.0, 1.0) if k == "speed" else clampf(_stroke_tilt.length() * Tuning.tilt_gain, 0.0, 1.0)
+
+
+static func note_pressure(raw: float) -> void:
+	if raw > 0.0 and raw < 0.9999:
+		pen_pressure = raw
+		pen_pressure_msec = Time.get_ticks_msec()
+
+
 func _gui_input(event: InputEvent) -> void:
+	if event is InputEventMouseMotion or event is InputEventScreenDrag:
+		note_pressure(event.pressure)
 	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
 		return
 
@@ -7789,6 +8183,9 @@ func _gui_input(event: InputEvent) -> void:
 	if stamp_tex != null and _stamp_input(event):
 		accept_event()
 		return
+	if picks_layer and _pick_layer(event):
+		accept_event()
+		return
 	if aids.input(event):
 		accept_event()
 		return
@@ -7807,7 +8204,8 @@ func _gui_input(event: InputEvent) -> void:
 		_refresh_navigation()
 		return
 	elif event is InputEventMagnifyGesture:
-		_zoom_at(event.position, event.factor)
+		if Tuning.zoom_lock < 0.5:
+			_zoom_at(event.position, event.factor)
 		return
 
 	if not active_touches.is_empty() or Time.get_ticks_msec() - last_touch_time_msec < 50:
@@ -7856,6 +8254,7 @@ func insert_items(new_strokes: Array, new_texts: Array, at: Vector2) -> void:
 	selected_images = []
 	for s: Stroke in new_strokes:
 		s.group_id = gid
+		s.layer_id = _open_layer_id()
 		s.translate(at)
 		s.finalize()
 		strokes.append(s)
@@ -7863,6 +8262,7 @@ func insert_items(new_strokes: Array, new_texts: Array, at: Vector2) -> void:
 		selected_strokes.append(s)
 	for t: NoteText in new_texts:
 		t.group_id = gid
+		t.layer_id = _open_layer_id()
 		t.position += at
 		texts.append(t)
 		draw_order.append(t)
@@ -7881,10 +8281,12 @@ func add_items(new_strokes: Array[Stroke], new_texts: Array[NoteText]) -> void:
 	var gid := "g_%d_%d" % [Time.get_ticks_usec(), randi() % 100000] if new_strokes.size() + new_texts.size() > 1 else ""
 	for s in new_strokes:
 		s.group_id = gid
+		s.layer_id = _open_layer_id()
 		strokes.append(s)
 		draw_order.append(s)
 	for t in new_texts:
 		t.group_id = gid
+		t.layer_id = _open_layer_id()
 		texts.append(t)
 		draw_order.append(t)
 	undo_stack.append({"type": "paste_selection", "strokes": new_strokes.duplicate(), "images": [], "texts": new_texts.duplicate()})
@@ -7949,6 +8351,7 @@ func _add_copies(s: Stroke) -> int:
 	undo_stack[-1] = {"type": "paste_selection", "quiet": true, "strokes": [s] + extra, "images": [], "texts": []}
 	var mask := 0
 	for n: Stroke in extra:
+		n.layer_id = s.layer_id
 		strokes.append(n)
 		if n.is_highlighter:
 			_insert_highlight_in_draw_order(n)
@@ -8348,7 +8751,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 					origin = _stylus_pre_pan_origin
 					_refresh_navigation()
 				return
-			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else (tap3_action if max_f == 3 else tap4_action), e.position):
 				return
 			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= Tuning.drag_start:
 				_handle_touch_tap(e.position)
@@ -8468,7 +8871,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if touch_drag_selection and selection_drag_mode == 1:
 			_detach_selected_strokes_for_edit()
 			var wp := to_world(e.position)
-			selection_move_offset = wp - selection_drag_start
+			selection_move_offset = _snapped_move(wp - selection_drag_start)
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
 			_schedule_selection_edit()
@@ -8502,7 +8905,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			zoom = clampf(gesture_initial_zoom * pow(current_dist / gesture_initial_dist, Tuning.pinch_gain), minf(Tuning.zoom_min, gesture_initial_zoom), maxf(minf(30.0, Tuning.zoom_max), gesture_initial_zoom))
+			zoom = _pinched(gesture_initial_zoom, current_dist / gesture_initial_dist)
 			origin = gesture_initial_world_center - current_mid / zoom
 			_stop_pan_inertia(true)
 			_refresh_navigation()
@@ -8643,7 +9046,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
 			_reset_pan_samples()
-			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else tap3_action, e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else (tap3_action if max_f == 3 else tap4_action), e.position):
 				return
 		elif active_touches.size() >= 2:
 			var keys = active_touches.keys()
@@ -8714,13 +9117,14 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		if gesture_initial_dist > 1.0:
 			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
 				_touch_gesture_moved = true
-			zoom = clampf(gesture_initial_zoom * pow(current_dist / gesture_initial_dist, Tuning.pinch_gain), minf(Tuning.zoom_min, gesture_initial_zoom), maxf(minf(30.0, Tuning.zoom_max), gesture_initial_zoom))
+			zoom = _pinched(gesture_initial_zoom, current_dist / gesture_initial_dist)
 			origin = gesture_initial_world_center - current_mid / zoom
 			_stop_pan_inertia(true)
 			_refresh_navigation()
 
 
 func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
+	note_pressure(raw_pressure)
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
 	if _is_editing_text():
@@ -8799,6 +9203,7 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 
 
 func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vector2 = Vector2.ZERO) -> void:
+	note_pressure(raw_pressure)
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
 	cursor_inside = true
@@ -9133,6 +9538,8 @@ func _show_touch_context_menu(screen_p: Vector2) -> void:
 				_set_color_swatch_display(_touch_color_swatch_style, _get_active_popup_color("touch"))
 		elif item_id == "fill":
 			vis = has_sel and _has_fillable_strokes_selected()
+		elif item_id == "add_outline":
+			vis = has_sel and app_mode != "art"
 		else:
 			vis = has_sel
 		btn.visible = vis
@@ -9157,7 +9564,20 @@ func _show_touch_context_menu(screen_p: Vector2) -> void:
 	touch_context_menu.position = Vector2(px, py)
 
 
+var double_action := ""                   # two quick taps with one finger
+var _tapped_at := Vector2.INF
+var _tapped_msec := 0
+
+
 func _handle_touch_tap(screen_p: Vector2) -> void:
+	if double_action != "" and not finger_draw_mode and not _is_editing_text():
+		var now := Time.get_ticks_msec()
+		if now - _tapped_msec < 340 and _tapped_at.distance_to(screen_p) < 40.0:
+			_tapped_msec = 0
+			_run_tap(double_action, screen_p)
+			return
+		_tapped_msec = now
+		_tapped_at = screen_p
 	if _is_editing_text():
 		_commit_text_edit()
 		if current_tool == Tool.TEXT:
@@ -9277,7 +9697,13 @@ func _on_button(e: InputEventMouseButton) -> void:
 						_refresh_erase_mask(mask, _last_done.bounds if _last_done != null and aids.matrices().is_empty() else Rect2())
 					return
 		MOUSE_BUTTON_RIGHT:
-			if e.pressed and live == null and not lasso_active and selection_drag_mode == 0:
+			if Tuning.right_pans > 0.5:
+				panning = e.pressed
+				if panning:
+					_reset_pan_samples()
+				else:
+					_launch_pan_inertia()
+			elif e.pressed and live == null and not lasso_active and selection_drag_mode == 0:
 				if _has_selection() and not _get_selection_screen_rect().has_point(e.position):
 					_clear_selection()
 				if not _has_selection():
@@ -9301,7 +9727,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 
 
 func _wheel(e: InputEventMouseButton, dir: float) -> void:
-	if e.is_command_or_control_pressed():
+	if e.is_command_or_control_pressed() != (Tuning.wheel_zooms > 0.5 and not e.shift_pressed):
 		_zoom_at(e.position, zoom_step_factor if dir > 0.0 else 1.0 / maxf(1.01, zoom_step_factor))
 	elif e.shift_pressed:
 		origin.x -= dir * Tuning.wheel_px / zoom
@@ -9329,10 +9755,11 @@ func _note_hover(pos: Vector2, tilt: Vector2, roll := 0.0, has_roll := false) ->
 # The pen as the cursor sees it.
 func _cursor_pose() -> Dictionary:
 	if live == null:
-		return {"dir": _hover_dir, "tilt": _hover_tilt, "roll": _hover_roll, "has_roll": _hover_has_roll}
+		_note_hold(_hover_tilt, _hover_roll, _hover_has_roll, 0.4)
+		return {"dir": _hover_dir, "tilt": _hover_tilt, "roll": _hover_roll, "has_roll": _hover_has_roll, "aim": _aim, "barrel": _barrel}
 	if _stroke_has_angle:
 		_hover_dir = _stroke_angle
-	return {"dir": _hover_dir, "tilt": _stroke_tilt, "roll": _stroke_roll, "has_roll": _stroke_has_roll, "pressure": _sensed("pressure"), "speed": _sensed("speed")}
+	return {"dir": _hover_dir, "tilt": _stroke_tilt, "roll": _stroke_roll, "has_roll": _stroke_has_roll, "pressure": _sensed("pressure"), "speed": _sensed("speed"), "aim": _aim, "barrel": _barrel}
 
 
 func _draw_brush_cursor(at: Vector2) -> void:
@@ -9342,6 +9769,8 @@ func _draw_brush_cursor(at: Vector2) -> void:
 	var width := highlighter_size if marks else brush_size
 	var px := width * zoom
 	var contrast := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
+	ink.a *= Tuning.cursor_alpha
+	contrast.a *= Tuning.cursor_alpha
 	if cursor_style == 2:
 		overlay.draw_circle(at, 3.2, contrast, true, -1.0, true)
 		overlay.draw_circle(at, 2.2, ink, true, -1.0, true)
@@ -9710,12 +10139,15 @@ func _unhandled_key_input(event: InputEvent) -> void:
 # ---------------------------------------------------------------- Strokes
 
 func _begin_stroke(screen_p: Vector2) -> void:
+	if not _check_active_layer_drawable():
+		return
 	screen_p = aids.start(screen_p)
 	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(true)
 	if _has_selection():
 		_clear_selection()
 	live = Stroke.new()
+	live.layer_id = active_layer_id
 	live.is_highlighter = (current_tool == Tool.HIGHLIGHTER)
 	live.is_dashed = line_dashed
 	live.dash_scale = dash_length_scale
@@ -9751,7 +10183,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 			_sense_now[k] = -1.0
 		if _sense_now.has("mix_r"):
 			_load_brush(live.color, InkBrush.value(look, "paint"))
-			rewet.start(_under_brush)
+			rewet.start(_under_brush if layers.size() <= 1 else _under_brush.filter(_in_scope.bind(false)))
 			if InkBrush.value(look, "paint") <= 0.0:
 				# What lies right under the tip is on the brush from the start.
 				_pick_up_color(to_world(screen_p))
@@ -9780,6 +10212,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	_stroke_tilt = Vector2.ZERO
 	_stroke_roll = 0.0
 	_stroke_has_roll = false
+	_aim_new = true
 	_last_motion_screen = screen_p
 	_last_motion_usec = Time.get_ticks_usec()
 	_stroke_began = Time.get_ticks_msec()
@@ -9936,8 +10369,19 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 		if _is_pen_pressure(e.pressure) or e.pen_inverted or finger_draw_mode:
 			pen_stroke = true
 			_stylus_has_pressure = _is_pen_pressure(e.pressure)
-			pressure = PenDynamics.map_pressure(e.pressure, pressure_curve_mode) if e.pressure > 0.0 else 0.75
+			pressure = PenDynamics.map_pressure(e.pressure, pressure_curve_mode) if e.pressure > 0.0 else Tuning.finger_pressure
 			_add_control(to_world(start_screen), _target_width())
+			if live != null and live.is_highlighter and highlighter_straight_line:
+				_shape_snapped = true
+				_shape_kind = "line"
+				_shape_origin = to_world(start_screen)
+				_shape_width = _target_width()
+				_shape_base_pts = PackedVector2Array([Vector2.ZERO, Vector2.ZERO])
+				_shape_ref_vec = Vector2.ZERO
+				live.shape_type = "line"
+				live.is_dashed = false
+				_update_snapped_shape(raw)
+				return
 			_hold_anchor_screen = raw
 			if hold_shape_enabled and _hold_shape_timer != null:
 				_hold_shape_timer.start()
@@ -9976,6 +10420,13 @@ func _extend_stroke(e: InputEventMouseMotion) -> void:
 # Works out how the finished stroke looks, or lets that happen in the background when it takes long.
 func _finish_live() -> void:
 	var on_dark := live.on_dark
+	# A dot, or a line that became a shape right away, has points that never went the usual way.
+	for k: String in _raw_sense:
+		var row: PackedByteArray = live.sense.get(k, PackedByteArray())
+		if row.is_empty():
+			row.resize(live.points.size())
+			row.fill(clampi(roundi(_sensed(k) * 255.0), 0, 255))
+			live.sense[k] = row
 	if rewet.on:
 		return
 	if _joined != null:
@@ -10009,6 +10460,16 @@ func _end_stroke(screen_p: Vector2) -> int:
 		_sync_live_ink_viewport()
 		return 0
 
+	var tapped := _raw_p.is_empty() or Rect2(to_world(start_screen), Vector2.ZERO).grow(2.5 / zoom).has_point(live_tip) and _stroke_distance_px < 6.0
+	if tapped and Tuning.stray_ms > 0.0 and not _shape_snapped and Time.get_ticks_msec() - _stroke_began < Tuning.stray_ms:
+		aids.done()
+		live = null
+		_sync_live_ink_viewport()
+		return 0
+	if Tuning.scribble_erase > 0.5 and not _shape_snapped and current_tool == Tool.PEN and aids.special == "" and aids.matrices().is_empty():
+		var gone := _scribble_away()
+		if gone > 0:
+			return gone
 	if _shape_snapped:
 		live.clear_preview()
 		_finish_live()
@@ -10049,6 +10510,10 @@ func _end_stroke(screen_p: Vector2) -> int:
 			if not live.is_highlighter and stroke_taper_mode != PenDynamics.TaperMode.NONE and stroke_taper_strength > 0.01:
 				live.widths = PenDynamics.apply_stroke_taper(live.points, live.widths, stroke_taper_mode, stroke_taper_strength, 1.0 / maxf(zoom, 0.01), stroke_taper_length)
 				live._dirty = true
+		if tapped and Tuning.dot_size != 1.0 and not live.is_highlighter:
+			for i in live.widths.size():
+				live.widths[i] *= Tuning.dot_size
+			live._dirty = true
 		_finish_live()
 	aids.done()
 	if aids.special == "laser":
@@ -10056,6 +10521,8 @@ func _end_stroke(screen_p: Vector2) -> int:
 		live = null
 		_sync_live_ink_viewport()
 		return 0
+	if live.is_highlighter:
+		tool_done.emit.call_deferred("highlighter")
 	var committed := live
 	_last_done = committed
 	if rewet.on:
@@ -11176,6 +11643,11 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 		if len_d > 0.001 and _is_shape_snap_active():
 			var ang := d.angle()
 			p1 = _shape_origin + Vector2.from_angle(snappedf(ang, deg_to_rad(Tuning.snap_deg))) * len_d
+		elif live.is_highlighter and highlighter_straight_line and len_d * zoom >= 18.0:
+			var ang := d.angle()
+			var snapped_card := snappedf(ang, PI * 0.5)
+			if absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(Tuning.straighten):
+				p1 = _shape_origin + Vector2.from_angle(snapped_card) * len_d
 		if _shape_kind == "arrow":
 			live.shape_control_points = PackedVector2Array([_shape_origin, p1])
 			live.clear_preview()
@@ -11232,6 +11704,10 @@ func _reapply_active_shape_snap() -> void:
 		_refresh()
 	elif selection_drag_mode == 3 or selection_drag_mode == 4:
 		_handle_lasso_select_motion(cursor_pos)
+
+
+func _on_lines(wp: Vector2) -> Vector2:
+	return wp.snapped(Vector2(grid_spacing, grid_spacing)) if Tuning.shape_snap > 0.5 and grid_spacing > 2.0 and current_tool == Tool.LINE and aids.special == "" else wp
 
 
 func _compute_line_end(raw_world: Vector2) -> Vector2:
@@ -11334,13 +11810,16 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 
 
 func _begin_line(screen_p: Vector2) -> void:
+	if not _check_active_layer_drawable():
+		return
 	screen_p = aids.start(screen_p)
 	if _has_selection():
 		_clear_selection()
 	line_active = true
-	line_start = to_world(screen_p)
+	line_start = _on_lines(to_world(screen_p))
 	line_end = line_start
 	live = Stroke.new()
+	live.layer_id = active_layer_id
 	var is_rect_hl := (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode)
 	if aids.special == "tape":
 		aids.dress_tape(live)
@@ -11368,7 +11847,7 @@ func _begin_line(screen_p: Vector2) -> void:
 
 
 func _update_line(screen_p: Vector2) -> void:
-	var raw_w := to_world(aids.along(screen_p))
+	var raw_w := _on_lines(to_world(aids.along(screen_p)))
 	var is_rect_hl := (live != null and live.is_highlighter and live.is_hull)
 	var eff_mode := "rect" if is_rect_hl else ("line" if aids.special == "tape" else line_shape_mode)
 	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
@@ -11385,7 +11864,7 @@ func _end_line(screen_p: Vector2) -> int:
 		return 0
 	var is_rect_hl := (live.is_highlighter and live.is_hull)
 	var eff_mode := "rect" if is_rect_hl else ("line" if aids.special == "tape" else line_shape_mode)
-	var raw_w := to_world(aids.along(screen_p))
+	var raw_w := _on_lines(to_world(aids.along(screen_p)))
 	aids.done()
 	line_end = _compute_line_end(raw_w) if (eff_mode == "line" or eff_mode == "arrow") else raw_w
 	line_active = false
@@ -11399,6 +11878,8 @@ func _end_line(screen_p: Vector2) -> int:
 		return 0
 	_apply_direct_shape_geometry(live, line_start, line_end, eff_mode, 1.0 if is_rect_hl else (float(aids.value("tape_size")) if aids.special == "tape" else brush_size))
 	live.finalize()
+	if aids.special != "tape":
+		tool_done.emit.call_deferred("highlighter" if is_rect_hl else "shape")
 	var committed := live
 	strokes.append(committed)
 	if committed.is_highlighter:
@@ -11448,10 +11929,13 @@ func _end_text_drag(screen_p: Vector2) -> void:
 
 
 func _begin_new_text(world_pos: Vector2, wrap_w: float = 0.0) -> void:
+	if not _check_active_layer_drawable():
+		return
 	if _is_editing_text():
 		_commit_text_edit()
 	_clear_selection()
 	editing_text = NoteText.create(world_pos, "", text_size, _safe_color(color_index), wrap_w)
+	editing_text.layer_id = active_layer_id
 	editing_text_is_new = true
 	editing_text_orig = {}
 	_open_text_editor()
@@ -11644,6 +12128,8 @@ func _should_partial_erase() -> bool:
 
 
 func _begin_erase(screen_p: Vector2) -> int:
+	if layers.size() > 1 and not _check_active_layer_drawable():
+		return 0
 	_set_raw_input_active(true)
 	live_erasing = true
 	_erase_ops = []
@@ -11651,15 +12137,26 @@ func _begin_erase(screen_p: Vector2) -> int:
 	return _erase_at(last_erase_world)
 
 
+# On the screen.
+func _eraser_px() -> float:
+	var r := eraser_radius_px * (zoom if Tuning.eraser_on_page > 0.5 else 1.0)
+	if Tuning.eraser_press > 0.5 and live_erasing and Time.get_ticks_msec() - pen_pressure_msec < 200:
+		r *= lerpf(0.4, 2.0, PenDynamics.pen_pressure(pen_pressure))
+	return r
+
+
 func _erase_sweep(a: Vector2, b: Vector2) -> int:
-	var r := eraser_radius_px / zoom
+	var r := _eraser_px() / zoom
 	var dist := a.distance_to(b)
 	var is_point := dist <= 1e-4
 	var steps := 1 if is_point else maxi(1, ceili(dist / maxf(0.5, r * 0.5)))
 	var sweep_rect := Rect2(a.min(b), (b - a).abs()).grow(r + 4.0)
 	var partial := _should_partial_erase()
 	var mask := 0
+	var only_active := layers.size() > 1 and not (Tuning.layers_erase > 0.5)
 	for s in _collect_candidate_strokes_in_rect(sweep_rect, true, eraser_affects_highlighters):
+		if not is_item_editable(s) or (only_active and item_layer_id(s) != active_layer_id):
+			continue
 		var hit := false
 		var pieces: Array = []
 		if partial:
@@ -11697,12 +12194,82 @@ func _erase_at(world_p: Vector2) -> int:
 	return _erase_sweep(world_p, world_p)
 
 
+# A tight scribble with the pen over some ink takes the ink away instead of adding to it.
+func _scribble_away() -> int:
+	var pts := live.points
+	if pts.size() < 12:
+		return 0
+	var box := Rect2(pts[0], Vector2.ZERO)
+	var way := 0.0
+	for i in range(1, pts.size()):
+		box = box.expand(pts[i])
+		way += pts[i].distance_to(pts[i - 1])
+	var across := box.size.length()
+	if across * zoom < 14.0 or way < across * Tuning.scribble_tight:
+		return 0
+	# Back and forth, and not round and round.
+	var most := 0
+	for axis in 2:
+		var least := box.size[axis] * 0.3
+		var turns := 0
+		var dir := 0.0
+		var far := pts[0][axis]
+		for p in pts:
+			var d := p[axis] - far
+			if dir == 0.0:
+				if absf(d) > least:
+					dir = signf(d)
+					far = p[axis]
+			elif d * dir > 0.0:
+				far = p[axis]
+			elif absf(d) > least:
+				dir = -dir
+				far = p[axis]
+				turns += 1
+		most = maxi(most, turns)
+	if most < 5:
+		return 0
+	var hull := Geometry2D.convex_hull(pts)
+	var hit: Array[Stroke] = []
+	for s in _collect_candidate_strokes_in_rect(box, true, false):
+		if not is_item_editable(s) or not _in_scope(s, Tuning.layers_erase > 0.5) or s.points.is_empty():
+			continue
+		var step := maxi(1, s.points.size() / 40)
+		var n := 0
+		var inside := 0
+		for i in range(0, s.points.size(), step):
+			n += 1
+			inside += int(Geometry2D.is_point_in_polygon(s.points[i], hull))
+		if inside * 10 >= n * 6:
+			hit.append(s)
+	if hit.is_empty():
+		return 0
+	var ops := []
+	var mask := 0
+	for s in hit:
+		var si := _find_stroke(s)
+		var oi := _find_in_order(s)
+		if si >= 0 and oi >= 0:
+			mask |= _swap_strokes([s], [], si, oi)
+			ops.append({"k": "s", "old": [s], "new": [], "i": si, "o": oi})
+	undo_stack.append({"type": "ops", "ops": ops})
+	redo_stack.clear()
+	aids.done()
+	live = null
+	_last_done = null
+	_let_go_held()
+	_sync_live_ink_viewport()
+	mark_content_dirty()
+	return mask
+
+
 func _end_erase() -> void:
 	_set_raw_input_active(false)
 	live_erasing = false
 	if not _erase_ops.is_empty():
 		undo_stack.append({"type": "ops", "ops": _erase_ops})
 		redo_stack.clear()
+		tool_done.emit("eraser")
 	_erase_ops = []
 
 
@@ -11715,6 +12282,10 @@ func _build_lasso_erase_grid() -> void:
 	_lasso_grid_max = Vector2i(floori(vis.end.x * inv), floori(vis.end.y * inv))
 
 	var insert_item := func(obj: Variant, b: Rect2):
+		if not is_item_editable(obj):
+			return
+		if not _in_scope(obj, (Tuning.layers_erase > 0.5)):
+			return
 		if not vis.intersects(b):
 			return
 		var x0 := maxi(_lasso_grid_min.x, floori(b.position.x * inv))
@@ -11729,7 +12300,10 @@ func _build_lasso_erase_grid() -> void:
 				else:
 					(_lasso_grid[key] as Array).append(obj)
 
-	for entry in _ink_batches:
+	for g: Dictionary in _stack.groups:
+		for s: Stroke in g["mid"]:
+			insert_item.call(s, s.bounds)
+	for list: Array in _stack.lists(): for entry: Dictionary in list:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
 			if not vis.intersects(entry["bounds"]):
@@ -11814,6 +12388,8 @@ func _commit_lasso_erased_to_undo(extra_strokes: Array[Stroke] = [], extra_image
 
 
 func _begin_lasso(screen_p: Vector2) -> void:
+	if (current_tool == Tool.LASSO_ERASER or current_tool == Tool.HULL_HIGHLIGHTER) and layers.size() > 1 and not _check_active_layer_drawable():
+		return
 	_set_raw_input_active(true)
 	lasso_active = true
 	var wp := to_world(screen_p)
@@ -11905,10 +12481,7 @@ func _lasso_erase_live_segment(a: Vector2, b: Vector2) -> int:
 						if hit_txt:
 							_lasso_erased_set[txt] = true
 							_lasso_erased_texts.append(txt)
-							for bi in range(_ink_batches.size() - 1, -1, -1):
-								if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-									_ink_batches.remove_at(bi)
-									break
+							_drop_entry(txt)
 							mask |= 4
 	return mask
 
@@ -11962,7 +12535,7 @@ func _collect_candidate_strokes_in_rect(query_rect: Rect2, include_regular: bool
 	if strokes.size() >= 128:
 		_ensure_render_batches()
 		if include_regular:
-			for entry in _ink_batches:
+			for list: Array in _stack.lists(): for entry: Dictionary in list:
 				var kind: String = entry["kind"]
 				if kind == "mesh":
 					if not (entry["bounds"] as Rect2).intersects(query_rect):
@@ -11987,7 +12560,7 @@ func _collect_candidate_strokes_in_rect(query_rect: Rect2, include_regular: bool
 						for s: Stroke in ch["strokes"]:
 							if s.bounds.intersects(query_rect):
 								out.append(s)
-			for hl_arr in [_bg_hl_strokes, _top_hl_strokes, _detached_selected_mid_hl, _erase_dynamic_mid_hl]:
+			for hl_arr: Array in [_bg_hl_strokes, _top_hl_strokes, _detached_selected_mid_hl, _erase_dynamic_mid_hl] + _stack.groups.map(func(g: Dictionary) -> Array: return g["mid"]):
 				for s: Stroke in hl_arr:
 					if s.bounds.intersects(query_rect):
 						out.append(s)
@@ -12063,7 +12636,10 @@ func _finish_lasso_erase() -> void:
 			if not _detached_selected_strokes.is_empty():
 				_reattach_detached_selected_strokes()
 			var ops: Array = []
+			var only_active := layers.size() > 1 and not (Tuning.layers_erase > 0.5)
 			for s in _collect_candidate_strokes_in_rect(lasso_bounds, true, eraser_affects_highlighters):
+				if not is_item_editable(s) or (only_active and item_layer_id(s) != active_layer_id):
+					continue
 				var res := s.erase_polygon(test_poly, lasso_bounds)
 				if not bool(res["changed"]):
 					continue
@@ -12075,11 +12651,13 @@ func _finish_lasso_erase() -> void:
 				ops.append({"k": "s", "old": [s], "new": res["pieces"], "i": si, "o": oi})
 			var rm_imgs: Array = []
 			for img in images:
-				if not img.is_pdf_document_page() and img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
+				if not img.is_pdf_document_page() and is_item_editable(img) and (not only_active or item_layer_id(img) == active_layer_id) and img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
 					rm_imgs.append(img)
 					partial_mask |= 1
 			var rm_txts: Array = []
 			for txt in texts:
+				if not is_item_editable(txt) or (only_active and item_layer_id(txt) != active_layer_id):
+					continue
 				var tb := txt.get_bounds()
 				if tb.intersects(lasso_bounds) \
 						and Geometry2D.is_point_in_polygon(tb.position, test_poly) \
@@ -12145,10 +12723,7 @@ func _finish_lasso_erase() -> void:
 				continue
 			if txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(test_poly):
 				extra_texts.append(txt)
-				for bi in range(_ink_batches.size() - 1, -1, -1):
-					if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-						_ink_batches.remove_at(bi)
-						break
+				_drop_entry(txt)
 				mask |= 4
 
 	_commit_lasso_erased_to_undo(extra_strokes, extra_images, extra_texts)
@@ -12168,6 +12743,20 @@ func _update_selection_maps() -> void:
 	selected_texts_map.clear()
 	for txt in selected_texts:
 		selected_texts_map[txt] = true
+	if Tuning.layers_follow > 0.5 and layers.size() > 1 and _has_selection():
+		_follow_selection.call_deferred()
+
+
+# Whatever was selected, its layer is the one to go on with.
+func _follow_selection() -> void:
+	var lid := ""
+	for item: Object in _selected_items():
+		var its := item_layer_id(item)
+		if lid != "" and its != lid:
+			return
+		lid = its
+	if lid != "":
+		set_active_layer(lid)
 
 
 func _cache_selection_original_data() -> void:
@@ -12210,6 +12799,21 @@ func _cache_selection_original_data() -> void:
 			"max_width": txt.max_width,
 			"rotation": txt.rotation
 		})
+
+
+static func _is_inside(st: Stroke, poly: PackedVector2Array) -> bool:
+	for i in range(0, st.points.size(), maxi(1, st.points.size() / 200)):
+		if not Geometry2D.is_point_in_polygon(st.points[i], poly):
+			return false
+	return true
+
+
+# The top left corner stays on the lines of the page, where that is wanted.
+func _snapped_move(by: Vector2) -> Vector2:
+	if Tuning.move_snap < 0.5 or grid_spacing < 2.0:
+		return by
+	var from := selection_initial_rect.position
+	return (from + by).snapped(Vector2(grid_spacing, grid_spacing)) - from
 
 
 func _apply_selection_move_offset() -> void:
@@ -12354,7 +12958,7 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 func _hit_shape_handle(s: Stroke, screen_p: Vector2) -> int:
 	var handles := _get_shape_handles_screen(s)
 	var best_idx := -1
-	var best_dist := 14.0
+	var best_dist := 14.0 * maxf(1.0, Tuning.handle_size)
 	for i in range(handles.size()):
 		var d := screen_p.distance_to(handles[i])
 		if d <= best_dist:
@@ -12981,7 +13585,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			_recompute_selection_rect_only()
 			selection_initial_rect = selection_rect
 			_cache_selection_original_data()
-		selection_move_offset = wp - selection_drag_start
+		selection_move_offset = _snapped_move(wp - selection_drag_start)
 		selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 		selection_rect.position = selection_initial_rect.position + selection_move_offset
 		_schedule_selection_edit()
@@ -13456,7 +14060,11 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	_set_raw_input_active(false)
 
 	# 1. Stationary click
-	if not lasso_dragged or screen_p.distance_to(lasso_press_screen_pos) <= Tuning.drag_start:
+	# A loop that ends just where it began is no click.
+	var around := Rect2(lasso_press_world_pos, Vector2.ZERO)
+	for p in lasso_points:
+		around = around.expand(p)
+	if not lasso_dragged or (screen_p.distance_to(lasso_press_screen_pos) <= Tuning.drag_start and (selection_rect_mode or around.size.length() * zoom < 24.0)):
 		lasso_points.clear()
 		_select_at_click(lasso_press_world_pos)
 		overlay.queue_redraw()
@@ -13491,11 +14099,15 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	var lasso_bounds := Rect2(l_min, l_max - l_min)
 
 	var sel_pre: Array[Stroke] = _collect_candidate_strokes_in_rect(lasso_bounds, select_strokes, select_highlights)
-	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(sel_pre, sel_poly, lasso_bounds)
+	var sel_editable: Array[Stroke] = []
+	for s: Stroke in sel_pre:
+		if is_item_editable(s) and _in_scope(s, (Tuning.layers_select > 0.5)):
+			sel_editable.append(s)
+	var cand_strokes: Array[Stroke] = _strokes_touching_polygon(sel_editable, sel_poly, lasso_bounds)
 
 	var cand_texts: Array[NoteText] = []
 	for txt in texts:
-		if txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(sel_poly):
+		if is_item_editable(txt) and _in_scope(txt, (Tuning.layers_select > 0.5)) and txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(sel_poly):
 			cand_texts.append(txt)
 
 	var cand_images: Array[NoteImage] = []
@@ -13503,10 +14115,14 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 		if img.is_pdf_document_page():
 			if pdf_locked or not select_pdfs:
 				continue
-		elif not select_images:
+		elif not select_images or not is_item_editable(img) or not _in_scope(img, (Tuning.layers_select > 0.5)):
 			continue
 		if _image_interacts_with_lasso(img, sel_poly, lasso_bounds):
 			cand_images.append(img)
+	if Tuning.lasso_inside > 0.5:
+		cand_strokes = cand_strokes.filter(func(s: Stroke) -> bool: return _is_inside(s, sel_poly))
+		cand_texts = cand_texts.filter(func(t: NoteText) -> bool: return t.is_fully_inside_polygon(sel_poly))
+		cand_images = cand_images.filter(func(im: NoteImage) -> bool: return im.is_fully_inside_polygon(sel_poly))
 
 	selected_strokes.clear()
 	selected_images.clear()
@@ -13659,6 +14275,7 @@ func _finish_hull_highlight() -> void:
 
 	# 5. Add permanent highlight polygon to the note
 	var hl := Stroke.new()
+	hl.layer_id = active_layer_id
 	hl.color = _safe_color(highlighter_color_index)
 	hl.opacity = hull_highlighter_opacity
 	hl.is_highlighter = true
@@ -14401,7 +15018,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 		var cloned := _clone_text(txt)
 		texts.append(cloned)
 		draw_order.append(cloned)
-		_ink_batches.append({"kind": "text", "text": cloned})
+		_add_entry(cloned)
 		new_texts.append(cloned)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
@@ -14519,12 +15136,8 @@ func _extract_selection_payload(touch_idx: int) -> Dictionary:
 			if not sel_texts_set.has(txt):
 				kept_texts.append(txt)
 		texts = kept_texts
-		var kept_batches: Array = []
-		for ent in _ink_batches:
-			if ent.get("kind", "") == "text" and sel_texts_set.has(ent.get("text", null)):
-				continue
-			kept_batches.append(ent)
-		_ink_batches = kept_batches
+		for txt in sel_texts_set:
+			_drop_entry(txt)
 
 	if not sel_strokes_set.is_empty() or not sel_images_set.is_empty() or not sel_texts_set.is_empty():
 		var kept_order: Array = []
@@ -14685,7 +15298,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 			txt.scale_around(wp, scale_vec)
 		texts.append(txt)
 		draw_order.append(txt)
-		_ink_batches.append({"kind": "text", "text": txt})
+		_add_entry(txt)
 		new_texts.append(txt)
 
 	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
@@ -14780,6 +15393,7 @@ func _clone_stroke(s: Stroke) -> Stroke:
 	cloned.grid_col_fracs = s.grid_col_fracs.duplicate()
 	cloned.grid_line_styles = s.duplicate_grid_line_styles()
 	cloned.group_id = s.group_id
+	cloned.layer_id = s.layer_id
 	cloned.points = s.points.duplicate()
 	cloned.widths = s.widths.duplicate()
 	cloned.copy_tones_from(s)
@@ -15150,6 +15764,7 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.rect = img.rect
 	cloned.rotation = img.rotation
 	cloned.group_id = img.group_id
+	cloned.layer_id = img.layer_id
 	cloned.dark_look = img.dark_look
 	return cloned
 
@@ -15162,6 +15777,7 @@ func _clone_text(txt: NoteText) -> NoteText:
 	cloned.rotation = txt.rotation
 	cloned.max_width = txt.max_width
 	cloned.group_id = txt.group_id
+	cloned.layer_id = txt.layer_id
 	cloned.set_runs(txt.clone_runs())
 	return cloned
 
@@ -15305,19 +15921,22 @@ func paste_selection(override_world_center: Variant = null) -> void:
 		target_center = override_world_center
 	elif cross_note:
 		var view_center := to_world(size * 0.5)
-		target_center = view_center + Vector2(24, 24) * float(paste_count - 1) / zoom
+		target_center = view_center + Vector2.ONE * Tuning.copy_shift * float(paste_count - 1) / zoom
 	elif cursor_inside:
 		target_center = to_world(cursor_pos)
 		if target_center.distance_to(orig_center) * zoom < 20.0:
-			target_center = orig_center + Vector2(24, 24) * float(paste_count) / zoom
+			target_center = orig_center + Vector2.ONE * Tuning.copy_shift * float(paste_count) / zoom
 	else:
-		target_center = orig_center + Vector2(24, 24) * float(paste_count) / zoom
+		target_center = orig_center + Vector2.ONE * Tuning.copy_shift * float(paste_count) / zoom
 
 	var delta: Vector2 = target_center - orig_center
 
+	var paste_lid := _open_layer_id()
 	var new_strokes: Array[Stroke] = []
 	for s: Stroke in selection_clipboard["strokes"]:
 		var cloned := _clone_stroke(s)
+		if not paste_lid.is_empty():
+			cloned.layer_id = paste_lid
 		cloned.translate(delta)
 		strokes.append(cloned)
 		draw_order.append(cloned)
@@ -15326,6 +15945,8 @@ func paste_selection(override_world_center: Variant = null) -> void:
 	var new_images: Array[NoteImage] = []
 	for img: NoteImage in selection_clipboard["images"]:
 		var cloned := _clone_image(img)
+		if not cloned.is_pdf_document_page() and not paste_lid.is_empty():
+			cloned.layer_id = paste_lid
 		if cross_note:
 			_localize_image(cloned)
 		cloned.translate(delta)
@@ -15336,6 +15957,8 @@ func paste_selection(override_world_center: Variant = null) -> void:
 	var new_texts: Array[NoteText] = []
 	for txt: NoteText in selection_clipboard.get("texts", []):
 		var cloned := _clone_text(txt)
+		if not paste_lid.is_empty():
+			cloned.layer_id = paste_lid
 		cloned.translate(delta)
 		texts.append(cloned)
 		draw_order.append(cloned)
@@ -15375,7 +15998,7 @@ func duplicate_selection() -> void:
 	if not _has_selection():
 		return
 
-	var offset := Vector2(24, 24) / zoom
+	var offset := Vector2.ONE * Tuning.copy_shift / zoom
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
 		var cloned := _clone_stroke(s)
@@ -15987,6 +16610,7 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 	elif not clip_text.is_empty():
 		var world_pos := dst_world
 		var txt_item := NoteText.create(world_pos, clip_text, text_size, _safe_color(color_index), 0.0)
+		txt_item.layer_id = _open_layer_id()
 		texts.append(txt_item)
 		draw_order.append(txt_item)
 		selected_strokes.clear()
@@ -16321,6 +16945,8 @@ func _create_note_image_item(img: Image, world_pos: Vector2, source_path: String
 	if world_size.x > 0.0 and world_size.y > 0.0:
 		item.rect = Rect2(world_pos - world_size * 0.5, world_size)
 	item.rel_path = _save_or_copy_image_asset(img, source_path, was_resized, seq_idx, is_opaque)
+	if not item.is_pdf_document_page():
+		item.layer_id = _open_layer_id()
 	images.append(item)
 
 	var first_stroke_idx := -1
@@ -17269,10 +17895,7 @@ func _erase_from_back(arr: Array, target: Variant) -> void:
 func _remove_text_from_batches(txt: NoteText) -> void:
 	if _batches_dirty:
 		return
-	for bi in range(_ink_batches.size() - 1, -1, -1):
-		if _ink_batches[bi].get("kind", "") == "text" and _ink_batches[bi].get("text", null) == txt:
-			_ink_batches.remove_at(bi)
-			return
+	_drop_entry(txt)
 
 
 func _mark_stroke_chunk_dirty(s: Stroke) -> int:
@@ -17284,6 +17907,7 @@ func _mark_stroke_chunk_dirty(s: Stroke) -> int:
 		_touch_chunk(ch)
 		var cb: Rect2 = ch["bounds"]
 		ch["bounds"] = s.bounds if cb.size == Vector2.ZERO else cb.merge(s.bounds)
+		_grow_ink_block(ch)
 	elif _detached_selected_strokes.has(s):
 		pass
 	elif s.is_highlighter and s.hl_layer != 0:
@@ -17406,7 +18030,7 @@ func undo() -> void:
 				texts.insert(txt_items[j][0], txt)
 				draw_order.append(txt)
 				if not _batches_dirty:
-					_ink_batches.append({"kind": "text", "text": txt})
+					_add_entry(txt)
 				mask |= 4
 		"transform":
 			var s_data: Array = a["old_strokes"]
@@ -17613,6 +18237,13 @@ func undo() -> void:
 				txt.translate(-v_delta)
 			_clear_selection()
 			need_full_rebuild = true
+		"layers_state":
+			_clear_selection()
+			_restore_layers_snapshot(a["old"])
+			if (a["old"] as Dictionary).has("order"):
+				need_full_rebuild = true
+			else:
+				_show_layers()
 
 	redo_stack.append(a)
 	mark_content_dirty()
@@ -17652,7 +18283,7 @@ func redo() -> void:
 			texts.append(txt)
 			draw_order.append(txt)
 			if not _batches_dirty:
-				_ink_batches.append({"kind": "text", "text": txt})
+				_add_entry(txt)
 			mask |= 4
 		"edit_text":
 			var txt: NoteText = a["text"]
@@ -17786,7 +18417,7 @@ func redo() -> void:
 				texts.append(txt)
 				draw_order.append(txt)
 				if not _batches_dirty:
-					_ink_batches.append({"kind": "text", "text": txt})
+					_add_entry(txt)
 				mask |= 4
 			if not a.has("quiet"):
 				selected_strokes.assign(a["strokes"])
@@ -17913,6 +18544,13 @@ func redo() -> void:
 				txt.translate(v_delta)
 			_clear_selection()
 			need_full_rebuild = true
+		"layers_state":
+			_clear_selection()
+			_restore_layers_snapshot(a["new"])
+			if (a["new"] as Dictionary).has("order"):
+				need_full_rebuild = true
+			else:
+				_show_layers()
 
 	undo_stack.append(a)
 	mark_content_dirty()
@@ -17962,8 +18600,9 @@ static func _paint_into(verts: PackedVector2Array, cols: PackedColorArray, uvs: 
 		at = ceili(at / float(Paint.CORNERS)) * Paint.CORNERS
 		verts.resize(at)
 		cols.resize(at)
+		var runs: PackedByteArray = e["runs"]
 		for no in tris.size() / Paint.CORNERS:
-			idx.append_array(Paint.indices(at / Paint.CORNERS + no))
+			Paint.list_runs(idx, at / Paint.CORNERS + no, runs, no * (Paint.SIDE - 1) * 2)
 		listed[0] = at + tris.size()
 	verts.append_array(tris)
 	cols.append_array(Stroke.dark_inks(e, true) if dark else e["cols"])
@@ -18086,6 +18725,7 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 	if st_list.is_empty():
 		chunk["mesh"] = null
 		chunk["bounds"] = Rect2()
+		_grow_ink_block(chunk)
 		chunk["vert_count"] = 0
 		return
 
@@ -18166,6 +18806,8 @@ func _rebuild_single_chunk(chunk: Dictionary) -> void:
 		_list_triangles(idx, listed, verts.size())
 	chunk["mesh"] = _make_colored_batch_mesh(verts, cols, uvs, cust, idx, own) if not verts.is_empty() else null
 	chunk["bounds"] = u_bounds
+	_grow_ink_block(chunk)
+	_built_verts += verts.size()
 	chunk["vert_count"] = verts.size()
 	for s_var in st_list:
 		var s: Stroke = s_var
@@ -18200,6 +18842,10 @@ func _ensure_render_batches() -> void:
 	_pdf_max_page_h = 0.0
 	_hl_color_batches.clear()
 
+	if layers.size() > 1 or _uses_multi_layer_render():
+		_build_layered_batches()
+		return
+	_stack.reset()
 	var ink_run: Array = []
 	var hl_buckets: Dictionary = {}
 	var prev_pdf_y := -INF
@@ -18249,6 +18895,48 @@ func _ensure_render_batches() -> void:
 		_append_merged_stroke_chunks(ink_run, _ink_batches, false)
 		ink_run.clear()
 
+	_fill_highlight_batches(hl_buckets)
+
+
+# The same for a page with layers: each on its own first, see layer_stack.gd.
+func _build_layered_batches() -> void:
+	var sorted := {}
+	for ly: Dictionary in layers:
+		sorted[ly["id"]] = []
+	var i := -1
+	for item: Object in draw_order:
+		i += 1
+		if not _lasso_erased_set.is_empty() and _lasso_erased_set.has(item):
+			continue
+		if item is Stroke:
+			(item as Stroke).ord_hint = i
+			if item.is_highlighter:
+				if item.hl_layer < 0:
+					_bg_hl_strokes.append(item)
+				elif item.hl_layer > 0:
+					_top_hl_strokes.append(item)
+		elif item is NoteImage:
+			_ordered_images.append(item)
+			if item.is_pdf_document_page():
+				continue
+		(sorted[item_layer_id(item)] as Array).append(item)
+	_stack.build(sorted)
+
+
+# Highlighters in the usual picture are kept by color.
+func _rebuild_mid_highlights(list: Array[Stroke]) -> void:
+	_mid_hl_strokes = list
+	_hl_color_batches.clear()
+	var buckets := {}
+	for st in list:
+		var key := st.color.to_html(false)
+		if not buckets.has(key):
+			buckets[key] = {"color": st.color, "strokes": []}
+		buckets[key]["strokes"].append(st)
+	_fill_highlight_batches(buckets)
+
+
+func _fill_highlight_batches(hl_buckets: Dictionary) -> void:
 	for key in hl_buckets:
 		var b: Dictionary = hl_buckets[key]
 		var st_list: Array = b["strokes"]
@@ -18269,7 +18957,7 @@ func _draw_bg_highlights() -> void:
 	var view := _visible_world_rect()
 	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
 	for s: Stroke in _bg_hl_strokes:
-		if _sel_live_active and selected_strokes_map.has(s):
+		if (_sel_live_active and selected_strokes_map.has(s)) or not _stack.is_main(s):
 			continue
 		var is_selected := is_transforming and selected_strokes_map.has(s)
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
@@ -18472,10 +19160,10 @@ func _draw_stroke_extra_colors(ci: CanvasItem, s: Stroke, xform: Transform2D, ad
 	for em in s.extra_color_meshes:
 		if em.has("from"):
 			var turned: bool = not adapt_dark and em["from"].get("lift", false)
-			ci.draw_mesh(Stroke.dark_mesh(em, turned) if dark_mode and not as_is and (adapt_dark or turned) else em["mesh"], null, xform, Color.WHITE)
+			ci.draw_mesh(_shown(Stroke.dark_mesh(em, turned) if dark_mode and not as_is and (adapt_dark or turned) else em["mesh"]), null, xform, Color.WHITE)
 			continue
 		var ec: Color = _display_color(em["color"]) if adapt_dark else (em["color"] as Color)
-		ci.draw_mesh(em["mesh"], null, xform, ec)
+		ci.draw_mesh(_shown(em["mesh"]), null, xform, ec)
 
 
 func _draw_sel_live_ink() -> void:
@@ -18568,122 +19256,242 @@ func _draw_sel_turn(on: Node2D, turn: int) -> void:
 
 
 func _draw_ink() -> void:
+	var t0 := Time.get_ticks_usec()
 	_ink_full = false
-	_ink_touched.clear()
+	var was := [_ink_area, _ink_drawn_zoom, ink_viewport.canvas_transform, _ink_glazed, _paint_layers]
 	_note_ink_drawn()
 	_ensure_render_batches()
 	_plan_ink()
+	if Time.get_ticks_msec() - _last_nav_msec < 100 and was[1] > 0.0 and _held.is_empty() and _carries_ink() and _ink_work() > _work_limit(true) * 1.5:
+		# So much ink came into view that it takes more than a frame.
+		for vp: SubViewport in [ink_viewport, _glaze_viewport]:
+			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+			vp.canvas_transform = was[2]
+		_glaze_on(was[3])
+		_ink_area = was[0]
+		_ink_drawn_zoom = was[1]
+		ink_layer.visible = false
+		_ink_outdated = true
+		_place_ink()
+		_steps.follow()
+		return
+	_ink_touched.clear()
+	_ink_drawn_frame = Engine.get_process_frames()
 	_draw_ink_part(ink_layer, 0)
+	_plan_ms = lerpf(_plan_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.5)
 
 
 # Glazes are multiplied with what is below them and everything else covers it. One layer can only do
-# one of the two, so the ink is split where it changes.
+# one of the two, so the ink is split where it changes. Parts: [is a glaze, entries of _ink_batches,
+# needs the paint shader, their bounds, all bounds together, how often paint covers each].
 func _plan_ink() -> void:
-	var view := _ink_area
-	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
-	_ink_plan = [[false, [], false, [], Rect2()]]
-	var ahead := _chunk_lookahead_rect(view)
-	# Reading ahead must not push out what is on screen on low-memory devices.
-	var read_ahead := _lod_level() == 0 and _built_verts < _chunk_vert_budget() * 0.6
-	_paint_layers = 0.0
-	var on_screen := maxf(view.get_area(), 0.001)
-	var glazed := false
-	for entry: Dictionary in _ink_batches:
-		var kind: String = entry["kind"]
-		var glaze := false
-		if kind == "mesh":
-			glaze = entry["glaze"]
-		elif kind == "dynamic_stroke":
-			glaze = (entry["stroke"] as Stroke).is_glaze()
-		var one: Stroke = entry["stroke"] if kind == "dynamic_stroke" else null
-		var b: Rect2 = entry["bounds"] if kind == "mesh" else (one.bounds if one != null else (entry["text"] as NoteText).get_bounds())
-		var moves: bool = is_transforming and (selected_strokes_map.has(one) if one != null else kind != "mesh" and selected_texts_map.has(entry["text"]))
-		if not moves and not view.intersects(b):
-			if read_ahead and kind == "mesh" and entry["dirty"] and ahead.intersects(b):
-				# About to scroll into view: get it ready in the background.
-				_want_chunk(entry, 0)
-			continue
-		glazed = glazed or glaze
-		# Plain ink has a shader of its own that costs next to nothing.
-		var painted := glaze or _is_painted(entry)
-		if painted:
-			var whole := b
-			var seen := view.intersection(whole)
-			if seen.has_area():
-				_paint_layers += (entry["stroke"].ink_area() if kind == "dynamic_stroke" else _paint_area(entry)) * seen.get_area() / whole.get_area() / on_screen * (2.0 if glaze else 1.0)
-		# Every part takes a turn of the graphics chip. Ink that touches nothing in the later parts may
-		# just as well be drawn earlier, together with its own kind.
-		var at := _ink_plan.size() - 1
-		if not moves:
-			for back in 12:
-				var p: Array = _ink_plan[at]
-				if (p[0] == glaze and p[2] == painted) or at == 0 or _part_touches(p, b):
-					break
-				at -= 1
-			if _ink_plan[at][0] != glaze or _ink_plan[at][2] != painted:
-				at = _ink_plan.size() - 1
-		else:
-			b = Rect2(-1e6, -1e6, 2e6, 2e6)
-		var last: Array = _ink_plan[at]
-		if glaze != last[0] or (painted != last[2] and not last[1].is_empty() and _ink_plan.size() < 16):
-			_ink_plan.append([glaze, [], painted, [], b])
-			last = _ink_plan[-1]
-		last[4] = (last[4] as Rect2).merge(b) if not last[1].is_empty() else b
-		last[1].append(entry)
-		last[2] = last[2] or painted
-		last[3].append(b)
-	if _ink_plan[-1][0]:
-		# Whatever is drawn last belongs on top.
-		_ink_plan.append([false, [], false, [], Rect2()])
-	if not _ink_plan[-1][2] and (_detached_selected_ink + _erase_dynamic_ink).any(func(s: Stroke) -> bool: return s.has_grit()):
-		_ink_plan[-1][2] = true
-	ink_layer.material = Paint.stored_material(false, dark_mode) if _ink_plan[0][2] else Paint.stored_plain_material()
-	if glazed != _ink_glazed:
-		_ink_glazed = glazed
-		for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
-			m.set_shader_parameter("glazed", 1.0 if glazed else 0.0)
-		if not glazed:
-			_glaze_viewport.size = Vector2i(2, 2)
-	if glazed:
+	var plan := _start_plan(_ink_area)
+	_go_on_plan(plan)
+	_ink_plan = plan["parts"]
+	_paint_layers = plan["layers"]
+	_ink_entries = plan["count"]
+	_glaze_on(plan["glazed"])
+	if plan["glazed"]:
 		# Its edges come soft from the shader, so it gets by with the pixels of the screen.
 		var least := Vector2i(_get_physical_canvas_size(size.max(Vector2.ONE)))
 		var want := Vector2i(mini(ink_viewport.size.x, least.x), mini(ink_viewport.size.y, least.y))
 		if _glaze_viewport.size != want:
 			_glaze_viewport.size = want
 		_glaze_viewport.size_2d_override = ink_viewport.size_2d_override
+	for k in 2:
+		var parts := _glaze_parts if k == 1 else _ink_parts
+		while parts.size() < _ink_plan.size() - 1:
+			var n := Node2D.new()
+			n.draw.connect(_draw_ink_part.bind(n, parts.size() + 1))
+			(_glaze_viewport if k == 1 else ink_viewport).add_child(n)
+			parts.append(n)
+	var inks: Array = [ink_layer]
+	inks.append_array(_ink_parts)
+	var clears: Array = [null]
+	clears.append_array(_glaze_parts)
+	var covered := _dress_plan(plan, inks, clears)
+	for n: Node2D in _ink_parts + (_glaze_parts if plan["glazed"] else [] as Array[Node2D]):
+		if n.visible:
+			n.queue_redraw()
+	if plan["glazed"]:
 		# Clear ink has soft edges by itself. Only plain ink that lies on it needs help with that.
-		var covered := false
-		for i in range(1, _ink_plan.size()):
-			covered = covered or (_ink_plan[i - 1][0] and not _ink_plan[i][0] and not _ink_plan[i][1].is_empty() and not _ink_plan[i][2])
 		_glaze_viewport.msaa_2d = mini(ink_viewport.msaa_2d, Viewport.MSAA_2X) as Viewport.MSAA if covered else Viewport.MSAA_DISABLED
 		_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-		# From the first glaze on: glazes, and what lies on them and hides them.
-		while _glaze_parts.size() < _ink_plan.size() - 1:
-			var n := Node2D.new()
-			var no := _glaze_parts.size() + 1
-			n.draw.connect(func(): _draw_ink_part(n, no))
-			_glaze_viewport.add_child(n)
-			_glaze_parts.append(n)
-		var on_top := false
-		for i in _glaze_parts.size():
-			var n := _glaze_parts[i]
-			on_top = on_top or (i + 1 < _ink_plan.size() and _ink_plan[i + 1][0])
-			n.visible = on_top and i + 1 < _ink_plan.size()
-			if n.visible:
-				n.material = Paint.stored_material(true) if _ink_plan[i + 1][0] else Paint.cover_material(not _ink_plan[i + 1][2])
-				n.queue_redraw()
-	while _ink_parts.size() < _ink_plan.size() - 1:
-		var n := Node2D.new()
-		var no := _ink_parts.size() + 1
-		n.draw.connect(func(): _draw_ink_part(n, no))
-		ink_viewport.add_child(n)
-		_ink_parts.append(n)
-	for i in _ink_parts.size():
-		var n := _ink_parts[i]
-		n.visible = i + 1 < _ink_plan.size() and not _ink_plan[i + 1][0]
+
+
+func _glaze_on(on: bool) -> void:
+	if on != _ink_glazed:
+		_ink_glazed = on
+		for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
+			m.set_shader_parameter("glazed", 1.0 if on else 0.0)
+		if not on:
+			_glaze_viewport.size = Vector2i(2, 2)
+
+
+# Gives the layers of a picture what they need for a plan. Returns whether plain ink lies on glazes.
+func _dress_plan(plan: Dictionary, inks: Array, clears: Array) -> bool:
+	var parts: Array = plan["parts"]
+	var n_parts := parts.size()
+	for i in inks.size():
+		var n: Node2D = inks[i]
+		n.visible = i < n_parts and not parts[i][0]
 		if n.visible:
-			n.material = Paint.stored_material(false, dark_mode) if _ink_plan[i + 1][2] else Paint.stored_plain_material()
-			n.queue_redraw()
+			n.material = Paint.stored_material(false, dark_mode) if parts[i][2] else Paint.stored_plain_material()
+	# From the first glaze on: glazes, and what lies on them and hides them.
+	var on_top := false
+	var covered := false
+	for i in maxi(clears.size(), n_parts):
+		on_top = on_top or (i < n_parts and parts[i][0])
+		if i > 0 and i < n_parts:
+			covered = covered or (parts[i - 1][0] and not parts[i][0] and not (parts[i][1] as Array).is_empty() and not parts[i][2])
+		if i < clears.size() and clears[i] != null:
+			var n: Node2D = clears[i]
+			n.visible = on_top and i < n_parts
+			if n.visible:
+				n.material = Paint.stored_material(true) if parts[i][0] else Paint.cover_material(not parts[i][2])
+	return covered
+
+
+# Sorts what lies in a part of the page into layers. This can be done bit by bit: in a page with
+# thousands of parts even that takes a while.
+func _start_plan(view: Rect2, of_list: Variant = null, g: Variant = null) -> Dictionary:
+	_ensure_render_batches()
+	var apart := of_list != null
+	return {"parts": [[false, [], false, [], Rect2(), []]], "view": view, "glazed": false, "layers": 0.0, "count": 0, "at": 0, "g": g,
+		"list": of_list if apart else _ink_batches, "near": PackedInt32Array([0, of_list.size()]) if apart else _ink_near(view),
+		"ahead": _chunk_lookahead_rect(view), "gen": _batch_build_count}
+
+
+func _go_on_plan(plan: Dictionary, most_usec := 0) -> bool:
+	var t0 := Time.get_ticks_usec()
+	var view: Rect2 = plan["view"]
+	var near: PackedInt32Array = plan["near"]
+	var list: Array = plan["list"]
+	var parts: Array = plan["parts"]
+	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
+	var ahead: Rect2 = plan["ahead"]
+	# Reading ahead must not push out what is on screen on low-memory devices.
+	var read_ahead := _lod_level() == 0 and _built_verts < _chunk_vert_budget() * 0.6
+	var layers: float = plan["layers"]
+	var count: int = plan["count"]
+	var on_screen := maxf(view.get_area(), 0.001)
+	var glazed: bool = plan["glazed"]
+	var bi: int = plan["at"]
+	while bi < near.size():
+		if most_usec > 0 and Time.get_ticks_usec() - t0 > most_usec:
+			break
+		for ei in range(near[bi], mini(near[bi + 1], list.size())):
+			var entry: Dictionary = list[ei]
+			var kind: String = entry["kind"]
+			var is_mesh := kind == "mesh"
+			var one: Stroke = entry["stroke"] if kind == "dynamic_stroke" else null
+			var b: Rect2 = entry["bounds"] if is_mesh else (one.bounds if one != null else (entry["text"] as NoteText).get_bounds())
+			var moves: bool = is_transforming and not is_mesh and (selected_strokes_map.has(one) if one != null else selected_texts_map.has(entry["text"]))
+			if not moves and not view.intersects(b):
+				if read_ahead and is_mesh and entry["dirty"] and ahead.intersects(b):
+					# About to scroll into view: get it ready in the background.
+					_want_chunk(entry, 0)
+				continue
+			count += 1
+			var glaze := false
+			if is_mesh:
+				glaze = entry["glaze"]
+			elif one != null:
+				glaze = one.is_glaze()
+			glazed = glazed or glaze
+			# Plain ink has a shader of its own that costs next to nothing.
+			var painted := glaze or _is_painted(entry)
+			var lies := 0.0
+			if painted:
+				var seen := view.intersection(b)
+				if seen.has_area():
+					lies = (one.ink_area() if one != null else _paint_area(entry)) / b.get_area() * (2.0 if glaze else 1.0)
+					layers += lies * seen.get_area() / on_screen
+			# Every part takes a turn of the graphics chip. Ink that touches nothing in the later parts may
+			# just as well be drawn earlier, together with its own kind.
+			var last: Array = parts[-1]
+			if moves:
+				b = Rect2(-1e6, -1e6, 2e6, 2e6)
+			elif last[0] != glaze or last[2] != painted:
+				var at := parts.size() - 1
+				for back in 12:
+					var p: Array = parts[at]
+					if (p[0] == glaze and p[2] == painted) or at == 0 or _part_touches(p, b):
+						break
+					at -= 1
+				if parts[at][0] == glaze and parts[at][2] == painted:
+					last = parts[at]
+			if glaze != last[0] or (painted != last[2] and not (last[1] as Array).is_empty() and parts.size() < 16):
+				last = [glaze, [], painted, [], b, []]
+				parts.append(last)
+			last[4] = (last[4] as Rect2).merge(b) if not (last[1] as Array).is_empty() else b
+			(last[1] as Array).append(entry)
+			last[2] = last[2] or painted
+			(last[3] as Array).append(b)
+			(last[5] as Array).append(lies)
+		bi += 2
+	plan["at"] = bi
+	plan["layers"] = layers
+	plan["count"] = count
+	plan["glazed"] = glazed
+	if bi < near.size():
+		return false
+	if parts[-1][0]:
+		# Whatever is drawn last belongs on top.
+		parts.append([false, [], false, [], Rect2(), []])
+	if not parts[-1][2] and (_detached_selected_ink + _erase_dynamic_ink).any(func(s: Stroke) -> bool: return s.has_grit() and is_same(_stack.group_of(s), plan["g"])):
+		parts[-1][2] = true
+	return true
+
+
+# ---- Which entries of _ink_batches are near a part of the page, without asking each of them. They
+# are looked at in blocks, so it doesn't matter how long a note is.
+const INK_BLOCK := 48
+var _ink_blocks: Array = []        # [bounds, always look inside]
+var _ink_blocks_n := 0
+var _ink_blocks_gen := -1
+var _ink_entries := 0              # how many are in the picture on screen
+
+
+func _sync_ink_blocks() -> void:
+	var n := _ink_batches.size()
+	if _ink_blocks_gen != _batch_build_count or n < _ink_blocks_n:
+		_ink_blocks.clear()
+		_ink_blocks_n = 0
+		_ink_blocks_gen = _batch_build_count
+	for i in range(_ink_blocks_n, n):
+		var bi := i / INK_BLOCK
+		if bi >= _ink_blocks.size():
+			_ink_blocks.append([Rect2(), false])
+		var entry: Dictionary = _ink_batches[i]
+		var block: Array = _ink_blocks[bi]
+		if entry["kind"] == "mesh":
+			entry["block"] = block
+			_grow_ink_block(entry)
+		else:
+			block[1] = true
+	_ink_blocks_n = n
+
+
+func _grow_ink_block(entry: Dictionary) -> void:
+	var block: Array = entry.get("block", [])
+	if not block.is_empty():
+		var b: Rect2 = entry["bounds"]
+		if b.has_area():
+			block[0] = (block[0] as Rect2).merge(b) if (block[0] as Rect2).has_area() else b
+
+
+# From, to, from, to ...
+func _ink_near(view: Rect2) -> PackedInt32Array:
+	_sync_ink_blocks()
+	var wide := _chunk_lookahead_rect(view)
+	var out := PackedInt32Array()
+	for i in _ink_blocks.size():
+		var block: Array = _ink_blocks[i]
+		if block[1] or wide.intersects(block[0]):
+			out.append(i * INK_BLOCK)
+			out.append((i + 1) * INK_BLOCK)
+	return out
 
 
 static func _part_touches(part: Array, b: Rect2) -> bool:
@@ -18723,26 +19531,41 @@ static func _paint_area(entry: Dictionary) -> float:
 func _draw_ink_part(on: Node2D, part: int) -> void:
 	if part >= _ink_plan.size():
 		return
-	var ro := _render_origin()
-	on.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
-	var view := _ink_area
-	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
-	var world_xform := Transform2D.IDENTITY.scaled(Vector2(zoom, zoom))
-	world_xform.origin = -ro * zoom
-
 	if part == 0:
 		_begin_chunk_draw()
-	var level := _lod_level()
+	_draw_plan_part(on, _ink_plan[part][1], part == _ink_plan.size() - 1, _ink_area, zoom, _render_origin(), _lod_level())
+
+
+# Ink that was worked out in the background can take the place of what was drawn just before, within
+# the same frame. What was drawn has to stay until the frame is on the screen, or there is a hole.
+var _in_frame: Array[Mesh] = []
+
+
+func _shown(m: Mesh) -> Mesh:
+	_in_frame.append(m)
+	return m
+
+
+func _on_frame_shown() -> void:
+	if not _in_frame.is_empty():
+		_in_frame.clear()
+
+
+func _draw_plan_part(on: Node2D, entries: Array, is_last: bool, view: Rect2, at_zoom: float, ro: Vector2, level: int, g: Variant = null) -> void:
+	on.draw_set_transform(-ro * at_zoom, 0.0, Vector2(at_zoom, at_zoom))
+	var is_transforming := (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY)
+	var world_xform := Transform2D.IDENTITY.scaled(Vector2(at_zoom, at_zoom))
+	world_xform.origin = -ro * at_zoom
 
 	# 1. Regular ink strokes & text items (in draw_order)
-	for entry in _ink_plan[part][1]:
+	for entry: Dictionary in entries:
 		var kind: String = entry["kind"]
 		if kind == "mesh":
 			var b: Rect2 = entry["bounds"]
 			if view.intersects(b):
 				var m := _chunk_mesh(entry, level)
 				if m != null:
-					on.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
+					on.draw_mesh(_shown(m), null, Transform2D.IDENTITY, Color.WHITE)
 		elif kind == "dynamic_stroke":
 			var s: Stroke = entry["stroke"]
 			if s.hidden:
@@ -18756,8 +19579,8 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 				if s.has_geometry():
 					var xform := selection_transform if is_selected else Transform2D.IDENTITY
 					if s.has_fill_geometry():
-						on.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-					on.draw_mesh(s.mesh, null, xform, s.color)
+						on.draw_mesh(_shown(s.fill_mesh), null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+					on.draw_mesh(_shown(s.mesh), null, xform, s.color)
 					_draw_stroke_extra_colors(on, s, xform, false)
 		else:
 			var txt: NoteText = entry["text"]
@@ -18771,10 +19594,13 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 			if view.intersects(txt_bounds):
 				_draw_note_text(txt, world_xform, is_selected, on)
 
-	if part < _ink_plan.size() - 1:
+	if not is_last:
 		return
+	var layered := _stack.on()
 	if not _sel_live_active:
 		for s: Stroke in _detached_selected_ink:
+			if layered and not is_same(_stack.group_of(s), g):
+				continue
 			var is_selected := is_transforming and selected_strokes_map.has(s)
 			var stroke_bounds := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
 			if view.intersects(stroke_bounds):
@@ -18782,22 +19608,24 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 				if s.has_geometry():
 					var xform := selection_transform if is_selected else Transform2D.IDENTITY
 					if s.has_fill_geometry():
-						on.draw_mesh(s.fill_mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-					on.draw_mesh(s.mesh, null, xform, s.color)
+						on.draw_mesh(_shown(s.fill_mesh), null, xform, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+					on.draw_mesh(_shown(s.mesh), null, xform, s.color)
 					_draw_stroke_extra_colors(on, s, xform, false)
 
 	for s: Stroke in _erase_dynamic_ink:
+		if layered and not is_same(_stack.group_of(s), g):
+			continue
 		if view.intersects(s.bounds):
 			s.ensure_mesh()
 			if s.has_geometry():
 				if s.has_fill_geometry():
-					on.draw_mesh(s.fill_mesh, null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
-				on.draw_mesh(s.mesh, null, Transform2D.IDENTITY, s.color)
+					on.draw_mesh(_shown(s.fill_mesh), null, Transform2D.IDENTITY, Color(s.color.r, s.color.g, s.color.b, s.fill_alpha))
+				on.draw_mesh(_shown(s.mesh), null, Transform2D.IDENTITY, s.color)
 				_draw_stroke_extra_colors(on, s, Transform2D.IDENTITY, false)
 
 	# 2. Highlights explicitly brought to Top (in front of ink)
 	for s: Stroke in _top_hl_strokes:
-		if _sel_live_active and selected_strokes_map.has(s):
+		if (_sel_live_active and selected_strokes_map.has(s)) or (layered and not is_same(_stack.group_of(s), g)):
 			continue
 		var is_selected := is_transforming and selected_strokes_map.has(s)
 		var sb := _transform_rect(s.bounds, selection_transform) if is_selected else s.bounds
@@ -18805,7 +19633,7 @@ func _draw_ink_part(on: Node2D, part: int) -> void:
 			s.ensure_mesh()
 			if s.has_geometry():
 				var xform := selection_transform if is_selected else Transform2D.IDENTITY
-				on.draw_mesh(s.mesh, null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
+				on.draw_mesh(_shown(s.mesh), null, xform, Color(s.color.r, s.color.g, s.color.b, s.opacity))
 
 
 func _ensure_hl_pool_slot(slot: int) -> void:
@@ -19076,7 +19904,7 @@ func _draw_hl_slot(slot: int) -> void:
 			continue
 		var m := _chunk_mesh(c, level)
 		if m != null:
-			lyr.draw_mesh(m, null, Transform2D.IDENTITY, Color.WHITE)
+			lyr.draw_mesh(_shown(m), null, Transform2D.IDENTITY, Color.WHITE)
 
 	for s: Stroke in entry["strokes"]:
 		if not (is_transforming and selected_strokes_map.has(s)) and not view.intersects(s.bounds):
@@ -19089,7 +19917,7 @@ func _draw_hl_slot(slot: int) -> void:
 			if s.has_geometry():
 				var is_selected := is_transforming and selected_strokes_map.has(s)
 				var xform := selection_transform if is_selected else Transform2D.IDENTITY
-				lyr.draw_mesh(s.mesh, null, xform, op_col)
+				lyr.draw_mesh(_shown(s.mesh), null, xform, op_col)
 
 	var live_hl: Variant = entry.get("live", null)
 	if live_hl != null and live_hl is Stroke:
@@ -19103,7 +19931,7 @@ func _draw_live_hl(lyr: Node2D, s: Stroke) -> void:
 	for m: Transform2D in [Transform2D.IDENTITY] + aids.matrices():
 		for e in s.live_draw_list():
 			if (e[1] as Color).a > 0.01:
-				lyr.draw_mesh(e[0], null, m, op_col)
+				lyr.draw_mesh(_shown(e[0]), null, m, op_col)
 
 
 func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
@@ -19544,8 +20372,8 @@ func _draw_overlay() -> void:
 		_draw_rotate_cursor_icon(rot_pos)
 	elif (cursor_inside or live_erasing or _finger_erase_pending) and _is_standard_erasing() and not _is_editing_text():
 		var eraser_col := Color(1, 1, 1, 0.8) if dark_mode else Color(0, 0, 0, 0.7)
-		overlay.draw_arc(cursor_pos, eraser_radius_px, 0.0, TAU, 32, eraser_col, 1.5, true)
-	elif (cursor_inside or live != null) and show_pen_tip and not _is_editing_text():
+		overlay.draw_arc(cursor_pos, _eraser_px(), 0.0, TAU, 32, eraser_col, 1.5, true)
+	elif (cursor_inside or live != null) and show_pen_tip and (live == null or Tuning.cursor_writing > 0.5) and not _is_editing_text():
 		var tip_pos := cursor_pos
 		var contrast_col := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
 		if current_tool in [Tool.PEN, Tool.HIGHLIGHTER] and not aids.special in ["laser", "gauge", "spot", "pick"]:
@@ -19680,6 +20508,7 @@ func _get_sel_handle_fill() -> Color:
 
 
 func _draw_sel_handle_dot(pos: Vector2, r: float, border_w: float = 1.5, border_alpha: float = 1.0) -> void:
+	r *= Tuning.handle_size
 	var fill_c := _get_sel_handle_fill()
 	var bord_c := _get_sel_accent(border_alpha)
 	if theme_selection_handles and _sel_theme_sharp:
@@ -19692,6 +20521,7 @@ func _draw_sel_handle_dot(pos: Vector2, r: float, border_w: float = 1.5, border_
 
 
 func _draw_sel_rot_handle(pos: Vector2, r: float) -> void:
+	r *= Tuning.handle_size
 	var acc := _get_sel_accent(1.0)
 	var fill_c := _get_sel_handle_fill()
 	if theme_selection_handles and _sel_theme_sharp:
@@ -19839,7 +20669,7 @@ func _update_selection_menu() -> void:
 		return
 
 	var has_selection := _has_selection()
-	if not has_selection or selection_drag_mode != 0 or lasso_active or drag_duplicate_active or vspace_active or _is_editing_text():
+	if not has_selection or Tuning.sel_popup < 0.5 or selection_drag_mode != 0 or lasso_active or drag_duplicate_active or vspace_active or _is_editing_text():
 		selection_menu.visible = false
 		if _sel_color_popup_mode == "selection":
 			_hide_sel_color_popup()
@@ -19873,7 +20703,7 @@ func _update_selection_menu() -> void:
 		btn_sel_same_color.visible = active_items.has("select_same_color") and (not selected_strokes.is_empty() or not selected_texts.is_empty())
 	var sel_count := selected_strokes.size() + selected_images.size() + selected_texts.size()
 	if btn_sel_use_brush != null:
-		btn_sel_use_brush.visible = active_items.has("use_brush") and not selected_strokes.is_empty() and selected_images.is_empty() and selected_texts.is_empty()
+		btn_sel_use_brush.visible = app_mode != "notes" and active_items.has("use_brush") and not selected_strokes.is_empty() and selected_images.is_empty() and selected_texts.is_empty()
 	if btn_sel_align_h != null:
 		btn_sel_align_h.visible = active_items.has("align_h") and sel_count >= 2
 	if btn_sel_align_v != null:
@@ -19918,7 +20748,9 @@ func _update_selection_menu() -> void:
 	elif btn_sel_arrange_grid != null:
 		btn_sel_arrange_grid.visible = active_items.has("arrange_grid") and (selected_images.size() >= 2)
 	if btn_sel_add_outline != null:
-		btn_sel_add_outline.visible = active_items.has("add_outline") and has_outline_addable_selection()
+		btn_sel_add_outline.visible = app_mode != "art" and active_items.has("add_outline") and has_outline_addable_selection()
+	if btn_sel_to_formula != null:
+		btn_sel_to_formula.visible = app_mode != "art" and active_items.has("to_formula") and (not selected_strokes.is_empty() or not selected_texts.is_empty() or not selected_images.is_empty())
 	if btn_sel_group != null:
 		var gst := _get_selection_group_state()
 		var g_tot: int = int(gst["total"])
@@ -20826,7 +21658,7 @@ func _setup_gui() -> void:
 	btn_sel_group.visible = false
 	btn_sel_group.pressed.connect(group_or_ungroup_selection)
 
-	var btn_sel_to_formula := Button.new()
+	btn_sel_to_formula = Button.new()
 	btn_sel_to_formula.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_to_formula, "file_text", 18.0)
 	btn_sel_to_formula.focus_mode = Control.FOCUS_NONE
@@ -22548,6 +23380,7 @@ func append_bundle_below(bundle: Dictionary) -> void:
 		if sd is Dictionary:
 			var st := Stroke.from_dict(sd)
 			st.translate(delta)
+			st.layer_id = _open_layer_id()
 			strokes.append(st)
 			if st.is_highlighter:
 				_insert_highlight_in_draw_order(st)
@@ -22557,6 +23390,7 @@ func append_bundle_below(bundle: Dictionary) -> void:
 		if td is Dictionary:
 			var nt := NoteText.from_dict(td)
 			nt.translate(delta)
+			nt.layer_id = _open_layer_id()
 			texts.append(nt)
 			draw_order.append(nt)
 	_invalidate_render_batches()
@@ -22611,3 +23445,894 @@ func _trim_near(s: Stroke) -> void:
 		s.look.erase("near")
 	else:
 		s.look["near"] = InkBrush.pack_near(kept)
+
+
+# ---------------------------------------------------------------- Canvas Layers
+
+func _default_layer() -> Dictionary:
+	return {
+		"id": DEFAULT_LAYER_ID,
+		"name": "Layer 1",
+		"visible": true,
+		"locked": false,
+		"opacity": 1.0,
+		"blend_mode": int(LayerBlendMode.NORMAL),
+		"clip_below": false,
+	}
+
+
+func _reset_layers_default() -> void:
+	layers = [_default_layer()]
+	active_layer_id = DEFAULT_LAYER_ID
+	_layer_seq = 1
+	_layers_ver += 1
+	if _stack != null:
+		_stack.reset()
+	layers_changed.emit()
+
+
+func _ensure_layers_valid() -> void:
+	if layers.is_empty():
+		layers = [_default_layer()]
+		active_layer_id = DEFAULT_LAYER_ID
+		_layer_seq = 1
+		return
+	layers[0]["clip_below"] = false
+	if get_layer_index(active_layer_id) < 0:
+		active_layer_id = str(layers[-1]["id"])
+
+
+# Layers from a file can have anything in them.
+func _tidy_layers() -> void:
+	var seen_ids := {}
+	var max_num := 1
+	for i in layers.size():
+		var raw: Dictionary = layers[i]
+		var lid := str(raw.get("id", "")).strip_edges()
+		if lid.is_empty() or seen_ids.has(lid):
+			_layer_seq += 1
+			lid = "layer_%d" % _layer_seq
+		seen_ids[lid] = true
+		if lid.begins_with("layer_"):
+			var tail := lid.substr(6)
+			if tail.is_valid_int():
+				max_num = maxi(max_num, int(tail))
+		var nm := str(raw.get("name", "")).strip_edges()
+		if nm.is_empty():
+			nm = "Layer %d" % (i + 1)
+		layers[i] = {
+			"id": lid,
+			"name": nm,
+			"visible": bool(raw.get("visible", true)),
+			"locked": bool(raw.get("locked", false)),
+			"opacity": clampf(float(raw.get("opacity", 1.0)), 0.0, 1.0),
+			"blend_mode": clampi(int(raw.get("blend_mode", 0)), 0, LAYER_BLEND_NAMES.size() - 1),
+			"clip_below": (false if i == 0 else bool(raw.get("clip_below", false))),
+			"tag": str(raw.get("tag", "")),
+		}
+	_layer_seq = maxi(_layer_seq, max_num)
+
+
+func _serialize_layers() -> Array[Dictionary]:
+	_ensure_layers_valid()
+	var out: Array[Dictionary] = []
+	for ly: Dictionary in layers:
+		var one := ly.duplicate()
+		if str(one.get("tag", "")) == "":
+			one.erase("tag")
+		out.append(one)
+	return out
+
+
+func _load_layers(raw_layers: Variant, raw_active: String) -> void:
+	layers.clear()
+	if raw_layers is Array and not (raw_layers as Array).is_empty():
+		for item in (raw_layers as Array):
+			if item is Dictionary:
+				layers.append((item as Dictionary).duplicate())
+	active_layer_id = raw_active
+	_tidy_layers()
+	_ensure_layers_valid()
+	_layers_ver += 1
+	layers_changed.emit()
+
+
+func get_layer_index(lid: String) -> int:
+	var at: int = _layer_idx.get(lid, -1)
+	if at >= 0 and at < layers.size() and layers[at]["id"] == lid:
+		return at
+	for i in layers.size():
+		if layers[i]["id"] == lid:
+			_layer_idx[lid] = i
+			return i
+	return -1
+
+
+func get_layer(lid: String) -> Dictionary:
+	var idx := get_layer_index(lid)
+	return layers[idx] if idx >= 0 else {}
+
+
+func get_active_layer() -> Dictionary:
+	_ensure_layers_valid()
+	var idx := get_layer_index(active_layer_id)
+	if idx < 0:
+		idx = layers.size() - 1
+		active_layer_id = str(layers[idx]["id"])
+	return layers[idx]
+
+
+func item_layer_id(item: Object) -> String:
+	if item == null or layers.is_empty():
+		return DEFAULT_LAYER_ID
+	if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+		return ""
+	if layers.size() == 1:
+		return layers[0]["id"]
+	var lid := ""
+	if item is Stroke:
+		lid = (item as Stroke).layer_id
+	elif item is NoteImage:
+		lid = (item as NoteImage).layer_id
+	elif item is NoteText:
+		lid = (item as NoteText).layer_id
+	if not lid.is_empty() and get_layer_index(lid) >= 0:
+		return lid
+	# From before there were layers.
+	return DEFAULT_LAYER_ID if get_layer_index(DEFAULT_LAYER_ID) >= 0 else str(layers[0]["id"])
+
+
+func is_layer_visible(lid: String) -> bool:
+	var idx := get_layer_index(lid)
+	if idx < 0:
+		return true
+	if not bool(layers[idx]["visible"]):
+		return false
+	# A clipped layer is hidden if its base non-clipped layer below is hidden.
+	if bool(layers[idx]["clip_below"]):
+		for j in range(idx - 1, -1, -1):
+			if not bool(layers[j]["clip_below"]):
+				return bool(layers[j]["visible"])
+	return true
+
+
+func is_layer_locked(lid: String) -> bool:
+	var ly := get_layer(lid)
+	return bool(ly.get("locked", false)) if not ly.is_empty() else false
+
+
+func is_active_layer_drawable() -> bool:
+	var al := get_active_layer()
+	return bool(al.get("visible", true)) and not bool(al.get("locked", false))
+
+
+func _check_active_layer_drawable() -> bool:
+	var al := get_active_layer()
+	if bool(al.get("locked", false)):
+		layer_blocked.emit("%s is locked" % al["name"])
+		return false
+	if not bool(al.get("visible", true)):
+		layer_blocked.emit("%s is hidden" % al["name"])
+		return false
+	return true
+
+
+func is_item_visible(item: Object) -> bool:
+	if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+		return true
+	return is_layer_visible(item_layer_id(item))
+
+
+func is_item_editable(item: Object) -> bool:
+	if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+		return not pdf_locked
+	var lid := item_layer_id(item)
+	return is_layer_visible(lid) and not is_layer_locked(lid)
+
+
+func get_layer_item_count(lid: String) -> int:
+	var n := 0
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			continue
+		if item_layer_id(item) == lid:
+			n += 1
+	return n
+
+
+func get_layer_items(lid: String) -> Array:
+	var out: Array = []
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			continue
+		if item_layer_id(item) == lid:
+			out.append(item)
+	return out
+
+
+func _uses_multi_layer_render() -> bool:
+	if layers.is_empty():
+		return false
+	if layers.size() > 1:
+		return true
+	var l0: Dictionary = layers[0]
+	return (not bool(l0.get("visible", true))) \
+		or (float(l0.get("opacity", 1.0)) < 0.999) \
+		or (int(l0.get("blend_mode", 0)) != 0) \
+		or bool(l0.get("clip_below", false))
+
+
+func _capture_layers_snapshot(include_items: bool = false) -> Dictionary:
+	var snap := {
+		"layers": _serialize_layers(),
+		"active": active_layer_id,
+	}
+	if include_items:
+		snap["order"] = draw_order.duplicate()
+		snap["strokes"] = strokes.duplicate()
+		snap["images"] = images.duplicate()
+		snap["texts"] = texts.duplicate()
+		var item_lids := {}
+		for item in draw_order:
+			if item is Stroke:
+				item_lids[item] = (item as Stroke).layer_id
+			elif item is NoteImage and not (item as NoteImage).is_pdf_document_page():
+				item_lids[item] = (item as NoteImage).layer_id
+			elif item is NoteText:
+				item_lids[item] = (item as NoteText).layer_id
+		snap["item_lids"] = item_lids
+	return snap
+
+
+func _restore_layers_snapshot(snap: Dictionary) -> void:
+	var raw_lys: Variant = snap.get("layers", [])
+	layers.clear()
+	if raw_lys is Array:
+		for ly_v in (raw_lys as Array):
+			if ly_v is Dictionary:
+				layers.append((ly_v as Dictionary).duplicate())
+	active_layer_id = str(snap.get("active", DEFAULT_LAYER_ID))
+	_ensure_layers_valid()
+	if snap.has("order"):
+		draw_order = (snap["order"] as Array).duplicate()
+		strokes.assign(snap.get("strokes", []))
+		images.assign(snap.get("images", []))
+		texts.assign(snap.get("texts", []))
+	if snap.has("item_lids"):
+		var lids: Dictionary = snap["item_lids"]
+		for obj in lids.keys():
+			var lid := str(lids[obj])
+			if obj is Stroke:
+				(obj as Stroke).layer_id = lid
+			elif obj is NoteImage:
+				(obj as NoteImage).layer_id = lid
+			elif obj is NoteText:
+				(obj as NoteText).layer_id = lid
+	_layers_ver += 1
+	layers_changed.emit()
+
+
+func _commit_layers_change(old_snap: Dictionary, include_items: bool = false, clear_sel: bool = false) -> void:
+	_layers_ver += 1
+	undo_stack.append({"type": "layers_state", "old": old_snap, "new": _capture_layers_snapshot(include_items)})
+	redo_stack.clear()
+	if clear_sel:
+		_clear_selection()
+	mark_content_dirty()
+	_show_layers(include_items)
+
+
+## The layers changed. items: which things are in them as well, so everything has to be sorted anew.
+func _show_layers(items := false) -> void:
+	if items or _batches_dirty:
+		_invalidate_render_batches()
+		_refresh()
+	elif _stack.regroup():
+		_refresh()
+	else:
+		_stack.refresh()
+	layers_changed.emit()
+
+
+# What new things are put on.
+func _open_layer_id() -> String:
+	if is_active_layer_drawable():
+		return active_layer_id
+	for i in range(layers.size() - 1, -1, -1):
+		if is_layer_visible(layers[i]["id"]) and not layers[i]["locked"]:
+			return layers[i]["id"]
+	return active_layer_id
+
+
+func _in_scope(item: Object, all: bool) -> bool:
+	return all or layers.size() <= 1 or item_layer_id(item) == active_layer_id
+
+
+static func _put_on_layer(item: Object, lid: String) -> void:
+	item.set("layer_id", lid)
+
+
+func _prune_selection_for_layer_state() -> void:
+	if not _has_selection():
+		return
+	var keep_s: Array[Stroke] = []
+	for s: Stroke in selected_strokes:
+		if is_item_editable(s):
+			keep_s.append(s)
+	var keep_i: Array[NoteImage] = []
+	for img: NoteImage in selected_images:
+		if img.is_pdf_document_page() or is_item_editable(img):
+			keep_i.append(img)
+	var keep_t: Array[NoteText] = []
+	for txt: NoteText in selected_texts:
+		if is_item_editable(txt):
+			keep_t.append(txt)
+	if keep_s.size() != selected_strokes.size() or keep_i.size() != selected_images.size() or keep_t.size() != selected_texts.size():
+		selected_strokes = keep_s
+		selected_images = keep_i
+		selected_texts = keep_t
+		_recalculate_selection_bounds()
+
+
+func _next_layer_name(prefix: String = "Layer") -> String:
+	var n := layers.size() + 1
+	while true:
+		var cand := "%s %d" % [prefix, n]
+		var taken := false
+		for ly: Dictionary in layers:
+			if str(ly["name"]) == cand:
+				taken = true
+				break
+		if not taken:
+			return cand
+		n += 1
+	return "Layer"
+
+
+func set_active_layer(lid: String) -> void:
+	if get_layer_index(lid) < 0 or active_layer_id == lid:
+		return
+	if live != null and _stack.live_slot >= 0:
+		return
+	active_layer_id = lid
+	_layers_ver += 1
+	_show_layers()
+	_sync_live_ink_viewport()
+
+
+## Goes one layer up (1) or down (-1).
+func step_layer(dir: int) -> void:
+	var to := clampi(get_layer_index(active_layer_id) + dir, 0, layers.size() - 1)
+	set_active_layer(layers[to]["id"])
+
+
+# The next tap only says which layer to go to.
+func _pick_layer(event: InputEvent) -> bool:
+	if not (event is InputEventMouseButton or event is InputEventScreenTouch):
+		return event is InputEventScreenDrag
+	if event is InputEventMouseButton and event.button_index != MOUSE_BUTTON_LEFT:
+		return false
+	if not event.pressed:
+		picks_layer = false
+		var lid := layer_at(to_world(event.position))
+		if lid == "":
+			layer_blocked.emit("Nothing there")
+		else:
+			set_active_layer(lid)
+			layer_blocked.emit(str(get_layer(lid)["name"]))
+	return true
+
+
+## The layer of whatever is on top there.
+func layer_at(wp: Vector2) -> String:
+	var near := _items_near(wp, 8.0 / zoom)
+	for i in range(near.size() - 1, -1, -1):
+		var item: Object = near[i]
+		if (item is NoteImage and item.is_pdf_document_page()) or not is_item_visible(item):
+			continue
+		if item is Stroke and not item.hit(wp, 6.0 / zoom):
+			continue
+		return item_layer_id(item)
+	return ""
+
+
+func select_layer_items(lid: String) -> void:
+	if get_layer(lid).is_empty() or is_layer_locked(lid) or not is_layer_visible(lid):
+		layer_blocked.emit("Layer is locked or hidden")
+		return
+	set_active_layer(lid)
+	select_all_items(lid)
+
+
+## What is selected gets a layer of its own, right above the one it comes from.
+func layer_from_selection() -> void:
+	if not _has_selection():
+		return
+	var old_snap := _capture_layers_snapshot(true)
+	var top := 0
+	for item: Object in _selected_items():
+		top = maxi(top, get_layer_index(item_layer_id(item)))
+	var ly := _new_layer("")
+	layers.insert(top + 1, ly)
+	active_layer_id = ly["id"]
+	for item: Object in _selected_items():
+		_put_on_layer(item, ly["id"])
+	_commit_layers_change(old_snap, true, false)
+
+
+func _selected_items() -> Array:
+	var out: Array = []
+	out.append_array(selected_strokes)
+	out.append_array(selected_texts)
+	for img in selected_images:
+		if not img.is_pdf_document_page():
+			out.append(img)
+	return out
+
+
+func set_layer_tag(lid: String, hex: String) -> void:
+	var idx := get_layer_index(lid)
+	if idx < 0 or str(layers[idx].get("tag", "")) == hex:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["tag"] = hex
+	_commit_layers_change(old_snap)
+
+
+func show_all_layers() -> void:
+	var old_snap := _capture_layers_snapshot(false)
+	var any := false
+	for ly: Dictionary in layers:
+		any = any or not ly["visible"]
+		ly["visible"] = true
+	if any:
+		_commit_layers_change(old_snap)
+
+
+func _new_layer(custom_name: String) -> Dictionary:
+	_layer_seq += 1
+	while get_layer_index("layer_%d" % _layer_seq) >= 0:
+		_layer_seq += 1
+	var ly := _default_layer()
+	ly["id"] = "layer_%d" % _layer_seq
+	ly["name"] = custom_name.strip_edges() if custom_name.strip_edges() != "" else _next_layer_name("Layer")
+	return ly
+
+
+func add_layer(above_active: bool = true, custom_name: String = "") -> String:
+	_ensure_layers_valid()
+	var old_snap := _capture_layers_snapshot(false)
+	var new_ly := _new_layer(custom_name)
+	var cur := get_layer_index(active_layer_id)
+	# Not between a layer and what is clipped to it.
+	if above_active and not bool(layers[cur]["clip_below"]):
+		while cur + 1 < layers.size() and bool(layers[cur + 1]["clip_below"]):
+			cur += 1
+	layers.insert(cur + int(above_active), new_ly)
+	active_layer_id = new_ly["id"]
+	_ensure_layers_valid()
+	_commit_layers_change(old_snap)
+	return active_layer_id
+
+
+func delete_layer(lid: String) -> bool:
+	_ensure_layers_valid()
+	var idx := get_layer_index(lid)
+	if idx < 0 or layers.size() <= 1:
+		return false
+	var old_snap := _capture_layers_snapshot(true)
+	var rm_set := {}
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			continue
+		if item_layer_id(item) == lid:
+			rm_set[item] = true
+	if not rm_set.is_empty():
+		_filter_remove_set(rm_set, true, true, true)
+	layers.remove_at(idx)
+	if active_layer_id == lid:
+		active_layer_id = str(layers[clampi(idx - 1, 0, layers.size() - 1)]["id"])
+	_ensure_layers_valid()
+	_commit_layers_change(old_snap, true, true)
+	return true
+
+
+func duplicate_layer(lid: String) -> String:
+	_ensure_layers_valid()
+	var idx := get_layer_index(lid)
+	if idx < 0:
+		return ""
+	var old_snap := _capture_layers_snapshot(true)
+	var src: Dictionary = layers[idx]
+	_layer_seq += 1
+	var new_id := "layer_%d" % _layer_seq
+	while get_layer_index(new_id) >= 0:
+		_layer_seq += 1
+		new_id = "layer_%d" % _layer_seq
+	var copy_ly := {
+		"id": new_id,
+		"name": str(src["name"]) + " Copy",
+		"visible": bool(src["visible"]),
+		"locked": false,
+		"opacity": float(src["opacity"]),
+		"blend_mode": int(src["blend_mode"]),
+		"clip_below": bool(src["clip_below"]),
+		"tag": str(src.get("tag", "")),
+	}
+	var new_strokes: Array[Stroke] = []
+	var new_images: Array[NoteImage] = []
+	var new_texts: Array[NoteText] = []
+	var src_order := draw_order.duplicate()
+	for item in src_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			continue
+		if item_layer_id(item) != lid:
+			continue
+		if item is Stroke:
+			var cs := _clone_stroke(item as Stroke)
+			cs.layer_id = new_id
+			strokes.append(cs)
+			draw_order.append(cs)
+			new_strokes.append(cs)
+		elif item is NoteImage:
+			var ci := _clone_image(item as NoteImage)
+			ci.layer_id = new_id
+			images.append(ci)
+			draw_order.append(ci)
+			new_images.append(ci)
+		elif item is NoteText:
+			var ct := _clone_text(item as NoteText)
+			ct.layer_id = new_id
+			texts.append(ct)
+			draw_order.append(ct)
+			new_texts.append(ct)
+	_remap_cloned_group_ids(new_strokes, new_images, new_texts)
+	layers.insert(idx + 1, copy_ly)
+	active_layer_id = new_id
+	_ensure_layers_valid()
+	_commit_layers_change(old_snap, true)
+	return new_id
+
+
+func rename_layer(lid: String, new_name: String) -> void:
+	var idx := get_layer_index(lid)
+	var clean := new_name.strip_edges()
+	if idx < 0 or clean.is_empty() or str(layers[idx]["name"]) == clean:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["name"] = clean
+	_commit_layers_change(old_snap, false)
+
+
+func set_layer_visible(lid: String, vis: bool) -> void:
+	var idx := get_layer_index(lid)
+	if idx < 0 or bool(layers[idx]["visible"]) == vis:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["visible"] = vis
+	_prune_selection_for_layer_state()
+	_commit_layers_change(old_snap, false)
+
+
+func set_layer_locked(lid: String, locked: bool) -> void:
+	var idx := get_layer_index(lid)
+	if idx < 0 or bool(layers[idx]["locked"]) == locked:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["locked"] = locked
+	_prune_selection_for_layer_state()
+	_commit_layers_change(old_snap, false)
+
+
+func set_layer_opacity(lid: String, op: float, commit_undo: bool = true, undo_from: float = -1.0) -> void:
+	var idx := get_layer_index(lid)
+	if idx < 0:
+		return
+	var clamped := clampf(op, 0.0, 1.0)
+	if not commit_undo:
+		layers[idx]["opacity"] = clamped
+		_layers_ver += 1
+		mark_content_dirty()
+		_show_layers()
+		return
+	var prev := float(layers[idx]["opacity"]) if undo_from < 0.0 else clampf(undo_from, 0.0, 1.0)
+	if is_equal_approx(prev, clamped):
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	old_snap["layers"][idx]["opacity"] = prev
+	layers[idx]["opacity"] = clamped
+	_commit_layers_change(old_snap, false)
+
+
+func set_layer_blend_mode(lid: String, mode: int) -> void:
+	var idx := get_layer_index(lid)
+	var clamped := clampi(mode, 0, LAYER_BLEND_NAMES.size() - 1)
+	if idx < 0 or int(layers[idx]["blend_mode"]) == clamped:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["blend_mode"] = clamped
+	_commit_layers_change(old_snap, false)
+
+
+func set_layer_clip_below(lid: String, clip: bool) -> void:
+	var idx := get_layer_index(lid)
+	if idx <= 0 or bool(layers[idx]["clip_below"]) == clip:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	layers[idx]["clip_below"] = clip
+	_commit_layers_change(old_snap, false)
+
+
+func move_layer(from_idx: int, to_idx: int) -> void:
+	_ensure_layers_valid()
+	if from_idx < 0 or from_idx >= layers.size():
+		return
+	var target := clampi(to_idx, 0, layers.size() - 1)
+	if from_idx == target:
+		return
+	var old_snap := _capture_layers_snapshot(false)
+	var moved: Dictionary = layers.pop_at(from_idx)
+	layers.insert(target, moved)
+	_ensure_layers_valid()
+	_commit_layers_change(old_snap, false)
+
+
+func merge_layer_down(lid: String) -> bool:
+	_ensure_layers_valid()
+	var idx := get_layer_index(lid)
+	if idx <= 0:
+		return false
+	var target_id := str(layers[idx - 1]["id"])
+	var old_snap := _capture_layers_snapshot(true)
+	var lower_items: Array = []
+	var upper_items: Array = []
+	var other_items: Array = []
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			other_items.append(item)
+			continue
+		var il := item_layer_id(item)
+		if il == target_id:
+			lower_items.append(item)
+		elif il == lid:
+			if item is Stroke:
+				(item as Stroke).layer_id = target_id
+			elif item is NoteImage:
+				(item as NoteImage).layer_id = target_id
+			elif item is NoteText:
+				(item as NoteText).layer_id = target_id
+			upper_items.append(item)
+		else:
+			other_items.append(item)
+	draw_order = other_items + lower_items + upper_items
+	strokes.clear()
+	images.clear()
+	texts.clear()
+	for item in draw_order:
+		if item is Stroke:
+			strokes.append(item)
+		elif item is NoteImage:
+			images.append(item)
+		elif item is NoteText:
+			texts.append(item)
+	layers.remove_at(idx)
+	active_layer_id = target_id
+	_ensure_layers_valid()
+	_commit_layers_change(old_snap, true, true)
+	return true
+
+
+func flatten_layers() -> bool:
+	_ensure_layers_valid()
+	if layers.size() <= 1 and bool(layers[0]["visible"]) and is_equal_approx(float(layers[0]["opacity"]), 1.0) and int(layers[0]["blend_mode"]) == 0:
+		return false
+	var old_snap := _capture_layers_snapshot(true)
+	var keep_order: Array = []
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			keep_order.append(item)
+	for ly: Dictionary in layers:
+		var lid := str(ly["id"])
+		if not is_layer_visible(lid):
+			continue
+		for item in draw_order:
+			if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+				continue
+			if item_layer_id(item) == lid:
+				if item is Stroke:
+					(item as Stroke).layer_id = DEFAULT_LAYER_ID
+				elif item is NoteImage:
+					(item as NoteImage).layer_id = DEFAULT_LAYER_ID
+				elif item is NoteText:
+					(item as NoteText).layer_id = DEFAULT_LAYER_ID
+				keep_order.append(item)
+	draw_order = keep_order
+	strokes.clear()
+	images.clear()
+	texts.clear()
+	for item in draw_order:
+		if item is Stroke:
+			strokes.append(item)
+		elif item is NoteImage:
+			images.append(item)
+		elif item is NoteText:
+			texts.append(item)
+	layers = [_default_layer()]
+	active_layer_id = DEFAULT_LAYER_ID
+	_layer_seq = 1
+	_commit_layers_change(old_snap, true, true)
+	return true
+
+
+func clear_layer(lid: String) -> bool:
+	var ly := get_layer(lid)
+	if ly.is_empty():
+		return false
+	if bool(ly.get("locked", false)):
+		layer_blocked.emit("%s is locked" % ly["name"])
+		return false
+	var rm_set := {}
+	for item in draw_order:
+		if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+			continue
+		if item_layer_id(item) == lid:
+			rm_set[item] = true
+	if rm_set.is_empty():
+		return false
+	var old_snap := _capture_layers_snapshot(true)
+	_filter_remove_set(rm_set, true, true, true)
+	_commit_layers_change(old_snap, true, true)
+	return true
+
+
+func solo_layer(lid: String) -> void:
+	if get_layer_index(lid) < 0 or layers.size() <= 1:
+		return
+	var only_this := true
+	for ly: Dictionary in layers:
+		var is_this := (str(ly["id"]) == lid)
+		if bool(ly["visible"]) != is_this:
+			only_this = false
+			break
+	var old_snap := _capture_layers_snapshot(false)
+	for ly: Dictionary in layers:
+		ly["visible"] = true if only_this else (str(ly["id"]) == lid)
+	_prune_selection_for_layer_state()
+	_commit_layers_change(old_snap, false)
+
+
+func move_selection_to_layer(lid: String) -> bool:
+	if not _has_selection():
+		return false
+	var ly := get_layer(lid)
+	if ly.is_empty():
+		return false
+	if bool(ly.get("locked", false)):
+		layer_blocked.emit("%s is locked" % ly["name"])
+		return false
+	var old_snap := _capture_layers_snapshot(true)
+	var changed := false
+	for s: Stroke in selected_strokes:
+		if s.layer_id != lid:
+			s.layer_id = lid
+			changed = true
+	for img: NoteImage in selected_images:
+		if not img.is_pdf_document_page() and img.layer_id != lid:
+			img.layer_id = lid
+			changed = true
+	for txt: NoteText in selected_texts:
+		if txt.layer_id != lid:
+			txt.layer_id = lid
+			changed = true
+	if not changed:
+		return false
+	_commit_layers_change(old_snap, true, false)
+	return true
+
+
+# ---------------------------------------------------------------- How layers look, see layer_stack.gd
+
+## The code both layer shaders have in common: what they need, and how a layer becomes a color.
+static func layer_shader_parts() -> Array:
+	const LAYER_DARK_GLSL := """
+vec3 _l_hsl_to_rgb(float h, float d, float l_dark) {
+	float c = min(d, 1.0 - abs(2.0 * l_dark - 1.0));
+	float hp = mod(h * 6.0, 6.0);
+	float x = c * (1.0 - abs(mod(hp, 2.0) - 1.0));
+	vec3 rgb1 = vec3(0.0);
+	if (hp < 1.0) rgb1 = vec3(c, x, 0.0);
+	else if (hp < 2.0) rgb1 = vec3(x, c, 0.0);
+	else if (hp < 3.0) rgb1 = vec3(0.0, c, x);
+	else if (hp < 4.0) rgb1 = vec3(0.0, x, c);
+	else if (hp < 5.0) rgb1 = vec3(x, 0.0, c);
+	else rgb1 = vec3(c, 0.0, x);
+	return clamp(rgb1 + vec3(l_dark - 0.5 * c), 0.0, 1.0);
+}
+vec3 _l_dark_adapt(vec3 rgb) {
+	float cmax = max(rgb.r, max(rgb.g, rgb.b));
+	float cmin = min(rgb.r, min(rgb.g, rgb.b));
+	float d = cmax - cmin;
+	float l = 0.5 * (cmax + cmin);
+	float l_dark = mix(0.095, 0.935, 1.0 - l);
+	if (d <= 0.0001) return vec3(l_dark);
+	float h = 0.0;
+	if (cmax == rgb.r) h = (rgb.g - rgb.b) / d + (rgb.g < rgb.b ? 6.0 : 0.0);
+	else if (cmax == rgb.g) h = (rgb.b - rgb.r) / d + 2.0;
+	else h = (rgb.r - rgb.g) / d + 4.0;
+	h /= 6.0;
+	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
+	return _l_hsl_to_rgb(h, d, min(0.94, l_dark + lift));
+}
+"""
+	const LAYER_UNIFORMS := """
+uniform float glazed = 0.0;
+uniform float live_mode = 0.0;
+uniform float layer_opacity = 1.0;
+uniform float dark_on = 0.0;
+uniform float clip_on = 0.0;
+uniform sampler2D glazes : filter_linear, repeat_disable;
+uniform sampler2D live_ink : filter_linear, repeat_disable;
+uniform sampler2D clip_tex : filter_linear, repeat_disable;
+uniform sampler2D clip_clear : filter_linear, repeat_disable;
+uniform float clip_glazed = 0.0;
+uniform sampler2D clip_under : filter_linear, repeat_disable;
+uniform float clip_has_under = 0.0;
+uniform sampler2D under_tex : filter_linear, repeat_disable;
+uniform float has_under = 0.0;
+"""
+	const LAYER_RESOLVE := """
+	vec4 _ls = texture(TEXTURE, UV);
+	vec4 _lclear = vec4(0.0);
+	if (glazed > 0.5) _lclear = texture(glazes, UV);
+	if (live_mode > 0.5) {
+		vec4 _lv = texture(live_ink, UV);
+		if (live_mode > 1.5) {
+			_lclear = _lv + _lclear * (1.0 - _lv.a);
+		} else {
+			_ls = _lv + _ls * (1.0 - _lv.a);
+			_lclear *= 1.0 - _lv.a;
+		}
+	}
+	if (_lclear.a > 0.002) {
+		vec3 _seen = clear_seen(_lclear);
+		_ls.rgb *= pigment_clear(_seen);
+		float _least = min(_seen.r, min(_seen.g, _seen.b));
+		float _part = (1.0 - _least) * (1.0 - _ls.a);
+		if (_least < 0.999) _ls += vec4(pigment((_seen - _least) / (1.0 - _least)) * _part, _part);
+	}
+	if (_ls.a > 0.0005) _ls.rgb = pigment_color(_ls.rgb / _ls.a) * _ls.a;
+	if (dark_on > 0.5 && _ls.a > 0.0005) _ls.rgb = _l_dark_adapt(clamp(_ls.rgb / _ls.a, 0.0, 1.0)) * _ls.a;
+	if (has_under > 0.5) _ls += texture(under_tex, UV) * (1.0 - _ls.a);
+	float _clip_a = 1.0;
+	if (clip_on > 0.5) {
+		_clip_a = texture(clip_tex, UV).a;
+		if (clip_has_under > 0.5) _clip_a = 1.0 - (1.0 - _clip_a) * (1.0 - texture(clip_under, UV).a);
+		if (clip_glazed > 0.5) _clip_a = 1.0 - (1.0 - _clip_a) * (1.0 - texture(clip_clear, UV).a);
+	}
+	float _k = clamp(layer_opacity * _clip_a, 0.0, 1.0);
+"""
+	return [LAYER_UNIFORMS + Paint.Pigment.CODE + LAYER_DARK_GLSL, LAYER_RESOLVE]
+
+
+func draw_highlight(n: Node2D, s: Stroke) -> void:
+	if _sel_live_active and selected_strokes_map.has(s):
+		return
+	var turned := selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY and selected_strokes_map.has(s)
+	if not _visible_world_rect().intersects(_transform_rect(s.bounds, selection_transform) if turned else s.bounds):
+		return
+	s.ensure_mesh()
+	if s.has_geometry():
+		n.draw_set_transform(-_render_origin() * zoom, 0.0, Vector2(zoom, zoom))
+		n.draw_mesh(_shown(s.mesh), null, selection_transform if turned else Transform2D.IDENTITY, Color(_display_color(s.color), 1.0))
+
+
+func draw_image_item(n: Node2D, img: NoteImage) -> void:
+	if img.texture == null or (_sel_live_active and selected_images_map.has(img)):
+		return
+	var turned := selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY and selected_images_map.has(img)
+	var b := img.get_bounds()
+	if not _visible_world_rect().intersects(_transform_rect(b, selection_transform) if turned else b):
+		return
+	var to_screen := Transform2D(Vector2(zoom, 0.0), Vector2(0.0, zoom), -_render_origin() * zoom)
+	n.draw_set_transform_matrix(to_screen * (selection_transform if turned else Transform2D.IDENTITY) * Transform2D(img.rotation, img.rect.get_center()))
+	n.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false, _img_tint(img))

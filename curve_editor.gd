@@ -15,6 +15,7 @@ var _pad: Control
 var _pts: Array = []
 var _sel := -1
 var _held := -1
+var _hover := -1
 var _off := Vector2.ZERO
 var _out := false                        # the held point is far outside and goes away when let go
 var _row: HBoxContainer
@@ -42,7 +43,7 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	_pad.gui_input.connect(_on_pad)
 	add_child(_pad)
 	_row = HBoxContainer.new()
-	_row.add_theme_constant_override("separation", 4)
+	_row.add_theme_constant_override("separation", 3)
 	add_child(_row)
 	_tip = Label.new()
 	_tip.text = "Tap to add a point. Drag it out to remove it."
@@ -51,13 +52,13 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	_tip.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_tip.clip_text = true
 	_tip.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_tip.custom_minimum_size.y = 34
+	_tip.custom_minimum_size.y = 32
 	_tip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_row.add_child(_tip)
 	for axis in 2:
 		var l := Label.new()
-		l.add_theme_font_size_override("font_size", 13)
-		l.custom_minimum_size.x = 62
+		l.add_theme_font_size_override("font_size", 12)
+		l.custom_minimum_size.x = 50
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		_row.add_child(l)
 		var minus := _step(axis, -1)
@@ -79,7 +80,7 @@ func _step(axis: int, dir: int) -> Button:
 	var b := Button.new()
 	b.text = "+" if dir > 0 else "-"
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = Vector2(34, 34)
+	b.custom_minimum_size = Vector2(34, 34) if UiIcons.touch_ui() else Vector2(28, 30)
 	UiIcons.repeat_while_held(b, func(): _nudge(axis, dir))
 	_row.add_child(b)
 	return b
@@ -165,6 +166,8 @@ func _draw_pad() -> void:
 	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 	var bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	bg.bg_color = Color(txt, 0.05)
+	bg.border_color = Color(txt, 0.16)
+	bg.set_border_width_all(1)
 	bg.set_corner_radius_all(int(pal.get("btn_radius", 6)))
 	_pad.draw_style_box(bg, Rect2(Vector2.ZERO, _pad.size))
 	for i in 5:
@@ -172,6 +175,7 @@ func _draw_pad() -> void:
 		var c := Color(txt, 0.16 if i % 2 == 0 else 0.08)
 		_pad.draw_line(b.position + Vector2(b.size.x * k, 0), b.position + Vector2(b.size.x * k, b.size.y), c, 1.0)
 		_pad.draw_line(b.position + Vector2(0, b.size.y * k), b.position + Vector2(b.size.x, b.size.y * k), c, 1.0)
+	_pad.draw_line(Vector2(b.position.x, b.end.y), Vector2(b.end.x, b.position.y), Color(txt, 0.14), 1.0, true)
 	var f := _pad.get_theme_font("font", "Label")
 	_pad.draw_string(f, Vector2(b.position.x + 4, b.position.y + 13), str(names[1]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x * 0.5, 11, Color(txt, 0.55))
 	_pad.draw_string(f, Vector2(b.position.x + b.size.x * 0.5, b.end.y - 5), str(names[0]), HORIZONTAL_ALIGNMENT_RIGHT, b.size.x * 0.5 - 4, 11, Color(txt, 0.55))
@@ -198,6 +202,8 @@ func _draw_pad() -> void:
 		var big := 10.0 if i == _held else (8.0 if i == _sel else 6.5)
 		if i == _held or i == _sel:
 			_pad.draw_circle(p, big + 5.0, Color(acc, 0.25), true, -1.0, true)
+		elif i == _hover:
+			_pad.draw_circle(p, big + 4.0, Color(acc, 0.16), true, -1.0, true)
 		_pad.draw_circle(p, big, Color(0.94, 0.33, 0.33) if gone else acc, true, -1.0, true)
 		_pad.draw_circle(p, big - 3.0, hole, true, -1.0, true)
 	if _held >= 0:
@@ -263,7 +269,14 @@ func _on_pad(ev: InputEvent) -> void:
 			else:
 				_give()
 		_pad.queue_redraw()
-	elif ev is InputEventMouseMotion and _held >= 0:
+	elif ev is InputEventMouseMotion:
+		if _held < 0:
+			var nh := _near(ev.position)
+			if nh != _hover:
+				_hover = nh
+				_pad.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if _hover >= 0 else Control.CURSOR_CROSS
+				_pad.queue_redraw()
+			return
 		_pad.accept_event()
 		var b := _box()
 		var p: Vector2 = ev.position + _off
@@ -317,6 +330,7 @@ func _fill_tiles() -> void:
 	_btn_paste = _icon(_tiles, "paste", "Paste Curve", func(): _use(Curves.clip))
 	_icon(_tiles, "flip_horizontal", "Mirror", func(): _use(Curves.mirrored(_pts)))
 	_icon(_tiles, "flip_vertical", "Upside Down", func(): _use(Curves.upside_down(_pts)))
+	_icon(_tiles, "rotate_ccw", "Reset to Linear", func(): _use([[0.0, 0.0], [1.0, 1.0]]))
 	_icon(_tiles, "star", "Keep This Curve", func():
 		if not Curves.own.has(_pts):
 			Curves.own.append(_pts.duplicate(true))

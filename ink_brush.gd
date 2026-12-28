@@ -63,6 +63,7 @@ const PARAMS := {
 	# nib and ink
 	"nib": ["Broad Nib", 0, 1, 1, 0, "Thick and thin by direction, with slanted ends"],
 	"nib_turn": ["Nib Angle", 0.0, 360.0, 5.0, 40.0, ""],
+	"steer": ["Tip Turns With", 0, 4, 1, 0, ""],
 	"nib_thin": ["Thinnest Line", 0.02, 0.6, 0.02, 0.1, ""],
 	"pool": ["Shading", 0.0, 1.0, 0.05, 0.0, "Slow strokes get dark, quick ones stay pale"],
 	"sheen": ["Sheen", 0.0, 1.0, 0.05, 0.0, "The second color shines where much ink dried"],
@@ -212,24 +213,31 @@ const CAP_NAMES := ["Round", "Flat", "Pointed"]
 
 ## Which of PARAMS a body uses, in the order they are shown.
 const USES := [
-	["edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "paper", "paper_kind", "paper_size", "paper_fix", "core", "halo", "shadow", "offset", "soft", "wet", "glow", "across", "side", "twin", "relief", "feather", "blob", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "rough"],
+	["edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "paper", "paper_kind", "paper_size", "paper_fix", "core", "halo", "shadow", "offset", "soft", "wet", "glow", "across", "side", "twin", "relief", "feather", "blob", "nib", "nib_turn", "nib_thin", "steer", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "rough"],
 	["count", "thick", "spread", "dry", "fray", "edge", "paper", "paper_kind", "paper_size", "paper_fix", "pulse", "pulse_len", "wiggle", "wiggle_len", "mix", "shadow", "offset", "glow", "across", "load", "lift", "relief", "side", "twin"],
-	["gap", "size", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "shape_b", "snap", "press", "paper", "paper_kind", "paper_size", "paper_fix", "wiggle", "wiggle_len", "mix", "model", "shadow", "offset", "soft", "wet"],
+	["gap", "size", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "steer", "flip", "squash", "sides", "shape_b", "snap", "press", "paper", "paper_kind", "paper_size", "paper_fix", "wiggle", "wiggle_len", "mix", "model", "shadow", "offset", "soft", "wet"],
 	["tile_len", "tile_h", "line", "press", "wiggle", "wiggle_len", "mix", "shadow", "offset"],
 	["line", "edge", "edge_len", "pulse", "pulse_len", "wiggle", "wiggle_len", "core", "shadow", "offset", "glow"],
 	["twist", "edge", "edge_len", "wiggle", "wiggle_len", "shadow", "offset", "glow"],
 	["web_kind", "web", "web_amt", "web_ink", "web_all", "line", "wiggle", "wiggle_len", "mix", "offset", "glow"],
 	["hatch_turn", "hatch_gap", "line", "cross", "edge", "edge_len", "pulse", "pulse_len", "mix", "shadow", "offset"],
-	["rough", "edge_len", "streak", "hairs", "parch", "load", "lift", "relief", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "hair_tint", "dab", "nib", "nib_turn", "nib_thin", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "bleed", "cloud", "bloom", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "glow", "across", "side", "twin", "feather", "blob", "cap", "shadow", "offset"],
+	["rough", "edge_len", "streak", "hairs", "parch", "load", "lift", "relief", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "hair_tint", "dab", "nib", "nib_turn", "nib_thin", "steer", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "craft", "felt", "bleed", "cloud", "bloom", "pulse", "pulse_len", "wiggle", "wiggle_len", "soft", "wet", "glow", "across", "side", "twin", "feather", "blob", "cap", "shadow", "offset"],
 	["sprout", "grow", "grow_turn", "curl", "fork", "chaos", "tip", "stem", "line", "follow", "press", "mix", "model", "shadow", "offset", "wiggle", "wiggle_len"],
 	["threads", "line", "spread", "tooth", "pull", "swing", "flow", "fall", "whirl", "chaos", "press", "mix", "shadow", "offset", "wiggle", "wiggle_len"],
-	["print", "gap", "size", "hard", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "flip", "squash", "sides", "lift", "press", "relief", "gloss", "skin", "wet", "cloud", "load", "mix", "offset", "wiggle", "wiggle_len"],
+	["print", "gap", "size", "hard", "size_rand", "scatter", "amount", "amount_rand", "density", "turn", "turn_rand", "spin", "follow", "steer", "flip", "squash", "sides", "lift", "press", "relief", "gloss", "skin", "wet", "cloud", "load", "mix", "offset", "wiggle", "wiggle_len"],
 ]
 
 ## What can follow the pen: a parameter's value is multiplied by what an input says.
 const DRIVEN := ["edge", "pulse", "wiggle", "core", "halo", "shadow", "mix", "line", "thick", "spread", "dry", "fray", "gap", "size", "size_rand",
 	"scatter", "amount", "turn", "turn_rand", "squash", "density", "sides", "tile_h", "offset", "paper", "web", "web_amt", "web_ink",
 	"opacity", "soft", "wet", "glow", "across", "tint", "hue", "sat", "val", "side", "twin", "relief", "feather", "bleed", "cloud", "grow", "tip", "curl", "sprout", "rough", "streak", "parch", "tooth", "water", "split", "hair_tint", "smear", "settle", "melt", "bloom", "build", "knife", "lip", "skin", "gloss", "marble", "tear", "weave", "thin", "lift", "nib_turn", "pool", "sheen", "rail", "skip", "seep", "foil", "glitter", "felt", "hard", "pull", "swing", "flow", "fall", "whirl"]
+
+## What turns the tip besides its own angle: nothing (or the line, for shapes that follow it), the line for
+## a broad nib, the way the pen leans, or turning the pen between the fingers. For the last two the canvas
+## writes down how the pen was held: "aim" is where it leaned, "barrel" how far it was turned.
+enum Steer { NONE, LINE, TILT, ROLL }
+## Where the pen leans when one writes. Held like this, a broad nib has just the angle it was given.
+const USUAL_LEAN := PI * 0.25
 
 ## Inputs: [name, hint, has to be written down while drawing]
 const INPUTS := {
@@ -361,6 +369,7 @@ var _relief := 0.0
 var _pick := 0.0
 var _got2 := Color.BLACK
 var _nib := false
+var _steer := 0
 var _nib_field := false
 var _th_p := PackedVector2Array()       # threads: where they are, how they move, their ends with the side and half width
 var _th_v := PackedVector2Array()
@@ -506,6 +515,9 @@ static func channels(look: Dictionary) -> PackedStringArray:
 			out.append("pressure")
 		if value(l, "pool") > 0.0 and not out.has("speed"):
 			out.append("speed")
+		var by_pen: String = {Steer.TILT: "aim", Steer.ROLL: "barrel"}.get(int(value(l, "steer")), "")
+		if by_pen != "" and not out.has(by_pen):
+			out.append(by_pen)
 		if value(l, "side") > 0.0 and not out.has("lean"):
 			out.append("lean")
 		if value(l, "pick") > 0.0 and not out.has("mix_r"):
@@ -687,6 +699,7 @@ func setup(look: Dictionary, full_width: float, seed_no: int, start := 0.0, dash
 	_paper = _v["paper"]
 	_body = int(_v["body"])
 	_nib = _v["nib"] > 0.5 and _body in [Body.LINE, Body.WASH]
+	_steer = int(_v["steer"])
 	if look.has("art"):
 		_my = _unpack_art(look["art"])
 	_full = maxf(full_width, 0.01)
@@ -965,6 +978,8 @@ func pen_up() -> void:
 		if paint.field:
 			paint.lift()
 			paint.runs = paint.flows
+			if paint.flows:
+				paint.turn += 1
 		paint.on = false
 
 
@@ -1366,6 +1381,32 @@ func _glow_row(p: Vector2, n: Vector2, w: float, dash: bool, fresh: bool) -> voi
 	_row(1, HALO, pts, inks, dash, fresh)
 
 
+# ---------------------------------------------------------------- Turning the tip
+
+# How the pen was held at this place, as an angle on the page.
+func _held(k: String, usual: float) -> float:
+	var row: PackedByteArray = _sense.get(k, PackedByteArray())
+	return row[mini(_at, row.size() - 1)] / 256.0 * TAU if not row.is_empty() else usual
+
+
+# Which way the edge of a broad nib lies.
+func _edge_now(dir: Vector2) -> Vector2:
+	var own := -deg_to_rad(_v["nib_turn"])
+	match _steer:
+		Steer.LINE: return dir.orthogonal()
+		Steer.TILT: own += _held("aim", USUAL_LEAN) - USUAL_LEAN
+		Steer.ROLL: own += _held("barrel", 0.0)
+	return Vector2.from_angle(own)
+
+
+# How far shapes are turned besides their own angle.
+func _shape_turn(dir: Vector2) -> float:
+	match _steer:
+		Steer.TILT: return _held("aim", USUAL_LEAN)
+		Steer.ROLL: return _held("barrel", 0.0)
+	return dir.angle() if _v["follow"] > 0.5 else 0.0
+
+
 # ---------------------------------------------------------------- Mixing
 
 # The color that was on the brush at this place. The canvas works it out while drawing.
@@ -1531,11 +1572,12 @@ func _start_paint(look: Dictionary, seed_no: int) -> void:
 	paint.cell = _full / 6.0 if _full >= 5.95 else maxf(_full / 4.0, 0.7)
 	if paint.flows and _full >= 12.0:
 		paint.cell = _full / 8.0 / maxf(_v["finer"], 1.0)
+	paint.wave = _full / 8.0
 	paint.margin = clampf(0.12 + 0.75 * _v["rough"] + 0.6 * _v["bleed"] + 0.45 * _v["feather"] + 0.14 * _v["relief"] + 1.1 * _v["seep"], 0.12, 1.4)
 	paint.nib = _nib and not paint.field
 	if _nib and paint.field:
 		_nib_field = true
-		paint.edge = Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+		paint.edge = _edge_now(Vector2.RIGHT)
 		paint.cell = clampf(_full * _v["nib_thin"] / 1.7, _full / 13.0, _full / 6.0)
 		paint.thick = maxf(_full * 0.5 * _v["nib_thin"], paint.cell * 0.85)
 	if _v["thin"] > 0.0:
@@ -1892,11 +1934,11 @@ func _section(p: Vector2, dir: Vector2, w: float, u: float, band: int, fresh: bo
 	if _pulse > 0.0:
 		w *= 1.0 + 0.75 * _pulse * _wave(u / _pulse_len, 2)
 	if _nib_field:
-		paint.edge = Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+		paint.turn_edge(_edge_now(dir))
 	elif _nib:
 		# The edge of the nib sweeps over the page. How wide the line gets depends on where it goes,
 		# and it begins and ends with the slant of the nib.
-		var edge := Vector2.from_angle(-deg_to_rad(_v["nib_turn"]))
+		var edge := _edge_now(dir)
 		var over := edge.dot(n)
 		var half := w * 0.5 * absf(over) + _full * 0.5 * float(_v["nib_thin"])
 		# Going along the edge leaves a hairline without a slant, so no corner sticks out of a curve.
@@ -2284,7 +2326,7 @@ func _dot() -> void:
 	var r := _wb * 0.5
 	if _nib:
 		# A tap leaves the shape of the nib.
-		var d := Vector2.from_angle(-deg_to_rad(_v["nib_turn"])).orthogonal() * maxf(0.3, _full * 0.09)
+		var d := _edge_now(Vector2.RIGHT).orthogonal() * maxf(0.3, _full * 0.09)
 		_section(_pb - d, d.normalized(), _wb, _u, _band_b, true)
 		_section(_pb + d, d.normalized(), _wb, _u + 0.1, _band_b, false)
 		if _nib_field:
@@ -2382,8 +2424,7 @@ func _stamp(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 		if _paper > 0.0 and _bare(_next, (at - p).dot(n) / _full, w / _full, at):
 			continue
 		var ang: float = deg_to_rad(float(_v["turn"]) + float(_v["spin"]) * _step_no) + _v["turn_rand"] * (_r(no * 5 + 3) - 0.5) * TAU
-		if _v["follow"] > 0.5:
-			ang += dir.angle()
+		ang += _shape_turn(dir)
 		var x := Vector2.from_angle(ang) * s
 		var y: Vector2 = x.orthogonal() * -_v["squash"]
 		if _v["flip"] > 0.5 and _r(no * 5 + 402) > 0.5:
@@ -2455,7 +2496,7 @@ func _stamp_grid(p: Vector2, dir: Vector2, w: float, band: int) -> void:
 			var art := _my if no_shape == 20 else _shapes[no_shape]
 			if no_shape < 20 and s < 5.0 and _tiny[no_shape].size() > 0:
 				art = _tiny[no_shape]
-			var x := Vector2.from_angle(deg_to_rad(float(_v["turn"])) + _v["turn_rand"] * (_r(no * 5 + 3) - 0.5) * TAU + (dir.angle() if _v["follow"] > 0.5 and no_shape > 0 else 0.0)) * s
+			var x := Vector2.from_angle(deg_to_rad(float(_v["turn"])) + _v["turn_rand"] * (_r(no * 5 + 3) - 0.5) * TAU + (_shape_turn(dir) if no_shape > 0 else 0.0)) * s
 			var up: Vector2 = x.orthogonal() * -_v["squash"]
 			if _v["flip"] > 0.5 and _r(no * 5 + 402) > 0.5:
 				up = -up

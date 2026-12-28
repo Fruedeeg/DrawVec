@@ -16,8 +16,10 @@ var _s := 0.0
 var _v := 0.0
 var _wheel: Control
 var _look: Control
+var _look_hover := false
 var _hex: LineEdit
 var _bars: Array = []
+var _bar_vals: Array = []
 var _match := 0
 var _rows := {}
 var _held := ""
@@ -42,12 +44,40 @@ func setup(theme_def: Dictionary, wheel := 178.0) -> void:
 	top.add_child(side)
 	_look = Control.new()
 	_look.custom_minimum_size = Vector2(0, 38)
+	_look.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	_look.tooltip_text = "Tap the right half to go back"
+	_look.mouse_entered.connect(func():
+		_look_hover = true
+		_look.queue_redraw()
+	)
+	_look.mouse_exited.connect(func():
+		_look_hover = false
+		_look.queue_redraw()
+	)
 	_look.draw.connect(func():
-		var half := Vector2(_look.size.x * 0.5, _look.size.y)
-		_look.draw_rect(Rect2(Vector2.ZERO, half), color)
-		_look.draw_rect(Rect2(Vector2(half.x, 0), half), before)
-		_look.draw_rect(Rect2(Vector2.ZERO, _look.size), Color(pal.get("text", Color.WHITE), 0.25), false, 1.0)
+		var rad := mini(int(pal.get("btn_radius", 6)), 8)
+		var half_w := _look.size.x * 0.5
+		var sb_l := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb_l.bg_color = color
+		sb_l.corner_radius_top_left = rad
+		sb_l.corner_radius_bottom_left = rad
+		_look.draw_style_box(sb_l, Rect2(Vector2.ZERO, Vector2(half_w, _look.size.y)))
+		var sb_r := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb_r.bg_color = before
+		sb_r.corner_radius_top_right = rad
+		sb_r.corner_radius_bottom_right = rad
+		_look.draw_style_box(sb_r, Rect2(Vector2(half_w, 0), Vector2(_look.size.x - half_w, _look.size.y)))
+		var ring := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		ring.draw_center = false
+		ring.border_color = Color(pal.get("text", Color.WHITE), 0.22)
+		ring.set_border_width_all(1)
+		ring.set_corner_radius_all(rad)
+		_look.draw_style_box(ring, Rect2(Vector2.ZERO, _look.size))
+		if _look_hover and color.to_html(false) != before.to_html(false):
+			var f := _look.get_theme_font("font", "Label")
+			var txt_col := Color(0.08, 0.08, 0.1, 0.9) if before.get_luminance() > 0.5 else Color(1, 1, 1, 0.9)
+			var tw := f.get_string_size("Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+			_look.draw_string(f, Vector2(half_w + maxf(2.0, (half_w - tw) * 0.5), _look.size.y * 0.5 + 4.0), "Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt_col)
 	)
 	_look.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT and ev.position.x > _look.size.x * 0.5:
@@ -112,9 +142,11 @@ func _bar(which: int) -> Control:
 			var x0 := r.position.x + r.size.x * i / n
 			var x1 := r.position.x + r.size.x * (i + 1) / n
 			c.draw_polygon(PackedVector2Array([Vector2(x0, r.position.y), Vector2(x1, r.position.y), Vector2(x1, r.end.y), Vector2(x0, r.end.y)]), PackedColorArray([a, b, b, a]))
+		c.draw_rect(r, Color(pal.get("text", Color.WHITE), 0.22), false, 1.0)
 		var x := r.position.x + r.size.x * float([_h, _s, _v][which])
+		c.draw_circle(Vector2(x, 13), 9.0, Color(0, 0, 0, 0.35), true, -1.0, true)
 		c.draw_circle(Vector2(x, 13), 8.0, Color.WHITE, true, -1.0, true)
-		c.draw_circle(Vector2(x, 13), 6.0, color, true, -1.0, true)
+		c.draw_circle(Vector2(x, 13), 5.5, color, true, -1.0, true)
 	)
 	c.gui_input.connect(func(ev: InputEvent):
 		var down: bool = ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed
@@ -131,6 +163,13 @@ func _bar(which: int) -> Control:
 	)
 	h.add_child(c)
 	_bars.append(c)
+	var vlbl := Label.new()
+	vlbl.custom_minimum_size.x = 34
+	vlbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	vlbl.add_theme_font_size_override("font_size", 11)
+	vlbl.modulate.a = 0.7
+	h.add_child(vlbl)
+	_bar_vals.append(vlbl)
 	return h
 
 
@@ -208,6 +247,10 @@ func _fill() -> void:
 		_set_row("shades", sh)
 	_wheel.queue_redraw()
 	_look.queue_redraw()
+	if _bar_vals.size() == 3:
+		(_bar_vals[0] as Label).text = "%d°" % roundi(_h * 360.0)
+		(_bar_vals[1] as Label).text = "%d%%" % roundi(_s * 100.0)
+		(_bar_vals[2] as Label).text = "%d%%" % roundi(_v * 100.0)
 	for b: Control in _bars:
 		b.queue_redraw()
 
@@ -267,6 +310,7 @@ func _draw_wheel() -> void:
 	var box := PackedVector2Array([q.position, Vector2(q.end.x, q.position.y), q.end, Vector2(q.position.x, q.end.y)])
 	_wheel.draw_polygon(box, PackedColorArray([Color.WHITE, full, full, Color.WHITE]))
 	_wheel.draw_polygon(box, PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color.BLACK, Color.BLACK]))
+	_wheel.draw_rect(q, Color(pal.get("text", Color.WHITE), 0.22), false, 1.0)
 	var at := q.position + Vector2(_s, 1.0 - _v) * q.size
 	var on := m + Vector2.from_angle(_h * TAU) * (r0 + 8.0)
 	for e: Array in [[at, color], [on, full]]:

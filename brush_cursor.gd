@@ -19,7 +19,7 @@ static func outlines(look: Dictionary, st: Dictionary, pose: Dictionary, px: flo
 	var sense := _senses(pose)
 	match body:
 		Brush.Body.STAMPS, Brush.Body.TIP:
-			var x := Vector2.from_angle(_turn(look, sense, dir)) * (px * maxf(0.05, _now(look, "size", sense)))
+			var x := Vector2.from_angle(_turn(look, sense, dir, pose)) * (px * maxf(0.05, _now(look, "size", sense)))
 			var at := Transform2D(x, x.orthogonal() * -_now(look, "squash", sense), Vector2.ZERO)
 			for line: PackedVector2Array in _tip_of(look) if body == Brush.Body.TIP else _shape_of(look):
 				var p := at * line
@@ -64,7 +64,12 @@ static func outlines(look: Dictionary, st: Dictionary, pose: Dictionary, px: flo
 		_:
 			if Brush.value(look, "nib") > 0.5:
 				var thin := clampf(Brush.value(look, "nib_thin"), 0.02, 1.0)
-				out.append([Transform2D(-deg_to_rad(_now(look, "nib_turn", sense)), Vector2.ZERO) * _box(px * 0.5 + px * 0.5 * thin * 0.5, maxf(1.0, px * 0.5 * thin), 0.0), 1.0, true])
+				var own := -deg_to_rad(_now(look, "nib_turn", sense))
+				match int(Brush.value(look, "steer")):
+					Brush.Steer.LINE: own = dir + PI * 0.5
+					Brush.Steer.TILT: own += float(pose.get("aim", Brush.USUAL_LEAN)) - Brush.USUAL_LEAN
+					Brush.Steer.ROLL: own += float(pose.get("barrel", 0.0))
+				out.append([Transform2D(own, Vector2.ZERO) * _box(px * 0.5 + px * 0.5 * thin * 0.5, maxf(1.0, px * 0.5 * thin), 0.0), 1.0, true])
 			else:
 				var nib := _nib_of(st, pose)
 				if nib.is_empty() and _is_flat(look, float(st.get("width", px))):
@@ -136,7 +141,7 @@ static func lies_down(look: Dictionary, pose: Dictionary) -> bool:
 
 static func _senses(pose: Dictionary) -> Dictionary:
 	var tilt: Vector2 = pose["tilt"]
-	return {"pressure": pose.get("pressure", 0.6), "speed": pose.get("speed", 0.3), "tilt": clampf(tilt.length() * Tuning.tilt_gain, 0.0, 1.0),
+	return {"pressure": pose.get("pressure", 0.6), "speed": pose.get("speed", 0.3), "tilt": PenDynamics.pen_tilt(tilt.length()),
 		"lean": fposmod(tilt.angle() / TAU, 1.0) if tilt.length() > 0.02 else 0.0, "roll": fposmod(float(pose["roll"]) / TAU, 1.0), "angle": fposmod(float(pose["dir"]) / TAU, 1.0),
 		"bend": 0.0, "time": 0.0, "fade": 0.0, "width": 1.0}
 
@@ -160,8 +165,12 @@ static func _now(look: Dictionary, k: String, sense: Dictionary) -> float:
 	return v
 
 
-static func _turn(look: Dictionary, sense: Dictionary, dir: float) -> float:
-	return deg_to_rad(_now(look, "turn", sense)) + (dir if Brush.value(look, "follow") > 0.5 else 0.0)
+static func _turn(look: Dictionary, sense: Dictionary, dir: float, pose: Dictionary) -> float:
+	var own := deg_to_rad(_now(look, "turn", sense))
+	match int(Brush.value(look, "steer")):
+		Brush.Steer.TILT: return own + float(pose.get("aim", Brush.USUAL_LEAN))
+		Brush.Steer.ROLL: return own + float(pose.get("barrel", 0.0))
+	return own + (dir if Brush.value(look, "follow") > 0.5 else 0.0)
 
 
 static func _by_tilt(l: Dictionary) -> bool:
@@ -194,7 +203,7 @@ static func _nib_of(st: Dictionary, pose: Dictionary) -> Array:
 	var got := []
 	match int(st.get("mode", 0)):
 		5: got = [nib, 1.65, maxf(0.18, least * 0.6)]                       # Calligraphy
-		7: got = [tilt.angle() if lies else nib, 1.65 * lerpf(1.0, 1.4, clampf(tilt.length(), 0.0, 1.0)), maxf(0.18, least * 0.6)]      # turns with the tilt
+		7: got = [nib + (tilt.angle() - PI * 0.25 if lies else 0.0), 1.65 * lerpf(1.0, 1.4, clampf(tilt.length(), 0.0, 1.0)), maxf(0.18, least * 0.6)]      # turns with the tilt
 		8: got = [nib + (roll if pose["has_roll"] else (tilt.angle() if lies else 0.0)), 1.75, maxf(0.16, least * 0.55)]                 # turns with the barrel
 		13: got = [PI * 0.5, 1.65, maxf(0.22, least * 0.65)]                # Architect
 		15:

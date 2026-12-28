@@ -43,7 +43,7 @@ func setup(theme_def: Dictionary) -> void:
 		b.tooltip_text = e[0]
 		for st in ["normal", "hover", "pressed"]:
 			b.add_theme_stylebox_override(st, StyleBoxEmpty.new())
-		b.draw.connect(func(): _paint(b, Rect2(Vector2(1, 1), b.size - Vector2(2, 2)), e[1], b.is_hovered()))
+		b.draw.connect(func(): _paint(b, Rect2(Vector2(1, 1), b.size - Vector2(2, 2)), e[1], b.is_hovered() or hash(grad) == hash(e[1])))
 		b.pressed.connect(func():
 			at = -1
 			grad = (e[1] as Array).duplicate(true)
@@ -100,8 +100,22 @@ func _draw_bar() -> void:
 		var p := Vector2(_x(grad[i][0]), 39)
 		var on := i == at
 		_bar.draw_line(Vector2(p.x, 26), Vector2(p.x, 34), Color(pal.get("text", Color.WHITE), 0.7), 1.5)
-		_bar.draw_circle(p, 9.5 if on else 8.0, Color(pal.get("accent", Color.SKY_BLUE), 1.0) if on else Color(pal.get("text", Color.WHITE), 0.6), true, -1.0, true)
+		_bar.draw_circle(p, 10.5 if on else 9.0, Color(0, 0, 0, 0.35), true, -1.0, true)
+		_bar.draw_circle(p, 9.5 if on else 8.0, Color(pal.get("accent", Color.SKY_BLUE), 1.0) if on else Color(pal.get("text", Color.WHITE), 0.75), true, -1.0, true)
 		_bar.draw_circle(p, 6.5, color_of(i), true, -1.0, true)
+	if _held >= 0 and _held < grad.size():
+		var p := Vector2(_x(grad[_held][0]), 15)
+		var txt := "%d%%" % roundi(float(grad[_held][0]) * 100.0)
+		var f := _bar.get_theme_font("font", "Label")
+		var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 12.0
+		var r := Rect2(clampf(p.x - w * 0.5, 2.0, _bar.size.x - w - 2.0), 4.0, w, 20.0)
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb.bg_color = Color(pal.get("hud_bg", Color.BLACK), 0.92)
+		sb.border_color = Color(pal.get("accent", Color.SKY_BLUE), 0.85)
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(5)
+		_bar.draw_style_box(sb, r)
+		_bar.draw_string(f, r.position + Vector2(6, 14), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, pal.get("text", Color.WHITE))
 
 
 func _on_bar(ev: InputEvent) -> void:

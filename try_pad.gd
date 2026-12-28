@@ -16,6 +16,8 @@ var _now: Dictionary = {}
 var _last := 0
 var _clear: Button
 var _hint: Label
+var _old_badge: PanelContainer
+var _old_badge_lbl: Label
 var original: Dictionary = {}            # the pen before the changes, to compare with
 var _kind: Button
 var _old: Button
@@ -37,28 +39,82 @@ func _init() -> void:
 	_ink = InkSample.new()
 	_ink.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 4)
 	add_child(_ink)
+
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for s in ["margin_left", "margin_right", "margin_top", "margin_bottom"]:
+		margin.add_theme_constant_override(s, 6)
+	margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(margin)
+
+	var overlay := VBoxContainer.new()
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	margin.add_child(overlay)
+
+	var top_row := HBoxContainer.new()
+	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_theme_constant_override("separation", 6)
+	overlay.add_child(top_row)
+
 	_hint = Label.new()
-	_hint.text = "Draw here"
+	_hint.text = "Draw here to test"
 	_hint.add_theme_font_size_override("font_size", 12)
-	_hint.position = Vector2(10, 5)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(_hint)
-	_clear = Button.new()
+	_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	top_row.add_child(_hint)
+
+	var top_left_spacer := Control.new()
+	top_left_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_left_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_child(top_left_spacer)
+
+	_old_badge = PanelContainer.new()
+	_old_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_old_badge.visible = false
+	_old_badge_lbl = Label.new()
+	_old_badge_lbl.text = "Showing Original"
+	_old_badge_lbl.add_theme_font_size_override("font_size", 11)
+	_old_badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_old_badge.add_child(_old_badge_lbl)
+	top_row.add_child(_old_badge)
+
+	var top_right_spacer := Control.new()
+	top_right_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top_right_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_child(top_right_spacer)
+
+	_clear = _chip("Clear your test strokes")
 	_clear.text = "Clear"
-	_clear.focus_mode = Control.FOCUS_NONE
-	_clear.add_theme_font_size_override("font_size", 12)
 	_clear.visible = false
 	_clear.pressed.connect(func():
 		tracks.clear()
 		refresh()
 	)
-	add_child(_clear)
+	top_row.add_child(_clear)
+
+	var mid_spacer := Control.new()
+	mid_spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mid_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	overlay.add_child(mid_spacer)
+
+	var bot_row := HBoxContainer.new()
+	bot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_row.add_theme_constant_override("separation", 6)
+	overlay.add_child(bot_row)
+
 	_kind = _chip("Another sample line")
 	_kind.pressed.connect(func():
 		tracks.clear()
 		sample = (sample + 1) % SAMPLES.size()
 		refresh()
 	)
+	bot_row.add_child(_kind)
+
+	var bot_spacer := Control.new()
+	bot_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bot_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bot_row.add_child(bot_spacer)
+
 	_old = _chip("Hold to see the pen without your changes")
 	_old.text = "Original"
 	_old.button_down.connect(func():
@@ -69,17 +125,57 @@ func _init() -> void:
 		_shows_old = false
 		refresh()
 	)
+	bot_row.add_child(_old)
 
 
 func _chip(tip: String) -> Button:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
 	b.tooltip_text = tip
-	b.add_theme_font_size_override("font_size", 12)
-	b.custom_minimum_size = Vector2(64, 30 if UiIcons.touch_ui() else 24)
-	b.modulate.a = 0.85
-	add_child(b)
+	b.add_theme_font_size_override("font_size", 11)
+	b.custom_minimum_size = Vector2(0, 28 if UiIcons.touch_ui() else 23)
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	return b
+
+
+func _style_chips() -> void:
+	var light_paper := paper.get_luminance() > 0.5
+	var rad := mini(int(pal.get("btn_radius", 6)), 8)
+	var bg := Color(1, 1, 1, 0.78) if light_paper else Color(0.08, 0.09, 0.12, 0.72)
+	var bg_h := Color(1, 1, 1, 0.94) if light_paper else Color(0.14, 0.16, 0.22, 0.9)
+	var bd := Color(0, 0, 0, 0.14) if light_paper else Color(1, 1, 1, 0.18)
+	var fg := Color(0.1, 0.12, 0.16, 0.88) if light_paper else Color(0.95, 0.96, 0.98, 0.92)
+	var make_sb := func(c: Color, b: Color) -> StyleBoxFlat:
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb.bg_color = c
+		sb.border_color = b
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(rad)
+		sb.content_margin_left = 8
+		sb.content_margin_right = 8
+		sb.content_margin_top = 2
+		sb.content_margin_bottom = 2
+		return sb
+	var norm: StyleBoxFlat = make_sb.call(bg, bd)
+	var hov: StyleBoxFlat = make_sb.call(bg_h, Color(pal.get("accent", Color.SKY_BLUE), 0.55))
+	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
+	var prs: StyleBoxFlat = make_sb.call(Color(acc, 0.25), acc)
+	for b: Button in [_clear, _kind, _old]:
+		b.add_theme_stylebox_override("normal", norm)
+		b.add_theme_stylebox_override("hover", hov)
+		b.add_theme_stylebox_override("pressed", prs)
+		b.add_theme_color_override("font_color", fg)
+		b.add_theme_color_override("font_hover_color", fg)
+		b.add_theme_color_override("font_pressed_color", fg)
+	var bsb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	bsb.bg_color = Color(acc, 0.92)
+	bsb.set_corner_radius_all(rad)
+	bsb.content_margin_left = 8
+	bsb.content_margin_right = 8
+	bsb.content_margin_top = 2
+	bsb.content_margin_bottom = 2
+	_old_badge.add_theme_stylebox_override("panel", bsb)
+	_old_badge_lbl.add_theme_color_override("font_color", Color(0.08, 0.08, 0.1) if acc.get_luminance() > 0.55 else Color.WHITE)
 
 
 # Strokes that show more than a wave does: how pressure works, what happens where lines cross.
@@ -135,7 +231,10 @@ func _draw() -> void:
 	sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))
 	if int(pal.get("border_w", 1)) > 1:
 		sb.border_color = pal["border"]
-		sb.set_border_width_all(2)
+		sb.set_border_width_all(int(pal.get("border_w", 2)))
+	else:
+		sb.border_color = Color(pal.get("border", Color(0.5, 0.5, 0.5)), 0.35)
+		sb.set_border_width_all(1)
 	draw_style_box(sb, Rect2(Vector2.ZERO, size))
 
 
@@ -146,15 +245,15 @@ func show_preset(p: Dictionary) -> void:
 
 func refresh() -> void:
 	queue_redraw()
+	_style_chips()
 	_clear.visible = not tracks.is_empty()
-	_clear.position = Vector2(size.x - 58, 5)
-	_hint.visible = can_draw and tracks.is_empty() and size.x > 420.0
+	_hint.visible = can_draw and tracks.is_empty() and not _shows_old and size.x >= 250.0
+	_old_badge.visible = can_draw and _shows_old and not original.is_empty()
 	_kind.text = SAMPLES[sample]
-	_kind.visible = can_draw and size.y > 66.0
-	_kind.position = Vector2(6, size.y - _kind.size.y - 6)
-	_old.visible = can_draw and not original.is_empty() and size.y > 66.0
-	_old.position = Vector2(size.x - _old.size.x - 6, size.y - _old.size.y - 6)
-	_hint.add_theme_color_override("font_color", Color(0, 0, 0, 0.4) if paper.get_luminance() > 0.5 else Color(1, 1, 1, 0.45))
+	_kind.visible = can_draw and size.y >= 62.0
+	_old.text = "Hold: Original" if size.x >= 380.0 else "Original"
+	_old.visible = can_draw and not original.is_empty() and size.y >= 62.0
+	_hint.add_theme_color_override("font_color", Color(0, 0, 0, 0.42) if paper.get_luminance() > 0.5 else Color(1, 1, 1, 0.48))
 	var p := original if _shows_old and not original.is_empty() else preset
 	var pp := paper
 	var dk := dark

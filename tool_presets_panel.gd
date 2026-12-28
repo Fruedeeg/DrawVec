@@ -612,7 +612,7 @@ static func stroke_along(pts: PackedVector2Array, raws: PackedFloat32Array, vs: 
 		run += d.length()
 		var v := vs[i]
 		var tilt := tilts[i]
-		var p := PenDynamics.map_pressure(raw, curve)
+		var p := PenDynamics.shape_pressure(raw, curve)
 		var tw := PenDynamics.compute_width(size, mode, strength, min_p, use_p, p, true, v, ang, tilt, float(st.get("nib_angle_deg", 45.0)), curv, (v - last_v) * 60.0, run, 0.0, false, st.get("width_mix", {}))
 		last_v = v
 		w = tw if w < 0.0 else clampf(tw, w - slope * d.length(), w + slope * d.length())

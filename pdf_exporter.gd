@@ -6,7 +6,8 @@ extends RefCounted
 ##   PDFExporter.export_canvas_to_pdf(canvas, "/path/to/out.pdf", {"mode": "auto", "include_background": true})
 
 const PaintPictures := preload("res://paint_pictures.gd")
-const PAINT_SHARP := 2.5              # pixels per unit of the page, for painted strokes
+const LayerStack := preload("res://layer_stack.gd")
+const Tuning := preload("res://tuning.gd")
 
 const A4_W_PT := 595.28
 const A4_H_PT := 841.89
@@ -94,6 +95,9 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var seen_gs: Dictionary = {}
 		var grain := {"writer": writer, "pics": grain_pics, "names": {}, "res": [] as Array[String]}
 
+		var form_res := -1
+		var form_xobjs: Array[String] = []
+		var form_gs: Array[String] = []
 		var parts := PackedStringArray()
 		parts.append("q\n0 0 %.3f %.3f re W n\n" % [page_w, page_h])
 
@@ -111,6 +115,8 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var to_paint := {}
 		var inks: Array = []
 		for item in canvas.draw_order:
+			if not canvas.is_item_visible(item):
+				continue
 			if item is Stroke and not item.is_highlighter and item.bounds.intersects(world_rect):
 				inks.append(item)
 				if not painted.has(item) and item.is_rich():
@@ -120,116 +126,253 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 			elif item is NoteText and item.get_bounds().intersects(world_rect):
 				inks.append(item)
 		if not to_paint.is_empty():
-			var sets := PaintPictures.groups(inks, func(s: Stroke) -> bool: return to_paint.has(s))
-			await PaintPictures.take(canvas, sets, PAINT_SHARP, func(strokes: Array, area: Rect2, rgb: Image, alpha: Image) -> void:
+			var sets: Array = []
+			for ly: Dictionary in canvas.layers:
+				var mine := inks if canvas.layers.size() == 1 else inks.filter(func(it: Object) -> bool: return canvas.item_layer_id(it) == ly["id"])
+				sets.append_array(PaintPictures.groups(mine, func(s: Stroke) -> bool: return to_paint.has(s)))
+			await PaintPictures.take(canvas, sets, Tuning.pdf_paint, func(strokes: Array, area: Rect2, rgb: Image, alpha: Image) -> void:
 				# The whole group is drawn where its last stroke belongs.
 				for s: Stroke in strokes:
 					painted[s] = {}
 				painted[strokes[-1]] = {"name": "/Pt%d" % painted.size(), "id": _add_paint_picture(writer, rgb, alpha), "area": area, "glaze": alpha == null}
 			)
 
-		# 1. Background highlighters (hl_layer < 0)
-		for item in canvas.draw_order:
-			if item is Stroke:
-				var s: Stroke = item
-				if s.is_highlighter and s.hl_layer < 0 and s.bounds.intersects(world_rect):
-					hl_form_counter += 1
-					var form_name := "/HL%d" % hl_form_counter
-					var form_id := _build_highlighter_form_xobj(writer, s)
-					if form_id != -1:
-						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
-						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
-						gs_counter = int(gs_info["next_counter"])
-						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
-
-		# 2. Images & imported PDF pages
-		for item in canvas.draw_order:
-			if item is NoteImage:
-				var img_item: NoteImage = item
-				if not img_item.get_bounds().intersects(world_rect):
-					continue
-				var xinfo: Dictionary
-				if image_xobj_cache.has(img_item):
-					xinfo = image_xobj_cache[img_item]
-				else:
-					img_counter += 1
-					var xid := _build_image_xobj(writer, img_item, canvas)
-					if xid == -1:
+		if canvas._uses_multi_layer_render():
+			# Imported PDF pages sit below all drawing layers.
+			for item in canvas.draw_order:
+				if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+					var pdf_item: NoteImage = item
+					if not pdf_item.get_bounds().intersects(world_rect):
 						continue
-					xinfo = {"name": "/Im%d" % img_counter, "id": xid}
-					image_xobj_cache[img_item] = xinfo
-				var xname: String = xinfo["name"]
-				if not seen_xobj.has(xname):
-					seen_xobj[xname] = true
-					page_xobjs.append("%s %d 0 R" % [xname, int(xinfo["id"])])
-				_emit_image_draw(parts, img_item, xname)
-
-		# 3. Middle highlighters (hl_layer == 0, Mixbox pigment mixing + Multiply blend)
-		var hl_res := _emit_middle_highlighters_mixbox(
-			writer, canvas, world_rect, parts, page_xobjs,
-			gs_cache, seen_gs, page_gs, hl_form_counter, img_counter, gs_counter
-		)
-		hl_form_counter = int(hl_res["hl_counter"])
-		img_counter = int(hl_res["img_counter"])
-		gs_counter = int(hl_res["gs_counter"])
-
-		# 4. Regular ink strokes & vector rich text (in draw_order)
-		var item_no := 0
-		for item in canvas.draw_order:
-			item_no += 1
-			if tick.is_valid() and Time.get_ticks_msec() - last_tick > 60:
-				if not await tick.call((page_no + float(item_no) / canvas.draw_order.size()) / pages.size()):
-					return STOPPED
-				last_tick = Time.get_ticks_msec()
-			if item is Stroke:
-				var s: Stroke = item
-				if not s.is_highlighter and s.bounds.intersects(world_rect):
-					var ftris := s.ensure_fill_tris()
-					if not ftris.is_empty():
-						var fgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.fill_alpha, false, gs_counter)
-						gs_counter = int(fgs["next_counter"])
-						parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
-						_emit_tris(parts, ftris)
-						parts.append("Q\n")
-					if painted.has(s) and painted[s].is_empty():
-						pass
-					elif painted.has(s):
-						var pic: Dictionary = painted[s]
-						page_xobjs.append("%s %d 0 R" % [pic["name"], pic["id"]])
-						var pgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, pic["glaze"], gs_counter)
-						gs_counter = int(pgs["next_counter"])
-						var a: Rect2 = pic["area"]
-						parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [pgs["name"], a.size.x, -a.size.y, a.position.x, a.end.y, pic["name"]])
-					elif s.is_rich():
-						s.ensure_tris()
-						var alphas := {}
-						for step in range(1, 49):
-							alphas[step] = ""
-						for step: int in alphas:
-							var ags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
-							gs_counter = int(ags["next_counter"])
-							alphas[step] = ags["name"]
-						_emit_rich_stroke(parts, s, alphas, grain)
+					var pxinfo: Dictionary
+					if image_xobj_cache.has(pdf_item):
+						pxinfo = image_xobj_cache[pdf_item]
 					else:
-						_emit_solid_stroke(parts, s)
-			elif item is NoteText:
-				var txt: NoteText = item
-				if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
-					_emit_note_text(parts, txt)
+						img_counter += 1
+						var pxid := _build_image_xobj(writer, pdf_item, canvas)
+						if pxid == -1:
+							continue
+						pxinfo = {"name": "/Im%d" % img_counter, "id": pxid}
+						image_xobj_cache[pdf_item] = pxinfo
+					var pxname: String = pxinfo["name"]
+					if not seen_xobj.has(pxname):
+						seen_xobj[pxname] = true
+						page_xobjs.append("%s %d 0 R" % [pxname, int(pxinfo["id"])])
+					_emit_image_draw(parts, pdf_item, pxname)
 
-		# 5. Top highlighters (hl_layer > 0)
-		for item in canvas.draw_order:
-			if item is Stroke:
-				var s: Stroke = item
-				if s.is_highlighter and s.hl_layer > 0 and s.bounds.intersects(world_rect):
-					hl_form_counter += 1
-					var form_name := "/HL%d" % hl_form_counter
-					var form_id := _build_highlighter_form_xobj(writer, s)
-					if form_id != -1:
-						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
-						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
-						gs_counter = int(gs_info["next_counter"])
-						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+			const PDF_BM := ["/Normal", "/Multiply", "/Screen", "/Screen", "/Overlay", "/Darken", "/Lighten",
+				"/SoftLight", "/HardLight", "/ColorDodge", "/ColorBurn", "/Difference", "/Hue", "/Saturation", "/Color", "/Luminosity"]
+			var by_layer := {}
+			for item in canvas.draw_order:
+				if not (item is NoteImage and (item as NoteImage).is_pdf_document_page()):
+					var of_item := canvas.item_layer_id(item)
+					if not by_layer.has(of_item):
+						by_layer[of_item] = []
+					by_layer[of_item].append(item)
+			var page_parts := parts
+			var base_form := -1
+			for li in canvas.layers.size():
+				var ly_d: Dictionary = canvas.layers[li]
+				var lid := str(ly_d["id"])
+				var clips: bool = li > 0 and bool(ly_d["clip_below"])
+				if not clips:
+					base_form = -1
+				var lop := clampf(float(ly_d["opacity"]), 0.0, 1.0)
+				if not canvas.is_layer_visible(lid) or lop <= 0.002 or (clips and base_form < 0):
+					continue
+				var lbm_idx := clampi(int(ly_d["blend_mode"]), 0, PDF_BM.size() - 1)
+				var is_base: bool = li + 1 < canvas.layers.size() and bool(canvas.layers[li + 1]["clip_below"])
+				# Anything special about a layer counts for it as a whole, so it becomes a form first.
+				var whole := lop < 0.999 or lbm_idx != 0 or clips or is_base
+				parts = PackedStringArray() if whole else page_parts
+				var in_order: Array = []
+				for p: int in [LayerStack.BG, LayerStack.PICS, LayerStack.MID, LayerStack.INK, LayerStack.TOP]:
+					in_order.append_array((by_layer.get(lid, []) as Array).filter(func(it: Object) -> bool: return LayerStack.pass_of(it) == p))
+				for item in in_order:
+					if item is NoteImage:
+						var li_img: NoteImage = item
+						if not li_img.get_bounds().intersects(world_rect):
+							continue
+						var lxinfo: Dictionary
+						if image_xobj_cache.has(li_img):
+							lxinfo = image_xobj_cache[li_img]
+						else:
+							img_counter += 1
+							var lxid := _build_image_xobj(writer, li_img, canvas)
+							if lxid == -1:
+								continue
+							lxinfo = {"name": "/Im%d" % img_counter, "id": lxid}
+							image_xobj_cache[li_img] = lxinfo
+						var lxname: String = lxinfo["name"]
+						if not seen_xobj.has(lxname):
+							seen_xobj[lxname] = true
+							page_xobjs.append("%s %d 0 R" % [lxname, int(lxinfo["id"])])
+						_emit_image_draw(parts, li_img, lxname)
+					elif item is Stroke:
+						var ls: Stroke = item
+						if not ls.bounds.intersects(world_rect):
+							continue
+						if ls.is_highlighter:
+							hl_form_counter += 1
+							var lfn := "/HL%d" % hl_form_counter
+							var lfid := _build_highlighter_form_xobj(writer, ls)
+							if lfid != -1:
+								page_xobjs.append("%s %d 0 R" % [lfn, lfid])
+								var hgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, ls.opacity, not whole, gs_counter)
+								gs_counter = int(hgs["next_counter"])
+								parts.append("q %s gs %s Do Q\n" % [hgs["name"], lfn])
+						else:
+							var lftris := ls.ensure_fill_tris()
+							if not lftris.is_empty():
+								var lfgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, ls.fill_alpha, false, gs_counter)
+								gs_counter = int(lfgs["next_counter"])
+								parts.append("q %s gs %.3f %.3f %.3f rg\n" % [lfgs["name"], ls.color.r, ls.color.g, ls.color.b])
+								_emit_tris(parts, lftris)
+								parts.append("Q\n")
+							if painted.has(ls) and painted[ls].is_empty():
+								pass
+							elif painted.has(ls):
+								var lpic: Dictionary = painted[ls]
+								page_xobjs.append("%s %d 0 R" % [lpic["name"], lpic["id"]])
+								var lpgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, lpic["glaze"], gs_counter)
+								gs_counter = int(lpgs["next_counter"])
+								var la: Rect2 = lpic["area"]
+								parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [lpgs["name"], la.size.x, -la.size.y, la.position.x, la.end.y, lpic["name"]])
+							elif ls.is_rich():
+								ls.ensure_tris()
+								var lalphas := {}
+								for step in range(1, 49):
+									var lags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
+									gs_counter = int(lags["next_counter"])
+									lalphas[step] = lags["name"]
+								_emit_rich_stroke(parts, ls, lalphas, grain)
+							else:
+								_emit_solid_stroke(parts, ls)
+					elif item is NoteText:
+						var ltxt: NoteText = item
+						if not ltxt.text.is_empty() and ltxt.get_bounds().intersects(world_rect):
+							_emit_note_text(parts, ltxt)
+				if not whole:
+					page_parts = parts
+					continue
+				var form := "".join(parts).to_ascii_buffer().compress(FileAccess.COMPRESSION_DEFLATE)
+				if form_res < 0:
+					form_res = writer.reserve_obj()
+				var form_id := writer.add_stream_obj("<< /Type /XObject /Subtype /Form /BBox [%.2f %.2f %.2f %.2f] /Group << /Type /Group /S /Transparency /I true >> /Resources %d 0 R /Filter /FlateDecode /Length %d >>" % [
+					world_rect.position.x, world_rect.position.y, world_rect.end.x, world_rect.end.y, form_res, form.size()], form)
+				form_xobjs.append("/Ly%d %d 0 R" % [li, form_id])
+				if clips:
+					var mask_id := writer.add_dict_obj("<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >>" % base_form)
+					form_gs.append("/Lm%d %d 0 R" % [li, mask_id])
+				else:
+					base_form = form_id
+				var ly_gs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, lop, false, gs_counter, PDF_BM[lbm_idx])
+				gs_counter = int(ly_gs["next_counter"])
+				page_parts.append("q %s%s gs /Ly%d Do Q\n" % ["/Lm%d gs " % li if clips else "", ly_gs["name"], li])
+			parts = page_parts
+		else:
+			# 1. Background highlighters (hl_layer < 0)
+			for item in canvas.draw_order:
+				if item is Stroke:
+					var s: Stroke = item
+					if s.is_highlighter and s.hl_layer < 0 and s.bounds.intersects(world_rect):
+						hl_form_counter += 1
+						var form_name := "/HL%d" % hl_form_counter
+						var form_id := _build_highlighter_form_xobj(writer, s)
+						if form_id != -1:
+							page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+							var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+							gs_counter = int(gs_info["next_counter"])
+							parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+
+			# 2. Images & imported PDF pages
+			for item in canvas.draw_order:
+				if item is NoteImage:
+					var img_item: NoteImage = item
+					if not img_item.get_bounds().intersects(world_rect):
+						continue
+					var xinfo: Dictionary
+					if image_xobj_cache.has(img_item):
+						xinfo = image_xobj_cache[img_item]
+					else:
+						img_counter += 1
+						var xid := _build_image_xobj(writer, img_item, canvas)
+						if xid == -1:
+							continue
+						xinfo = {"name": "/Im%d" % img_counter, "id": xid}
+						image_xobj_cache[img_item] = xinfo
+					var xname: String = xinfo["name"]
+					if not seen_xobj.has(xname):
+						seen_xobj[xname] = true
+						page_xobjs.append("%s %d 0 R" % [xname, int(xinfo["id"])])
+					_emit_image_draw(parts, img_item, xname)
+
+			# 3. Middle highlighters (hl_layer == 0, Mixbox pigment mixing + Multiply blend)
+			var hl_res := _emit_middle_highlighters_mixbox(
+				writer, canvas, world_rect, parts, page_xobjs,
+				gs_cache, seen_gs, page_gs, hl_form_counter, img_counter, gs_counter
+			)
+			hl_form_counter = int(hl_res["hl_counter"])
+			img_counter = int(hl_res["img_counter"])
+			gs_counter = int(hl_res["gs_counter"])
+
+			# 4. Regular ink strokes & vector rich text (in draw_order)
+			var item_no := 0
+			for item in canvas.draw_order:
+				item_no += 1
+				if tick.is_valid() and Time.get_ticks_msec() - last_tick > 60:
+					if not await tick.call((page_no + float(item_no) / canvas.draw_order.size()) / pages.size()):
+						return STOPPED
+					last_tick = Time.get_ticks_msec()
+				if item is Stroke:
+					var s: Stroke = item
+					if not s.is_highlighter and s.bounds.intersects(world_rect):
+						var ftris := s.ensure_fill_tris()
+						if not ftris.is_empty():
+							var fgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.fill_alpha, false, gs_counter)
+							gs_counter = int(fgs["next_counter"])
+							parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
+							_emit_tris(parts, ftris)
+							parts.append("Q\n")
+						if painted.has(s) and painted[s].is_empty():
+							pass
+						elif painted.has(s):
+							var pic: Dictionary = painted[s]
+							page_xobjs.append("%s %d 0 R" % [pic["name"], pic["id"]])
+							var pgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, pic["glaze"], gs_counter)
+							gs_counter = int(pgs["next_counter"])
+							var a: Rect2 = pic["area"]
+							parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [pgs["name"], a.size.x, -a.size.y, a.position.x, a.end.y, pic["name"]])
+						elif s.is_rich():
+							s.ensure_tris()
+							var alphas := {}
+							for step in range(1, 49):
+								alphas[step] = ""
+							for step: int in alphas:
+								var ags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
+								gs_counter = int(ags["next_counter"])
+								alphas[step] = ags["name"]
+							_emit_rich_stroke(parts, s, alphas, grain)
+						else:
+							_emit_solid_stroke(parts, s)
+				elif item is NoteText:
+					var txt: NoteText = item
+					if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
+						_emit_note_text(parts, txt)
+
+			# 5. Top highlighters (hl_layer > 0)
+			for item in canvas.draw_order:
+				if item is Stroke:
+					var s: Stroke = item
+					if s.is_highlighter and s.hl_layer > 0 and s.bounds.intersects(world_rect):
+						hl_form_counter += 1
+						var form_name := "/HL%d" % hl_form_counter
+						var form_id := _build_highlighter_form_xobj(writer, s)
+						if form_id != -1:
+							page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+							var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+							gs_counter = int(gs_info["next_counter"])
+							parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
 
 		parts.append("Q\n")
 		var raw_stream := "".join(parts).to_ascii_buffer()
@@ -237,6 +380,16 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var content_id := writer.add_stream_obj("<< /Filter /FlateDecode /Length %d >>" % comp_stream.size(), comp_stream)
 
 		var res_parts := PackedStringArray(["<< /Font ", fonts_dict_str])
+		if form_res >= 0:
+			# The same for the layers, only without the layers themselves.
+			var inner := res_parts.duplicate()
+			inner.append(" /XObject << " + " ".join(page_xobjs) + " >> /ExtGState << " + " ".join(page_gs) + " >>")
+			if not grain["res"].is_empty():
+				inner.append(" /ColorSpace << /CSp [/Pattern /DeviceRGB] >> /Pattern << " + " ".join(grain["res"]) + " >>")
+			inner.append(" >>")
+			writer.set_obj_dict(form_res, "".join(inner))
+			page_xobjs.append_array(form_xobjs)
+			page_gs.append_array(form_gs)
 		if not page_xobjs.is_empty():
 			res_parts.append(" /XObject << " + " ".join(page_xobjs) + " >>")
 		if not page_gs.is_empty():
@@ -269,6 +422,8 @@ static func _compute_content_bounds(canvas: InkCanvas) -> Rect2:
 	var has := false
 	var r := Rect2()
 	for item in canvas.draw_order:
+		if not canvas.is_item_visible(item):
+			continue
 		var ib := Rect2()
 		if item is Stroke:
 			var s: Stroke = item
@@ -1160,9 +1315,10 @@ static func _build_highlighter_form_xobj(writer: _PDFWriter, s: Stroke) -> int:
 	return writer.add_stream_obj(dict, comp)
 
 
-static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Dictionary, page_gs: Array[String], op: float, multiply: bool, counter: int) -> Dictionary:
+static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Dictionary, page_gs: Array[String], op: float, multiply: bool, counter: int, bm_override: String = "") -> Dictionary:
 	var qop := clampf(snappedf(op, 0.01), 0.05, 1.0)
-	var key := ("m_" if multiply else "n_") + ("%.2f" % qop)
+	var bm := bm_override if not bm_override.is_empty() else ("/Multiply" if multiply else "/Normal")
+	var key := bm + "_" + ("%.2f" % qop)
 	var next_c := counter
 	var info: Dictionary
 	if cache.has(key):
@@ -1170,7 +1326,6 @@ static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Di
 	else:
 		next_c += 1
 		var gname := "/GS%d" % next_c
-		var bm := "/Multiply" if multiply else "/Normal"
 		var gid := writer.add_dict_obj("<< /Type /ExtGState /ca %.2f /CA %.2f /BM %s /AIS false >>" % [qop, qop, bm])
 		info = {"name": gname, "id": gid}
 		cache[key] = info

@@ -2154,7 +2154,7 @@ static func _reap_helper_tasks() -> void:
 
 # DVBIN2 caches lacked groups, closed curves and grid dimensions, so they are ignored
 # and the note is read from its JSON instead.
-const NOTE_CACHE_MAGIC := "DVBIN3"
+const NOTE_CACHE_MAGIC := "DVBIN4"
 const JSON_ITEMS_PER_CHUNK := 256
 
 
@@ -2221,7 +2221,9 @@ static func _json_header_plain(snap: Dictionary) -> Dictionary:
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
-		"custom_outline": snap.get("custom_outline", [])
+		"custom_outline": snap.get("custom_outline", []),
+		"layers": snap.get("layers", []),
+		"active_layer_id": str(snap.get("active_layer_id", ""))
 	}
 
 
@@ -2290,7 +2292,8 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			var is_da := bool(fd.get("da", false))
 			var fa := float(fd.get("fa", 0.0))
 			var gid_s := str(fd.get("gid", ""))
-			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or fd.has("tn") or fd.has("lk")
+			var ly_s := str(fd.get("ly", ""))
+			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or (ly_s != "") or fd.has("tn") or fd.has("lk")
 			var flg := (1 if bool(fd.get("hl", false)) else 0) \
 				| (2 if bool(fd.get("hu", false)) else 0) \
 				| (4 if is_da else 0) \
@@ -2309,6 +2312,8 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 					ex["fa"] = fa
 				if gid_s != "":
 					ex["gid"] = gid_s
+				if ly_s != "":
+					ex["ly"] = ly_s
 				if fd.has("lk"):
 					ex["lk"] = fd["lk"]
 					ex["lp"] = fd["lp"]
@@ -2371,6 +2376,8 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
 		"custom_outline": snap.get("custom_outline", []),
+		"layers": snap.get("layers", []),
+		"active_layer_id": str(snap.get("active_layer_id", "")),
 		"s_pts": s_pts,
 		"s_ws": s_ws,
 		"s_offs": s_offs,
@@ -3195,6 +3202,17 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 	var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
 	var s_extras: Dictionary = bin_d.get("s_extras", {})
 	var s_bnds: PackedFloat32Array = bin_d.get("s_bnds", PackedFloat32Array())
+	var hidden_layers := {}
+	var raw_layers: Variant = bin_d.get("layers", d.get("layers", [])) if has_bin else d.get("layers", [])
+	if raw_layers is Array and not (raw_layers as Array).is_empty():
+		var first_lid := str(((raw_layers as Array)[0] as Dictionary).get("id", "")) if (raw_layers as Array)[0] is Dictionary else ""
+		if (raw_layers as Array).any(func(l: Variant) -> bool: return l is Dictionary and str(l.get("id", "")) == "layer_1"):
+			first_lid = "layer_1"
+		for ly_v in raw_layers:
+			if ly_v is Dictionary and not bool((ly_v as Dictionary).get("visible", true)):
+				hidden_layers[str((ly_v as Dictionary).get("id", ""))] = true
+		if hidden_layers.size() > 0 and not first_lid.is_empty():
+			hidden_layers["_default"] = first_lid
 	for pass_i in 3:
 		if has_bin:
 			var todo: Array = []
@@ -3203,6 +3221,11 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 				var hl := (flg & 1) != 0
 				if hl != (pass_i != 1) or (hl and ((((flg >> 4) & 3) - 1 > 0) != (pass_i == 2))):
 					continue
+				if not hidden_layers.is_empty():
+					var ex_h: Dictionary = s_extras.get(si, {}) if (flg & 8) != 0 else {}
+					var sly := str(ex_h.get("ly", hidden_layers.get("_default", "")))
+					if hidden_layers.has(sly):
+						continue
 				if s_bnds.size() >= n_ink * 4:
 					var sb := Rect2(s_bnds[si * 4], s_bnds[si * 4 + 1], s_bnds[si * 4 + 2], s_bnds[si * 4 + 3])
 					if has_clip and not sb.intersects(clip_rect):
@@ -4034,7 +4057,8 @@ func _on_texts_indexed(found: Dictionary) -> void:
 
 func _create_note_now() -> void:
 	var dst := selected_manager_notebook
-	var title := _unique_note_title(dst, "New Note")
+	var by_day: String = load("res://note_workspace.gd").name_for_new_note()
+	var title := _unique_note_title(dst, by_day if by_day != "" else "New Note")
 	ensure_note_created(dst, title)
 	close_manager(true)
 	new_note_created.emit(dst, title)

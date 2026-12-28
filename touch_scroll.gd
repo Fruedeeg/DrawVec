@@ -109,8 +109,15 @@ func _press(p: Vector2) -> void:
 # Something to draw on, like a curve, keeps every drag for itself.
 func _keeps(root: Node, p: Vector2) -> bool:
 	for ch in root.get_children():
-		if ch is Control and (ch as Control).visible and (ch.has_meta("no_scroll") and (ch as Control).get_global_rect().has_point(p) or _keeps(ch, p)):
-			return true
+		if ch is Control and (ch as Control).visible:
+			if ch.has_meta("no_scroll") and (ch as Control).get_global_rect().has_point(p):
+				return true
+			if ch is ScrollContainer and (ch as Control).get_global_rect().has_point(p):
+				var sb := (ch as ScrollContainer).get_v_scroll_bar()
+				if sb != null and sb.max_value > sb.page:
+					return true
+			if _keeps(ch, p):
+				return true
 	return false
 
 

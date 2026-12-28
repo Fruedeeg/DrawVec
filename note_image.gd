@@ -11,6 +11,7 @@ var is_pdf_page: bool = false
 var pdf_page_index: int = 0
 var pdf_doc_id: String = ""
 var group_id: String = ""
+var layer_id: String = ""
 # How a dark page shows it. Stickers keep their colors: a face turned inside out is no fun.
 # Bare lines and arrows are ink, and turn light like ink does.
 enum Look { AS_SET, KEEP, LIKE_INK }
@@ -184,6 +185,8 @@ func to_dict() -> Dictionary:
 		d["page"] = pdf_page_index
 	if not group_id.is_empty():
 		d["gid"] = group_id
+	if not layer_id.is_empty():
+		d["ly"] = layer_id
 	if dark_look != Look.AS_SET:
 		d["look"] = dark_look
 	return d
@@ -198,6 +201,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.pdf_page_index = int(d.get("page", 0))
 	item.pdf_doc_id = str(d.get("pdf_doc", ""))
 	item.group_id = str(d.get("gid", ""))
+	item.layer_id = str(d.get("ly", ""))
 	item.dark_look = clampi(int(d.get("look", 0)), 0, 2) as Look
 
 	# 1. Load by file reference

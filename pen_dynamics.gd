@@ -2,6 +2,7 @@ class_name PenDynamics
 extends RefCounted
 
 const Tuning := preload("res://tuning.gd")
+const Curves := preload("res://curves.gd")
 const Brush := preload("res://ink_brush.gd")
 
 enum Mode {
@@ -641,7 +642,6 @@ const STYLES := [
 	{"name": "Ruling Pen", "cat": "Calligraphy", "brush_size": 10.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.5, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 55.0, "nib_thin": 0.09, "rough": 1.2, "edge_len": 0.5, "skip": 0.25, "rail": 0.4, "pool": 0.3}, "tip": "Wild strokes with splashes"},
 	{"name": "Folded Pen", "cat": "Calligraphy", "brush_size": 14.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.8, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 70.0, "nib_thin": 0.05, "rough": 0.7, "edge_len": 0.4, "parch": 0.35, "hairs": 12, "by": {"parch": [["speed", 0.85, 0.0, [0, 0.15, 0.5, 0.85, 1]]]}}, "tip": "Cut from a can: thin edge, wide belly"},
 	{"name": "Dry Broad Nib", "cat": "Calligraphy", "brush_size": 14.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.2, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 40.0, "nib_thin": 0.05, "tooth": 0.9, "melt": 0.12, "grit_kind": 4, "grit_size": 0.8, "streak": 0.4, "hairs": 18, "by": {"opacity": [["speed", -0.55, 0.0]]}}, "tip": "Nearly empty, the paper shows"},
-	{"name": "Turning Nib", "cat": "Calligraphy", "brush_size": 9.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 360.0, "nib_thin": 0.07, "by": {"nib_turn": [["lean", 1.0, 0.0]]}}, "tip": "The nib turns with your pencil"},
 	{"name": "Carved Letters", "cat": "Calligraphy", "brush_size": 13.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 35.0, "nib_thin": 0.06, "relief": 0.9, "gloss": 0.15, "skin": 0.35}, "tip": "As if cut and raised in stone"},
 	{"name": "Bleeding", "cat": "Ink", "brush_size": 6.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.5, "pen_look": {"body": 8, "build": 1.0, "seep": 0.9, "feather": 0.5, "wet": 0.2}, "tip": "Ink on blotting paper"},
 	{"name": "Wet Paper Ink", "cat": "Ink", "brush_size": 3.6, "width_dynamics_mode": 0, "width_dynamics_strength": 0.5, "pen_look": {"body": 8, "build": 1.0, "feather": 1.1, "seep": 0.45, "rough": 0.1}, "tip": "Creeps into damp paper"},
@@ -756,6 +756,26 @@ const STYLES := [
 	{"name": "Mop Blender", "cat": "Mixing", "brush_size": 60.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "pick": 1.0, "paint": 0.0, "build": 0.5, "drag": 2.5, "soft": 0.95, "opacity": 0.8, "by": {"opacity": [["pressure", 0.4, 0.0]]}}, "tip": "Large and very soft, melts edges away"},
 	{"name": "Soft Mixer", "cat": "Mixing", "brush_size": 36.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "pick": 0.8, "paint": 0.35, "build": 0.4, "drag": 5.0, "soft": 1.0, "opacity": 0.6, "by": {"opacity": [["pressure", 0.8, 0.0]]}}, "tip": "An airbrush that blends in your color"},
 	{"name": "Wet Mixer", "cat": "Mixing", "brush_size": 28.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.4, "pen_look": {"body": 8, "glaze": 1, "pick": 0.85, "paint": 0.4, "stay": 15, "opacity": 0.55, "rewet": 0.5, "drag": 7.0, "bleed": 0.35, "soft": 0.3, "cloud": 0.25, "wet": 0.5}, "tip": "Your color runs into watercolor, dry or wet"},
+	{"name": "Turning Nib", "cat": "Calligraphy", "brush_size": 9.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 40.0, "nib_thin": 0.07, "steer": 3, "rough": 0.03, "edge_len": 0.4}, "tip": "Turns with the way you hold the pen"},
+	{"name": "Turning Flat", "cat": "Paint", "brush_size": 30.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.2, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 45.0, "nib_thin": 0.14, "steer": 3, "streak": 0.4, "hairs": 30, "rough": 0.1, "edge_len": 0.5, "relief": 0.3, "lip": 0.2}, "tip": "Flat brush that turns with the way you hold it"},
+	{"name": "Gilded Ink", "cat": "Calligraphy", "also": "Ink", "brush_size": 8.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.15, "pen_look": {"body": 8, "build": 1.0, "nib": 1, "nib_turn": 42.0, "nib_thin": 0.08, "pool": 0.45, "wet": 0.2, "more": [{"body": 8, "build": 1.0, "nib": 1, "nib_turn": 42.0, "nib_thin": 0.12, "foil": 1.0, "relief": 0.3, "gloss": 0.5, "wide": 1.32, "under": 1, "ink": "d4af37"}]}, "tip": "Broad nib ink framed in gleaming gold leaf"},
+	{"name": "Sumi Wash & Ink", "cat": "Ink", "also": "Watercolor", "brush_size": 7.0, "width_dynamics_mode": 20, "width_dynamics_strength": 0.8, "stroke_taper_mode": 5, "stroke_taper_strength": 0.7, "pen_look": {"body": 8, "build": 1.0, "rough": 0.14, "hairs": 12, "parch": 0.18, "by": {"parch": [["speed", 0.7, 0.0]]}, "more": [{"body": 8, "glaze": 1, "opacity": 0.32, "bleed": 0.55, "cloud": 0.45, "soft": 0.6, "stay": 20, "wide": 2.8, "under": 1}]}, "tip": "Crisp sumi ink gliding over a wet wash"},
+	{"name": "Watercolor & Pencil", "cat": "Watercolor", "also": "Sketching", "brush_size": 18.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.4, "pen_look": {"body": 8, "glaze": 1, "opacity": 0.52, "stay": 25, "wet": 0.55, "bleed": 0.35, "cloud": 0.35, "settle": 0.4, "split": 0.35, "more": [{"body": 8, "build": 1.0, "wide": 0.16, "offset": 0.36, "tooth": 1.0, "melt": 0.5, "grit_size": 0.4, "opacity": 0.72, "wiggle": 0.25, "wiggle_len": 7.0, "ink": "2b2d38"}]}, "tip": "Pigment-splitting wash paired with a loose pencil line"},
+	{"name": "Iridescent Oil", "cat": "Paint", "also": "Colorful", "brush_size": 28.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.35, "pen_look": {"body": 8, "build": 1.0, "relief": 0.85, "lip": 0.6, "gloss": 0.9, "streak": 0.55, "hairs": 22, "marble": 0.65, "pick": 0.45, "paint": 0.85, "drag": 5.0, "more": [{"body": 8, "build": 1.0, "wide": 0.65, "foil": 0.75, "opacity": 0.48, "tint": 1.0, "grad": [[0.0, "a5f3fc"], [0.33, "f0abfc"], [0.66, "fde68a"], [1.0, "a5f3fc"]], "by": {"tint": [["angle", 1.0, 0.0]]}}]}, "tip": "Impasto oil topped with angle-shifting pearl foil"},
+	{"name": "Impasto Palette", "cat": "Paint", "brush_size": 32.0, "width_dynamics_mode": 5, "width_dynamics_strength": 0.7, "nib_angle_deg": 55.0, "pen_look": {"body": 8, "build": 1.0, "knife": 1.0, "relief": 0.95, "lip": 0.85, "tear": 0.35, "marble": 0.7, "pick": 0.55, "paint": 0.85, "drag": 10.0, "hair_tint": 0.45, "more": [{"body": 8, "build": 1.0, "wide": 1.25, "under": 1, "tooth": 0.9, "melt": 0.25, "grit_kind": 2, "grit_size": 1.2, "opacity": 0.55, "ink": "2"}]}, "tip": "Sculpted palette knife over raw canvas scumble"},
+	{"name": "Bioluminescence", "cat": "Glow", "also": "Nature", "brush_size": 12.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.4, "pen_look": {"body": 8, "soft": 0.4, "glow": 1.8, "tint": 1.0, "grad": [[0.0, "e0ffff"], [0.45, "22d3ee"], [1.0, "818cf8"]], "by": {"tint": [["drift", 1.0, 0.0]]}, "drift_len": 10.0, "more": [{"body": 8, "soft": 1.0, "wide": 3.4, "opacity": 0.38, "under": 1, "tint": 1.0, "grad": [[0.0, "0d9488"], [1.0, "4f46e5"]], "by": {"tint": [["drift", 1.0, 0.0]]}}, {"body": 2, "shape": 0, "size": 0.22, "gap": 1.1, "amount": 3, "scatter": 1.6, "size_rand": 0.8, "soft": 0.8, "ink": "e0ffff"}]}, "tip": "Glowing cyan-violet trail with drifting spores"},
+	{"name": "Prism Plasma", "cat": "Glow", "also": "Digital", "brush_size": 10.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "stroke_taper_mode": 3, "pen_look": {"body": 8, "soft": 0.5, "opacity": 0.95, "tint": 1.0, "grad": [[0.0, "f43f5e"], [0.5, "38bdf8"], [1.0, "facc15"]], "by": {"tint": [["fade", 1.0, 0.0]]}, "fade_len": 45.0, "more": [{"body": 8, "soft": 1.0, "wide": 3.2, "opacity": 0.36, "under": 1}, {"body": 10, "threads": 9, "line": 0.04, "pull": 0.22, "swing": 0.85, "chaos": 0.8, "wide": 1.6, "ink": "2", "opacity": 0.75}, {"body": 8, "wide": 0.32, "ink": "ffffff", "soft": 0.25}]}, "tip": "Triple-layer beam with crackling plasma arcs"},
+	{"name": "Stained Glass", "cat": "Craft", "also": "Colorful", "brush_size": 16.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "build": 1.0, "foil": 0.35, "gloss": 0.9, "cloud": 0.35, "tint": 1.0, "grad": [[0.0, "2563eb"], [0.33, "10b981"], [0.66, "f59e0b"], [1.0, "e11d48"]], "by": {"tint": [["drift", 1.0, 0.0]]}, "drift_len": 10.0, "more": [{"body": 8, "build": 1.0, "wide": 1.48, "under": 1, "ink": "1a1c22", "relief": 0.65, "gloss": 0.35}]}, "tip": "Jewel-toned glass framed in raised dark lead"},
+	{"name": "Embroidered Ribbon", "cat": "Craft", "also": "Patterns", "brush_size": 16.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "ink_color2": "475569", "pen_look": {"body": 8, "build": 1.0, "craft": 1, "relief": 0.45, "more": [{"body": 8, "build": 1.0, "wide": 1.45, "under": 1, "foil": 0.35, "cap": 1, "streak": 0.15, "hairs": 24, "ink": "2"}, {"body": 8, "build": 1.0, "wide": 0.18, "foil": 0.9, "ink": "e6c25a"}]}, "tip": "Satin stitch over a cloth band with gold thread"},
+	{"name": "Starlit Nebula", "cat": "Glow", "also": "Spray", "brush_size": 34.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 8, "soft": 1.0, "bleed": 0.8, "cloud": 0.85, "opacity": 0.34, "tint": 1.0, "grad": [[0.0, "4c1d95"], [0.45, "db2777"], [1.0, "06b6d4"]], "by": {"tint": [["drift", 1.0, 0.0]]}, "drift_len": 12.0, "more": [{"body": 8, "soft": 0.9, "opacity": 0.3, "glitter": 1.0, "wide": 0.9}, {"body": 2, "shape": 19, "size": 0.26, "gap": 1.5, "amount": 2, "scatter": 1.4, "size_rand": 0.85, "ink": "fffbeb"}]}, "tip": "Cosmic cloud veil dusted with twinkling stars"},
+	{"name": "Enchanted Vine", "cat": "Nature", "also": "Craft", "brush_size": 9.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "ink_color2": "f472b6", "pen_look": {"body": 9, "sprout": 2.2, "grow": 2.4, "fork": 1, "tip": 1.3, "shape": 6, "line": 0.24, "curl": 0.45, "chaos": 0.4, "model": 0.65, "more": [{"body": 8, "soft": 0.9, "opacity": 0.2, "wide": 1.9, "under": 1, "ink": "1f2937"}, {"body": 2, "shape": 16, "size": 0.48, "gap": 1.8, "scatter": 0.9, "turn_rand": 1.0, "size_rand": 0.45, "ink": "2", "model": 0.7, "wide": 1.3}]}, "tip": "Branching vine with soft shadow and blossoms"},
+	{"name": "Comic Halftone Ink", "cat": "Ink", "also": "Patterns", "brush_size": 6.0, "width_dynamics_mode": 14, "width_dynamics_strength": 0.8, "stroke_taper_mode": 5, "stroke_taper_strength": 0.8, "pen_look": {"body": 8, "build": 1.0, "rough": 0.04, "more": [{"body": 2, "shape": 0, "snap": 1, "gap": 0.28, "size": 0.24, "offset": 0.55, "wide": 1.8, "under": 1, "opacity": 0.55, "ink": "2"}]}, "tip": "Tapered G-pen with an offset halftone dot shadow"},
+	{"name": "Chalk & Dust", "cat": "Charcoal", "also": "Texture", "brush_size": 18.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.4, "pen_look": {"body": 11, "print": 4, "gap": 0.07, "tooth": 1.0, "melt": 0.18, "grit_kind": 1, "grit_size": 0.8, "opacity": 0.85, "hard": 0.35, "by": {"opacity": [["pressure", 0.7, 0.0]]}, "more": [{"body": 8, "soft": 1.0, "cloud": 0.65, "tooth": 0.85, "grit_kind": 5, "opacity": 0.22, "wide": 2.4, "under": 1}, {"body": 2, "shape": 15, "size": 0.14, "gap": 1.2, "amount": 3, "scatter": 1.2, "size_rand": 0.8, "opacity": 0.55}]}, "tip": "Solid chalk stick with dusty halo and loose crumbs"},
+	{"name": "Woven Tapestry", "cat": "Texture", "also": "Craft", "brush_size": 22.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.3, "pen_look": {"body": 7, "hatch_gap": 0.18, "cross": 1, "line": 0.14, "edge": 0.25, "mix": 0.7, "opacity": 0.85, "more": [{"body": 8, "tooth": 0.95, "grit_kind": 2, "grit_size": 2.2, "opacity": 0.45, "wide": 1.35, "under": 1, "ink": "2"}]}, "tip": "Cross-hatched weave layered on coarse linen"},
+	{"name": "Silk & Gold Thread", "cat": "Threads", "also": "Craft", "brush_size": 20.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.3, "pen_look": {"body": 10, "threads": 26, "line": 0.025, "opacity": 0.48, "pull": 0.18, "swing": 0.78, "flow": 0.45, "mix": 0.75, "more": [{"body": 10, "threads": 3, "line": 0.045, "pull": 0.26, "swing": 0.86, "whirl": 0.25, "ink": "e6b84c", "opacity": 0.9}]}, "tip": "Flowing silk strands entwined with swirling gold"},
+	{"name": "Spider Silk & Dew", "cat": "Webs", "also": "Nature", "brush_size": 2.2, "width_dynamics_mode": 0, "width_dynamics_strength": 0.4, "pen_look": {"body": 6, "web_kind": 3, "web": 42.0, "web_amt": 0.28, "line": 0.35, "web_ink": 0.42, "web_all": 1, "opacity": 0.85, "more": [{"body": 2, "shape": 12, "size": 0.55, "gap": 4.0, "scatter": 0.8, "size_rand": 0.7, "line": 0.18, "ink": "e0f2fe", "opacity": 0.75, "wide": 2.0}]}, "tip": "Delicate lace web sparkling with morning dewdrops"},
+	{"name": "Double Exposure", "cat": "Sketching", "also": "Digital", "brush_size": 10.0, "width_dynamics_mode": 0, "width_dynamics_strength": 0.5, "pen_look": {"body": 8, "build": 1.0, "tooth": 0.75, "melt": 0.45, "rough": 0.2, "opacity": 0.9, "more": [{"body": 8, "build": 1.0, "offset": 0.42, "wiggle": 0.35, "wiggle_len": 10.0, "tooth": 0.8, "opacity": 0.45, "ink": "06b6d4", "under": 1}, {"body": 8, "build": 1.0, "offset": -0.42, "wiggle": 0.4, "wiggle_len": 11.0, "tooth": 0.8, "opacity": 0.45, "ink": "f43f5e", "under": 1}]}, "tip": "Grainy sketch with shifted cyan and rose ghosts"},
+	{"name": "Sakura Breeze", "cat": "Nature", "also": "Watercolor", "brush_size": 18.0, "width_dynamics_mode": 18, "width_dynamics_strength": 0.0, "pen_look": {"body": 2, "shape": 21, "gap": 0.85, "amount": 2, "scatter": 1.4, "size_rand": 0.65, "turn_rand": 1.0, "tint": 1.0, "grad": [[0.0, "f472b6"], [0.55, "fbcfe8"], [1.0, "fff1f2"]], "by": {"tint": [["dab", 1.0, 0.0]]}, "model": 0.65, "shadow": 0.14, "more": [{"body": 8, "glaze": 1, "soft": 0.9, "cloud": 0.4, "opacity": 0.25, "wide": 2.2, "under": 1, "ink": "fbcfe8"}, {"body": 2, "shape": 0, "size": 0.12, "gap": 1.4, "amount": 3, "scatter": 1.7, "ink": "fef08a", "opacity": 0.75}]}, "tip": "Cherry petals drifting through a soft blush mist"},
 ]
 
 
@@ -799,7 +819,7 @@ static func ink_tone(effect: int, strength: float, p: float, speed_px: float, an
 		Ink.PRESSURE:
 			t = 1.0 - smoothstep(0.08, 0.92, p)
 		Ink.SPEED:
-			t = smoothstep(0.05, 0.85, speed_px / Tuning.speed_full)
+			t = smoothstep(0.05, 0.85, pen_speed(speed_px) if _input_tables.has("speed") else speed_px / Tuning.speed_full)
 		Ink.ALONG:
 			t = minf(1.0, dist_px / len_px)
 		Ink.RIPPLE:
@@ -906,10 +926,44 @@ static func own_mix(mix: Dictionary, p: float, speed_t: float, tilt: float, acro
 	return clampf(m, 0.06, 4.0)
 
 
+# What the pen reports goes through these before any tool gets to see it. Empty: as it comes.
+static var input_curves := {}            # "pressure", "tilt", "speed" -> curve
+static var _input_tables := {}
+
+
+static func set_input_curves(d: Variant) -> void:
+	input_curves = {}
+	_input_tables = {}
+	if d is Dictionary:
+		for k: String in ["pressure", "tilt", "speed"]:
+			var c: Array = Curves.tidy(d.get(k))
+			if not c.is_empty():
+				input_curves[k] = c
+				_input_tables[k] = Curves.table(c)
+
+
+static func from_pen(k: String, x: float) -> float:
+	return Curves.at(_input_tables[k], x) if _input_tables.has(k) else x
+
+
+static func pen_pressure(raw_p: float) -> float:
+	return from_pen("pressure", clampf((raw_p - Tuning.pressure_from) / maxf(0.05, Tuning.pressure_to - Tuning.pressure_from), 0.0, 1.0))
+
+
+static func pen_tilt(length: float) -> float:
+	return from_pen("tilt", clampf(length * Tuning.tilt_gain, 0.0, 1.0))
+
+
+static func pen_speed(px: float) -> float:
+	return from_pen("speed", clampf(px / Tuning.speed_full, 0.0, 1.0))
+
+
 static func map_pressure(raw_p: float, curve: int) -> float:
-	if raw_p <= 0.0:
-		return 0.5
-	var p := clampf((raw_p - Tuning.pressure_from) / maxf(0.05, Tuning.pressure_to - Tuning.pressure_from), 0.0, 1.0)
+	return 0.5 if raw_p <= 0.0 else shape_pressure(pen_pressure(raw_p), curve)
+
+
+## The curve of one pen on its own.
+static func shape_pressure(p: float, curve: int) -> float:
 	match curve:
 		PressureCurve.LINEAR_RAW:
 			return p
@@ -1068,9 +1122,9 @@ static func compute_width(
 
 	var p := clampf(pressure, 0.0, 1.0)
 	var eff_min := clampf(min_scale, 0.05, 0.95)
-	var speed_t := clampf(speed_px / Tuning.speed_full, 0.0, 1.0)
+	var speed_t := pen_speed(speed_px)
 	var mult := 1.0
-	tilt *= Tuning.tilt_gain
+	tilt = tilt.normalized() * pen_tilt(tilt.length()) if _input_tables.has("tilt") else tilt * Tuning.tilt_gain
 
 	match mode:
 		Mode.PRESSURE_LINEAR:
@@ -1102,7 +1156,8 @@ static func compute_width(
 			mult = p_base * lerpf(1.0, 2.2, tilt_mag * tilt_mag)
 		Mode.TILT_ROTATION_NIB:
 			var tilt_len := tilt.length()
-			var nib_rad := tilt.angle() if tilt_len > 0.08 else deg_to_rad(nib_angle_deg)
+			# Held as usual, the nib has just the angle it was given.
+			var nib_rad := deg_to_rad(nib_angle_deg) + (tilt.angle() - PI * 0.25 if tilt_len > 0.08 else 0.0)
 			var factor := absf(sin(stroke_angle - nib_rad))
 			var tilt_boost := lerpf(1.0, 1.4, clampf(tilt_len, 0.0, 1.0))
 			mult = lerpf(maxf(0.18, eff_min * 0.6), 1.65 * tilt_boost, factor)

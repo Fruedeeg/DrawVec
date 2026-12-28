@@ -136,6 +136,7 @@ var grid_line_styles: Dictionary = {}   # "r:<idx>" or "c:<idx>" -> {"w": float,
 var cached_extra_color_tris: Array = [] # [{"color": Color, "tris": PackedVector2Array}]
 var extra_color_meshes: Array = []      # [{"color": Color, "mesh": ArrayMesh}]
 var group_id: String = ""
+var layer_id: String = ""
 # Last known positions in the canvas' draw_order / strokes arrays (hints, verified on use).
 var ord_hint := -1
 var st_hint := -1
@@ -415,7 +416,7 @@ func _look_tris(pts: PackedVector2Array, ws: PackedFloat32Array) -> PackedVector
 		var tris: PackedVector2Array = parts[k][0]
 		if parts[k].size() > 5:
 			var a: Array = parts[k][5].arrays()
-			cached_extra_color_tris.append({"color": Color.WHITE, "tris": a[0] if look_m == Transform2D.IDENTITY else look_m * (a[0] as PackedVector2Array), "cols": a[1], "uvs": a[2], "cust": a[3], "idx": a[4], "lift": parts[k][3], "grit": Vector2.ZERO})
+			cached_extra_color_tris.append({"color": Color.WHITE, "tris": a[0] if look_m == Transform2D.IDENTITY else look_m * (a[0] as PackedVector2Array), "cols": a[1], "uvs": a[2], "cust": a[3], "idx": a[4], "runs": a[6] if a.size() > 6 else PackedByteArray(), "lift": parts[k][3], "grit": Vector2.ZERO})
 			if look_m != Transform2D.IDENTITY:
 				cached_extra_color_tris[-1]["own"] = a[0]
 			continue
@@ -501,7 +502,7 @@ func far_color(turned := false) -> Color:
 		c.a = clampf(c.a * Brush.Own.mean(look["print_own"]) * 1.2, 0.004, 1.0)
 	elif look.has("print"):
 		c.a = clampf(c.a * Brush.PRINT_COVER[clampi(int(look["print"]), 0, Brush.PRINT_COVER.size() - 1)], 0.004, 1.0)
-	if look.has("pick") and sense.has("mix_a"):
+	if look.has("pick") and _has_mix("mix_"):
 		# What it carried along on its way, or for a blender, all there is.
 		var got := [0.0, 0.0, 0.0, 0.0]
 		for k in 4:
@@ -548,15 +549,13 @@ func ink_at(p: Vector2) -> Color:
 			if fill_alpha > 0.0 and points.size() > 2 and Geometry2D.is_point_in_polygon(p, points):
 				return Color(color, fill_alpha)
 			return Color(0, 0, 0, 0)
-	if sense.has("mix_r"):
-		var row: PackedByteArray = sense["mix_r"]
-		var i := mini(at, row.size() - 1)
-		var c := Color(row[i] / 255.0, sense["mix_g"][mini(i, sense["mix_g"].size() - 1)] / 255.0, sense["mix_b"][mini(i, sense["mix_b"].size() - 1)] / 255.0, sense["mix_a"][mini(i, sense["mix_a"].size() - 1)] / 255.0)
-		if sense.has("mix2_r") and n > 1:
+	if _has_mix("mix_"):
+		var c := _mix_of("mix_", at)
+		if n > 1 and _has_mix("mix2_"):
 			# Each side of the stroke has its own color.
 			var out := (points[mini(at + 1, n - 1)] - points[maxi(at - 1, 0)]).orthogonal().normalized()
 			var side := clampf((p - points[at]).dot(out) / maxf(r, 0.01) * 0.5 + 0.5, 0.0, 1.0)
-			c = Color(sense["mix2_r"][mini(i, sense["mix2_r"].size() - 1)] / 255.0, sense["mix2_g"][mini(i, sense["mix2_g"].size() - 1)] / 255.0, sense["mix2_b"][mini(i, sense["mix2_b"].size() - 1)] / 255.0, sense["mix2_a"][mini(i, sense["mix2_a"].size() - 1)] / 255.0).lerp(c, side)
+			c = _mix_of("mix2_", at).lerp(c, side)
 		c.a *= Brush.value(look, "opacity") * (1.0 - 0.5 * Brush.value(look, "thin"))
 		return c
 	if is_rich():
@@ -569,6 +568,22 @@ func ink_at(p: Vector2) -> Color:
 		var least := minf(c.r, minf(c.g, c.b))
 		return Color((c.r - least) / (1.0 - least), (c.g - least) / (1.0 - least), (c.b - least) / (1.0 - least), 1.0 - least) if least < 0.99 else Color(0, 0, 0, 0)
 	return band_color(_band_at(at)) if has_tones() else color
+
+
+# Whether it is known which color was on the brush. Dots in older notes don't have that.
+func _has_mix(side: String) -> bool:
+	for k in 4:
+		if (sense.get(side + "rgba"[k], PackedByteArray()) as PackedByteArray).is_empty():
+			return false
+	return true
+
+
+func _mix_of(side: String, at: int) -> Color:
+	var c := Color()
+	for k in 4:
+		var row: PackedByteArray = sense[side + "rgba"[k]]
+		c[k] = row[mini(at, row.size() - 1)] / 255.0
+	return c
 
 
 const RUN := 16
@@ -735,6 +750,7 @@ func evict_geometry() -> void:
 # Independent copy with just what triangulation needs, safe to hand to a worker thread.
 func render_clone() -> Stroke:
 	var c := Stroke.new()
+	c.layer_id = layer_id
 	c.points = points.duplicate()
 	c.widths = widths.duplicate()
 	c.color = color
@@ -1877,7 +1893,7 @@ func with_wash(s: Stroke) -> Stroke:
 		else:
 			row.resize(n)
 			var at := MIX.find(k)
-			row.fill(clampi(roundi((color[at % 4] if at % 4 < 3 else minf(mine, 1.0)) * 255.0), 0, 255) if at >= 0 else 150)
+			row.fill(clampi(roundi((color[at % 4] if at % 4 < 3 else minf(mine, 1.0)) * 255.0), 0, 255) if at >= 0 else int({"aim": 32, "barrel": 0}.get(k, 150)))
 		var more: PackedByteArray = s.sense.get(k, PackedByteArray())
 		var fill := more[more.size() - 1] if not more.is_empty() else 150
 		for i in s.points.size():
@@ -2942,6 +2958,7 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 	p.dash_scale = dash_scale
 	p.gap_scale = gap_scale
 	p.is_hull = hull_flag
+	p.layer_id = layer_id
 	if not look.is_empty() and not hull_flag:
 		p.copy_look_from(self)
 		p.look_k = full_width() / maxf(0.0001, p._mean_width_of(ws_p))
@@ -3426,6 +3443,8 @@ func to_dict() -> Dictionary:
 				d["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		d["gid"] = group_id
+	if not layer_id.is_empty():
+		d["ly"] = layer_id
 	if has_tones():
 		d["tk"] = tone_kind
 		d["c2"] = color2.to_html(false)
@@ -3511,6 +3530,8 @@ func to_fast_dict() -> Dictionary:
 				fd["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		fd["gid"] = group_id
+	if not layer_id.is_empty():
+		fd["ly"] = layer_id
 	if has_tones():
 		fd["tk"] = tone_kind
 		fd["c2"] = color2
@@ -3542,7 +3563,7 @@ func read_look(d: Dictionary) -> void:
 	var ls: Variant = d.get("ls")
 	if ls is Dictionary:
 		for k: String in ls:
-			if Brush.INPUTS.has(k) or k == "gap" or (k.begins_with("mix") and k.length() < 7):
+			if Brush.INPUTS.has(k) or k in ["gap", "aim", "barrel"] or (k.begins_with("mix") and k.length() < 7):
 				sense[k] = (ls[k] as PackedByteArray).duplicate() if ls[k] is PackedByteArray else Marshalls.base64_to_raw(str(ls[k]))
 	var c2: Variant = d.get("c2", color)
 	color2 = c2 if c2 is Color else Color.html(str(c2))
@@ -3616,6 +3637,7 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 					var sv: Variant = (gls_v as Dictionary)[k_var]
 					s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate() if sv is Dictionary else sv
 	s.group_id = str(fd.get("gid", ""))
+	s.layer_id = str(fd.get("ly", ""))
 	s.read_tones(fd)
 	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO and (fd["b"] as Rect2).is_finite():
 		s.bounds = fd["b"]
@@ -3725,6 +3747,9 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 	var gid_fd := str(fd.get("gid", ""))
 	if not gid_fd.is_empty():
 		d["gid"] = gid_fd
+	var ly_fd := str(fd.get("ly", ""))
+	if not ly_fd.is_empty():
+		d["ly"] = ly_fd
 	if fd.has("lk"):
 		d["lk"] = fd["lk"]
 		d["lp"] = fd["lp"]
@@ -3804,6 +3829,7 @@ static func from_dict(d: Dictionary) -> Stroke:
 					if sv is Dictionary:
 						s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate()
 	s.group_id = str(d.get("gid", ""))
+	s.layer_id = str(d.get("ly", ""))
 	s.read_tones(d)
 	var flat: Array = d["pts"]
 	if flat.has(null):
