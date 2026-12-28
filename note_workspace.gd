@@ -8092,7 +8092,7 @@ func _touch_size_settings(root: Node) -> void:
 	var touch := UiIcons.touch_ui()
 	var row_h := 42.0 if touch else 34.0
 	var btn_h := 40.0 if touch else 32.0
-	var font_sz := 14 if touch else 13
+	var font_sz := UiIcons.body_text()
 	for n in root.get_children():
 		if n.has_meta("tile") or n.has_meta("small") or n.has_meta("big") or n is HFlowContainer:
 			continue
@@ -8142,7 +8142,7 @@ func _even_out_sizes(root: Node, top := true) -> void:
 		if n is CheckButton:
 			n.custom_minimum_size.y = row_h
 			n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			n.add_theme_font_size_override("font_size", 14)
+			n.add_theme_font_size_override("font_size", UiIcons.body_text())
 			for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
 				n.add_theme_stylebox_override(st, _settings_plain_box())
 		elif n is Button:
@@ -8154,13 +8154,13 @@ func _even_out_sizes(root: Node, top := true) -> void:
 			else:
 				n.custom_minimum_size = Vector2(maxf(n.custom_minimum_size.x, row_h if n.icon != null and n.text == "" else 0.0), maxf(n.custom_minimum_size.y, row_h))
 				if n.text != "":
-					n.add_theme_font_size_override("font_size", maxi(13, n.get_theme_font_size("font_size") if n.has_theme_font_size_override("font_size") else 14))
+					n.add_theme_font_size_override("font_size", UiIcons.body_text())
 		elif n is HSlider:
 			n.custom_minimum_size.y = row_h - 6.0
 			n.size_flags_vertical = Control.SIZE_FILL
 		elif n is LineEdit or n is SpinBox:
 			n.custom_minimum_size.y = row_h
-			n.add_theme_font_size_override("font_size", 14)
+			n.add_theme_font_size_override("font_size", UiIcons.body_text())
 		elif n is Label:
 			if n.autowrap_mode != TextServer.AUTOWRAP_OFF:
 				n.add_theme_font_size_override("font_size", 12)
@@ -8171,7 +8171,7 @@ func _even_out_sizes(root: Node, top := true) -> void:
 				# The first line of a window is its title.
 				n.add_theme_font_size_override("font_size", 16)
 			else:
-				n.add_theme_font_size_override("font_size", 14)
+				n.add_theme_font_size_override("font_size", UiIcons.body_text())
 			top = false
 		if not (n is Button):
 			_even_out_sizes(n, top)
@@ -10747,7 +10747,7 @@ func _setup_toolbar_settings_popup() -> void:
 	)
 
 	var look := _tb_pages.card(v, "Size")
-	var sc := _tb_pages.slider(look, "Buttons", 0.5, 2.0, 0.05, func() -> float: return float(workspace_settings.get("toolbar_scale", 1.0)), func(val: float): _apply_toolbar_scale(val), SettingsPages._pct)
+	var sc := _tb_pages.slider(look, "Buttons", 0.5, 2.0, 0.05, func() -> float: return float(workspace_settings.get("toolbar_scale", 1.0)), func(val: float): _apply_toolbar_scale(val), SettingsPages._pct, _tb_pages._usual_of("toolbar_scale"))
 	sc["slider"].drag_started.connect(func(): _toolbar_scale_dragging = true)
 	sc["slider"].drag_ended.connect(func(_changed: bool):
 		_toolbar_scale_dragging = false

@@ -59,9 +59,9 @@ func setup(p_panel: Control, p_beside: bool) -> void:
 		var b := Button.new()
 		b.text = Brush.INPUTS[id][0]
 		b.focus_mode = Control.FOCUS_NONE
-		b.tooltip_text = Brush.INPUTS[id][1] + ". Hold to switch off"
+		b.tooltip_text = Brush.INPUTS[id][1] + ". Tap again to switch off"
 		b.custom_minimum_size.y = 32 if UiIcons.touch_ui() else 27
-		b.add_theme_font_size_override("font_size", 12)
+		b.add_theme_font_size_override("font_size", UiIcons.body_text())
 		UiIcons.tap_or_hold(b, func(): _tap(id), func(was_on: bool):
 			if was_on:
 				chosen = id
@@ -160,10 +160,15 @@ func _write(e: Array, on: bool) -> void:
 
 
 func _tap(id: String) -> void:
+	# On and off in turns. One that is on but not shown comes into view first, so that its curve
+	# can be seen without switching it off.
+	var shown := chosen == id
 	chosen = id
 	last[k] = id
 	if not is_on(id):
 		_write(_entry(id), true)
+	elif shown:
+		_write(_entry(id), false)
 	_refill()
 
 
@@ -179,7 +184,7 @@ func show_for(p_k: String) -> void:
 
 
 func _refill() -> void:
-	var key := "%s:%s" % [k, chosen]
+	var key := "%s:%s:%d" % [k, chosen, panel.look_key()]
 	if _shown_for != key:
 		_shown_for = key
 		_fill_low()
@@ -203,8 +208,11 @@ func sync() -> void:
 		return
 	var lit := is_on(chosen)
 	_on.set_pressed_no_signal(lit)
+	# Where buttons have hard shadows these would show through and turn them gray.
+	var solid := str(panel.pal.get("btn_style", "")) == "pop"
 	for c: Control in _low.get_children().slice(1):
-		c.modulate.a = 1.0 if lit else 0.5
+		c.modulate.a = 1.0 if lit or (solid and c == _editor) else 0.5
+	_editor.dim(not lit and solid)
 	for f: Callable in _syncs:
 		f.call()
 	_editor.refresh()
@@ -254,11 +262,11 @@ func _fill_low() -> void:
 		e[n] = v
 		# Whoever changes something wants to see what it does.
 		_write(e, true)
-	_syncs.append(panel.small_slider(_low, "Amount", func() -> float: return float(_entry(id)[1]), change.bind(1), panel._signed, -1.0, 1.0, 0.05, 64.0))
+	_syncs.append(panel.small_slider(_low, "Amount", func() -> float: return float(_entry(id)[1]), change.bind(1), panel._signed, -1.0, 1.0, 0.05, 64.0, 0.8))
 	if Brush.INPUT_LENGTHS.has(id):
 		var len_key: String = Brush.INPUT_LENGTHS[id]
 		var p: Array = Brush.PARAMS[len_key]
-		_syncs.append(panel.small_slider(_low, "Length", func() -> float: return Brush.value(panel._look(), len_key), func(v: float): panel._set_look({len_key: v}), panel._int, p[1], p[2], p[3], 64.0))
+		_syncs.append(panel.small_slider(_low, "Length", func() -> float: return Brush.value(panel._look(), len_key), func(v: float): panel._set_look({len_key: v}), panel._int, p[1], p[2], p[3], 64.0, float(p[4])))
 	_editor = CurveEditor.new()
 	var curve := func() -> Array:
 		var e := _entry(id)

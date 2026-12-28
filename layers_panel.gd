@@ -133,6 +133,7 @@ func _init() -> void:
 			canvas.set_layer_opacity(canvas.active_layer_id, _opacity_slider.value / 100.0, true, _opacity_from)
 		_opacity_from = -1.0)
 	op_row.add_child(_opacity_slider)
+	_opacity_slider.home(100.0)
 	_opacity_val = _label(op_row, "100%", 12)
 	_opacity_val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_opacity_val.custom_minimum_size.x = 38

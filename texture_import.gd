@@ -150,11 +150,13 @@ func _slider(box: Control, text: String, key: String, lo: float, hi: float, fmt:
 	s.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	s.custom_minimum_size.y = 34
 	row.add_child(s)
+	s.home(s.value)
 	var val := Label.new()
 	val.custom_minimum_size.x = 52
 	val.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	val.text = fmt.call(s.value)
 	row.add_child(val)
+	row.add_child(s.back_button())
 	s.value_changed.connect(func(x: float):
 		_opts[key] = x
 		val.text = fmt.call(x)

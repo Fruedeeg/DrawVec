@@ -7,6 +7,7 @@ signal kept                              # a curve was added to one's own or tak
 const Curves := preload("res://curves.gd")
 const NumPad := preload("res://num_pad.gd")
 
+const UiThemes := preload("res://ui_themes.gd")
 var pal: Dictionary = {}
 var now := Callable()                    # the curve as it is
 var put := Callable()                    # takes over a new one
@@ -92,6 +93,12 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	add_child(_tiles)
 	_fill_tiles()
 	refresh()
+
+
+## Switched off: only the curve itself fades.
+func dim(on: bool) -> void:
+	for c: Control in [_pad, _row]:
+		c.modulate.a = 0.5 if on else 1.0
 
 
 func _step(axis: int, dir: int) -> Button:
@@ -203,8 +210,10 @@ func _draw_pad() -> void:
 	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 	var bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	bg.bg_color = Color(txt, 0.05)
-	bg.border_color = Color(txt, 0.16)
-	bg.set_border_width_all(1)
+	# Outlined like everything else in themes with outlines.
+	var bw := int(pal.get("border_w", 1))
+	bg.border_color = pal["border"] if bw > 1 and pal.has("border") else Color(txt, 0.16)
+	bg.set_border_width_all(maxi(1, bw))
 	bg.set_corner_radius_all(int(pal.get("btn_radius", 6)))
 	_pad.draw_style_box(bg, Rect2(Vector2.ZERO, _pad.size))
 	for i in 5:
@@ -261,7 +270,7 @@ func _draw_pad() -> void:
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		sb.bg_color = hole
 		sb.border_color = Color(acc, 0.8)
-		sb.set_border_width_all(1)
+		sb.set_border_width_all(maxi(1, bw))
 		sb.set_corner_radius_all(UiIcons.soft(6))
 		_pad.draw_style_box(sb, r)
 		_pad.draw_string(f, r.position + Vector2(8, 17), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt)
@@ -423,14 +432,23 @@ func _tile(c: Array, tip: String, own: int) -> void:
 		var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 		var on := _pts == Curves.points(c)
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		sb.bg_color = Color(acc, 0.22) if on else Color(txt, 0.12 if b.is_hovered() else 0.06)
-		sb.set_corner_radius_all(int(pal.get("btn_radius", 6)))
+		# Built like the buttons beside them.
+		var ink := txt
+		if on and pal.has("btn_bg"):
+			UiThemes.shape_choice(sb, pal)
+			var under := Color(pal.get("hud_bg", Color.BLACK), 1.0).blend(sb.bg_color)
+			ink = acc if absf(under.get_luminance() - acc.get_luminance()) > 0.28 else txt
+		elif pal.has("btn_bg"):
+			sb.bg_color = pal["btn_hover"] if b.is_hovered() else pal["btn_bg"]
+			sb.border_color = pal["border"]
+			UiThemes.shape_button(sb, "hover" if b.is_hovered() else "normal", pal, int(pal.get("border_w", 1)), int(pal.get("btn_radius", 6)))
+			ink = Color(acc if own >= 0 else txt, 0.85)
 		b.draw_style_box(sb, Rect2(Vector2.ZERO, b.size))
 		var tab := Curves.table(c)
 		var pts := PackedVector2Array()
 		for i in range(0, tab.size(), 16):
 			pts.append(Vector2(9 + (b.size.x - 18) * i / (tab.size() - 1.0), b.size.y - 8 - (b.size.y - 16) * tab[i]))
-		b.draw_polyline(pts, acc if on or own >= 0 else Color(txt, 0.85), 2.0, true)
+		b.draw_polyline(pts, ink, 2.0, true)
 	)
 	b.pressed.connect(func():
 		if held[0]:

@@ -67,6 +67,12 @@ func setup(workspace: Control, k: String) -> void:
 	_box.add_theme_constant_override("separation", 7)
 	_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_scroller.add_child(_box)
+	_box.minimum_size_changed.connect(func():
+		if is_visible_in_tree() and not _fit_waits:
+			_fit_waits = true
+			(func():
+				_fit_waits = false
+				_refit()).call_deferred())
 	call("_" + kind)
 	TouchScroll.attach(_scroller)
 	ui.sync()
@@ -104,6 +110,9 @@ func _keep_inside() -> void:
 
 
 # After rows came or went.
+var _fit_waits := false
+
+
 func _refit() -> void:
 	_scroller.custom_minimum_size.y = minf(_box.get_combined_minimum_size().y, get_parent_control().size.y - 96.0)
 	reset_size()

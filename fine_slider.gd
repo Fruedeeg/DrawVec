@@ -45,7 +45,7 @@ var _arrow := 0                          # the one that is held down
 var _wait: Timer
 var _hover := false
 var _hidden: Array = []                  # what a field makes unnecessary
-var _low := 0.0
+var _low := -1.0                         # the height it was made with
 var _edit: LineEdit
 var _tapped := 0
 var _num_at := Rect2()                   # where a field shows its number
@@ -55,6 +55,8 @@ var _pointer_was := -1                   # how the mouse pointer was before it g
 var _by_pen := false
 var is_usual := Callable()               # with these two a field has such an arrow
 var to_usual := Callable()
+var in_settings := false                 # always has its arrow
+var _back_btn: Button                    # the arrow behind a line with a knob
 
 
 func _init() -> void:
@@ -76,6 +78,8 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	# Its height has to be right before the window around it gets measured.
+	restyle()
 	_find_labels.call_deferred()
 
 
@@ -131,6 +135,42 @@ func replaces(c: Control) -> void:
 		c.visible = false
 
 
+func _has_arrow() -> bool:
+	return to_usual.is_valid() and is_usual.is_valid() and (in_settings or Tuning.slider_reset > 0.5)
+
+
+## Gives the slider an arrow back to a value: a number, or something that returns one (NAN for none).
+func home(to: Variant, back := Callable()) -> void:
+	var where := func() -> float: return float(to.call()) if to is Callable else float(to)
+	is_usual = func() -> bool:
+		var v: float = where.call()
+		return is_nan(v) or absf(clampf(v, min_value, max_value) - value) <= maxf((max_value - min_value) * 0.0005, step * 0.51 if step < 1.0 else 0.0)
+	to_usual = back if back.is_valid() else func():
+		var v: float = where.call()
+		if not is_nan(v):
+			drag_started.emit()
+			value = v
+			drag_ended.emit(true)
+	queue_redraw()
+
+
+## The arrow as a button to put behind the number, for a line with a knob. A field draws its own.
+func back_button() -> Button:
+	var b := Button.new()
+	b.flat = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = "Reset"
+	b.custom_minimum_size.x = 26
+	b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	UiIcons.apply_button_icon(b, "rotate_ccw", 13.0)
+	b.pressed.connect(func():
+		to_usual.call()
+		queue_redraw())
+	_back_btn = b
+	b.visible = not _field and _has_arrow()
+	return b
+
+
 func is_field() -> bool:
 	return _field
 
@@ -143,7 +183,8 @@ func restyle() -> void:
 			if is_instance_valid(c):
 				(c as Control).visible = not on
 		if on:
-			_low = custom_minimum_size.y
+			if _low < 0.0:
+				_low = custom_minimum_size.y
 			if _nothing == null:
 				var img := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
 				_nothing = ImageTexture.create_from_image(img)
@@ -152,13 +193,15 @@ func restyle() -> void:
 			for k: String in NO_ICON:
 				add_theme_icon_override(k, _nothing)
 		else:
-			custom_minimum_size.y = _low
+			custom_minimum_size.y = maxf(_low, 0.0)
 			for k: String in NO_BOX:
 				remove_theme_stylebox_override(k)
 			for k: String in NO_ICON:
 				remove_theme_icon_override(k)
 	if on:
 		custom_minimum_size.y = field_height(_low)
+	if _back_btn != null:
+		_back_btn.visible = not on and _has_arrow()
 	mouse_default_cursor_shape = Control.CURSOR_HSIZE if on else Control.CURSOR_ARROW
 	queue_redraw()
 
@@ -467,7 +510,7 @@ func type_in(at: Control) -> void:
 	e.alignment = HORIZONTAL_ALIGNMENT_CENTER if at == self else HORIZONTAL_ALIGNMENT_RIGHT
 	e.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
 	e.select_all_on_focus = true
-	e.add_theme_font_size_override("font_size", 13)
+	e.add_theme_font_size_override("font_size", UiIcons.body_text())
 	e.top_level = true
 	add_child(e)
 	var r := at.get_global_rect()
@@ -501,6 +544,11 @@ func _draw() -> void:
 	if _field:
 		_draw_field()
 		return
+	if _back_btn != null and _has_arrow():
+		# Keeps its place while there is nothing to reset, so that nothing jumps.
+		var same: bool = is_usual.call()
+		_back_btn.modulate.a = 0.0 if same else 0.8
+		_back_btn.disabled = same
 	var cy := size.y * 0.5
 	if _fine:
 		draw_line(Vector2(8.0, cy), Vector2(8.0 + _span(), cy), Color(accent, 0.35), 3.0)
@@ -570,7 +618,7 @@ func _draw_field() -> void:
 				draw_polyline(PackedVector2Array([c + Vector2(-2.0 * d, -4.5), c + Vector2(2.5 * d, 0.0), c + Vector2(-2.0 * d, 4.5)]), Color(txt, 0.95 if _arrow == d else 0.6), 1.8, true)
 	var f := get_theme_font("font", "Label")
 	# Smaller in low fields, so that it stays inside the outline.
-	var fs := clampi(roundi(13.0 * Tuning.ui_text), 8, maxi(8, floori((h - 2.0 * (bw if back.border_width_top > 0 else 0)) / f.get_height(100) * 100.0)))
+	var fs := clampi(roundi(UiIcons.body_text() * Tuning.ui_text * Tuning.field_text), 8, maxi(8, floori((h - 2.0 * (bw if back.border_width_top > 0 else 0)) / f.get_height(100) * 100.0)))
 	var y := size.y * 0.5 + (f.get_ascent(fs) - f.get_descent(fs)) * 0.5
 	var ink := Color(txt, 1.0 if editable else 0.45)
 	var num := shown()
@@ -589,7 +637,7 @@ func _draw_field() -> void:
 			pb.set_border_width_all(1)
 		draw_style_box(pb, plate)
 	_back_at = Rect2()
-	if to_usual.is_valid() and is_usual.is_valid() and not is_usual.call():
+	if _has_arrow() and not is_usual.call():
 		var bx := (_num_at.position.x if Tuning.slider_jump > 0.5 else size.x - side - wide - 6.0) - 24.0
 		if bx > side + 30.0:
 			_back_at = Rect2(bx - 4.0, 0.0, 28.0, size.y)

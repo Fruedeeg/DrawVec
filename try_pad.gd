@@ -16,6 +16,7 @@ var _now: Dictionary = {}
 var _last := 0
 var _clear: Button
 var _hint: Label
+var quiet := false                       # no text on the paper
 var _old_badge: PanelContainer
 var _old_badge_lbl: Label
 var original: Dictionary = {}            # the pen before the changes, to compare with
@@ -61,7 +62,7 @@ func _init() -> void:
 	overlay.add_child(top_row)
 
 	_hint = Label.new()
-	_hint.text = "Draw here to test"
+	_hint.text = "Test Here"
 	_hint.add_theme_font_size_override("font_size", 12)
 	_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -255,7 +256,7 @@ func refresh() -> void:
 	queue_redraw()
 	_style_chips()
 	_clear.visible = not tracks.is_empty()
-	_hint.visible = can_draw and tracks.is_empty() and not _shows_old and size.x >= 250.0
+	_hint.visible = not quiet and can_draw and tracks.is_empty() and not _shows_old and size.x >= 250.0
 	_old_badge.visible = can_draw and _shows_old and not original.is_empty()
 	_kind.text = SAMPLES[sample]
 	_kind.visible = can_draw and size.y >= 62.0
@@ -291,8 +292,7 @@ func _show_size() -> void:
 	_kind.visible = not ring
 	_kind.text = "On the Page" if at_zoom else "At 100%"
 	_kind.tooltip_text = "As it looks at the zoom you are at" if at_zoom else "As it looks without zoom"
-	_hint.visible = true
-	_hint.text = ("Zoom %d%%" % roundi(zoom * 100.0)) if at_zoom and not ring else "Actual Size"
+	_hint.visible = false
 	var px := size_now * k
 	var p := preset.duplicate(true)
 	_ink.show_with(func(ci: Control, r: Rect2):

@@ -77,6 +77,8 @@ var dark := false
 var swatches: Array = []                 # the note's palette as hex values
 var size_spec: Dictionary = {}
 var size_value := 0.0
+var _fit_waits := false
+var _first := {}                         # the values from when the window opened
 var mark := Callable()                   # (button, chosen): the app's look for a chosen option
 var sample_of := Callable()              # returns the tool as a preset, for the sample
 var shape_modes: Array = []              # [[mode, icon, name]]
@@ -660,6 +662,8 @@ func keep_inside() -> void:
 # ---------------------------------------------------------------- Contents
 
 func show_tool(p_kind: String, title: String) -> void:
+	if kind != p_kind or title != _base_title or not is_visible_in_tree():
+		_first = {}
 	if kind != p_kind:
 		_origin = {}
 		_open_by = ""
@@ -758,14 +762,14 @@ func show_tool(p_kind: String, title: String) -> void:
 						UiIcons.apply_button_icon(b, TAB_ICONS.get(tab_id, "settings"), 14.0, name)
 						b.alignment = HORIZONTAL_ALIGNMENT_LEFT
 						b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-						b.add_theme_font_size_override("font_size", 13)
+						b.add_theme_font_size_override("font_size", UiIcons.body_text())
 					else:
 						if tabs.size() <= 4:
 							b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 						else:
 							UiIcons.apply_button_icon(b, TAB_ICONS.get(tab_id, "settings"), 13.0, name)
 						b.text = name
-						b.add_theme_font_size_override("font_size", 12)
+						b.add_theme_font_size_override("font_size", UiIcons.body_text())
 					# Dot for modified pages, plus count badge for active links/layers.
 					b.draw.connect(func():
 						var changed_on: bool = b.get_meta("changed", false)
@@ -780,10 +784,10 @@ func show_tool(p_kind: String, title: String) -> void:
 								var pw := maxf(16.0, tw + 8.0)
 								var pr := Rect2(rx - pw, (b.size.y - 16.0) * 0.5, pw, 16.0)
 								var psb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-								psb.bg_color = Color(acc, 0.22)
+								psb.bg_color = acc
 								psb.set_corner_radius_all(UiIcons.soft(8))
 								b.draw_style_box(psb, pr)
-								b.draw_string(f, pr.position + Vector2((pw - tw) * 0.5, 12.0), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, acc)
+								b.draw_string(f, pr.position + Vector2((pw - tw) * 0.5, 12.0), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.08, 0.09, 0.12) if acc.get_luminance() > 0.5 else Color.WHITE)
 								rx -= pw + 5.0
 							if changed_on:
 								b.draw_circle(Vector2(rx - 2.0, b.size.y * 0.5), 3.0, acc, true, -1.0, true)
@@ -795,7 +799,11 @@ func show_tool(p_kind: String, title: String) -> void:
 	_build()
 
 
+var _chrome_for := 0
+
+
 func _style_chrome() -> void:
+	_chrome_for = look_key()
 	var light := bool(pal.get("is_light", false))
 	var bw := int(pal.get("border_w", 1))
 	var rad := int(pal.get("card_radius", 10))
@@ -861,16 +869,21 @@ var _pages := {}
 var _foot_for := ""
 
 
+## What themes and settings change about the look of a finished page.
+func look_key() -> int:
+	return hash([pal, UiIcons.current_icon_set, UiIcons.custom_mono_hex, UiIcons.light_ui_mode, Tuning.version, get_theme_default_font()])
+
+
 # Everything a page is built from. The values its controls show are not part of it.
 func _page_key() -> int:
 	var c := canvas
 	var cw_bucket := 1 if _cw < 360.0 else 2
 	var how := [Tuning.slider_field > 0.5, _in_columns(_window().x) if _can_resize() else false]
 	if _tab.get(kind, "") == "inputs":
-		return hash([app_mode, cw_bucket, _layer, _links_key(), kind, pal, dark, UiIcons.touch_ui(), how, canvas.stroke_taper_mode, canvas.width_dynamics_mode, canvas.line_dashed, canvas.pen_fill_enabled, canvas.use_pressure, int(Brush.value(_look(), "body"))])
+		return hash([app_mode, cw_bucket, _layer, _links_key(), kind, look_key(), dark, UiIcons.touch_ui(), how, canvas.stroke_taper_mode, canvas.width_dynamics_mode, canvas.line_dashed, canvas.pen_fill_enabled, canvas.use_pressure, int(Brush.value(_look(), "body"))])
 	var more: Array = (canvas.pen_look.get("more", []) as Array).map(func(l: Dictionary) -> Array: return [l.get("body", 0), l.has("off"), l.has("under"), l.has("art"), Brush.value(l, "opacity")])
 	var cur_tab := str(_tab.get(kind, ""))
-	return hash([app_mode, how, [notes_tag_pens, _notes_swap_idx, _notes_swap_cat, _notes_width_dd_open] if _notes_simple() else [], [pen_names, style_overrides, pen_tags, cat_tag_added, cat_tag_removed] if cur_tab in ["pen", "find"] or _notes_simple() else [], _color_jitter_tab if cur_tab == "color" else 0, cw_bucket, _layer, more, _aim if cur_tab == "color" else "", simple, own_pens if _cat in ["All", "Untagged", "Mine"] or _notes_simple() else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens if cur_tab in ["pen", "find"] else [], loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, cur_tab, _cat if cur_tab == "pen" else "", _find.text if cur_tab == "find" else "", Brush.Own.list("paper") if cur_tab == "grain" else [], Brush.Own.list("tip") if cur_tab == "tip" else [], _page_clip.is_empty() or _page_clip[0] != cur_tab, pal, paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
+	return hash([app_mode, how, [notes_tag_pens, _notes_swap_idx, _notes_swap_cat, _notes_width_dd_open] if _notes_simple() else [], [pen_names, style_overrides, pen_tags, cat_tag_added, cat_tag_removed] if cur_tab in ["pen", "find"] or _notes_simple() else [], _color_jitter_tab if cur_tab == "color" else 0, cw_bucket, _layer, more, _aim if cur_tab == "color" else "", simple, own_pens if _cat in ["All", "Untagged", "Mine"] or _notes_simple() else (recent_pens if _cat == "Recent" else (loved_pens if _cat == "Favorites" else [])), loved_pens if cur_tab in ["pen", "find"] else [], loved_pens.is_empty(), recent_pens.is_empty(), kind, preset_id, cur_tab, _cat if cur_tab == "pen" else "", _find.text if cur_tab == "find" else "", Brush.Own.list("paper") if cur_tab == "grain" else [], Brush.Own.list("tip") if cur_tab == "tip" else [], _page_clip.is_empty() or _page_clip[0] != cur_tab, look_key(), paper, dark, swatches, size_spec, separate, shape_modes, get_theme_default_font(),
 		c.line_shape_mode if kind == "shape" else "", UiIcons.current_icon_set, UiIcons.touch_ui(),
 		[my_shape, c.pen_look.has("art"), c.hl_look.has("art"), c._safe_color(c.highlighter_color_index) if kind == "highlighter" else (c._safe_color(c.color_index) if cur_tab != "color" else 0), c.nib_angle_deg, c.ink_color2 if cur_tab != "color" else "", PP.min_pressure, PP.pressure_on, PP.dash_scale, PP.gap_scale] if kind in ["pen", "highlighter"] else []])
 
@@ -884,6 +897,9 @@ func _notification(what: int) -> void:
 
 
 func _build() -> void:
+	if _chrome_for != look_key():
+		# The theme changed while the window was open.
+		_style_chrome()
 	if _can_resize() and _pull == Vector2.INF:
 		_cw = _room_for(_window().x)
 	var key := _page_key()
@@ -903,6 +919,7 @@ func _build() -> void:
 		_sync_list = []
 		_row_keys = []
 		_body = VBoxContainer.new()
+		_body.minimum_size_changed.connect(_fit_soon)
 		_body.add_theme_constant_override("separation", 5)
 		_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		# Room for the scroll bar, so it never lies on the values.
@@ -917,6 +934,7 @@ func _build() -> void:
 			mark.call(b, b.get_meta("tab") == _tab.get(kind, ""))
 	if not known:
 		_fill_page()
+		UiIcons.even_text(_pad)
 		_pages[key] = {"pad": _pad, "body": _body, "sync": _sync_list, "keys": _row_keys}
 		if _pages.size() > 13:
 			var oldest: int = _pages.keys()[0]
@@ -933,7 +951,7 @@ func _build() -> void:
 
 # The buttons at the bottom, which are others for a pen of one's own.
 func _renew_foot() -> void:
-	var foot := "%s %s %d" % [kind, app_mode, hash([pal, UiIcons.current_icon_set, _origin_own])]
+	var foot := "%s %s %d" % [kind, app_mode, hash([look_key(), _origin_own])]
 	if foot != _foot_for:
 		_foot_for = foot
 		_fill_foot()
@@ -1027,6 +1045,18 @@ func _foot_btn(icon: String, text: String, id: String) -> Button:
 
 ## Fits the height to the content, up to what the screen has room for. The brush editor has a size of
 ## its own.
+# A page that grew a little gets its room, instead of a scroll bar.
+func _fit_soon() -> void:
+	if _fit_waits or _can_resize() or not is_visible_in_tree():
+		return
+	_fit_waits = true
+	(func():
+		_fit_waits = false
+		if _body != null and is_visible_in_tree() and not _can_resize():
+			refit()
+	).call_deferred()
+
+
 func refit() -> void:
 	var want := _body.get_combined_minimum_size().y if _body != null else 0.0
 	if _can_resize():
@@ -1043,7 +1073,7 @@ func refit() -> void:
 	else:
 		custom_minimum_size = Vector2(WIDTH, 0)
 		_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-		_scroll.custom_minimum_size.y = minf(want, clampf(_room_now() + 28.0 - _height_of_rest() - 40.0, 90.0, 540.0 if _notes_simple() else 380.0))
+		_scroll.custom_minimum_size.y = minf(want, clampf(_room_now() + 28.0 - _height_of_rest() - 40.0, 90.0, 640.0))
 	_scroll.visible = want > 0.0
 	_pad.add_theme_constant_override("margin_right", 12 if want > maxf(60.0, _scroll.size.y if _scroll.size.y > 10.0 else _scroll.custom_minimum_size.y) + 1.0 else 0)
 	reset_size()
@@ -1132,6 +1162,7 @@ func refresh_sample() -> void:
 	elif kind == "hull_highlighter" or (kind == "shape" and canvas.line_shape_mode != "line"):
 		h = 92.0
 	_pad_view.for_size = kind == "size"
+	_pad_view.quiet = app_mode == "notes"
 	if kind == "size":
 		_pad_view.size_now = size_value
 		_pad_view.zoom = canvas.zoom
@@ -1306,7 +1337,7 @@ func _page_header(page: String, with_page_actions := false) -> void:
 func _label(text: String, parent: Control = null) -> Label:
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", 13)
+	l.add_theme_font_size_override("font_size", UiIcons.body_text())
 	l.modulate.a = 0.6
 	(parent if parent != null else _body).add_child(l)
 	return l
@@ -1421,6 +1452,11 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 		if not is_nan(was):
 			s.value = was
 	s.reset_requested.connect(do_reset)
+	s.home(func() -> float:
+		var was := _origin_value(key)
+		return float(Brush.PARAMS[key.substr(5)][4]) if is_nan(was) and key.begins_with("look:") else was
+	, do_reset)
+	val_holder.add_child(s.back_button())
 	s.value_changed.connect(func(v: float):
 		val.text = f.call(v)
 		_emit(key, v)
@@ -1431,6 +1467,8 @@ func _slider(text: String, key: String, lo: float, hi: float, step: float, fmt :
 	)
 	_sync_list.append(func():
 		var v := _value_of(key)
+		if not _first.has(key):
+			_first[key] = v
 		s.set_value_no_signal(v)
 		val.text = f.call(v)
 		var was := _origin_value(key)
@@ -1459,8 +1497,7 @@ func _value_label(row: Control, s: FineSlider, small := false) -> Label:
 	val.mouse_filter = Control.MOUSE_FILTER_STOP
 	val.mouse_default_cursor_shape = Control.CURSOR_IBEAM
 	val.tooltip_text = "Tap to type a value"
-	if small:
-		val.add_theme_font_size_override("font_size", 12)
+	val.add_theme_font_size_override("font_size", UiIcons.body_text())
 	var hov := [false]
 	val.mouse_entered.connect(func():
 		hov[0] = true
@@ -1638,7 +1675,10 @@ func _origin_value(key: String) -> float:
 	if key.begins_with("mix:"):
 		return float((_origin.get("width_mix", {}) as Dictionary).get(key.substr(4), 0.0)) if _origin.has("width_mix") else NAN
 	var v: Variant = _origin.get("brush_size" if kind == "pen" else "highlighter_size") if key == "_size" else _origin.get(key)
-	return float(v) if v is float or v is int else NAN
+	if v is float or v is int:
+		return float(v)
+	# Other tools go back to what they had when the window opened.
+	return float(_first.get(key, NAN)) if kind != "pen" else NAN
 
 
 const PAGE_LOOK := {"tip": ["body", "shape", "shape_b", "tile", "print", "cap", "web_kind", "craft"], "grain": ["grit_kind", "paper_kind"], "color": ["tint", "across", "marble", "mix", "hue", "sat", "val", "hue_rand", "sat_rand", "val_rand", "hue_each", "sat_each", "val_each"]}
@@ -1988,7 +2028,7 @@ func _segment(text: String, options: Array, cur: Callable, on_pick: Callable, pa
 			b.tooltip_text = o[3] if o.size() > 3 else ""
 		else:
 			b.text = o[2]
-			b.add_theme_font_size_override("font_size", 13)
+			b.add_theme_font_size_override("font_size", UiIcons.body_text())
 		b.pressed.connect(func(): on_pick.call(o[0]))
 		row.add_child(b)
 		btns.append([b, o[0]])
@@ -2816,7 +2856,7 @@ func _foot_row(list: Array, parent: Control = null) -> void:
 			UiIcons.apply_centered(b, str(e[2]), 14.0, str(e[0]), 13)
 		else:
 			b.text = e[0]
-			b.add_theme_font_size_override("font_size", 13)
+			b.add_theme_font_size_override("font_size", UiIcons.body_text())
 		b.focus_mode = Control.FOCUS_NONE
 		b.custom_minimum_size.y = 34 if not UiIcons.touch_ui() else 38
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3460,17 +3500,19 @@ func _coming_in(id: String) -> float:
 ## A slider that isn't part of a page. Gives back what has to be called to show the value anew.
 # The list of pages gets wider with larger text and icons.
 func _side_w() -> float:
-	return SIDE + maxf(0.0, Tuning.ui_text - 1.0) * 80.0 + maxf(0.0, Tuning.ui_icon - 1.0) * 20.0
+	# The longest name with its icon, dot and count.
+	var name := get_theme_font("font", "Button").get_string_size("Pen Control", HORIZONTAL_ALIGNMENT_LEFT, -1, roundi(UiIcons.body_text() * Tuning.ui_text)).x
+	return maxf(SIDE, ceilf(name + 14.0 * Tuning.ui_icon + 66.0))
 
 
-func small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05, wide := 104.0) -> Callable:
+func small_slider(box: Control, text: String, now: Callable, put: Callable, fmt: Callable, lo := -1.0, hi := 1.0, step := 0.05, wide := 104.0, usual := NAN) -> Callable:
 	var row: HBoxContainer = box if box is HBoxContainer else HBoxContainer.new()
 	if row != box:
 		row.add_theme_constant_override("separation", 6)
 		box.add_child(row)
 	var l := Label.new()
 	l.text = text
-	l.add_theme_font_size_override("font_size", 12)
+	l.add_theme_font_size_override("font_size", UiIcons.body_text())
 	l.modulate.a = 0.85
 	l.custom_minimum_size.x = wide * maxf(1.0, Tuning.ui_text)
 	if wide > 70.0:
@@ -3495,6 +3537,9 @@ func small_slider(box: Control, text: String, now: Callable, put: Callable, fmt:
 	row.add_child(s)
 	var val := _value_label(row, s, true)
 	s.with(l, val)
+	if not is_nan(usual):
+		s.home(usual)
+		row.add_child(s.back_button())
 	val.text = fmt.call(s.value)
 	s.value_changed.connect(func(v: float):
 		val.text = fmt.call(v)

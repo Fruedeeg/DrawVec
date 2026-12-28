@@ -502,6 +502,19 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	return tr
 
 
+## The size of ordinary text in windows: the names of settings, buttons, switches and fields alike.
+static func body_text() -> int:
+	return 14 if touch_ui() else 13
+
+
+## Gives everything in there that has no size of its own the ordinary one. Small print and headlines stay.
+static func even_text(root: Node) -> void:
+	for n in root.get_children():
+		if (n is Label or n is Button or n is LineEdit) and not n.has_theme_font_size_override("font_size"):
+			(n as Control).add_theme_font_size_override("font_size", body_text())
+		even_text(n)
+
+
 # Buttons meant for fingers are bigger than those meant for a mouse.
 static func touch_ui() -> bool:
 	return OS.get_name() in ["iOS", "Android"]

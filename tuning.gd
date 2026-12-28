@@ -130,6 +130,7 @@ static var toggle_back := 1.0
 static var toggle_sat := 1.0
 static var toggle_flush := 1.0
 static var field_h := 0.0
+static var field_text := 1.0
 static var field_back := 1.0
 static var field_sat := 1.0
 static var field_num := 0.0
@@ -144,6 +145,7 @@ static var slider_arrows := 1.0
 static var slider_bar := 1.0
 static var slider_type := 1.0
 static var slider_jump := 0.0
+static var slider_reset := 1.0
 static var slider_hide := 1.0
 static var step_size := 0.0
 static var step_percent := 0.0
@@ -286,6 +288,7 @@ const ALL := {
 	"toggle_flush": [1.0, 0.0, 1.0, 1.0, "Shade Ends with the Fields", "on", "Otherwise it reaches a little further out on both sides"],
 	"toggle_sat": [1.0, 0.0, 3.0, 0.1, "Saturation of the Shade", "%", ""],
 	"field_h": [0.0, 0.0, 64.0, 1.0, "Field Height", " px", ""],
+	"field_text": [1.0, 0.7, 1.6, 0.05, "Text in Fields", "%", "100% is the same size as everywhere else"],
 	"field_back": [1.0, 0.0, 3.0, 0.1, "Shade of Fields", "%", "In the color of the theme. 0 leaves it out"],
 	"field_sat": [1.0, 0.0, 3.0, 0.1, "Saturation of the Shade", "%", ""],
 	"field_num": [0.0, 0.0, 3.0, 1.0, "Number", "pick", "Sets the number of a field apart", ["Plain", "Tinted", "Outlined", "Both"]],
@@ -296,6 +299,7 @@ const ALL := {
 	"slider_bar": [1.0, 0.0, 1.0, 1.0, "Fill Shows the Value", "on", ""],
 	"slider_type": [1.0, 0.0, 1.0, 1.0, "Tap to Type a Number", "on", ""],
 	"slider_hide": [1.0, 0.0, 1.0, 1.0, "Hide the Pointer While Dragging", "on", "It comes back on the field afterwards"],
+	"slider_reset": [1.0, 0.0, 1.0, 1.0, "Reset Arrow", "pick", "Appears on a slider once its value was changed, and brings back the one before", ["Only in Settings", "On All Sliders"]],
 	"slider_jump": [0.0, 0.0, 1.0, 1.0, "Press on a Field", "pick", "Sets the value to where you press. Only a tap on the number itself opens it for typing", ["Types a Number", "Sets the Value"]],
 	"step_size": [0.0, 0.0, 8.0, 1.0, "Size", "pick", "Steps of size sliders and their buttons", ["Auto", "0.01", "0.05", "0.1", "0.25", "0.5", "1", "2", "5"]],
 	"step_percent": [0.0, 0.0, 6.0, 1.0, "Percent", "pick", "Opacity, smoothing and everything else in percent", ["Auto", "0.1%", "0.5%", "1%", "2%", "5%", "10%"]],

@@ -15,6 +15,7 @@ const PressurePad := preload("res://pressure_pad.gd")
 var ws: Control                          # the workspace
 var _sync: Array[Callable] = []
 var _busy := false
+var _fresh: Dictionary = {}              # the settings of a fresh app
 var _theme_grid: GridContainer
 var _storage: Label
 
@@ -137,10 +138,14 @@ func put(key: String, value: Variant) -> void:
 	ws._apply_global_setting(key, value)
 
 
-func slider(box: VBoxContainer, text: String, lo: float, hi: float, step: float, now: Callable, on_set: Callable, fmt: Callable) -> Dictionary:
+func slider(box: VBoxContainer, text: String, lo: float, hi: float, step: float, now: Callable, on_set: Callable, fmt: Callable, usual := NAN) -> Dictionary:
 	var r: Dictionary = ws._add_labeled_slider(box, text, lo, hi, step, lo, func(_v2: float): pass)
 	var s: HSlider = r["slider"]
 	s.text_of = fmt
+	if not is_nan(usual):
+		s.in_settings = true
+		s.home(usual)
+		s.get_parent().add_child(s.back_button())
 	s.value_changed.connect(func(x: float):
 		r["val"].text = fmt.call(x)
 		if not _busy:
@@ -152,6 +157,14 @@ func slider(box: VBoxContainer, text: String, lo: float, hi: float, step: float,
 		r["val"].text = fmt.call(x)
 	)
 	return r
+
+
+# The value a setting has in a fresh app.
+func _usual_of(key: String, or_else := NAN) -> float:
+	if _fresh.is_empty():
+		_fresh = ws._get_default_settings()
+	var v: Variant = _fresh.get(key)
+	return float(v) if v is float or v is int else or_else
 
 
 func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on_set: Callable) -> HBoxContainer:
@@ -338,7 +351,7 @@ func _appearance(p: VBoxContainer) -> void:
 		ws._apply_ui_theme_and_icons()
 		ws._sync_toolbar()
 	)
-	var sc := slider(l, "Interface Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("ui_scale", 1.0)), func(_x: float): pass, _pct)
+	var sc := slider(l, "Interface Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("ui_scale", 1.0)), func(_x: float): pass, _pct, 1.0)
 	sc["slider"].drag_ended.connect(func(_ch: bool): ws._apply_ui_scale(sc["slider"].value))
 	sc["slider"].value_changed.connect(func(x: float):
 		if not _busy and not sc["slider"].has_meta("drag"):
@@ -368,7 +381,7 @@ func _appearance(p: VBoxContainer) -> void:
 	slider(l, "Animation Speed", 0.25, 3.0, 0.05, func() -> float: return Motion.speed, func(x: float):
 		ws.workspace_settings["animation_speed"] = x
 		Motion.speed = x
-	, func(x: float) -> String: return "%.2fx" % x)
+	, func(x: float) -> String: return "%.2fx" % x, 1.0)
 	tune(l, "bars_alpha")
 
 
@@ -671,17 +684,17 @@ func _paper(p: VBoxContainer) -> void:
 		_c().grid_color.a = v
 		ws.workspace_settings["grid_color"] = _c().grid_color.to_html(true)
 		_c()._refresh()
-	, _pct)
+	, _pct, 0.45)
 	slider(g, "Line Spacing", 12.0, 100.0, 2.0, func() -> float: return _c().grid_spacing, func(v: float):
 		_c().grid_spacing = v
 		ws.workspace_settings["grid_spacing"] = v
 		_c()._refresh()
-	, func(v: float) -> String: return "%d" % roundi(v))
+	, func(v: float) -> String: return "%d" % roundi(v), _usual_of("grid_spacing"))
 	slider(g, "Line Thickness", 0.5, 3.0, 0.1, func() -> float: return _c().grid_line_scale, func(v: float):
 		_c().grid_line_scale = v
 		ws.workspace_settings["grid_line_scale"] = v
 		_c()._refresh()
-	, func(v: float) -> String: return "%.1fx" % v)
+	, func(v: float) -> String: return "%.1fx" % v, _usual_of("grid_line_scale"))
 	var guides_seg := segment(g, "Page Guides", [[0, "Off"], [1, "A4"], [2, "Letter"]], func() -> int: return int(_c().page_guide_mode), func(v: int): put("page_guide_mode", v))
 	var paper_hint := Label.new()
 	paper_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -704,7 +717,7 @@ func _paper(p: VBoxContainer) -> void:
 	)
 	key_toggle(d, "Match Theme", "dark_paper_follows", false, "Pages turn dark with the interface")
 	key_toggle(d, "Darken Images", "dark_mode_invert_images", false)
-	var pdf_c := slider(d, "PDF Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v)
+	var pdf_c := slider(d, "PDF Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v, _usual_of("dark_pdf_contrast"))
 	_sync.append(func():
 		if pdf_c.has("row"):
 			(pdf_c["row"] as Control).visible = (str(ws.app_mode()) if ws.has_method("app_mode") else "all") != "art"
@@ -784,7 +797,7 @@ func _writing(p: VBoxContainer) -> void:
 					go.select(i)
 					break
 	)
-	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v)
+	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v, _usual_of("touch_hold_menu_delay"))
 	tune(g, "zoom_lock")
 	key_toggle(g, "Momentum Scrolling", "pan_inertia_enabled", true)
 	key_toggle(g, "Lock Scroll Direction", "vertical_scroll_lock_enabled", true, "Vertical swipes don't drift sideways")
@@ -795,7 +808,7 @@ func _writing(p: VBoxContainer) -> void:
 	if _desktop():
 		tune(g, "wheel_zooms")
 		tune(g, "right_pans")
-		slider(g, "Wheel Zoom Speed", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v)
+		slider(g, "Wheel Zoom Speed", 1.03, 1.3, 0.01, func() -> float: return _c().zoom_step_factor, func(v: float): put("zoom_step_factor", v), func(v: float) -> String: return "%.2fx" % v, _usual_of("zoom_step_factor"))
 
 
 func _pens(p: VBoxContainer) -> void:
@@ -928,15 +941,15 @@ func _pdf(p: VBoxContainer) -> void:
 			ws.workspace_settings[e[1]] = v
 			var c := _c()
 			c.set_pdf_margins(v if e[1] == "pdf_margin_left" else c.pdf_margin_left, v if e[1] == "pdf_margin_right" else c.pdf_margin_right, v if e[1] == "pdf_margin_bottom" else c.pdf_margin_bottom, false)
-		, _pct)
+		, _pct, _usual_of(e[1]))
 	hint(m, "Included in exported PDFs.")
 
 	var n := card(p, "Page Layout")
-	slider(n, "Page Width", 500.0, 1400.0, 25.0, func() -> float: return _c().pdf_page_width, func(v: float): put("pdf_page_width", v), func(v: float) -> String: return "%d" % roundi(v))
+	slider(n, "Page Width", 500.0, 1400.0, 25.0, func() -> float: return _c().pdf_page_width, func(v: float): put("pdf_page_width", v), func(v: float) -> String: return "%d" % roundi(v), _usual_of("pdf_page_width"))
 	slider(n, "Page Gap", 0.0, 120.0, 5.0, func() -> float: return _c().pdf_page_gap, func(v: float):
 		put("pdf_page_gap", v)
 		put("pdf_column_gap", v * 0.7)
-	, func(v: float) -> String: return "%d" % roundi(v))
+	, func(v: float) -> String: return "%d" % roundi(v), _usual_of("pdf_page_gap"))
 	button(n, "Apply to This Note", func(): _c().reflow_pdf_pages(true))
 
 	var o := card(p, "Outline")
@@ -971,6 +984,7 @@ func _general(p: VBoxContainer) -> void:
 
 	var f := card(p, "Sliders and Numbers")
 	tune(f, "slider_field")
+	tune(f, "slider_reset")
 	_field_ways(f)
 	pick(f, "num_pad")
 	var st := card(p, "Slider Steps")
@@ -1244,6 +1258,7 @@ func tune(box: VBoxContainer, key: String, least := NAN, home := NAN) -> void:
 	line.add_child(back)
 	# A field has the arrow inside, so that it can be as wide as everything else.
 	var s: HSlider = r["slider"]
+	s.in_settings = true
 	s.is_usual = func() -> bool: return is_equal_approx(Tuning.now(key), usual)
 	s.to_usual = func(): back.pressed.emit()
 	s.replaces(back)
@@ -1314,7 +1329,7 @@ func _later(id: String, what: Callable, rest := 0.25) -> void:
 
 # A setting that is stored under its own name and taken over by every open note.
 func own(box: VBoxContainer, text: String, key: String, def: float, lo: float, hi: float, step: float, fmt: Callable, tip := "") -> void:
-	var r := slider(box, text, lo, hi, step, func() -> float: return float(_v(key, def)), func(v: float): _set_own(key, v), fmt)
+	var r := slider(box, text, lo, hi, step, func() -> float: return float(_v(key, def)), func(v: float): _set_own(key, v), fmt, _usual_of(key, def))
 	(r["slider"] as Control).tooltip_text = tip
 
 
@@ -1337,7 +1352,7 @@ func engine(box: VBoxContainer, text: String, key: String, def: float, lo: float
 	var r := slider(box, text, lo, hi, step, func() -> float: return float(_v(key, def)), func(v: float):
 		ws.workspace_settings[key] = int(v) if step >= 1.0 else v
 		_later("engine", func(): ws._apply_runtime_performance_settings(true, false))
-	, fmt)
+	, fmt, _usual_of(key, def))
 	(r["slider"] as Control).tooltip_text = tip
 	return r
 
@@ -1505,7 +1520,7 @@ const LOOK_CARDS := [
 	["Buttons", ["ui_btn", "ui_pad", "ui_press"]],
 	["Selected Buttons", ["ui_ch_fill", "ui_ch_tint", "ui_ch_rim", "ui_ch_line", "ui_ch_ink", "ui_choice_ink"]],
 	["Switches", ["toggle_look", "toggle_side", "toggle_back", "toggle_flush", "toggle_sat", "toggle_size"]],
-	["Sliders and Scroll Bars", ["slider_field", "field_h", "field_back", "field_sat", "field_num", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
+	["Sliders and Scroll Bars", ["slider_field", "field_h", "field_text", "field_back", "field_sat", "field_num", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
 	["Tabs", ["ui_tab", "ui_tab_h", "ui_tab_top", "ui_tab_room", "ui_tab_gap", "ui_tab_text"]],
 	["Text and Icons", ["ui_text", "ui_bold", "ui_track", "ui_icon", "ui_icon_line"]],
 	["Spacing", ["ui_gap", "row_height"]],
@@ -1683,11 +1698,12 @@ func _adv_interface(p: VBoxContainer) -> void:
 			else:
 				tune(lc, k)
 			if k == "slider_field":
+				tune(lc, "slider_reset")
 				_field_ways(lc)
 		if e[0] == "Text and Icons":
 			hint(lc, "Font, icon style and overall size are under Appearance.")
 	var b := card(p, "Toolbar")
-	slider(b, "Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("toolbar_scale", 1.0)), func(v: float): _later("bar", func(): ws._apply_toolbar_scale(v)), _perc)
+	slider(b, "Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("toolbar_scale", 1.0)), func(v: float): _later("bar", func(): ws._apply_toolbar_scale(v)), _perc, _usual_of("toolbar_scale"))
 	tune(b, "dock_in")
 	tune(b, "dock_out")
 	tune(card(p, "Pen Settings"), "wide_editor")
@@ -1698,7 +1714,7 @@ func _adv_interface(p: VBoxContainer) -> void:
 		ws.workspace_settings["outline_font_size"] = int(v)
 		if ws.pdf_outline_popup != null:
 			ws.pdf_outline_popup.apply_look(ws._get_active_theme_def(), int(v))
-	, _px)
+	, _px, _usual_of("outline_font_size"))
 	_sync.append(func():
 		(o.get_parent() as Control).visible = (str(ws.app_mode()) if ws.has_method("app_mode") else "all") != "art"
 	)
@@ -1707,7 +1723,7 @@ func _adv_interface(p: VBoxContainer) -> void:
 		toggle(t, "Show Tooltips", func() -> bool: return bool(_v("tooltips", true)), func(on: bool): ws.workspace_settings["tooltips"] = on)
 		tune(t, "tip_delay")
 		own_toggle(t, "Hide the Mouse Pointer over Notes", "hide_os_cursor", true)
-	_reset_row(p, look_keys() + ["slider_jump", "slider_type", "slider_arrows", "slider_bar", "slider_hide", "wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
+	_reset_row(p, look_keys() + ["slider_reset", "slider_jump", "slider_type", "slider_arrows", "slider_bar", "slider_hide", "wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
 
 
 func _adv_engine(p: VBoxContainer) -> void:
