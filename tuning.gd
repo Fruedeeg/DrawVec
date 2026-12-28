@@ -93,7 +93,11 @@ static var ui_lines := 1.0
 static var ui_shadow := 1.0
 static var ui_shadow_ink := 1.0
 static var ui_btn := 0.0
-static var ui_choice := 0.0
+static var ui_ch_fill := 0.0             # how selected buttons look: each 0 is off
+static var ui_ch_tint := 0.0
+static var ui_ch_rim := 0.0
+static var ui_ch_line := 0.0
+static var ui_ch_ink := 1.0
 static var ui_choice_ink := 1.0
 static var ui_press := 1.0
 static var ui_pad := 1.0
@@ -106,6 +110,8 @@ static var ui_icon_line := 1.0
 static var ui_tab := 0.0
 static var ui_tab_h := 0.0
 static var ui_tab_gap := 8.0
+static var ui_tab_top := 0.0
+static var ui_tab_room := 0.0
 static var ui_tab_text := 15.0
 static var ui_tint := 0.0
 static var ui_sat := 1.0
@@ -121,6 +127,12 @@ static var sb_ink := 1.0
 static var toggle_look := 0.0
 static var toggle_side := 0.0
 static var toggle_back := 1.0
+static var toggle_sat := 1.0
+static var toggle_flush := 1.0
+static var field_h := 0.0
+static var field_back := 1.0
+static var field_sat := 1.0
+static var field_num := 0.0
 static var toggle_size := 1.0
 ## Goes up with every change, for things that are worked out from these values.
 static var version := 0
@@ -131,6 +143,8 @@ static var slider_field := 0.0
 static var slider_arrows := 1.0
 static var slider_bar := 1.0
 static var slider_type := 1.0
+static var slider_jump := 0.0
+static var slider_hide := 1.0
 static var step_size := 0.0
 static var step_percent := 0.0
 static var step_angle := 0.0
@@ -235,12 +249,16 @@ const ALL := {
 	"ui_shadow": [1.0, 0.0, 4.0, 0.1, "Size", "x", ""],
 	"ui_shadow_ink": [1.0, 0.0, 3.0, 0.1, "Darkness", "x", ""],
 	"ui_btn": [0.0, 0.0, 6.0, 1.0, "Shape", "pick", "", ["As in the Theme", "Flat", "Outlined", "Pill", "Soft Edge", "Raised", "Pop"]],
-	"ui_choice": [0.0, 0.0, 4.0, 1.0, "Selected Buttons", "pick", "", ["As in the Theme", "Filled", "Tinted", "Outlined", "Underlined"]],
-	"ui_choice_ink": [1.0, 0.2, 2.0, 0.05, "Selection Strength", "x", "How much of the accent color selected buttons get"],
+	"ui_choice_ink": [1.0, 0.2, 2.0, 0.05, "Strength", "x", "How much of the accent color selected buttons get"],
+	"ui_ch_fill": [0.0, 0.0, 1.0, 0.05, "Fill", "%", ""],
+	"ui_ch_tint": [0.0, 0.0, 0.6, 0.02, "Tint", "%", ""],
+	"ui_ch_rim": [0.0, 0.0, 6.0, 1.0, "Outline", " px", ""],
+	"ui_ch_line": [0.0, 0.0, 8.0, 1.0, "Underline", " px", ""],
+	"ui_ch_ink": [1.0, 0.1, 1.0, 0.05, "Strength of the Lines", "%", "For outline and underline"],
 	"ui_press": [1.0, 0.0, 4.0, 0.1, "Give When Pressed", "x", "How much buttons shrink under the finger"],
 	"ui_pad": [1.0, 0.4, 2.0, 0.05, "Space in Buttons", "x", ""],
 	"ui_gap": [1.0, 0.4, 2.0, 0.05, "Space Between Things", "x", ""],
-	"row_height": [0.0, 0.0, 56.0, 1.0, "Height of Switches and Fields", " px", "0 decides by itself"],
+	"row_height": [0.0, 0.0, 56.0, 1.0, "Height of Rows", " px", ""],
 	"ui_text": [1.0, 0.75, 1.5, 0.05, "Text Size", "%", "Interface Size under Appearance makes everything larger"],
 	"ui_bold": [0.0, -0.5, 1.0, 0.05, "Weight", "", "Thinner to the left, bolder to the right"],
 	"ui_track": [0.0, -1.0, 4.0, 0.25, "Letter Spacing", " px", ""],
@@ -248,6 +266,8 @@ const ALL := {
 	"ui_icon_line": [1.0, 0.5, 1.8, 0.05, "Icon Line Thickness", "x", ""],
 	"ui_tab": [0.0, 0.0, 5.0, 1.0, "Shape", "pick", "", ["As in the Theme", "Boxes", "Folders", "Underline", "Corner Marks", "Pills"]],
 	"ui_tab_h": [0.0, -5.0, 14.0, 1.0, "Extra Height", " px", ""],
+	"ui_tab_top": [0.0, 0.0, 20.0, 1.0, "Space Above", " px", ""],
+	"ui_tab_room": [0.0, -4.0, 20.0, 1.0, "Space Below", " px", "Room for the outline and shadow under the tabs"],
 	"ui_tab_gap": [8.0, 0.0, 24.0, 1.0, "Space Between Tabs", " px", ""],
 	"ui_tab_text": [15.0, 10.0, 22.0, 1.0, "Text Size", " px", ""],
 	"ui_tint": [0.0, 0.0, 0.5, 0.02, "Accent Tint", "%", "Mixes the accent color into windows and bars"],
@@ -262,13 +282,21 @@ const ALL := {
 	"sb_ink": [1.0, 0.0, 3.0, 0.1, "Scroll Bar Strength", "x", ""],
 	"toggle_look": [0.0, 0.0, 6.0, 1.0, "Look", "pick", "", ["Switch", "Slim", "Check Box", "Filled Row", "On / Off", "Lamp", "Plain"]],
 	"toggle_side": [0.0, 0.0, 2.0, 1.0, "Position", "pick", "", ["Right", "Left", "After the Text"]],
-	"toggle_back": [1.0, 0.0, 1.0, 1.0, "Shade Behind the Row", "on", ""],
+	"toggle_back": [1.0, 0.0, 3.0, 0.1, "Shade Behind the Row", "%", "In the color of the theme. 0 leaves it out"],
+	"toggle_flush": [1.0, 0.0, 1.0, 1.0, "Shade Ends with the Fields", "on", "Otherwise it reaches a little further out on both sides"],
+	"toggle_sat": [1.0, 0.0, 3.0, 0.1, "Saturation of the Shade", "%", ""],
+	"field_h": [0.0, 0.0, 64.0, 1.0, "Field Height", " px", ""],
+	"field_back": [1.0, 0.0, 3.0, 0.1, "Shade of Fields", "%", "In the color of the theme. 0 leaves it out"],
+	"field_sat": [1.0, 0.0, 3.0, 0.1, "Saturation of the Shade", "%", ""],
+	"field_num": [0.0, 0.0, 3.0, 1.0, "Number", "pick", "Sets the number of a field apart", ["Plain", "Tinted", "Outlined", "Both"]],
 	"toggle_size": [1.0, 0.7, 1.6, 0.05, "Size", "x", ""],
 	"tip_delay": [0.5, 0.1, 2.0, 0.05, "Tooltip Delay", " s", ""],
 	"slider_field": [0.0, 0.0, 1.0, 1.0, "Sliders as Fields, like in Blender", "on", "Drag anywhere on a field to change its value"],
 	"slider_arrows": [1.0, 0.0, 1.0, 1.0, "Arrows for Single Steps", "on", ""],
 	"slider_bar": [1.0, 0.0, 1.0, 1.0, "Fill Shows the Value", "on", ""],
 	"slider_type": [1.0, 0.0, 1.0, 1.0, "Tap to Type a Number", "on", ""],
+	"slider_hide": [1.0, 0.0, 1.0, 1.0, "Hide the Pointer While Dragging", "on", "It comes back on the field afterwards"],
+	"slider_jump": [0.0, 0.0, 1.0, 1.0, "Press on a Field", "pick", "Sets the value to where you press. Only a tap on the number itself opens it for typing", ["Types a Number", "Sets the Value"]],
 	"step_size": [0.0, 0.0, 8.0, 1.0, "Size", "pick", "Steps of size sliders and their buttons", ["Auto", "0.01", "0.05", "0.1", "0.25", "0.5", "1", "2", "5"]],
 	"step_percent": [0.0, 0.0, 6.0, 1.0, "Percent", "pick", "Opacity, smoothing and everything else in percent", ["Auto", "0.1%", "0.5%", "1%", "2%", "5%", "10%"]],
 	"step_angle": [0.0, 0.0, 6.0, 1.0, "Angle", "pick", "", ["Auto", "0.1°", "0.5°", "1°", "5°", "15°", "45°"]],
@@ -315,7 +343,31 @@ static func take(stored: Variant) -> void:
 		put(k, v)
 
 
+## Settings from older versions, in today's terms.
+static func upgrade(stored: Variant) -> Dictionary:
+	if not stored is Dictionary:
+		return {}
+	var d: Dictionary = stored
+	if not d.has("ui_choice"):
+		return d
+	d = d.duplicate()
+	var n := roundi(float(d["ui_choice"]))
+	d.erase("ui_choice")
+	if n > 0 and n < 5:
+		var m := clampf(float(d.get("ui_choice_ink", 1.0)), 0.2, 2.0)
+		d.erase("ui_choice_ink")
+		d[["ui_ch_fill", "ui_ch_tint", "ui_ch_rim", "ui_ch_line"][n - 1]] = [minf(1.0, snappedf(0.72 * m, 0.01)), snappedf(0.22 * m, 0.01), clampf(roundf(2.0 * m), 1.0, 4.0), clampf(roundf(3.0 * m), 1.0, 5.0)][n - 1]
+	return d
+
+
+## The height set for rows or fields. Below what makes sense it is left to the app.
+static func height(v: float) -> float:
+	return v if v >= 16.0 else 0.0
+
+
 static func text(key: String, v: float) -> String:
+	if key in ["row_height", "field_h"] and height(v) == 0.0:
+		return "Auto"
 	var unit: String = ALL[key][5]
 	if unit == "on":
 		return "On" if v > 0.5 else "Off"

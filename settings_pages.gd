@@ -5,6 +5,7 @@ extends RefCounted
 const FineToggle := preload("res://fine_toggle.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const Motion := preload("res://motion.gd")
+const PopupSheet := preload("res://popup_sheet.gd")
 const SwatchRow := preload("res://swatch_row.gd")
 const Papers := preload("res://papers.gd")
 const Keymap := preload("res://keymap.gd")
@@ -268,6 +269,9 @@ func _appearance(p: VBoxContainer) -> void:
 			ws.workspace_settings["ui_dark_auto"] = m == "auto"
 			ws._set_ui_dark(DisplayServer.is_dark_mode() if m == "auto" else m == "dark")
 	)
+	_own_tiles(t)
+	_own_row(t, true)
+	_own_head(t)
 	_theme_grid = GridContainer.new()
 	_theme_grid.columns = 3
 	_theme_grid.add_theme_constant_override("h_separation", 8)
@@ -282,6 +286,7 @@ func _appearance(p: VBoxContainer) -> void:
 		for c in _theme_grid.get_children():
 			c.queue_redraw()
 	)
+	hint(t, "A saved theme keeps the accent color, font, icons, and everything under Interface.")
 
 	var a := card(p, "Accent Color")
 	var ar := HBoxContainer.new()
@@ -290,13 +295,7 @@ func _appearance(p: VBoxContainer) -> void:
 	sw.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	ar.add_child(sw)
 	var set_accent := func(hex: String):
-		var all: Dictionary = (_v("theme_accents", {}) as Dictionary).duplicate()
-		var tid := str(_v("ui_theme", "midnight"))
-		if hex == "":
-			all.erase(tid)
-		else:
-			all[tid] = hex
-		ws.workspace_settings["theme_accents"] = all
+		ws.own_themes.set_accent(hex)
 		ws._apply_ui_theme_and_icons()
 		ws._sync_toolbar()
 	sw.picked.connect(func(hex: String):
@@ -318,7 +317,7 @@ func _appearance(p: VBoxContainer) -> void:
 	hint(a, "Saved for each theme.")
 	_sync.append(func():
 		var pal: Dictionary = ws._get_active_theme_def()
-		var cur := str((_v("theme_accents", {}) as Dictionary).get(str(_v("ui_theme", "midnight")), ""))
+		var cur: String = ws.own_themes.accent()
 		sw.setup(UiThemes.ACCENTS, cur, Color(pal["accent"], 1.0), pal["text"], 36.0)
 		own.color = Color(pal["accent"], 1.0)
 	)
@@ -374,7 +373,7 @@ func _appearance(p: VBoxContainer) -> void:
 
 
 # A theme shown as the toolbar it makes.
-func _theme_tile(tid: String) -> Button:
+func _theme_tile(tid: String, own_id := "") -> Button:
 	var b := Button.new()
 	b.focus_mode = Control.FOCUS_NONE
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -383,15 +382,14 @@ func _theme_tile(tid: String) -> Button:
 	b.tooltip_text = str(ws._theme_base(tid)["name"])
 	for s in ["normal", "hover", "pressed"]:
 		b.add_theme_stylebox_override(s, StyleBoxEmpty.new())
-	b.pressed.connect(func():
-		ws._choose_theme(tid)
-		sync()
-	)
-	b.draw.connect(func():
-		var dark := bool(_v("ui_dark_mode", true))
-		var pal := UiThemes.with_accent(ws._theme_variant(tid, dark), str((_v("theme_accents", {}) as Dictionary).get(tid, "")))
-		var now: Dictionary = ws._get_active_theme_def()
-		var on := str(_v("ui_theme", "midnight")) == tid
+	if own_id == "":
+		b.pressed.connect(func():
+			ws._choose_theme(tid)
+			sync()
+		)
+	else:
+		b.tooltip_text = str(ws.own_themes.one(own_id)["name"])
+	var paint := func(pal: Dictionary, now: Dictionary, nm: String, on: bool, soft_now: int):
 		var r := Rect2(3, 3, b.size.x - 6, b.size.y - 24)
 		var bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		bg.bg_color = Color(pal["browser_bg"], 1.0)
@@ -400,7 +398,7 @@ func _theme_tile(tid: String) -> Button:
 			bg.border_color = Color(now["accent"], 1.0 if on else 0.4)
 			bg.set_border_width_all(3)
 			bg.set_expand_margin_all(3)
-			bg.set_corner_radius_all(UiIcons.soft(11))
+			bg.set_corner_radius_all(soft_now)
 		b.draw_style_box(bg, r)
 		var pat := UiThemes.pattern(pal)
 		if pat != null:
@@ -437,15 +435,153 @@ func _theme_tile(tid: String) -> Button:
 				var tc := Color(pal["text"], 0.85)
 				b.draw_line(cr.get_center() - Vector2(side * 0.22, -side * 0.18), cr.get_center() + Vector2(side * 0.22, -side * 0.18), tc, 1.6, true)
 		var f := b.get_theme_font("font", "Label")
-		var nm := str(ws._theme_base(tid)["name"])
 		var tl := TextLine.new()
 		tl.add_string(nm, f, 13)
 		tl.width = b.size.x
 		tl.alignment = HORIZONTAL_ALIGNMENT_CENTER
 		tl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		tl.draw(b.get_canvas_item(), Vector2(0, b.size.y - 17.0), Color(now["text"], 1.0 if on else 0.75))
+	b.draw.connect(func():
+		var dark := bool(_v("ui_dark_mode", true))
+		var now: Dictionary = ws._get_active_theme_def()
+		var own_on := str(_v("own_theme", ""))
+		var soft_now := UiIcons.soft(11)
+		if own_id == "":
+			var pal := UiThemes.with_accent(ws._theme_variant(tid, dark), str((_v("theme_accents", {}) as Dictionary).get(tid, "")))
+			paint.call(pal, now, str(ws._theme_base(tid)["name"]), own_on == "" and str(_v("ui_theme", "midnight")) == tid, soft_now)
+			return
+		var e: Dictionary = ws.own_themes.one(own_id)
+		if e.is_empty():
+			return
+		var look: Dictionary = e["look"]
+		ws.own_themes.with_look(look["tuning"], func():
+			var pal := UiThemes.with_accent(ws._theme_variant(look["base"], dark), look["accent"])
+			if not look["theme_decorations"]:
+				pal = pal.duplicate()
+				pal["surface"] = ""
+			paint.call(UiThemes.tuned(pal), now, e["name"], own_on == own_id, soft_now)
+		)
 	)
 	return b
+
+
+func _small_head(box: VBoxContainer, text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.modulate.a = 0.62
+	l.set_meta("small", true)
+	l.add_theme_font_size_override("font_size", 12)
+	box.add_child(l)
+	return l
+
+
+func _own_head(box: VBoxContainer) -> void:
+	var l := _small_head(box, "Built-in")
+	_sync.append(func(): l.visible = not ws.own_themes.list().is_empty())
+
+
+# The user's own themes, before the built-in ones.
+func _own_tiles(box: VBoxContainer) -> void:
+	var head := _small_head(box, "Your Themes")
+	var grid := GridContainer.new()
+	grid.add_theme_constant_override("h_separation", 8)
+	grid.add_theme_constant_override("v_separation", 8)
+	box.add_child(grid)
+	var shown := [null]
+	_sync.append(func():
+		var ids: Array = ws.own_themes.list().map(func(e: Dictionary) -> String: return e["id"])
+		grid.columns = 2 if ws._settings_narrow else 3
+		for n: Control in [head, grid]:
+			n.visible = not ids.is_empty()
+		if shown[0] != ids:
+			shown[0] = ids
+			for c in grid.get_children():
+				grid.remove_child(c)
+				c.queue_free()
+			for id: String in ids:
+				grid.add_child(_own_tile(id))
+		for c in grid.get_children():
+			c.tooltip_text = ws.own_themes.one(str(c.get_meta("own")))["name"]
+			c.queue_redraw()
+	)
+
+
+func _own_tile(id: String) -> Button:
+	var b := _theme_tile("", id)
+	b.set_meta("own", id)
+	var menu := func(_lit := false): _own_menu(id, b)
+	UiIcons.tap_or_hold(b, func():
+		ws.own_themes.use(id)
+		sync()
+	, menu, func() -> bool: return false)
+	b.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_RIGHT:
+			b.accept_event()
+			menu.call()
+	)
+	var m := Button.new()
+	m.focus_mode = Control.FOCUS_NONE
+	m.tooltip_text = "More"
+	m.set_meta("tile", true)
+	UiIcons.apply_button_icon(m, "more_horizontal", 14.0)
+	m.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	m.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	m.offset_left = -36
+	m.offset_top = 4
+	m.offset_right = -4
+	m.offset_bottom = 32
+	m.pressed.connect(menu)
+	b.add_child(m)
+	return b
+
+
+func _own_menu(id: String, b: Control) -> void:
+	var own: RefCounted = ws.own_themes
+	var items: Array = []
+	if str(_v("own_theme", "")) == id and own.changed():
+		items = [["save", "check", "Save Changes"], ["undo", "undo", "Undo Changes"], []]
+	items.append_array([["rename", "text", "Rename"], ["export", "export_pdf", "Export"], [], ["!delete", "trash", "Delete"]])
+	var at := b.get_global_rect()
+	var s := PopupSheet.open(ws.canvas_area, at, ws._get_active_theme_def(), items, [], "", own.one(id)["name"])
+	s.chosen.connect(func(a: String):
+		match a:
+			"save": own.save_changes()
+			"undo":
+				own.undo_changes()
+				sync()
+			"rename": ws._open_rename_popover(at, "Name", own.one(id)["name"], func(n: String): own.rename(id, n))
+			"export": own.export_one(id)
+			"delete": own.delete(id)
+	)
+
+
+# Saves the look in use as a theme, or into the theme it came from.
+func _own_row(box: VBoxContainer, with_import := false) -> void:
+	var own: RefCounted = ws.own_themes
+	var ch := HBoxContainer.new()
+	ch.add_theme_constant_override("separation", 6)
+	box.add_child(ch)
+	var keep := button(ch, "Save Changes", func(): own.save_changes(), "check")
+	keep.clip_text = true
+	keep.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	button(ch, "Undo Changes", func():
+		own.undo_changes()
+		sync()
+	, "undo").size_flags_horizontal = Control.SIZE_SHRINK_END
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	box.add_child(h)
+	var n: Array = [null]
+	n[0] = button(h, "Save as New Theme", func():
+		ws._open_rename_popover((n[0] as Control).get_global_rect(), "Name", own.suggestion(), func(t: String): own.save(t))
+	, "plus")
+	if with_import:
+		button(h, "Import", ws.import_profile, "folder_open").size_flags_horizontal = Control.SIZE_SHRINK_END
+	_sync.append(func():
+		ch.visible = own.changed()
+		if ch.visible:
+			keep.text = "Save Changes to \"%s\"" % own.active()["name"]
+	)
 
 
 const ART_PAPERS := [0, 1, 2, 3, 4, 5, 14]
@@ -835,12 +971,7 @@ func _general(p: VBoxContainer) -> void:
 
 	var f := card(p, "Sliders and Numbers")
 	tune(f, "slider_field")
-	for k: String in ["slider_arrows", "slider_bar", "slider_type"]:
-		var had := f.get_child_count()
-		tune(f, k)
-		for i in range(had, f.get_child_count()):
-			var line: Control = f.get_child(i)
-			_sync.append(func(): line.visible = Tuning.slider_field > 0.5)
+	_field_ways(f)
 	pick(f, "num_pad")
 	var st := card(p, "Slider Steps")
 	for k: String in ["step_size", "step_percent", "step_angle"]:
@@ -1082,8 +1213,9 @@ func setup_advanced(page: Callable) -> void:
 
 
 # One value from tuning.gd. The arrow puts it back and is only there when there is a reason to.
-func tune(box: VBoxContainer, key: String) -> void:
+func tune(box: VBoxContainer, key: String, least := NAN, home := NAN) -> void:
 	var t: Array = Tuning.ALL[key]
+	var usual := Tuning.usual(key) if is_nan(home) else home
 	if t[5] == "on":
 		toggle(box, t[4], func() -> bool: return Tuning.now(key) > 0.5, func(on: bool): _set_tune(key, float(on)), t[6])
 		return
@@ -1093,7 +1225,7 @@ func tune(box: VBoxContainer, key: String) -> void:
 			opts.append([i, t[7][i]])
 		segment(box, t[4], opts, func() -> int: return roundi(Tuning.now(key)), func(i: int): _set_tune(key, i)).tooltip_text = t[6]
 		return
-	var r := slider(box, t[4], t[1], t[2], t[3], func() -> float: return Tuning.now(key), func(v: float): _set_tune(key, v), func(v: float) -> String: return Tuning.text(key, v))
+	var r := slider(box, t[4], t[1] if is_nan(least) else least, t[2], t[3], func() -> float: return Tuning.now(key), func(v: float): _set_tune(key, v), func(v: float) -> String: return Tuning.text(key, v))
 	var line: Control = r["slider"].get_parent()
 	line.tooltip_text = t[6]
 	if key in look_keys():
@@ -1102,19 +1234,30 @@ func tune(box: VBoxContainer, key: String) -> void:
 	var back := Button.new()
 	back.flat = true
 	back.focus_mode = Control.FOCUS_NONE
-	back.tooltip_text = "Usual: " + Tuning.text(key, Tuning.usual(key))
+	back.tooltip_text = "Usual: " + Tuning.text(key, usual)
 	UiIcons.apply_button_icon(back, "rotate_ccw", 13.0)
 	back.custom_minimum_size.x = 26
 	back.pressed.connect(func():
-		_set_tune(key, Tuning.usual(key))
+		_set_tune(key, usual)
 		sync()
 	)
 	line.add_child(back)
+	# A field has the arrow inside, so that it can be as wide as everything else.
+	var s: HSlider = r["slider"]
+	s.is_usual = func() -> bool: return is_equal_approx(Tuning.now(key), usual)
+	s.to_usual = func(): back.pressed.emit()
+	s.replaces(back)
 	var show_back := func(): 
-		back.modulate.a = 0.0 if is_equal_approx(Tuning.now(key), Tuning.usual(key)) else 0.8
+		back.modulate.a = 0.0 if is_equal_approx(Tuning.now(key), usual) else 0.8
 		back.disabled = back.modulate.a == 0.0
 	_sync.append(show_back)
 	(r["slider"] as HSlider).value_changed.connect(func(_v2: float): show_back.call())
+
+
+# What only matters while sliders are fields.
+func _field_ways(box: VBoxContainer) -> void:
+	for k: String in ["slider_jump", "slider_type", "slider_arrows", "slider_bar"] + (["slider_hide"] if _desktop() else []):
+		_only_if(box, func(): tune(box, k), func() -> bool: return Tuning.slider_field > 0.5)
 
 
 # A choice from tuning.gd as a list to open, for those with many options.
@@ -1142,8 +1285,11 @@ func _set_tune(key: String, v: float) -> void:
 		stored[key] = snappedf(v, 0.001)
 	ws.workspace_settings["tuning"] = stored
 	if key.begins_with("slider_") or key == "wide_editor":
-		_later("sliders", ws.restyle_sliders)
-	elif key.get_slice("_", 0) in ["ui", "toggle", "sl", "sb", "row"]:
+		_later("sliders", func():
+			ws.restyle_sliders()
+			sync()
+		, 0.05)
+	elif key.get_slice("_", 0) in ["ui", "toggle", "field", "sl", "sb", "row"]:
 		_later("look", ws.restyle_look, 0.05)
 	elif key.begins_with("quick_") and ws._quick_menu != null:
 		_later("quick", ws._quick_menu.rebuild)
@@ -1324,27 +1470,43 @@ func _adv_tools(p: VBoxContainer) -> void:
 		func(): _back_to_usual(["min_selection_box_px", "rotate_zone_px", "theme_selection_handles", "select_strokes", "select_highlights", "select_images", "select_pdfs", "eraser_radius_px", "eraser_affects_highlighters", "eraser_partial", "pen_inverted_uses_whole_stroke"]))
 
 
-## Whole looks to start from. What isn't named is as in the theme.
+## Whole looks to start from: name, values, what it is like, and the group that begins here.
+## What isn't named is as in the theme.
 const READY_LOOKS := [
-	["As in the Theme", {}],
-	["Clean", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_choice": 2, "ui_lines": 0.4, "ui_shadow": 0.6, "ui_card": 0.5, "ui_pattern": 0.0}],
-	["Soft", {"ui_round": 1.8, "ui_btn": 3, "ui_border": 1, "ui_shadow": 1.8, "ui_shadow_ink": 0.7, "ui_tab": 5, "ui_choice": 1, "sl_thick": 10, "ui_gap": 1.1}],
-	["Sharp", {"ui_round": 0.0, "ui_border": 2, "ui_border_btn": 2, "ui_shadow": 0.0, "ui_choice": 3, "ui_tab": 1, "toggle_look": 4}],
-	["Glass", {"ui_solid": 0.72, "ui_solid_bar": 0.6, "ui_solid_menu": 0.9, "ui_solid_btn": 0.5, "ui_round": 1.5, "ui_shadow": 1.6, "ui_choice": 2}],
-	["Bold", {"ui_bold": 0.35, "ui_icon_line": 1.3, "ui_border": 3, "ui_border_ink": 1.6, "ui_contrast": 0.5, "ui_choice": 1, "sl_thick": 10, "sl_knob": 1.2}],
-	["Compact", {"ui_gap": 0.6, "ui_pad": 0.7, "ui_text": 0.9, "row_height": 26, "ui_tab_h": -5, "ui_tab_text": 13, "toggle_size": 0.85}],
-	["Roomy", {"ui_gap": 1.4, "ui_pad": 1.4, "row_height": 44, "ui_tab_h": 6, "ui_text": 1.05, "toggle_size": 1.1}],
+	["As in the Theme", {}, "Nothing changed.", "Calm"],
+	["Clean", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_ch_tint": 0.22, "ui_lines": 0.4, "ui_shadow": 0.6, "ui_card": 0.5, "ui_pattern": 0.0}, "No outlines, hardly any lines."],
+	["Flat", {"ui_btn": 1, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 0.0, "ui_ch_fill": 0.7, "ui_lines": 0.6, "ui_tab": 1, "toggle_look": 1}, "Plain areas of color without shadows."],
+	["Quiet", {"ui_sat": 0.35, "ui_border_ink": 0.6, "ui_shadow": 0.5, "ui_lines": 0.5, "ui_pattern": 0.3, "ui_ch_tint": 0.16, "ui_ch_line": 2, "toggle_look": 6, "toggle_sat": 0.5, "field_sat": 0.5}, "Muted colors that stay in the background."],
+	["Lines", {"ui_btn": 2, "ui_border": 2, "ui_shadow": 0.0, "ui_solid_btn": 0.3, "ui_ch_line": 3, "ui_tab": 3, "toggle_look": 6, "toggle_back": 0.0, "field_num": 2}, "Thin outlines, underlined selection."],
+	["Mono", {"ui_sat": 0.0, "ui_pattern": 0.0, "ui_ch_tint": 0.1, "ui_ch_rim": 2, "toggle_sat": 0.0, "field_sat": 0.0, "ui_shadow": 0.5}, "Gray, with color only where something is on."],
+	["Soft", {"ui_round": 1.8, "ui_btn": 3, "ui_border": 1, "ui_shadow": 1.8, "ui_shadow_ink": 0.7, "ui_tab": 5, "ui_ch_fill": 0.7, "sl_thick": 10, "ui_gap": 1.1}, "Round buttons and gentle shadows.", "Round"],
+	["Bubbly", {"ui_round": 2.8, "ui_btn": 3, "ui_border": 1, "ui_pad": 1.25, "ui_gap": 1.15, "ui_ch_fill": 0.85, "ui_tab": 5, "ui_bold": 0.2, "sl_thick": 12, "sl_knob": 1.3, "ui_shadow": 1.4, "ui_shadow_ink": 0.6, "toggle_size": 1.1}, "As round as it gets, a bit larger."],
+	["Floating", {"ui_round": 1.6, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 2.8, "ui_shadow_ink": 0.8, "ui_ch_fill": 0.55, "ui_solid_btn": 0.4, "ui_tab": 1}, "Windows hover over the page."],
+	["Glass", {"ui_solid": 0.72, "ui_solid_bar": 0.6, "ui_solid_menu": 0.9, "ui_solid_btn": 0.5, "ui_round": 1.5, "ui_shadow": 1.6, "ui_ch_tint": 0.22, "ui_ch_rim": 1}, "The page shines through."],
+	["Sharp", {"ui_round": 0.0, "ui_border": 2, "ui_border_btn": 2, "ui_shadow": 0.0, "ui_ch_rim": 2, "ui_tab": 1, "toggle_look": 4}, "Square with thin outlines.", "Strong"],
+	["Bold", {"ui_bold": 0.35, "ui_icon_line": 1.3, "ui_border": 3, "ui_border_ink": 1.6, "ui_contrast": 0.5, "ui_ch_fill": 0.7, "sl_thick": 10, "sl_knob": 1.2}, "Thick lines and heavy text."],
+	["High Contrast", {"ui_contrast": 1.0, "ui_border": 3, "ui_border_btn": 3, "ui_border_ink": 2.0, "ui_bold": 0.25, "ui_icon_line": 1.25, "ui_shadow": 0.0, "ui_ch_fill": 0.8, "ui_ch_rim": 2, "toggle_look": 4, "toggle_back": 1.6, "field_back": 1.6, "field_num": 3}, "Easy to read in bright light."],
+	["Vivid", {"ui_tint": 0.2, "ui_sat": 1.5, "ui_ch_fill": 0.9, "toggle_look": 3, "toggle_back": 1.4, "toggle_sat": 1.8, "field_back": 1.4, "field_sat": 1.8}, "Lots of the accent color."],
+	["Tinted", {"ui_tint": 0.35, "ui_border_ink": 0.7, "ui_ch_tint": 0.3, "ui_ch_rim": 1, "toggle_look": 1}, "Everything in shades of the accent color."],
+	["Retro", {"ui_btn": 5, "ui_round": 0.0, "ui_border": 2, "ui_shadow": 0.0, "ui_tab": 2, "ui_ch_tint": 0.26, "ui_ch_line": 2, "toggle_look": 2, "sl_knob_look": 3}, "Raised buttons and check boxes."],
+	["Compact", {"ui_gap": 0.6, "ui_pad": 0.7, "ui_text": 0.9, "row_height": 26, "ui_tab_h": -5, "ui_tab_text": 13, "toggle_size": 0.85}, "Fits more on the screen.", "Size"],
+	["Studio", {"slider_field": 1, "field_h": 22, "row_height": 24, "ui_round": 0.6, "ui_gap": 0.6, "ui_pad": 0.75, "ui_text": 0.9, "ui_tab_h": -5, "ui_tab_text": 13, "ui_ch_fill": 0.6, "ui_shadow": 0.6, "toggle_look": 2, "toggle_side": 1, "toggle_size": 0.85, "sb_width": 5}, "Dense, with sliders as fields, like in Blender."],
+	["Roomy", {"ui_gap": 1.4, "ui_pad": 1.4, "row_height": 44, "ui_tab_h": 6, "ui_text": 1.05, "toggle_size": 1.1}, "More space for fingers."],
+	["Large", {"ui_text": 1.25, "ui_icon": 1.2, "ui_bold": 0.15, "row_height": 46, "ui_gap": 1.2, "ui_pad": 1.2, "ui_tab_h": 6, "toggle_size": 1.25, "sl_knob": 1.3, "sl_thick": 8}, "Large text and icons."],
 ]
+## The parts selected buttons can be put together from: key, name, where it starts, least value.
+const CHOSEN := [["ui_ch_fill", "Filled", 0.7, 0.05], ["ui_ch_tint", "Tinted", 0.22, 0.02], ["ui_ch_rim", "Outlined", 2.0, 1.0], ["ui_ch_line", "Underlined", 3.0, 1.0]]
 const LOOK_CARDS := [
 	["Corners", ["ui_round", "ui_round_win", "ui_round_bar", "ui_round_btn", "ui_round_tab"]],
 	["Opacity", ["ui_solid", "ui_solid_menu", "ui_solid_bar", "ui_solid_btn", "ui_card"]],
 	["Colors", ["ui_tint", "ui_sat", "ui_light", "ui_contrast", "ui_pattern"]],
 	["Outlines", ["ui_border", "ui_border_btn", "ui_border_ink", "ui_lines"]],
 	["Shadows", ["ui_shadow", "ui_shadow_ink"]],
-	["Buttons", ["ui_btn", "ui_choice", "ui_choice_ink", "ui_pad", "ui_press"]],
-	["Switches", ["toggle_look", "toggle_side", "toggle_back", "toggle_size"]],
-	["Sliders and Scroll Bars", ["slider_field", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
-	["Tabs", ["ui_tab", "ui_tab_h", "ui_tab_gap", "ui_tab_text"]],
+	["Buttons", ["ui_btn", "ui_pad", "ui_press"]],
+	["Selected Buttons", ["ui_ch_fill", "ui_ch_tint", "ui_ch_rim", "ui_ch_line", "ui_ch_ink", "ui_choice_ink"]],
+	["Switches", ["toggle_look", "toggle_side", "toggle_back", "toggle_flush", "toggle_sat", "toggle_size"]],
+	["Sliders and Scroll Bars", ["slider_field", "field_h", "field_back", "field_sat", "field_num", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
+	["Tabs", ["ui_tab", "ui_tab_h", "ui_tab_top", "ui_tab_room", "ui_tab_gap", "ui_tab_text"]],
 	["Text and Icons", ["ui_text", "ui_bold", "ui_track", "ui_icon", "ui_icon_line"]],
 	["Spacing", ["ui_gap", "row_height"]],
 ]
@@ -1357,25 +1519,111 @@ static func look_keys() -> Array:
 	return out
 
 
-func _ready_looks(p: VBoxContainer) -> void:
-	var c := card(p, "Start From")
-	var grid := GridContainer.new()
-	grid.columns = 4
-	grid.add_theme_constant_override("h_separation", 6)
-	grid.add_theme_constant_override("v_separation", 6)
-	c.add_child(grid)
-	_sync.append(func(): grid.columns = 2 if ws._settings_narrow else 4)
-	for e: Array in READY_LOOKS:
-		var b := button(grid, e[0], func():
-			for k: String in look_keys():
-				_set_tune(k, float((e[1] as Dictionary).get(k, Tuning.usual(k))))
+# Sliders stay lines or fields unless the look says otherwise.
+static func _wants(look: Dictionary, key: String) -> float:
+	return float(look.get(key, Tuning.now(key) if key == "slider_field" else Tuning.usual(key)))
+
+
+static func _look_now() -> int:
+	for i in READY_LOOKS.size():
+		if look_keys().all(func(k: String) -> bool: return is_equal_approx(Tuning.now(k), _wants(READY_LOOKS[i][1], k))):
+			return i
+	return -1
+
+
+var _fields_before := 0.0                # whether sliders were fields before a look changed that
+
+
+func _start_from(i: int) -> void:
+	var was := {}
+	var from := _look_now()
+	var next: Dictionary = (READY_LOOKS[i][1] as Dictionary).duplicate()
+	var had: bool = from >= 0 and (READY_LOOKS[from][1] as Dictionary).has("slider_field")
+	if next.has("slider_field") and not had:
+		_fields_before = Tuning.slider_field
+	elif had and not next.has("slider_field"):
+		next["slider_field"] = _fields_before
+	var mine: bool = from < 0 and (str(_v("own_theme", "")) == "" or ws.own_themes.changed())
+	for k: String in look_keys():
+		was[k] = Tuning.now(k)
+		_set_tune(k, _wants(next, k))
+	if mine:
+		# Something put together by hand was replaced.
+		ws._assist.notify_user("Look Replaced", "Undo", func():
+			for k: String in was:
+				_set_tune(k, was[k])
 			sync()
 		)
-		b.custom_minimum_size.y = 40
+
+
+func _ready_looks(p: VBoxContainer) -> void:
+	var c := card(p, "")
+	var h := row(c, "Start From")
+	var o := OptionButton.new()
+	o.focus_mode = Control.FOCUS_NONE
+	o.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for i in READY_LOOKS.size():
+		if (READY_LOOKS[i] as Array).size() > 3:
+			o.add_separator(READY_LOOKS[i][3])
+		o.add_item(READY_LOOKS[i][0], i)
+	h.add_child(o)
+	var about := Label.new()
+	about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	about.set_meta("small", true)
+	about.add_theme_font_size_override("font_size", 11)
+	about.modulate.a = 0.72
+	c.add_child(about)
+	o.item_selected.connect(func(at: int):
+		_start_from(o.get_item_id(at))
+		sync()
+	)
+	_sync.append(func():
+		var i := _look_now()
+		if i >= 0:
+			o.select(o.get_item_index(i))
+			about.text = READY_LOOKS[i][2]
+		else:
+			o.select(-1)
+			o.text = "Custom"
+			about.text = "Your own mix. Save it to find it with the themes under Appearance."
+	)
+	_own_row(c)
+
+
+# Any of these together, each with a slider of its own once it is on.
+func _chosen_looks(c: VBoxContainer) -> void:
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 6)
+	c.add_child(h)
+	var last := {}
+	for e: Array in CHOSEN:
+		var k: String = e[0]
+		var b := button(h, e[1], func():
+			if Tuning.now(k) > 0.0:
+				last[k] = Tuning.now(k)
+				_set_tune(k, 0.0)
+			else:
+				_set_tune(k, float(last.get(k, e[2])))
+			sync()
+		)
 		b.clip_text = true
-		b.add_theme_font_size_override("font_size", 13)
-		_sync.append(func(): ws._mark_choice(b, look_keys().all(func(k: String) -> bool: return is_equal_approx(Tuning.now(k), float((e[1] as Dictionary).get(k, Tuning.usual(k)))))))
-	hint(c, "Works on top of every theme. Change anything below to make it yours.")
+		b.tooltip_text = "Choose as many as you like"
+		_sync.append(func(): ws._mark_choice(b, Tuning.now(k) > 0.0))
+	var any := func() -> bool: return CHOSEN.any(func(e: Array) -> bool: return Tuning.now(e[0]) > 0.0)
+	for e: Array in CHOSEN:
+		_only_if(c, func(): tune(c, e[0], e[3], e[2]), func() -> bool: return Tuning.now(e[0]) > 0.0)
+	_only_if(c, func(): tune(c, "ui_ch_ink"), func() -> bool: return Tuning.ui_ch_rim > 0.0 or Tuning.ui_ch_line > 0.0)
+	_only_if(c, func(): tune(c, "ui_choice_ink"), func() -> bool: return not any.call())
+	_only_if(c, func(): hint(c, "None: as in the theme."), func() -> bool: return not any.call())
+
+
+# Settings that only show up while they matter.
+func _only_if(box: VBoxContainer, build: Callable, when: Callable) -> void:
+	var had := box.get_child_count()
+	build.call()
+	for i in range(had, box.get_child_count()):
+		var line: Control = box.get_child(i)
+		_sync.append(func(): line.visible = when.call())
 
 
 # Every look a switch can have, to try out right there.
@@ -1418,13 +1666,24 @@ func _adv_interface(p: VBoxContainer) -> void:
 	_ready_looks(p)
 	for e: Array in LOOK_CARDS:
 		var lc := card(p, e[0])
+		if e[0] == "Selected Buttons":
+			_chosen_looks(lc)
+			continue
 		for k: String in e[1]:
-			if k == "toggle_look":
+			if k.begins_with("field_"):
+				_only_if(lc, func(): tune(lc, k), func() -> bool: return Tuning.slider_field > 0.5)
+			elif k == "toggle_flush":
+				_only_if(lc, func(): tune(lc, k), func() -> bool: return Tuning.slider_field > 0.5 and Tuning.toggle_back > 0.0 and roundi(Tuning.toggle_look) != FineToggle.Look.FILLED)
+			elif k == "toggle_sat":
+				_only_if(lc, func(): tune(lc, k), func() -> bool: return Tuning.toggle_back > 0.0 or roundi(Tuning.toggle_look) == FineToggle.Look.FILLED)
+			elif k == "toggle_look":
 				_switch_looks(lc)
 			elif Tuning.ALL[k][5] == "pick" and (Tuning.ALL[k][7] as Array).size() > 3:
 				pick(lc, k)
 			else:
 				tune(lc, k)
+			if k == "slider_field":
+				_field_ways(lc)
 		if e[0] == "Text and Icons":
 			hint(lc, "Font, icon style and overall size are under Appearance.")
 	var b := card(p, "Toolbar")
@@ -1448,7 +1707,7 @@ func _adv_interface(p: VBoxContainer) -> void:
 		toggle(t, "Show Tooltips", func() -> bool: return bool(_v("tooltips", true)), func(on: bool): ws.workspace_settings["tooltips"] = on)
 		tune(t, "tip_delay")
 		own_toggle(t, "Hide the Mouse Pointer over Notes", "hide_os_cursor", true)
-	_reset_row(p, look_keys() + ["wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
+	_reset_row(p, look_keys() + ["slider_jump", "slider_type", "slider_arrows", "slider_bar", "slider_hide", "wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
 
 
 func _adv_engine(p: VBoxContainer) -> void:

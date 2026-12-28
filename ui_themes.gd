@@ -193,7 +193,6 @@ static func with_accent(pal: Dictionary, hex: String) -> Dictionary:
 const Tuning := preload("res://tuning.gd")
 const BTN_LOOKS := ["", "flat", "outline", "pill", "chunky", "raised", "pop"]
 const TAB_LOOKS := ["", "box", "folder", "line", "marks", "pill"]
-const CHOICE_LOOKS := ["", "fill", "tint", "rim", "line"]
 const SURFACES := ["hud_bg", "bar_bg", "docked_bg", "tab_bg", "tab_active_bg", "tab_inactive_bg", "btn_bg", "btn_hover", "browser_bg", "sidebar_bg", "panel_bg", "card_bg"]
 
 
@@ -225,7 +224,7 @@ static func tuned(pal: Dictionary) -> Dictionary:
 			if d.has(k):
 				var c: Color = d[k]
 				var n := Color(c, 1.0).lerp(acc, Tuning.ui_tint * (0.6 if light else 0.5))
-				n = Color.from_hsv(n.h, clampf(n.s * Tuning.ui_sat, 0.0, 1.0), n.v)
+				n = _saturated(n, Tuning.ui_sat)
 				n = n.lerp(Color.WHITE if Tuning.ui_light > 0.0 else Color.BLACK, absf(Tuning.ui_light))
 				d[k] = Color(n, c.a)
 	if Tuning.ui_contrast > 0.0:
@@ -275,10 +274,38 @@ static func tuned(pal: Dictionary) -> Dictionary:
 	if tl > 0:
 		d["tab_look"] = TAB_LOOKS[tl]
 		d["tab_style"] = TAB_LOOKS[tl] if tl in [2, 3, 4] else ""
-	var cl := clampi(roundi(Tuning.ui_choice), 0, CHOICE_LOOKS.size() - 1)
-	if cl > 0:
-		d["choice_look"] = CHOICE_LOOKS[cl]
 	return d
+
+
+# 0 is gray, just as bright as the color was.
+static func _saturated(c: Color, much: float) -> Color:
+	if much > 1.0:
+		return Color.from_hsv(c.h, clampf(c.s * much, 0.0, 1.0), c.v, c.a)
+	var g := c.get_luminance()
+	return Color(g, g, g, c.a).lerp(c, much)
+
+
+## The shade behind rows and fields. It takes the color of the theme's buttons, or a touch of its accent
+## color where those don't stand out. strength and sat: 1 is usual, 0 nothing or gray.
+static func shade(pal: Dictionary, strength := 1.0, lit := false, sat := 1.0) -> Color:
+	if strength <= 0.0 and not lit:
+		return Color.TRANSPARENT
+	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
+	var txt := Color(pal.get("text", Color.WHITE), 1.0)
+	var win: Color = pal.get("win_bg", pal.get("hud_bg", Color(0.12, 0.14, 0.18)))
+	var under := Color(win, 1.0).blend(pal.get("group_bg", Color.TRANSPARENT))
+	var c := under.blend(pal.get("btn_bg", Color.TRANSPARENT))
+	if maxf(absf(c.r - under.r), maxf(absf(c.g - under.g), absf(c.b - under.b))) < 0.03:
+		c = under.lerp(acc, 0.07).lerp(txt, 0.025)
+	c = c.lerp(acc, 0.06 + 0.14 * maxf(0.0, strength - 1.0))
+	if sat > 1.0:
+		c = c.lerp(acc, (sat - 1.0) * 0.12)
+	if sat != 1.0:
+		c = _saturated(c, sat)
+	if lit:
+		c = c.lerp(txt, 0.07)
+	# See-through windows stay see-through.
+	return Color(c, clampf(0.85 * maxf(strength, 0.5 if lit else 0.0), 0.0, 1.0) * lerpf(1.0, win.a, 0.6))
 
 
 static func set_corners(sb: StyleBoxFlat, pal: Dictionary, key: String, rad: int) -> void:
@@ -349,26 +376,21 @@ static func shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -
 	sb.border_blend = false
 	sb.shadow_size = 0
 	var ink := Tuning.ui_choice_ink
-	if pal.has("choice_look"):
+	var fill := Tuning.ui_ch_fill
+	var tint := Tuning.ui_ch_tint
+	var rim := roundi(Tuning.ui_ch_rim)
+	var line := roundi(Tuning.ui_ch_line)
+	if fill > 0.0 or tint > 0.0 or rim > 0 or line > 0:
+		# Put together from the parts chosen in the settings.
 		if str(pal.get("btn_style", "")) == "pill":
 			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
-		sb.border_color = acc
-		match str(pal["choice_look"]):
-			"fill":
-				sb.bg_color = Color(acc, clampf(0.72 * ink, 0.1, 1.0))
-				sb.set_border_width_all(0)
-			"tint":
-				sb.bg_color = Color(acc, clampf(0.22 * ink, 0.04, 1.0))
-				sb.set_border_width_all(0)
-			"rim":
-				sb.bg_color = Color(acc, clampf(0.05 * ink, 0.0, 1.0))
-				sb.set_border_width_all(clampi(roundi(2.0 * ink), 1, 4))
-			"line":
-				sb.bg_color = Color(acc, clampf(0.08 * ink, 0.0, 1.0))
-				sb.set_border_width_all(0)
-				sb.border_width_bottom = clampi(roundi(3.0 * ink), 1, 5)
-				sb.corner_radius_bottom_left = 0
-				sb.corner_radius_bottom_right = 0
+		sb.bg_color = Color(acc, maxf(1.0 - (1.0 - fill) * (1.0 - tint), 0.05))
+		sb.border_color = Color(acc.lerp(Color(pal["text"], 1.0), 0.35 * fill), Tuning.ui_ch_ink)
+		sb.set_border_width_all(rim)
+		sb.border_width_bottom = rim + line
+		if line > 0 and rim == 0 and sb.bg_color.a < 0.12:
+			sb.corner_radius_bottom_left = 0
+			sb.corner_radius_bottom_right = 0
 		return
 	_shape_choice(sb, pal, hairlines, acc, light, bw, base)
 	if ink < 1.0:

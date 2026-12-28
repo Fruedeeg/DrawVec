@@ -10,6 +10,7 @@ signal reset_requested
 
 const Tuning := preload("res://tuning.gd")
 const NumPad := preload("res://num_pad.gd")
+const UiThemes := preload("res://ui_themes.gd")
 
 ## The steps one can choose in the settings, by kind of slider. 0 leaves it to the slider.
 const SIZES := [0.0, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0]
@@ -47,6 +48,13 @@ var _hidden: Array = []                  # what a field makes unnecessary
 var _low := 0.0
 var _edit: LineEdit
 var _tapped := 0
+var _num_at := Rect2()                   # where a field shows its number
+var _back_at := Rect2()                  # and the arrow back to the usual value
+var _on_back := false
+var _pointer_was := -1                   # how the mouse pointer was before it got hidden
+var _by_pen := false
+var is_usual := Callable()               # with these two a field has such an arrow
+var to_usual := Callable()
 
 
 func _init() -> void:
@@ -150,9 +158,16 @@ func restyle() -> void:
 			for k: String in NO_ICON:
 				remove_theme_icon_override(k)
 	if on:
-		custom_minimum_size.y = Tuning.row_height if Tuning.row_height > 0.0 else maxf(_low, 34.0 if UiIcons.touch_ui() else 28.0)
+		custom_minimum_size.y = field_height(_low)
 	mouse_default_cursor_shape = Control.CURSOR_HSIZE if on else Control.CURSOR_ARROW
 	queue_redraw()
+
+
+static func field_height(low := 0.0) -> float:
+	var h := Tuning.height(Tuning.field_h)
+	if h == 0.0:
+		h = Tuning.height(Tuning.row_height)
+	return h if h > 0.0 else maxf(low, 34.0 if UiIcons.touch_ui() else 28.0)
 
 
 func set_origin(v: float) -> void:
@@ -265,10 +280,12 @@ func _gui_input(ev: InputEvent) -> void:
 	elif ev is InputEventMouseMotion and _held:
 		accept_event()
 		if _field and not _moved:
-			if _arrow != 0 or absf(ev.position.x - _press.x) < 5.0:
+			if _arrow != 0 or _on_back or absf(ev.position.x - _press.x) < 5.0:
 				return
 			_moved = true
 			drag_started.emit()
+		if _field:
+			_hide_pointer(ev)
 		var far := absf(ev.position.y - size.y * 0.5)
 		var slow := 1.0 if far < 44.0 else (0.25 if far < 110.0 else 0.08)
 		if ev.shift_pressed:
@@ -288,6 +305,13 @@ func _field_button(ev: InputEventMouseButton) -> void:
 		_press = ev.position
 		_raw = _ratio_of(value)
 		_arrow = _arrow_at(ev.position)
+		_on_back = _arrow == 0 and _back_at.has_point(ev.position)
+		if _arrow == 0 and not _on_back and _jumps(ev.position):
+			# The value goes to the finger at once and follows it from there.
+			_moved = true
+			drag_started.emit()
+			_raw = clampf(ev.position.x / _span(), 0.0, 1.0)
+			_set_to(_value_at(_raw), false)
 		if _arrow != 0:
 			nudge(_arrow)
 			if _wait == null:
@@ -302,26 +326,44 @@ func _field_button(ev: InputEventMouseButton) -> void:
 		queue_redraw()
 	elif _held:
 		_held = false
+		_show_pointer()
 		var was_arrow := _arrow != 0
 		_arrow = 0
 		if _wait != null:
 			_wait.stop()
 		_be_fine(false)
 		queue_redraw()
-		if _moved or was_arrow:
+		if _on_back:
+			_on_back = false
+			if _back_at.has_point(ev.position) and to_usual.is_valid():
+				to_usual.call()
+				queue_redraw()
+		elif _moved or was_arrow:
 			drag_ended.emit(true)
+			if not was_arrow and Tuning.slider_jump > 0.5 and ev.position.distance_to(_press) < 5.0:
+				_second_tap()
 		elif Rect2(Vector2.ZERO, size).has_point(ev.position):
-			var now := Time.get_ticks_msec()
-			if now - _tapped < 330 and not is_nan(origin):
-				_tapped = 0
-				NumPad.close()
-				if is_instance_valid(_edit):
-					_edit.queue_free()
-				reset_requested.emit()
-				return
-			_tapped = now
-			if Tuning.slider_type > 0.5:
+			if not _second_tap() and Tuning.slider_type > 0.5:
 				type_in(self)
+
+
+# Two quick taps bring back the value one started from.
+func _second_tap() -> bool:
+	var now := Time.get_ticks_msec()
+	if now - _tapped < 330 and not is_nan(origin):
+		_tapped = 0
+		NumPad.close()
+		if is_instance_valid(_edit):
+			_edit.queue_free()
+		reset_requested.emit()
+		return true
+	_tapped = now
+	return false
+
+
+# Whether a press here sets the value. The number stays free for typing.
+func _jumps(p: Vector2) -> bool:
+	return Tuning.slider_jump > 0.5 and not open_ended and not (Tuning.slider_type > 0.5 and _num_at.has_point(p))
 
 
 func _arrow_at(p: Vector2) -> int:
@@ -330,9 +372,36 @@ func _arrow_at(p: Vector2) -> int:
 	return -1 if p.x < ARROW else (1 if p.x > size.x - ARROW else 0)
 
 
+# With a mouse the pointer is only in the way while the value changes.
+func _hide_pointer(ev: InputEventMouseMotion) -> void:
+	if _pointer_was >= 0 or Tuning.slider_hide < 0.5 or OS.has_feature("mobile") or ev.device == InputEvent.DEVICE_ID_EMULATION or ev.position.distance_to(_press) < 3.0:
+		return
+	_by_pen = ev.pressure > 0.0
+	_pointer_was = Input.mouse_mode
+	Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+
+
+# It comes back on the field, wherever it went in the meantime.
+func _show_pointer() -> void:
+	if _pointer_was < 0:
+		return
+	Input.mouse_mode = _pointer_was as Input.MouseMode
+	_pointer_was = -1
+	if not _by_pen and is_visible_in_tree():
+		warp_mouse(Vector2(clampf(size.x * _ratio_of(value) if Tuning.slider_jump > 0.5 else _press.x, 4.0, maxf(4.0, size.x - 4.0)), clampf(_press.y, 2.0, size.y - 2.0)))
+
+
 func _notification(what: int) -> void:
+	if what in [NOTIFICATION_EXIT_TREE, NOTIFICATION_VISIBILITY_CHANGED, NOTIFICATION_WM_WINDOW_FOCUS_OUT] and _pointer_was >= 0 and not (what == NOTIFICATION_VISIBILITY_CHANGED and is_visible_in_tree()):
+		Input.mouse_mode = _pointer_was as Input.MouseMode
+		_pointer_was = -1
 	if what == NOTIFICATION_SCROLL_BEGIN and _held:
 		_held = false
+		_on_back = false
+		_show_pointer()
+		if _moved or not _field:
+			# The list puts the old value back right after this.
+			drag_ended.emit.call_deferred(true)
 		_arrow = 0
 		if _wait != null:
 			_wait.stop()
@@ -461,7 +530,7 @@ func _draw_field() -> void:
 	var rad := mini(int(pal.get("btn_radius", 6)), 9)
 	var h := size.y - 2.0
 	var lit := _hover or _held
-	var back := _box(Color(txt, 0.15 if lit else 0.09), rad, rad)
+	var back := _box(UiThemes.shade(pal, 1.3 * Tuning.field_back, lit, Tuning.field_sat) if not pal.is_empty() else Color(txt, 0.15 if lit else 0.09), rad, rad)
 	var bw := int(pal.get("btn_border_w", pal.get("border_w", 1)))
 	if bw > 1 or (bw == 1 and pal.has("btn_border_w")):
 		back.border_color = pal.get("border", txt)
@@ -500,19 +569,39 @@ func _draw_field() -> void:
 					draw_circle(c, 11.0, Color(txt, 0.2), true, -1.0, true)
 				draw_polyline(PackedVector2Array([c + Vector2(-2.0 * d, -4.5), c + Vector2(2.5 * d, 0.0), c + Vector2(-2.0 * d, 4.5)]), Color(txt, 0.95 if _arrow == d else 0.6), 1.8, true)
 	var f := get_theme_font("font", "Label")
-	var fs := maxi(8, roundi(13.0 * Tuning.ui_text))
+	# Smaller in low fields, so that it stays inside the outline.
+	var fs := clampi(roundi(13.0 * Tuning.ui_text), 8, maxi(8, floori((h - 2.0 * (bw if back.border_width_top > 0 else 0)) / f.get_height(100) * 100.0)))
 	var y := size.y * 0.5 + (f.get_ascent(fs) - f.get_descent(fs)) * 0.5
 	var ink := Color(txt, 1.0 if editable else 0.45)
 	var num := shown()
 	var name := title.text if is_instance_valid(title) else ""
 	var room := size.x - side * 2.0
+	var wide := f.get_string_size(num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	# At least as wide as a finger, up to the arrow.
+	var zone := maxf(wide + 14.0, 46.0)
+	_num_at = Rect2((size.x - zone) * 0.5 if name == "" else size.x - (side if arrows else 0.0) - zone, 0.0, zone, size.y)
+	var apart := roundi(Tuning.field_num)
+	if apart > 0:
+		var plate := Rect2((size.x - wide) * 0.5 - 6.0 if name == "" else size.x - side - wide - 6.0, minf(4.0, h * 0.12), wide + 12.0, h + 2.0 - 2.0 * minf(4.0, h * 0.12))
+		var pb := _box(Color(txt, (0.16 if lit else 0.11) if apart != 2 else 0.0), mini(rad, 6), mini(rad, 6))
+		if apart > 1:
+			pb.border_color = Color(txt, 0.6 if lit else 0.4)
+			pb.set_border_width_all(1)
+		draw_style_box(pb, plate)
+	_back_at = Rect2()
+	if to_usual.is_valid() and is_usual.is_valid() and not is_usual.call():
+		var bx := (_num_at.position.x if Tuning.slider_jump > 0.5 else size.x - side - wide - 6.0) - 24.0
+		if bx > side + 30.0:
+			_back_at = Rect2(bx - 4.0, 0.0, 28.0, size.y)
+			var ic := UiIcons.get_icon("rotate_ccw", 13.0)
+			draw_texture_rect(ic, Rect2(bx + 3.0, size.y * 0.5 - 6.5, 13.0, 13.0), false, Color(1, 1, 1, 0.8) if not UiIcons.light_ui_mode else Color(txt, 0.8))
 	if name == "":
 		draw_string(f, Vector2(side, y), num, HORIZONTAL_ALIGNMENT_CENTER, room, fs, ink)
 		return
 	var nw := f.get_string_size(num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	draw_string(f, Vector2(size.x - side - nw, y), num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
 	var changed := title.has_theme_color_override("font_color")
-	var left := room - nw - 8.0
+	var left := room - nw - 8.0 if _back_at.size.x == 0.0 else _back_at.position.x - side - 4.0
 	if left > 14.0:
 		var line := TextLine.new()
 		line.add_string(name, f, fs)

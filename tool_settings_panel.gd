@@ -3215,7 +3215,7 @@ func _follows(k: String, row: Control, parent: Control) -> void:
 
 # Keeps a slider as wide as those that have a button at their end.
 func _no_inputs(row: Control) -> void:
-	if row.get_meta("top_row", row) != row or simple or not kind in ["pen", "highlighter"] or _notes_simple():
+	if Tuning.slider_field > 0.5 or row.get_meta("top_row", row) != row or simple or not kind in ["pen", "highlighter"] or _notes_simple():
 		return
 	row.add_theme_constant_override("separation", 4)
 	var gap := Control.new()
@@ -3224,7 +3224,10 @@ func _no_inputs(row: Control) -> void:
 
 
 func _dyn_size() -> Vector2:
-	return Vector2(32, 32) if UiIcons.touch_ui() else Vector2(26, 28)
+	var all := Vector2(32, 32) if UiIcons.touch_ui() else Vector2(26, 28)
+	if Tuning.slider_field > 0.5:
+		all.y = minf(all.y, FineSlider.field_height(all.y))      # low fields stay low
+	return all
 
 
 # The button that shows what a setting follows. In a small window that opens below it.

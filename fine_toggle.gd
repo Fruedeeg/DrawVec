@@ -5,6 +5,7 @@ extends CheckButton
 
 const Tuning := preload("res://tuning.gd")
 const Motion := preload("res://motion.gd")
+const UiThemes := preload("res://ui_themes.gd")
 
 enum Look { SWITCH, SLIM, CHECK, FILLED, WORDS, LAMP, PLAIN }
 const LOOKS := ["Switch", "Slim", "Check Box", "Filled Row", "On / Off", "Lamp", "Plain"]
@@ -79,19 +80,24 @@ func _mark() -> Vector2:
 
 
 func _has_back() -> bool:
-	return text != "" and (_look() == Look.FILLED or Tuning.toggle_back > 0.5)
+	return text != "" and (_look() == Look.FILLED or Tuning.toggle_back > 0.0)
 
 
 # The shade reaches a little beyond the row, so names line up with those of sliders and lists.
 func _edge() -> float:
-	return 9.0 if _look() == Look.FILLED and text != "" else 0.0
+	return 9.0 if text != "" and (_look() == Look.FILLED or _flush()) else 0.0
+
+
+# Beside sliders that are fields the shade can end where they do.
+func _flush() -> bool:
+	return Tuning.toggle_flush > 0.5 and Tuning.slider_field > 0.5 and _has_back()
 
 
 func restyle() -> void:
 	var m := _mark()
 	var side := _side()
 	var edge := _edge()
-	var tall := (Tuning.row_height if Tuning.row_height > 0.0 else (36.0 if UiIcons.touch_ui() else 30.0)) if text != "" else 0.0
+	var tall := (Tuning.row_height if Tuning.height(Tuning.row_height) > 0.0 else (36.0 if UiIcons.touch_ui() else 30.0)) if text != "" else 0.0
 	custom_minimum_size = Vector2(maxf(custom_minimum_size.x, m.x) if text == "" else custom_minimum_size.x, maxf(tall, m.y + (6.0 if text != "" else 0.0)))
 	for st: String in ["normal", "hover", "pressed", "hover_pressed", "disabled", "hover_mirrored", "normal_mirrored", "pressed_mirrored", "hover_pressed_mirrored", "disabled_mirrored"]:
 		add_theme_stylebox_override(st, _back(st, edge + (m.x + 9.0 if side == Side.LEFT and text != "" else 0.0), edge + (m.x + 9.0 if side != Side.LEFT else 0.0), int(pal.get("btn_radius", 6))))
@@ -103,22 +109,22 @@ func _back(st: String, left: float, right: float, rad: int) -> StyleBox:
 	var filled := _look() == Look.FILLED
 	var on := st.contains("pressed")
 	var hov := st.contains("hover")
-	var key := "%s %s %d %d %d" % [on and filled, hov, left, right, 2 if filled else int(_has_back())]
+	var key := "%s %s %d %d %d" % [on and filled, hov, left, right, 2 if filled else int(_has_back()) + 4 * int(_flush())]
 	if _boxes.has(key):
 		return _boxes[key]
 	var txt: Color = pal.get("text", Color.WHITE)
 	var acc := Color(pal.get("accent", Color.SKY_BLUE), 1.0)
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	sb.set_corner_radius_all(mini(rad, 14))
+	sb.set_corner_radius_all(mini(int(pal.get("pill_radius", rad)) if str(pal.get("btn_style", "")) == "pill" else rad, 18))
 	if filled:
-		sb.bg_color = Color(acc, 0.62 if hov else 0.5) if on else Color(txt, 0.15 if hov else 0.09)
+		sb.bg_color = Color(acc, 0.62 if hov else 0.5) if on else UiThemes.shade(pal, maxf(1.0, Tuning.toggle_back), hov, Tuning.toggle_sat)
 		if int(pal.get("border_w", 1)) > 1:
 			sb.border_color = pal.get("border", txt)
 			sb.set_border_width_all(int(pal.get("border_w", 1)))
 	elif _has_back():
-		sb.bg_color = Color(txt, 0.10 if hov else 0.05)
-		sb.expand_margin_left = 6
-		sb.expand_margin_right = 6
+		sb.bg_color = UiThemes.shade(pal, Tuning.toggle_back, hov, Tuning.toggle_sat)
+		sb.expand_margin_left = 0 if _flush() else 6
+		sb.expand_margin_right = 0 if _flush() else 6
 	else:
 		sb.draw_center = false
 	sb.content_margin_left = left

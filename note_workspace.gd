@@ -1306,6 +1306,9 @@ func _get_default_settings() -> Dictionary:
 		"theme_decorations": true,
 		"theme_picture": true,
 		"theme_accents": {},
+		"own_theme": "",                     # the user's own theme in use
+		"own_accent": "",
+		"own_before": {},                    # the look before it
 		"theme_selection_handles": true,
 		"ui_scale": 1.0,
 		"toolbar_scale": 1.15 if (OS.get_name() in ["Android", "iOS"]) else 1.0,   # fingers need more room than a mouse
@@ -1721,8 +1724,17 @@ func _update_safe_area_top_padding() -> void:
 	var compact := bool(workspace_settings.get("tab_compact_mode", false))
 	var pad_top := (1.0 if compact else 4.0) + _top_safe_inset()
 	var pad_bot := 1.0 if compact else 4.0
-	if str(_get_active_theme_def().get("tab_style", "")) == "folder":
+	var pal := _get_active_theme_def()
+	if str(pal.get("tab_style", "")) == "folder":
 		pad_bot = 0.0      # index tabs stand on the page
+	else:
+		# The shadow of a tab has to fit below it.
+		var box := StyleBoxFlat.new()
+		UiThemes.shape_tab(box, pal, "open")
+		if box.shadow_size > 0 and box.shadow_color.a > 0.05:
+			pad_bot = clampf(box.shadow_offset.y + box.shadow_size * (1.0 if box.shadow_size <= 2 else 0.4), pad_bot, 12.0)
+	pad_top += maxf(0.0, Tuning.ui_tab_top)
+	pad_bot = maxf(0.0, pad_bot + Tuning.ui_tab_room)
 	if not is_equal_approx(_tab_panel_style.content_margin_top, pad_top):
 		_tab_panel_style.content_margin_top = pad_top
 	if not is_equal_approx(_tab_panel_style.content_margin_bottom, pad_bot):
@@ -2630,6 +2642,8 @@ func _setup_ui() -> void:
 	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	tab_scroll.custom_minimum_size = Vector2(0, _get_tab_scroll_height())
 	tab_scroll.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, true))
+	# Only cut off at the sides, and there a little late: shadows and outlines may reach into the space above and below.
+	tab_scroll.draw.connect(func(): RenderingServer.canvas_item_set_custom_rect(tab_scroll.get_canvas_item(), true, Rect2(-6.0, -24.0, tab_scroll.size.x + 12.0, tab_scroll.size.y + 48.0)))
 	tab_center_box.add_child(tab_scroll)
 
 	tab_strip = HBoxContainer.new()
@@ -6732,8 +6746,7 @@ static func _theme_variant(tid: String, dark: bool) -> Dictionary:
 func _get_active_theme_def() -> Dictionary:
 	var tid := str(workspace_settings.get("ui_theme", "midnight"))
 	var dark := bool(workspace_settings.get("ui_dark_mode", not bool(_theme_base(tid).get("is_light", false))))
-	var accents: Variant = workspace_settings.get("theme_accents", {})
-	var hex := str((accents as Dictionary).get(tid, "")) if accents is Dictionary else ""
+	var hex := own_themes.accent()
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
 	var key := "%s:%d:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, Tuning.version]
@@ -7916,6 +7929,8 @@ const SETTINGS_ICONS := {
 }
 const SettingsPages := preload("res://settings_pages.gd")
 var _settings_pages: SettingsPages
+const OwnThemes := preload("res://own_themes.gd")
+var own_themes := OwnThemes.new(self)
 var _settings_page: VBoxContainer
 var _settings_panes: HBoxContainer
 var _settings_page_title: Label
@@ -9046,11 +9061,24 @@ func _set_pdf_quality_level(q_val: int) -> void:
 
 
 func _choose_theme(tid: String) -> void:
+	var from_own := str(workspace_settings.get("own_theme", "")) != ""
+	own_themes.leave()
 	workspace_settings["ui_theme"] = tid
 	workspace_settings["icon_set"] = str(_theme_base(tid).get("default_icon_set", "lucide"))
 	workspace_settings["ui_font"] = str(_theme_base(tid).get("default_font", "default"))
+	if from_own:
+		show_look()
+		return
 	_apply_ui_theme_and_icons()
 	_sync_toolbar()
+
+
+## After a whole look was exchanged.
+func show_look() -> void:
+	restyle_look()
+	_rebuild_theme_canvas_badge(_get_active_theme_def())
+	_layout_theme_canvas_badge()
+	_save_workspace()
 
 
 func _set_ui_dark(on: bool) -> void:
@@ -9159,7 +9187,7 @@ func import_profile() -> void:
 		_profile_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 		_profile_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		_profile_dialog.use_native_dialog = OS.get_name() == "Android"
-		_profile_dialog.filters = PackedStringArray(["*.json ; Settings Profile"])
+		_profile_dialog.filters = PackedStringArray(["*.json ; Theme or Settings Profile"])
 		_profile_dialog.file_selected.connect(read_profile_file)
 		add_child(_profile_dialog)
 	_profile_dialog.popup_file_dialog()
@@ -9167,8 +9195,11 @@ func import_profile() -> void:
 
 func read_profile_file(path: String) -> void:
 	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(path)) if FileAccess.file_exists(path) else null
+	if d is Dictionary and d.has("inknotes_theme") and d.get("look") is Dictionary:
+		own_themes.take_file(d)
+		return
 	if not (d is Dictionary and d.has("inknotes_profile") and d.get("settings") is Dictionary):
-		_assist.notify_user("This is not a settings profile")
+		_assist.notify_user("This is neither a theme nor a settings profile")
 		return
 	var all := load_profiles()
 	var pname := str(d.get("name", "Profile")).left(40)
@@ -10538,7 +10569,8 @@ func _reset_settings_to_defaults() -> void:
 
 
 func _after_settings_replaced() -> void:
-	Tuning.take(workspace_settings.get("tuning"))
+	workspace_settings["tuning"] = Tuning.upgrade(workspace_settings.get("tuning"))
+	Tuning.take(workspace_settings["tuning"])
 	restyle_look.call_deferred()
 	PenDynamics.set_input_curves(workspace_settings.get("pen_curves"))
 	PageAids.load_cfg(workspace_settings.get("aids"))
@@ -12706,6 +12738,7 @@ var _choice_box: StyleBoxFlat
 ## After another look or other steps were chosen for sliders.
 func restyle_sliders() -> void:
 	FineSlider.restyle_all()
+	FineToggle.restyle_all()
 	if tool_popup != null and tool_popup.visible:
 		tool_popup.new_layout()
 
@@ -14717,7 +14750,8 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
-		Tuning.take(workspace_settings.get("tuning"))
+		workspace_settings["tuning"] = Tuning.upgrade(workspace_settings.get("tuning"))
+		Tuning.take(workspace_settings["tuning"])
 		restyle_look.call_deferred()
 		PenDynamics.set_input_curves(workspace_settings.get("pen_curves"))
 		_offer_toolbox()
@@ -15581,6 +15615,7 @@ func _open_rename_popover(anchor: Rect2, placeholder: String, initial: String, o
 			edit.accept_event()
 			finish.call(false)
 	)
+	p.z_index = 121
 	canvas_area.add_child(p)
 	_rename_popover = p
 	var area_origin := canvas_area.global_position
