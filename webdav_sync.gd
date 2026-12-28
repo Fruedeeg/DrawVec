@@ -1435,6 +1435,7 @@ func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: 
 	if not bool(res["ok"]):
 		return res
 	if backup_existing and FileAccess.file_exists(abs_path) and NotesManager._get_file_length(abs_path) > 0:
+		NotesManager.Versions.keep(abs_path, "sync")
 		var bak_p := NotesManager.get_note_backup_path(abs_path)
 		var bak_dir := bak_p.get_base_dir()
 		if not DirAccess.dir_exists_absolute(bak_dir):

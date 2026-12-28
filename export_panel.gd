@@ -9,8 +9,10 @@ signal close_requested
 const FORMATS := [
 	["zip", "backup", "Editable", "A ZIP you can import again."],
 	["pdf", "file_text", "PDF", "One PDF per note."],
-	["png", "image", "Images", "One PNG per page."],
+	["png", "image", "PNG", "One picture per page."],
+	["svg", "shape_curve", "SVG", "Stays sharp at any size, for drawing apps and websites."],
 ]
+const PARTS := [["selection", "Selection"], ["page", "This Page"], ["view", "On Screen"], ["all", "All Pages"]]
 const MODES := [["auto", "Automatic"], ["fit", "One Page"], ["a4", "A4 Pages"]]
 
 var pal: Dictionary = {}
@@ -29,6 +31,9 @@ var _bg: CheckButton
 var _light: CheckButton
 var _pack: CheckButton
 var _several := false
+var _inside := false                     # for the open note: pictures only, and which part of it
+var _part_row: HBoxContainer
+var _parts := {}
 var _can_choose_folder := true
 
 
@@ -52,7 +57,7 @@ func _init() -> void:
 	v.add_child(row)
 	for f: Array in FORMATS:
 		var b := _choice(row, f[2], func(): _set_opt("format", f[0]))
-		b.custom_minimum_size = Vector2(120, 66)
+		b.custom_minimum_size = Vector2(92, 66)
 		UiIcons.apply_button_icon(b, f[1], 22.0, f[2])
 		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		b.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
@@ -61,6 +66,9 @@ func _init() -> void:
 	_hint.modulate.a = 0.65
 	_hint.add_theme_font_size_override("font_size", 13)
 	v.add_child(_hint)
+	_part_row = _labeled(v, "What")
+	for m: Array in PARTS:
+		_parts[m[0]] = _choice(_part_row, m[1], func(): _set_opt("part", m[0]))
 	_mode_row = _labeled(v, "Pages")
 	for m: Array in MODES:
 		_modes[m[0]] = _choice(_mode_row, m[1], func(): _set_opt("mode", m[0]))
@@ -120,9 +128,23 @@ func _toggle(parent: Control, text: String, key: String) -> CheckButton:
 ## what: e.g. "Lecture 4" or "2 folders and 3 notes". several: more than one file may result.
 func ask(what: String, several: bool, can_choose_folder: bool) -> void:
 	_title.text = "Export"
+	_inside = false
 	_what.text = what
 	_several = several
 	_can_choose_folder = can_choose_folder
+	_sync()
+
+
+## Pictures of the open note
+func ask_inside(what: String, has_selection: bool, has_pages: bool) -> void:
+	_title.text = "Export as Picture"
+	_what.text = what
+	_inside = true
+	_several = false
+	if not opts["format"] in ["png", "svg"]:
+		opts["format"] = "png"
+	(_parts["selection"] as Button).visible = has_selection
+	opts["part"] = "selection" if has_selection else ("page" if has_pages else "all")
 	_sync()
 
 
@@ -142,12 +164,19 @@ func _sync() -> void:
 	for e: Array in FORMATS:
 		if e[0] == f:
 			_hint.text = e[3]
-	_mode_row.visible = f != "zip"
+	_part_row.visible = _inside
+	for k in _parts:
+		mark.call(_parts[k], k == opts.get("part", ""))
+	_tiles["zip"].visible = not _inside
+	_tiles["pdf"].visible = not _inside
+	_mode_row.visible = f != "zip" and (not _inside or opts["part"] == "all")
 	_scale_row.visible = f == "png"
-	_bg.visible = f == "pdf"
-	_light.visible = f != "zip"
+	_bg.visible = f != "zip"
+	_light.visible = f == "pdf" or f != "zip" and opts["background"]
+	if f in ["png", "svg"] and not opts["background"]:
+		_hint.text = "The background stays see-through."
 	# Images may always turn out to be several files.
-	_pack.visible = _can_choose_folder and f != "zip" and (_several or f == "png")
+	_pack.visible = _can_choose_folder and f != "zip" and (_several or f in ["png", "svg"]) and (not _inside or opts["part"] == "all")
 	_bg.set_pressed_no_signal(opts["background"])
 	_light.set_pressed_no_signal(opts["light"])
 	_pack.set_pressed_no_signal(opts["pack"])

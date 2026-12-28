@@ -4,6 +4,7 @@ extends RefCounted
 var texture: ImageTexture
 var rect: Rect2                     # World coordinates
 var rotation: float = 0.0           # Angle in radians
+var crop := Rect2(0, 0, 1, 1)       # the part of the picture file that is shown
 
 # Asset Reference Fields
 var rel_path: String = ""           # Relative path to asset file inside note assets folder
@@ -63,6 +64,25 @@ static func create_from_image(img: Image, world_center: Vector2, max_world_size:
 	item.rect = Rect2(world_center - size * 0.5, size)
 	item.rotation = 0.0
 	return item
+
+
+func is_cropped() -> bool:
+	return crop != Rect2(0, 0, 1, 1)
+
+
+## The part of a loaded file that is shown. Works from any thread.
+func cropped(im: Image) -> Image:
+	if im == null or im.is_empty() or not is_cropped():
+		return im
+	var s := Vector2(im.get_size())
+	var a := Vector2i((crop.position * s).round())
+	var b := Vector2i((crop.end * s).round())
+	if im.is_compressed():
+		im.decompress()
+	var part := im.get_region(Rect2i(a, (b - a).max(Vector2i.ONE)))
+	part.clear_mipmaps()
+	part.generate_mipmaps()
+	return part
 
 
 func is_pdf_document_page() -> bool:
@@ -189,7 +209,17 @@ func to_dict() -> Dictionary:
 		d["ly"] = layer_id
 	if dark_look != Look.AS_SET:
 		d["look"] = dark_look
+	if is_cropped():
+		d["crop"] = [crop.position.x, crop.position.y, crop.size.x, crop.size.y]
 	return d
+
+
+static func read_crop(d: Dictionary) -> Rect2:
+	var k: Variant = d.get("crop")
+	if not k is Array or k.size() != 4:
+		return Rect2(0, 0, 1, 1)
+	var r := Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])).intersection(Rect2(0, 0, 1, 1))
+	return r if r.size.x > 0.0005 and r.size.y > 0.0005 else Rect2(0, 0, 1, 1)
 
 
 static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bool = false) -> NoteImage:
@@ -202,6 +232,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.pdf_doc_id = str(d.get("pdf_doc", ""))
 	item.group_id = str(d.get("gid", ""))
 	item.layer_id = str(d.get("ly", ""))
+	item.crop = read_crop(d)
 	item.dark_look = clampi(int(d.get("look", 0)), 0, 2) as Look
 
 	# 1. Load by file reference
@@ -230,7 +261,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 					return item
 				var img := Image.load_from_file(full_path)
 				if img != null and not img.is_empty():
-					item.texture = make_mipmapped_texture(img)
+					item.texture = make_mipmapped_texture(item.cropped(img))
 
 	# 2. Backward compatibility: auto-migrate legacy Base64 notes to WebP
 	elif d.has("png"):

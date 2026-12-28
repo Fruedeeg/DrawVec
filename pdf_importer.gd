@@ -186,6 +186,26 @@ static func render_page(global_path: String, page_index: int, scale: float) -> I
 		return IOSBridge.pdf_render_page(global_path, page_index, scale)
 	return null
 
+## The words on a page in reading order: [text, Rect2], places from 0 to 1 across the page.
+static func page_words(global_path: String, page_index: int) -> Array:
+	var out: Array = []
+	if ClassDB.class_exists("PDFDocument"):
+		_pdf_mutex.lock()
+		var doc = _get_doc_unlocked(global_path)
+		if doc != null and page_index >= 0 and page_index < doc.get_page_count():
+			var page = doc.get_page(page_index)
+			var sz: Vector2 = page.get_page_size() if page != null else Vector2.ZERO
+			if sz.x > 0.0 and sz.y > 0.0:
+				for w: Dictionary in page.get_text_data():
+					var r: Rect2 = w["rect"]
+					if str(w["text"]).strip_edges() != "" and r.has_area():
+						out.append([str(w["text"]).strip_edges(), Rect2(r.position / sz, r.size / sz)])
+		_pdf_mutex.unlock()
+	elif IOSBridge.is_available():
+		out = IOSBridge.pdf_page_words(global_path, page_index)
+	return out
+
+
 static func _pdf_thumbs_dir() -> String:
 	return "user://.pdf_thumbs"
 

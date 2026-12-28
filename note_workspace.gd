@@ -75,7 +75,7 @@ var _rename_line_edit: LineEdit = null
 var _rebuilding_tabs := false
 
 var canvas_area: Control
-var split_container: HSplitContainer
+var split_container: SplitContainer                # one above the other when "split_down" is on
 var split_drop_overlay: Control
 var notes_manager: NotesManager
 var active_note_pdf_dialog: FileDialog
@@ -995,6 +995,12 @@ var _tab_drop_indicator: ColorRect
 var _split_dragging := false
 var _split_collapse_side := ""   # "", "left", "right"
 var _saved_split_offset: int = 0
+var _split_part := 0.0                   # how much the first side gets; 0: only the offset is known
+var _split_grip: Button                  # on the divider: drag it, or tap it for a menu
+var _grip_from := Vector2.INF
+var _grip_offset := 0
+var _grip_dragged := false
+var _scroll_pair: Array = []             # scrolling together: [note, its place, its zoom]
 
 # Tool, Palette & Preset References for Active Sync
 var btn_pen: Button
@@ -1351,6 +1357,7 @@ func _get_default_settings() -> Dictionary:
 			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
+			"text_v": 3,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 		}
 	}
@@ -1547,7 +1554,7 @@ func _input(event: InputEvent) -> void:
 					if canvas_area != null:
 						var lp := canvas_area.get_local_mouse_position()
 						if Rect2(Vector2.ZERO, canvas_area.size).has_point(lp):
-							var rx := lp.x / maxf(1.0, canvas_area.size.x)
+							var rx := lp.y / maxf(1.0, canvas_area.size.y) if split_goes_down() else lp.x / maxf(1.0, canvas_area.size.x)
 							if rx < 0.35 and canvases.size() >= 2:
 								_tab_drop_zone = "left"
 							elif rx > 0.65 and canvases.size() >= 2:
@@ -1661,7 +1668,7 @@ func _input(event: InputEvent) -> void:
 			return
 
 	if event is InputEventKey and event.pressed and not event.echo:
-		if event.keycode == KEY_F and event.ctrl_pressed:
+		if event.keycode == KEY_F11:
 			toggle_fullscreen()
 		elif event.keycode == KEY_ESCAPE:
 			if _assist != null and _assist.is_sheet_open():
@@ -1781,6 +1788,7 @@ func _ready() -> void:
 	add_child(_power_timer)
 	_power_timer.start()
 	_last_activity_msec = Time.get_ticks_msec()
+	_touched_msec = _last_activity_msec
 	_apply_vsync_setting()
 	_apply_active_fps_and_sleep()
 	_update_power_state()
@@ -1791,6 +1799,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_scroll_together()
 	if not IOSBridge.is_available():
 		return
 	var evs := IOSBridge.drain_events(delta)
@@ -2026,8 +2035,8 @@ func _turn_tip(by: float) -> void:
 func _quick_state(id: String) -> Dictionary:
 	var c := get_active_canvas()
 	match id:
-		"undo": return {"dim": c.undo_stack.is_empty()}
-		"redo": return {"dim": c.redo_stack.is_empty()}
+		"undo": return {"dim": not c.can_undo()}
+		"redo": return {"dim": not c.can_redo()}
 		"paste": return {"dim": not c._has_pasteable_clipboard()}
 		"finger": return {"on": c.finger_draw_mode}
 		"sticker": return {"on": c.stamp_tex != null}
@@ -2395,6 +2404,7 @@ func _show_tip() -> void:
 
 func _note_user_activity() -> void:
 	_last_activity_msec = Time.get_ticks_msec()
+	_touched_msec = _last_activity_msec
 	if not _is_app_unfocused and not _is_app_paused and not _is_power_idle and not _power_needs_restore:
 		return
 	var is_ios := (OS.get_name() == "iOS")
@@ -2526,6 +2536,7 @@ func _update_power_state() -> void:
 func _notification(what: int) -> void:
 	var is_ios := (OS.get_name() == "iOS")
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		StudyLog.save()
 		var writes_running := false
 		if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 			# Still running, just not focused: no need to freeze the app while saving.
@@ -2711,12 +2722,17 @@ func _setup_ui() -> void:
 	canvas_area.resized.connect(_on_canvas_area_resized)
 	vbox.add_child(canvas_area)
 
-	split_container = HSplitContainer.new()
+	split_container = SplitContainer.new()
 	split_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	split_container.drag_started.connect(_on_split_drag_started)
 	split_container.dragged.connect(_on_split_dragged)
 	split_container.drag_ended.connect(_on_split_drag_ended)
 	canvas_area.add_child(split_container)
+	split_container.sort_children.connect(func(): _place_split_grip.call_deferred())
+	split_container.resized.connect(func():
+		if _split_part > 0.0 and current_mode == ViewMode.SPLIT and not _split_dragging:
+			_restore_split_offset.call_deferred()
+	)
 
 	notes_manager = NotesManager.new()
 	notes_manager.note_opened.connect(_on_note_opened_from_manager)
@@ -2733,6 +2749,14 @@ func _setup_ui() -> void:
 	notes_manager.sync_requested.connect(func(): _trigger_manual_sync())
 	notes_manager.backup_requested.connect(_start_backup_all_notes)
 	notes_manager.export_requested.connect(_ask_export)
+	notes_manager.versions_requested.connect(show_versions)
+	notes_manager.beside_requested.connect(open_beside)
+	var clock := Timer.new()
+	clock.wait_time = 5.0
+	clock.autostart = true
+	clock.timeout.connect(_note_time)
+	add_child(clock)
+	get_tree().create_timer(4.0).timeout.connect(_offer_tour)
 	notes_manager.zip_import_requested.connect(_import_notes_zip)
 	add_child(notes_manager)
 
@@ -2768,7 +2792,7 @@ func _setup_ui() -> void:
 
 # ---------------------------------------------------------------- On-page helpers
 
-const FIXED_KEYS := [["Ctrl+F", "Fullscreen"], ["Space+drag", "Move the page"], ["Arrows", "Scroll, or nudge the selection"], ["PgUp / PgDn", "Scroll one screen"], ["Esc", "Clear selection"], ["Shift", "Straight lines and even shapes"]]
+const FIXED_KEYS := [["F11", "Fullscreen"], ["Space+drag", "Move the page"], ["Arrows", "Scroll, or nudge the selection"], ["PgUp / PgDn", "Scroll one screen"], ["Esc", "Clear selection"], ["Shift", "Straight lines and even shapes"]]
 const Keymap := preload("res://keymap.gd")
 const WorkspaceAssist := preload("res://workspace_assist.gd")
 const Motion := preload("res://motion.gd")
@@ -2895,12 +2919,12 @@ func _dim_button(b: Button, on: bool, full := 1.0) -> void:
 func _sync_history_buttons() -> void:
 	var c := get_active_canvas()
 	if btn_undo != null:
-		_dim_button(btn_undo, c != null and not c.undo_stack.is_empty())
+		_dim_button(btn_undo, c != null and c.can_undo())
 	for eid in ["undo", "redo"]:
 		if c != null and _extra_tool_btns.has(eid):
 			_dim_button(_extra_tool_btns[eid], not (c.undo_stack if eid == "undo" else c.redo_stack).is_empty(), 0.85)
 	if btn_redo != null:
-		_dim_button(btn_redo, c != null and not c.redo_stack.is_empty())
+		_dim_button(btn_redo, c != null and c.can_redo())
 
 
 func _on_note_write_failed(note_path: String) -> void:
@@ -4199,7 +4223,20 @@ func _get_popup_toolbar_config() -> Dictionary:
 	if raw_sl is Dictionary:
 		for sl_k in (raw_sl as Dictionary).keys():
 			sl_out[str(sl_k)] = bool((raw_sl as Dictionary)[sl_k])
+	# Buttons that are new since this was saved
+	if d.has("selection") and int(d.get("text_v", 1)) < 3:
+		if d["selection"] is Array and not "crop" in d["selection"]:
+			d["selection"] = (d["selection"] as Array) + ["crop"]
+		var im: Variant = d["selection_scopes"].get("image") if d.get("selection_scopes") is Dictionary else null
+		if im is Array and not "crop" in im:
+			d["selection_scopes"]["image"] = im + ["crop"]
+	if d.get("text", null) is Array and int(d.get("text_v", 1)) < 2:
+		d["text"] = (d["text"] as Array).duplicate()
+		for id: String in ["formula", "markdown"]:
+			if not id in d["text"]:
+				d["text"].append(id)
 	var cfg := {
+		"text_v": 3,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -7869,7 +7906,7 @@ func _on_color_picker_changed(new_col: Color) -> void:
 			cb.icon = UiIcons.make_swatch_check_icon(s.bg_color, check_px)
 	_sync_palette_to_canvases()
 	if active_c != null:
-		if active_c._is_editing_text() or not active_c.selected_strokes.is_empty() or not active_c.selected_texts.is_empty():
+		if active_c._is_editing_text() or active_c.text_pick.has() or not active_c.selected_strokes.is_empty() or not active_c.selected_texts.is_empty():
 			active_c.set_active_color_index(_color_popup_idx)
 
 
@@ -8097,11 +8134,9 @@ func _touch_size_settings(root: Node) -> void:
 		if n.has_meta("tile") or n.has_meta("small") or n.has_meta("big") or n is HFlowContainer:
 			continue
 		if n is CheckButton:
-			n.custom_minimum_size.y = row_h
 			n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			n.add_theme_font_size_override("font_size", font_sz)
-			for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
-				n.add_theme_stylebox_override(st, _settings_plain_box())
+			_size_toggle(n, row_h)
 		elif n is Button:
 			var step: bool = n.text in ["-", "+"] and n.get_parent().get_child_count() >= 4
 			n.custom_minimum_size = Vector2(maxf(n.custom_minimum_size.x, 30.0 if step else 34.0), 30.0 if step else btn_h)
@@ -8119,6 +8154,14 @@ func _touch_size_settings(root: Node) -> void:
 			n.add_theme_font_size_override("font_size", 11 if n.get_theme_font_size("font_size") <= 11 and n.autowrap_mode != TextServer.AUTOWRAP_OFF else font_sz)
 		if not (n is Button):
 			_touch_size_settings(n)
+
+
+# A switch keeps its own style, which leaves room for its mark on either side.
+func _size_toggle(b: CheckButton, row_h: float) -> void:
+	if b is FineToggle:
+		b.restyle()
+	if Tuning.height(Tuning.row_height) <= 0.0:
+		b.custom_minimum_size.y = maxf(b.custom_minimum_size.y, row_h)
 
 
 func _raise_small_text(root: Node) -> void:
@@ -8140,11 +8183,9 @@ func _even_out_sizes(root: Node, top := true) -> void:
 	var row_h := 40.0 if touch else 34.0
 	for n in root.get_children():
 		if n is CheckButton:
-			n.custom_minimum_size.y = row_h
 			n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			n.add_theme_font_size_override("font_size", UiIcons.body_text())
-			for st in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
-				n.add_theme_stylebox_override(st, _settings_plain_box())
+			_size_toggle(n, row_h)
 		elif n is Button:
 			var step: bool = n.text in ["-", "+"] and n.get_parent() is HBoxContainer and n.get_parent().get_child_count() >= 4
 			if step:
@@ -8686,6 +8727,16 @@ func _setup_settings_popup() -> void:
 	b_export_pdf.pressed.connect(_open_export_pdf_popup)
 	_settings_root_vbox.add_child(HSeparator.new())
 	_settings_root_vbox.add_child(b_export_pdf)
+	for e: Array in [["image", "Export as Picture...", ask_picture], ["history", "Older Versions...", func(): show_versions(get_active_canvas().current_notebook, get_active_canvas().current_note)]]:
+		var eb := Button.new()
+		UiIcons.apply_button_icon(eb, e[0], 17.0, e[1])
+		eb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		eb.focus_mode = Control.FOCUS_NONE
+		eb.custom_minimum_size = Vector2(0, 42)
+		eb.flat = true
+		eb.add_theme_font_size_override("font_size", 15)
+		eb.pressed.connect(e[2])
+		_settings_root_vbox.add_child(eb)
 	for sec_entry in _dropdown_sections:
 		_touch_size_settings(sec_entry["content"])
 	for i in _dropdown_sections.size():
@@ -8940,10 +8991,9 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.grid_shape_rows = clampi(int(s.get("grid_shape_rows", 4)), 1, 24)
 	c.grid_shape_cols = clampi(int(s.get("grid_shape_cols", 4)), 1, 24)
 	c.page_guide_mode = clampi(int(s.get("page_guide_mode", 0)), 0, 2)
+	InkCanvas.PageMargins.set_usual(s)
 	if not c.has_pdf_pages():
-		c.pdf_margin_left = clampf(float(s.get("pdf_margin_left", 0.0)), 0.0, 1.5)
-		c.pdf_margin_right = clampf(float(s.get("pdf_margin_right", 0.0)), 0.0, 1.5)
-		c.pdf_margin_bottom = clampf(float(s.get("pdf_margin_bottom", 0.0)), 0.0, 1.5)
+		c.margins.read({})
 	c.hold_shape_enabled = bool(s.get("hold_shape_enabled", true))
 	c.hold_shape_delay = float(s.get("hold_shape_delay", 0.45))
 	c.dash_length_scale = float(s.get("dash_length_scale", 1.0))
@@ -12701,6 +12751,7 @@ func _is_color_ring_visible(active_c: InkCanvas) -> bool:
 		or active_c._is_highlighter_tool()
 		or active_c._is_only_texts_selected()
 		or active_c._is_editing_text()
+		or active_c.text_pick.has()
 	)
 
 
@@ -12824,7 +12875,7 @@ func _sync_toolbar() -> void:
 			var fs_on := bool(workspace_settings.get("android_fullscreen", true))
 			_btn_fullscreen.text = "Full Screen" if not fs_on else "Exit Full Screen"
 		else:
-			_btn_fullscreen.text = "Full Screen (Ctrl+F)"
+			_btn_fullscreen.text = "Full Screen (F11)"
 	if btn_unsplit != null:
 		btn_unsplit.visible = (current_mode == ViewMode.SPLIT)
 	var active_c := get_active_canvas()
@@ -13821,7 +13872,7 @@ func _on_split_drag_started() -> void:
 		if split_left_idx >= 0 and split_left_idx < canvases.size():
 			canvases[split_left_idx].set_live_resizing(true, full_sz, false)
 		if split_right_idx >= 0 and split_right_idx < canvases.size():
-			canvases[split_right_idx].set_live_resizing(true, full_sz, true)
+			canvases[split_right_idx].set_live_resizing(true, full_sz, not split_container.vertical)
 
 
 func _get_collapse_threshold_px(total_w: float) -> float:
@@ -13833,12 +13884,13 @@ func _evaluate_split_collapse(offset: int) -> String:
 		return ""
 	if split_left_idx < 0 or split_right_idx < 0 or split_left_idx >= canvases.size() or split_right_idx >= canvases.size():
 		return ""
-	var total_w := maxf(1.0, split_container.size.x)
+	var ax := int(split_container.vertical)
+	var total_w := maxf(1.0, split_container.size[ax])
 	var thresh := _get_collapse_threshold_px(total_w)
 	var est_left := total_w * 0.5 + float(offset)
 	var est_right := total_w * 0.5 - float(offset)
-	var left_w := minf(est_left, canvases[split_left_idx].size.x if canvases[split_left_idx].size.x > 0.0 else est_left)
-	var right_w := minf(est_right, canvases[split_right_idx].size.x if canvases[split_right_idx].size.x > 0.0 else est_right)
+	var left_w := minf(est_left, canvases[split_left_idx].size[ax] if canvases[split_left_idx].size[ax] > 0.0 else est_left)
+	var right_w := minf(est_right, canvases[split_right_idx].size[ax] if canvases[split_right_idx].size[ax] > 0.0 else est_right)
 	if left_w <= thresh:
 		return "left"
 	elif right_w <= thresh:
@@ -13866,6 +13918,13 @@ func _on_split_drag_ended() -> void:
 	if split_right_idx >= 0 and split_right_idx < canvases.size():
 		canvases[split_right_idx].set_live_resizing(false)
 	_saved_split_offset = split_container.split_offset
+	# Halves and thirds are easy to hit.
+	var len := maxf(1.0, split_container.size[int(split_container.vertical)])
+	for part: float in [1.0 / 3.0, 0.5, 2.0 / 3.0]:
+		if absf(_saved_split_offset / len + 0.5 - part) < 0.025:
+			_saved_split_offset = roundi((part - 0.5) * len)
+			split_container.split_offset = _saved_split_offset
+	_split_part = _saved_split_offset / len + 0.5
 	var collapse := _evaluate_split_collapse(_saved_split_offset)
 	if collapse == "":
 		collapse = _split_collapse_side
@@ -13880,6 +13939,9 @@ func _on_split_drag_ended() -> void:
 
 func _restore_split_offset() -> void:
 	if current_mode == ViewMode.SPLIT and split_container != null and split_container.size.x > 10.0:
+		if _split_part > 0.0:
+			# The same share after turning the device or resizing the window
+			_saved_split_offset = roundi((_split_part - 0.5) * split_container.size[int(split_container.vertical)])
 		split_container.split_offset = _saved_split_offset
 
 
@@ -13928,6 +13990,7 @@ func _apply_tab_drop(tab_idx: int, zone: String) -> void:
 		active_tab_idx = tab_idx
 		if not was_split:
 			_saved_split_offset = 0
+			_split_part = 0.5
 			if split_container != null:
 				split_container.split_offset = 0
 		_update_view_mode_layout()
@@ -13946,6 +14009,7 @@ func _apply_tab_drop(tab_idx: int, zone: String) -> void:
 		active_tab_idx = tab_idx
 		if not was_split:
 			_saved_split_offset = 0
+			_split_part = 0.5
 			if split_container != null:
 				split_container.split_offset = 0
 		_update_view_mode_layout()
@@ -13960,6 +14024,8 @@ func _draw_split_drop_overlay() -> void:
 	# Split divider edge-collapse feedback
 	if _split_dragging and _split_collapse_side != "" and current_mode == ViewMode.SPLIT:
 		var cr := Rect2(8.0, 8.0, w * 0.25, h - 16.0) if _split_collapse_side == "left" else Rect2(w * 0.75 - 8.0, 8.0, w * 0.25, h - 16.0)
+		if split_container.vertical:
+			cr = Rect2(8.0, 8.0, w - 16.0, h * 0.25) if _split_collapse_side == "left" else Rect2(8.0, h * 0.75 - 8.0, w - 16.0, h * 0.25)
 		split_drop_overlay.draw_rect(cr, Color(0.92, 0.30, 0.30, 0.18), true)
 		split_drop_overlay.draw_rect(cr, Color(0.95, 0.35, 0.35, 0.85), false, 2.5)
 		var cf: Font = (theme.default_font if (theme != null and theme.default_font != null) else ThemeDB.fallback_font)
@@ -13975,10 +14041,16 @@ func _draw_split_drop_overlay() -> void:
 	var zone_label := ""
 	if _tab_drop_zone == "left":
 		zone_rect = Rect2(8.0, 8.0, w * 0.5 - 12.0, h - 16.0)
-		zone_label = "Split Left"
+		zone_label = "Left"
+		if split_goes_down():
+			zone_rect = Rect2(8.0, 8.0, w - 16.0, h * 0.5 - 12.0)
+			zone_label = "Top"
 	elif _tab_drop_zone == "right":
 		zone_rect = Rect2(w * 0.5 + 4.0, 8.0, w * 0.5 - 12.0, h - 16.0)
-		zone_label = "Split Right"
+		zone_label = "Right"
+		if split_goes_down():
+			zone_rect = Rect2(8.0, h * 0.5 + 4.0, w - 16.0, h * 0.5 - 12.0)
+			zone_label = "Bottom"
 	elif _tab_drop_zone == "center":
 		zone_rect = Rect2(8.0, 8.0, w - 16.0, h - 16.0)
 		zone_label = "Single View"
@@ -14062,6 +14134,7 @@ func _update_view_mode_layout() -> void:
 		if right_c.ensure_loaded_from_disk():
 			_apply_note_pen_preset(right_c)
 		if split_container != null:
+			split_container.vertical = split_goes_down()
 			if left_c.get_index() != 0:
 				split_container.move_child(left_c, 0)
 			if right_c.get_index() != 1:
@@ -14079,7 +14152,203 @@ func _update_view_mode_layout() -> void:
 	_rebuild_tabs_ui()
 	_apply_note_pen_preset(get_active_canvas())
 	_sync_toolbar()
+	_place_split_grip.call_deferred()
 	call_deferred("_update_canvas_top_bar_offsets")
+
+
+# ---------------------------------------------------------------- Two notes at once
+
+## One above the other. Until it is chosen, a tall window decides for it.
+func split_goes_down() -> bool:
+	var v: Variant = workspace_settings.get("split_down")
+	return bool(v) if v != null else canvas_area != null and canvas_area.size.y > canvas_area.size.x * 1.15
+
+
+func _place_split_grip() -> void:
+	var on := current_mode == ViewMode.SPLIT and split_left_idx >= 0 and split_left_idx < canvases.size()
+	if _split_grip == null:
+		if not on:
+			return
+		_make_split_grip()
+	_split_grip.visible = on
+	if not on:
+		_scroll_pair = []
+		return
+	var c := canvases[split_left_idx]
+	var o := canvases[split_right_idx]
+	if split_container.vertical:
+		_split_grip.size = Vector2(76, 26)
+		_split_grip.position = Vector2(c.size.x * 0.5 - 38.0, (c.position.y + c.size.y + o.position.y) * 0.5 - 13.0).round()
+	else:
+		_split_grip.size = Vector2(26, 76)
+		_split_grip.position = Vector2((c.position.x + c.size.x + o.position.x) * 0.5 - 13.0, c.size.y * 0.5 - 38.0).round()
+	_split_grip.queue_redraw()
+
+
+func _make_split_grip() -> void:
+	_split_grip = Button.new()
+	_split_grip.focus_mode = Control.FOCUS_NONE
+	_split_grip.tooltip_text = "Drag to resize, tap for more"
+	for st in ["normal", "hover", "pressed"]:
+		_split_grip.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+	_split_grip.draw.connect(func():
+		var pal := _get_active_theme_def()
+		var down := split_container.vertical
+		var r := Rect2(Vector2(6, 8), _split_grip.size - Vector2(12, 16)) if not down else Rect2(Vector2(8, 6), _split_grip.size - Vector2(16, 12))
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		sb.bg_color = Color(pal["hud_bg"], 1.0)
+		sb.border_color = Color(pal["accent"], 1.0) if _split_grip.is_hovered() or _split_dragging else pal["border"]
+		sb.set_border_width_all(maxi(1, int(pal.get("border_w", 1))))
+		sb.set_corner_radius_all(mini(7, int(pal.get("btn_radius", 6)) + 1))
+		_split_grip.draw_style_box(sb, r)
+		for i in [-1, 0, 1]:
+			_split_grip.draw_circle(r.get_center() + (Vector2(i * 9.0, 0) if down else Vector2(0, i * 9.0)), 2.0, Color(pal["text"], 0.85), true, -1.0, true)
+	)
+	_split_grip.gui_input.connect(func(ev: InputEvent):
+		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+			if ev.pressed:
+				if ev.double_click:
+					_split_to(0.5)
+					return
+				_grip_from = get_global_mouse_position()
+				_grip_offset = split_container.split_offset
+				_grip_dragged = false
+			elif _grip_from != Vector2.INF:
+				_grip_from = Vector2.INF
+				if _grip_dragged:
+					_on_split_drag_ended()
+					_place_split_grip.call_deferred()
+				else:
+					_open_split_menu()
+		elif ev is InputEventMouseMotion and _grip_from != Vector2.INF:
+			var by := get_global_mouse_position() - _grip_from
+			var d := by.y if split_container.vertical else by.x
+			if not _grip_dragged:
+				if absf(d) < 5.0:
+					return
+				_grip_dragged = true
+				_on_split_drag_started()
+			split_container.split_offset = _grip_offset + roundi(d)
+			_on_split_dragged(split_container.split_offset)
+	)
+	canvas_area.add_child(_split_grip)
+	canvas_area.move_child(_split_grip, split_container.get_index() + 1)
+
+
+func _split_to(part: float) -> void:
+	_split_part = part
+	_restore_split_offset()
+	_place_split_grip.call_deferred()
+
+
+func _open_split_menu() -> void:
+	var down := split_container.vertical
+	var one := "Top" if down else "Left"
+	var two := "Bottom" if down else "Right"
+	var items := [["swap", "swap", "Swap Sides"], ["even", "split_h" if down else "split_v", "Same Size"], ["turn", "split_v" if down else "split_h", "Side by Side" if down else "One Above the Other"],
+		["pair", "check" if not _scroll_pair.is_empty() else "vertical_space", "Scroll Together"], [], ["open", "folder_open", "Open Another Note Here"], ["x1", "close", "Close %s" % one], ["x2", "close", "Close %s" % two]]
+	var s := preload("res://popup_sheet.gd").open(self, _split_grip.get_global_rect(), _get_active_theme_def(), items)
+	s.chosen.connect(func(id: String):
+		match id:
+			"swap":
+				var t := split_left_idx
+				split_left_idx = split_right_idx
+				split_right_idx = t
+				_split_part = 1.0 - _split_part if _split_part > 0.0 else 0.5
+				_update_view_mode_layout()
+			"even": _split_to(0.5)
+			"turn":
+				workspace_settings["split_down"] = not down
+				_update_view_mode_layout()
+				_save_workspace()
+			"pair":
+				_scroll_pair = [] if not _scroll_pair.is_empty() else [null, Vector2.ZERO, 1.0]
+				set_process(IOSBridge.is_available() or not _scroll_pair.is_empty())
+			"open": _on_open_manager_pressed()
+			"x1": _exit_split_keep(split_right_idx)
+			"x2": _exit_split_keep(split_left_idx)
+	)
+
+
+# The other side follows the one that is being moved, by the same distance on the screen.
+func _scroll_together() -> void:
+	if _scroll_pair.is_empty() or current_mode != ViewMode.SPLIT or _split_dragging:
+		return
+	var c := get_active_canvas()
+	if c == null or not c.visible:
+		return
+	if _scroll_pair[0] == c and (_scroll_pair[1] != c.origin or _scroll_pair[2] != c.zoom):
+		var o := canvases[split_right_idx if active_tab_idx == split_left_idx else split_left_idx]
+		if is_equal_approx(_scroll_pair[2], c.zoom):
+			o.origin += (c.origin - (_scroll_pair[1] as Vector2)) * c.zoom / o.zoom
+		else:
+			var mid := o.origin + o.size * 0.5 / o.zoom
+			o.zoom = clampf(o.zoom * c.zoom / float(_scroll_pair[2]), Tuning.zoom_min, Tuning.zoom_max)
+			o.origin = mid - o.size * 0.5 / o.zoom
+		o._refresh_navigation()
+	_scroll_pair = [c, c.origin, c.zoom]
+
+
+## Opens a note next to the one that is open.
+func open_beside(folder: String, title: String) -> void:
+	if notes_manager.visible:
+		notes_manager.close_manager(true)
+	var idx := _find_open_tab(folder, title)
+	if idx == -1:
+		idx = _create_canvas_tab(folder, title, true)
+	notes_manager.mark_note_opened(folder, title)
+	if idx == active_tab_idx or canvases.size() < 2:
+		_activate_tab(idx)
+		return
+	_apply_tab_drop(idx, "right")
+
+
+# ---------------------------------------------------------------- Time spent and the short tour
+
+const StudyLog := preload("res://study_log.gd")
+const Tour := preload("res://tour.gd")
+var _touched_msec := -1000000
+
+
+func _note_time() -> void:
+	if not bool(workspace_settings.get("time_log", true)) or _is_app_unfocused or _is_app_paused or notes_manager == null or notes_manager.visible or Time.get_ticks_msec() - _touched_msec > 60000:
+		return
+	var c := get_active_canvas()
+	if c != null:
+		StudyLog.add(c.current_notebook + "/" + c.current_note, 5.0)
+
+
+func show_tour() -> void:
+	_hide_all_popups(true)
+	workspace_settings["tour_seen"] = true
+	_save_aids_later()
+	if notes_manager.visible:
+		notes_manager.close_manager(true)
+	var of := func(n: Control) -> Callable:
+		return func() -> Rect2: return n.get_global_rect() if n != null and is_instance_valid(n) and n.is_visible_in_tree() else Rect2()
+	var touch := UiIcons.touch_ui()
+	var steps := [
+		["Welcome", "A minute is enough to see where everything is. You can stop at any time.", Callable()],
+		["Your Tools", "Tap a tool to use it. Tap it again to change it. The bar can be dragged to any edge.", of.call(floating_toolbox)],
+		["Colors and Sizes", "They belong to the tool you are using. Hold a color or a size to change it.", of.call(floating_toolbox)],
+		["Even More Tools", "Rulers, calculator, formulas, timer, periodic table and finding text are all in here.", of.call(_extra_tool_btns.get("toolbox"))],
+		["Undo", "Tap with two fingers to undo and with three to redo." if touch else "Ctrl+Z undoes, Ctrl+Y brings it back. Q opens the quick menu at the pen.", of.call(btn_undo)],
+		["Two Notes at Once", "Hold a tab and drag it to an edge to see two notes. The handle between them has more choices.", of.call(tab_scroll)],
+		["All Notes", "Your folders and notes. The search also finds text inside your PDFs.", of.call(btn_back_notes)],
+		["Settings and Export", "Themes, paper, gestures, PDFs, pictures and older versions of a note.", of.call(btn_settings)],
+		["That's It", "Touch and hold the page to paste, insert a picture or select text in a PDF. The tour is in the settings under General if you want to see it again.", Callable()]]
+	var t: Tour = Tour.new()
+	t.theme = theme
+	add_child(t)
+	t.setup(steps, _make_hud_style(14, 16, 14), _get_active_theme_def()["accent"], _mark_choice)
+
+
+func _offer_tour() -> void:
+	if bool(workspace_settings.get("tour_seen", false)) or _assist == null:
+		return
+	workspace_settings["tour_seen"] = true
+	_save_aids_later()
+	_assist.notify_user("New: a short tour of the app", "Show", show_tour, false, 12.0)
 
 
 func get_active_canvas() -> InkCanvas:
@@ -14102,6 +14371,10 @@ func _on_open_manager_pressed() -> void:
 
 
 func _on_note_opened_from_manager(nb: String, title: String) -> void:
+	if notes_manager.opened_with != "":
+		var what := notes_manager.opened_with
+		notes_manager.opened_with = ""
+		(func(): open_find(what)).call_deferred()
 	var existing := _find_open_tab(nb, title)
 	if existing != -1:
 		if existing == active_tab_idx and notes_manager != null:
@@ -14668,6 +14941,7 @@ func _save_workspace(save_all_notes: bool = false) -> void:
 		"split_left_idx": split_left_idx,
 		"split_right_idx": split_right_idx,
 		"split_offset": _saved_split_offset,
+		"split_part": _split_part,
 		"toolbox_vertical": toolbox_vertical,
 		"toolbox_dock_edge": _toolbox_dock_edge,
 		"toolbox_custom_pos": _toolbox_has_custom_pos,
@@ -14909,6 +15183,7 @@ func _load_workspace() -> void:
 	if parsed.get("mode") == "split" and split_left_idx >= 0 and split_right_idx >= 0 and split_left_idx < canvases.size() and split_right_idx < canvases.size() and split_left_idx != split_right_idx:
 		current_mode = ViewMode.SPLIT
 		_saved_split_offset = int(parsed.get("split_offset", 0))
+		_split_part = clampf(float(parsed.get("split_part", 0.0)), 0.0, 0.95)
 	else:
 		current_mode = ViewMode.TABS
 		split_left_idx = -1
@@ -14980,6 +15255,7 @@ static func _move_file(from: String, to: String) -> bool:
 const BusyView := preload("res://busy_view.gd")
 const NoteExport := preload("res://note_export.gd")
 const ExportPanel := preload("res://export_panel.gd")
+const VersionsPanel := preload("res://versions_panel.gd")
 const EXPORT_TMP := "user://.export_tmp"
 var busy: BusyView
 var _exporter: NoteExport
@@ -15047,6 +15323,95 @@ func _ask_export(folders: Array, note_keys: Array) -> void:
 	if list.is_empty():
 		notes_manager.show_status_message("No notes to export")
 		return
+	_make_export_panel()
+	var what := str(list[0][1]) if list.size() == 1 else "%d notes" % list.size()
+	var name_ := what
+	if folders.size() == 1 and note_keys.is_empty():
+		name_ = str(folders[0]).get_file()
+		what = "Folder \"%s\" with %s" % [name_, "1 note" if list.size() == 1 else "%d notes" % list.size()]
+	elif list.size() > 1:
+		name_ = "Notes"
+	_export_panel.set_meta("job", [list, name_, str(folders[0]) if folders.size() == 1 and note_keys.is_empty() else ""])
+	_export_shade.move_to_front()
+	_export_shade.visible = true
+	_export_panel.ask(what, list.size() > 1, not (OS.get_name() in ["iOS", "Android", "Web"]))
+	Motion.pop_in(_export_panel)
+
+
+## Pictures of the open note, of a page or of what is selected
+func ask_picture() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if c.strokes.is_empty() and c.images.is_empty() and c.texts.is_empty():
+		_assist.notify_user("This note is empty")
+		return
+	_make_export_panel()
+	_hide_all_popups(true)
+	_export_panel.set_meta("job", [c])
+	_export_shade.move_to_front()
+	_export_shade.visible = true
+	_export_panel.ask_inside(c.current_note, c._has_selection(), c.has_pdf_pages())
+	Motion.pop_in(_export_panel)
+
+
+func show_versions(folder: String, title: String) -> void:
+	_hide_all_popups()
+	for cv in canvases:
+		if cv != null and cv.current_notebook == folder and cv.current_note == title:
+			cv.save_notes(false)
+	var path := notes_manager.get_note_path(folder, title)
+	notes_manager.wait_pending_writes(path)
+	var p: ColorRect = VersionsPanel.new()
+	p.theme = theme
+	add_child(p)
+	p.setup(notes_manager, path, title, _make_hud_style(12, 16, 14), _mark_choice)
+	p.restore_requested.connect(func(file: String):
+		p.queue_free()
+		_restore_version(folder, title, file)
+	)
+	p.copy_requested.connect(func(file: String):
+		p.queue_free()
+		var copy := notes_manager.duplicate_note(folder, title)
+		if copy == "":
+			return
+		var to := notes_manager.get_note_path(folder, copy)
+		NotesManager.atomic_write_bytes(to, NotesManager.Versions.fitting(file, to))
+		notes_manager._invalidate_note_cache(to)
+		notes_manager.mark_preview_stale(folder, copy)
+		if notes_manager.visible:
+			notes_manager.close_manager(true)
+		_on_note_opened_from_manager(folder, copy)
+	)
+
+
+func _restore_version(folder: String, title: String, file: String) -> void:
+	var path := notes_manager.get_note_path(folder, title)
+	var data := NotesManager.Versions.fitting(file, path)
+	if data.is_empty():
+		_export_note("This version can't be read", true)
+		return
+	# What is there now stays available as a version too.
+	NotesManager.Versions.keep(path, "restore")
+	if not NotesManager.atomic_write_bytes(path, data):
+		_export_note("Can't write the note", true)
+		return
+	notes_manager._invalidate_note_cache(path)
+	notes_manager.mark_preview_stale(folder, title)
+	for c in canvases:
+		if c != null and c.current_notebook == folder and c.current_note == title:
+			c.undo_stack.clear()
+			c.redo_stack.clear()
+			c.load_notes()
+			c._refresh()
+	_sync_toolbar()
+	notes_manager.local_files_changed.emit()
+	if notes_manager.visible:
+		notes_manager.refresh_dialog(true)
+	_export_note("Back to the version of %s" % VersionsPanel.when(int(file.get_file().get_slice("_", 0))))
+
+
+func _make_export_panel() -> void:
 	if _export_panel == null:
 		_export_shade = ColorRect.new()
 		_export_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -15065,24 +15430,15 @@ func _ask_export(folders: Array, note_keys: Array) -> void:
 		_export_panel.export_requested.connect(func(opts: Dictionary):
 			_export_shade.visible = false
 			var job: Array = _export_panel.get_meta("job")
-			_run_export(job[0], opts, job[1], job[2])
+			if job[0] is InkCanvas:
+				_run_export([[job[0].current_notebook, job[0].current_note]], opts, job[0].current_note, "", job[0])
+			else:
+				_run_export(job[0], opts, job[1], job[2])
 		)
 		_style_lazy_popup(_export_panel)
-	var what := str(list[0][1]) if list.size() == 1 else "%d notes" % list.size()
-	var name_ := what
-	if folders.size() == 1 and note_keys.is_empty():
-		name_ = str(folders[0]).get_file()
-		what = "Folder \"%s\" with %s" % [name_, "1 note" if list.size() == 1 else "%d notes" % list.size()]
-	elif list.size() > 1:
-		name_ = "Notes"
-	_export_panel.set_meta("job", [list, name_, str(folders[0]) if folders.size() == 1 and note_keys.is_empty() else ""])
-	_export_shade.move_to_front()
-	_export_shade.visible = true
-	_export_panel.ask(what, list.size() > 1, not (OS.get_name() in ["iOS", "Android", "Web"]))
-	Motion.pop_in(_export_panel)
 
 
-func _run_export(list: Array, opts: Dictionary, name_: String, keep_folder: String) -> void:
+func _run_export(list: Array, opts: Dictionary, name_: String, keep_folder: String, inside: InkCanvas = null) -> void:
 	for c in canvases:
 		if c != null:
 			c.save_notes(false)
@@ -15090,7 +15446,7 @@ func _run_export(list: Array, opts: Dictionary, name_: String, keep_folder: Stri
 	_clear_dir(tmp)
 	DirAccess.make_dir_recursive_absolute(tmp + "/out")
 	_busy_begin("Exporting %s" % (list[0][1] if list.size() == 1 else "%d notes" % list.size()))
-	var res := await _exporter.make_files(list, opts, tmp + "/out", keep_folder)
+	var res: Dictionary = await _exporter.make_files(list, opts, tmp + "/out", keep_folder) if inside == null else await _exporter.make_pictures(inside, str(opts["part"]), opts, tmp + "/out")
 	var files: Array = res["files"]
 	var on_mobile := OS.get_name() in ["iOS", "Android", "Web"]
 	var one := {}
@@ -16232,10 +16588,42 @@ var _tool_windows := {}
 var _aids_save: Timer
 
 
+const FindBar := preload("res://find_bar.gd")
+var _find_bar: FindBar
+
+
+func open_find(what := "") -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if _find_bar == null:
+		_find_bar = FindBar.new()
+		_find_bar.visible = false
+		canvas_area.add_child(_find_bar)
+		_find_bar.closed.connect(_sync_toolbar)
+	_find_bar.add_theme_stylebox_override("panel", _make_hud_style(8, 8, 6))
+	_find_bar.open(c, what)
+	_find_bar.reset_size()
+	var w := _find_bar.get_combined_minimum_size()
+	var r := Rect2(c.global_position.x - canvas_area.global_position.x + (c.size.x - w.x) * 0.5, 60.0, w.x, w.y)
+	r.position.x = clampf(r.position.x, 8.0, maxf(8.0, canvas_area.size.x - w.x - 8.0))
+	# Below the toolbar when that is in the way
+	if floating_toolbox != null and floating_toolbox.visible:
+		var t := Rect2(floating_toolbox.global_position - canvas_area.global_position, floating_toolbox.size * floating_toolbox.scale)
+		if t.intersects(r):
+			r.position.y = t.end.y + 8.0
+	_find_bar.position = r.position.round()
+	_sync_toolbar()
+
+
 func _tool_window_on(id: String) -> bool:
 	var c := get_active_canvas()
 	if id == "layers":
 		return layers_popup != null and layers_popup.visible
+	if id == "find":
+		return _find_bar != null and _find_bar.visible
+	if id == "words":
+		return c != null and c.text_pick.on
 	if id in ToolBox.MODES:
 		return c != null and c.aids.special == id
 	if id in ToolBox.LYING:
@@ -16271,6 +16659,24 @@ func toggle_tool_window(id: String) -> void:
 		return
 	if id == "toolbox":
 		_toggle_toolbox()
+		return
+	if id == "find":
+		_hide_all_popups()
+		if _find_bar != null and _find_bar.visible:
+			_find_bar.close()
+		else:
+			open_find()
+		return
+	if id == "words":
+		_hide_all_popups()
+		var was := c.text_pick.on
+		if not was:
+			c._set_tool(c.current_tool)
+			if not c.has_pdf_pages():
+				_assist.notify_user("There is no PDF in this note")
+				return
+		c.text_pick.set_on(not was)
+		_sync_toolbar()
 		return
 	if id == "layers":
 		_toggle_layers_popup()
@@ -16316,6 +16722,10 @@ func toggle_tool_window(id: String) -> void:
 func open_tool_settings(id: String) -> void:
 	_hide_all_popups()
 	if id in ["pick", "toolbox"]:
+		return
+	if id in ["find", "words"]:
+		if not _tool_window_on(id):
+			toggle_tool_window(id)
 		return
 	if (id in ToolBox.MODES or id in ["sym", "guide"]) and not _tool_window_on(id):
 		toggle_tool_window(id)

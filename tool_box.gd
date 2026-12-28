@@ -20,6 +20,8 @@ const TOOLS := {
 	"sym": ["sym", "Symmetry", "Symmetry", 0, "Everything you draw is mirrored"],
 	"guide": ["guide", "Drawing Guides", "Guides", 0, "Perspective, isometric, thirds and more"],
 	"gauge": ["gauge", "Measure", "Measure", 0, "Lengths, angles and areas on the page"],
+	"find": ["search", "Find in Note", "Find", 1, "Finds text in PDFs and text boxes"],
+	"words": ["select_text", "Select Text", "Select Text", 1, "Copy or highlight text in a PDF"],
 	"calc": ["calc", "Calculator", "Calculator", 1, "Also solves equations and knows units"],
 	"convert": ["convert", "Unit Converter", "Units", 1, "Lengths, weights, temperature and more"],
 	"graph": ["graph", "Graph", "Graph", 1, "Draw formulas and measured points"],
@@ -39,10 +41,10 @@ const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
 ## While one of these is on, the pen does something else.
 const MODES := ["laser", "tape", "pick", "gauge", "spot"]
 
-const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape"]
+const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape"]
 const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge"]
 const NOTE_GROUPS := [
-	["Study", ["calc", "convert", "graph", "elements", "timer", "dice"]],
+	["Study", ["find", "words", "calc", "convert", "graph", "elements", "timer", "dice"]],
 	["Present & Review", ["laser", "spot", "tape"]],
 	["Rulers & Measure", ["ruler", "triangle", "protractor", "compass", "curve", "gauge"]],
 ]

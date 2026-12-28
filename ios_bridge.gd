@@ -346,6 +346,20 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float) 
 	return img
 
 
+## Older builds of the native part don't know this and answer with an error: then there is no text.
+static func pdf_page_words(global_path: String, page_index: int) -> Array:
+	var out: Array = []
+	if not is_available() or global_path.is_empty():
+		return out
+	var res := _rpc_call({"cmd": "pdf_text", "path": ProjectSettings.globalize_path(global_path), "page": page_index}, 8000)
+	if not bool(res.get("ok", false)) or not res.get("words") is Array:
+		return out
+	for w: Variant in res["words"]:
+		if w is Array and w.size() == 5:
+			out.append([str(w[0]), Rect2(float(w[1]), float(w[2]), float(w[3]), float(w[4]))])
+	return out
+
+
 static func pdf_close(global_path: String) -> void:
 	if not is_available() or global_path.is_empty():
 		return

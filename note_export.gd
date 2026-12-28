@@ -106,7 +106,7 @@ func make_files(list: Array, opts: Dictionary, dir: String, keep_folder := "") -
 			else:
 				out["failed"].append(e[1])
 		else:
-			var made: Array = await _render_pages(at, stem, po, float(opts.get("scale", 2.0)), tick)
+			var made: Array = await _write_svgs(at, stem, po) if opts["format"] == "svg" else await _render_pages(at, stem, po, float(opts.get("scale", 2.0)), tick)
 			if busy.cancelled:
 				out["error"] = "cancelled"
 				break
@@ -208,58 +208,202 @@ func _load_note(folder: String, title: String) -> bool:
 	for e: Dictionary in _canvas._img_load_queue:
 		var im := Image.load_from_file(str(e["path"]))
 		if im != null and not im.is_empty():
-			(e["item"] as NoteImage).texture = NoteImage.make_mipmapped_texture(im)
+			(e["item"] as NoteImage).texture = NoteImage.make_mipmapped_texture((e["item"] as NoteImage).cropped(im))
 	_canvas._img_load_queue.clear()
 	return _canvas._note_initialized
 
 
-# One PNG per page, drawn by the same code that draws the page on screen.
+# One picture per page, drawn by the same code that draws the page on screen.
 func _render_pages(dir: String, stem: String, po: Dictionary, k: float, tick: Callable) -> Array:
 	var ex: GDScript = load("res://pdf_exporter.gd")
 	var made: Array = []
-	if bool(po["force_light_mode"]):
+	var clear := not bool(po.get("include_background", true))
+	if bool(po["force_light_mode"]) or clear:
 		_canvas.set_dark_mode(false)
-	var pages: Array = ex._build_page_specs(_canvas, ex._compute_content_bounds(_canvas), str(po["mode"]), 24.0, po)
+	var areas: Array = po.get("areas", [])
+	if areas.is_empty():
+		for spec: Dictionary in ex._build_page_specs(_canvas, ex._compute_content_bounds(_canvas), str(po["mode"]), 24.0, po):
+			areas.append((spec["world_rect"] as Rect2).grow(float(spec["off_x"]) / maxf(0.01, float(spec["scale"]))))
 	if _canvas.overlay != null:
 		_canvas.overlay.visible = false
-	for i in pages.size():
-		if not await tick.call(float(i) / pages.size()):
+	if clear:
+		_canvas.margins.left = 0.0
+		_canvas.margins.right = 0.0
+		_canvas.margins.top = 0.0
+		_canvas.margins.bottom = 0.0
+		_canvas.grid_type = InkCanvas.GridType.NONE
+	for i in areas.size():
+		if not await tick.call(float(i) / areas.size()):
 			return []
-		var r: Rect2 = pages[i]["world_rect"]
-		var pad: float = float(pages[i]["off_x"]) / maxf(0.01, float(pages[i]["scale"]))
-		r = r.grow(pad)
-		var z := minf(k, 4096.0 / maxf(r.size.x, r.size.y))
-		var px := Vector2i((r.size * z).ceil()).max(Vector2i(8, 8))
-		_host.size = px
-		_canvas.set_anchors_preset(Control.PRESET_TOP_LEFT)
-		_canvas.position = Vector2.ZERO
-		_canvas.size = px
-		_canvas.zoom = z
-		_canvas.origin = r.position
-		for im in _canvas.images:
-			if im.is_pdf_page and im.pdf_global_path != "" and r.intersects(im.get_bounds()) and PDFImporter.is_pdfium_available():
-				var pimg := PDFImporter.render_page(im.pdf_global_path, im.pdf_page_index, clampf(im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x), 0.5, 4.0))
-				if pimg != null and not pimg.is_empty():
-					im.texture = NoteImage.make_mipmapped_texture(pimg)
-		_canvas._chunk_force_sync = true
-		_host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
-		_canvas._commit_viewport_resize()
-		# Highlights and ink are drawn into layers of their own first; give them time to arrive.
-		for n in 4:
-			_canvas._refresh()
-			busy.queue_redraw()
-			await RenderingServer.frame_post_draw
-		_canvas._chunk_force_sync = false
-		var img := _host.get_texture().get_image()
-		_host.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		var img: Image
+		if clear:
+			# Once on white and once on black: what differs is see-through.
+			_canvas.paper_color = Color.WHITE
+			var white := await _take(areas[i], k)
+			_canvas.paper_color = Color.BLACK
+			var black := await _take(areas[i], k)
+			img = await _cut_out(white, black)
+		else:
+			img = await _take(areas[i], k)
+			if img != null and not img.is_empty():
+				img.convert(Image.FORMAT_RGB8)
 		if img == null or img.is_empty():
 			return []
-		img.convert(Image.FORMAT_RGB8)
-		var fname := stem + (".png" if pages.size() == 1 else " - %0*d.png" % [str(pages.size()).length(), i + 1])
+		var fname := stem + (".png" if areas.size() == 1 else " - %0*d.png" % [str(areas.size()).length(), i + 1])
 		if img.save_png(dir.path_join(fname)) != OK:
 			return []
 		made.append(fname)
 	return made
+
+
+func _take(r: Rect2, k: float) -> Image:
+	var z := minf(k, 4096.0 / maxf(r.size.x, r.size.y))
+	var px := Vector2i((r.size * z).ceil()).max(Vector2i(8, 8))
+	_host.size = px
+	_canvas.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_canvas.position = Vector2.ZERO
+	_canvas.size = px
+	_canvas.zoom = z
+	_canvas.origin = r.position
+	for im in _canvas.images:
+		if im.is_pdf_page and im.pdf_global_path != "" and r.intersects(im.get_bounds()) and PDFImporter.is_pdfium_available():
+			var pimg := PDFImporter.render_page(im.pdf_global_path, im.pdf_page_index, clampf(im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x), 0.5, 4.0))
+			if pimg != null and not pimg.is_empty():
+				im.texture = NoteImage.make_mipmapped_texture(pimg)
+	_canvas._chunk_force_sync = true
+	_host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	_canvas._commit_viewport_resize()
+	# Highlights and ink are drawn into layers of their own first; give them time to arrive.
+	for n in 4:
+		_canvas._refresh()
+		busy.queue_redraw()
+		await RenderingServer.frame_post_draw
+	_canvas._chunk_force_sync = false
+	var img := _host.get_texture().get_image()
+	_host.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	return img
+
+
+func _cut_out(white: Image, black: Image) -> Image:
+	if white == null or black == null or white.is_empty() or black.is_empty():
+		return null
+	var vp := SubViewport.new()
+	vp.size = white.get_size()
+	vp.transparent_bg = true
+	vp.disable_3d = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	var sh := Shader.new()
+	sh.code = """
+shader_type canvas_item;
+render_mode unshaded, blend_disabled;
+uniform sampler2D on_black : filter_nearest;
+void fragment() {
+	vec3 w = texture(TEXTURE, UV).rgb;
+	vec3 b = texture(on_black, UV).rgb;
+	vec3 d = w - b;
+	float a = clamp(1.0 - min(d.r, min(d.g, d.b)), 0.0, 1.0);
+	a = a < 0.006 ? 0.0 : a;
+	// What it looks like on white is what counts: highlights are darker there than on black.
+	COLOR = vec4(a > 0.0 ? clamp((w - vec3(1.0 - a)) / a, 0.0, 1.0) : vec3(0.0), a);
+}
+"""
+	var m := ShaderMaterial.new()
+	m.shader = sh
+	m.set_shader_parameter("on_black", ImageTexture.create_from_image(black))
+	var t := TextureRect.new()
+	t.texture = ImageTexture.create_from_image(white)
+	t.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	t.material = m
+	vp.add_child(t)
+	add_child(vp)
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var out := vp.get_texture().get_image()
+	vp.queue_free()
+	if out != null and out.get_format() != Image.FORMAT_RGBA8:
+		out.convert(Image.FORMAT_RGBA8)
+	return out
+
+
+func _write_svgs(dir: String, stem: String, po: Dictionary) -> Array:
+	var into := {}
+	var o := po.duplicate()
+	o["into"] = into
+	o["margin"] = 24.0
+	var r: Dictionary = await load("res://pdf_exporter.gd").export_canvas_to_pdf(_canvas, dir.path_join("page.svg"), o)
+	var made: Array = []
+	if not bool(r["ok"]):
+		return made
+	var pages: Array = into["pages"]
+	for i in pages.size():
+		var fname := stem + (".svg" if pages.size() == 1 else " - %0*d.svg" % [str(pages.size()).length(), i + 1])
+		var f := FileAccess.open(dir.path_join(fname), FileAccess.WRITE)
+		if f == null:
+			return []
+		f.store_string(load("res://svg_writer.gd").make(into["objs"], pages[i]))
+		f.close()
+		made.append(fname)
+	return made
+
+
+## A part of the open note as pictures. part: "selection", "page", "view" or "all"
+func make_pictures(from: InkCanvas, part: String, opts: Dictionary, dir: String) -> Dictionary:
+	var out := {"ok": false, "error": "", "files": [], "failed": []}
+	notes.wait_pending_writes()
+	var ex: GDScript = load("res://pdf_exporter.gd")
+	var po := {"mode": opts.get("mode", "auto"), "include_background": opts.get("background", true), "force_light_mode": opts.get("light", true)}
+	_open_host()
+	if not _load_note(from.current_notebook, from.current_note):
+		_close_host()
+		out["error"] = "Nothing to export"
+		return out
+	if part == "selection":
+		var r: Rect2 = from.selection_rect
+		for list: Array in [_canvas.strokes, _canvas.images, _canvas.texts, _canvas.draw_order]:
+			list.clear()
+		for it: Object in from.draw_order:
+			if it is Stroke and from.selected_strokes.has(it):
+				var s: Stroke = from._clone_stroke(it)
+				_canvas.strokes.append(s)
+				_canvas.draw_order.append(s)
+			elif it is NoteImage and from.selected_images.has(it):
+				var im := from._clone_image(it)
+				_canvas.images.append(im)
+				_canvas.draw_order.append(im)
+			elif it is NoteText and from.selected_texts.has(it):
+				var t := from._clone_text(it)
+				_canvas.texts.append(t)
+				_canvas.draw_order.append(t)
+		for it: Object in _canvas.draw_order:
+			r = r.merge(it.bounds if it is Stroke else it.get_bounds())
+		_canvas._invalidate_render_batches()
+		po["areas"] = [r.grow(6.0)]
+	elif part == "view":
+		po["areas"] = [Rect2(from.origin, from.size / from.zoom)]
+	elif part == "page":
+		var mid := from.origin + from.size * 0.5 / from.zoom
+		var best := Rect2()
+		var least := INF
+		for spec: Dictionary in ex._build_page_specs(_canvas, ex._compute_content_bounds(_canvas), str(po["mode"]), 24.0, po):
+			var r: Rect2 = spec["world_rect"]
+			var d := r.get_center().distance_to(mid) if not r.has_point(mid) else 0.0
+			if d < least:
+				least = d
+				best = r
+		po["areas"] = [best]
+	var stem := from.current_note.validate_filename()
+	var tick := func(done: float) -> bool: return await busy.tick(done, "")
+	po["tick"] = tick
+	var made: Array = await _write_svgs(dir, stem, po) if opts["format"] == "svg" else await _render_pages(dir, stem, po, float(opts.get("scale", 2.0)), tick)
+	_close_host()
+	for f: String in made:
+		out["files"].append({"abs": dir.path_join(f), "rel": f})
+	out["ok"] = not made.is_empty()
+	if busy.cancelled:
+		out["error"] = "cancelled"
+	elif made.is_empty():
+		out["error"] = "Nothing to export"
+	return out
 
 
 # ---------------------------------------------------------------- Bringing an export back

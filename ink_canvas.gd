@@ -9,6 +9,9 @@ enum GridType { NONE, DOTS, LINES, GRID, ISO, ISO_DOTS, HEX, ENGINEERING, MILLIM
 const FineToggle := preload("res://fine_toggle.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
+const PageMargins := preload("res://page_margins.gd")
+const TextPick := preload("res://text_pick.gd")
+const CropView := preload("res://crop_view.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
@@ -205,9 +208,17 @@ var left_handed := false                  # menus open away from the writing han
 			_touch_hold_timer.wait_time = touch_hold_menu_delay
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
-@export var pdf_margin_left: float = 0.0
-@export var pdf_margin_right: float = 0.0
-@export var pdf_margin_bottom: float = 0.0
+var text_pick := TextPick.new()          # text in PDFs: select, mark, find
+var margins := PageMargins.new()          # around the pages of a PDF
+var pdf_margin_left: float:
+	get: return margins.left
+	set(v): margins.left = clampf(v, 0.0, PageMargins.MOST)
+var pdf_margin_right: float:
+	get: return margins.right
+	set(v): margins.right = clampf(v, 0.0, PageMargins.MOST)
+var pdf_margin_bottom: float:
+	get: return margins.bottom
+	set(v): margins.bottom = clampf(v, 0.0, PageMargins.MOST)
 @export var page_guide_mode: int = 0  # 0=Off, 1=A4, 2=Letter
 @export var pdf_locked := false
 @export var images_locked := false
@@ -427,6 +438,7 @@ var btn_sel_pdf_dual: Button
 var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
+var btn_sel_crop: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
 var btn_sel_use_brush: Button = null
@@ -461,6 +473,9 @@ var _tf_size_row: HBoxContainer
 var _tm_hbox: HBoxContainer
 var _sel_btn_map: Dictionary = {}
 var _tf_btn_map: Dictionary = {}
+var btn_tf_formula: Button
+var btn_tf_markdown: Button
+var btn_tf_link: Button
 var _tm_btn_map: Dictionary = {}
 var _popup_hold_timer: Timer
 var _popup_hold_kind: String = ""
@@ -490,7 +505,7 @@ const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
 	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp", "use_brush",
-	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "arrange_grid"
+	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
 const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
@@ -526,6 +541,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "whole_pdf", "label": "Select PDF", "icon": "select_all_pages", "scopes": ["pdf"]},
 	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
 	{"id": "lock_img", "label": "Lock Images", "icon": "lock", "scopes": ["image"]},
+	{"id": "crop", "label": "Crop", "icon": "crop", "scopes": ["image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -533,12 +549,14 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "use_brush", "label": "Use as Brush", "icon": "pen", "scopes": ["stroke"]},
 	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
-const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike"]
+const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike", "formula", "markdown"]
 const TEXT_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "bold", "label": "Bold", "icon": "bold"},
 	{"id": "italic", "label": "Italic", "icon": "italic"},
 	{"id": "underline", "label": "Underline", "icon": "underline"},
 	{"id": "strike", "label": "Strike", "icon": "strikethrough"},
+	{"id": "formula", "label": "Formula", "icon": "formula"},
+	{"id": "markdown", "label": "Markdown", "icon": "markdown"},
 	{"id": "color", "label": "Text Color", "icon": "color_swatch"},
 	{"id": "font", "label": "Font", "icon": "font_family"},
 	{"id": "clear_format", "label": "Clear Format", "icon": "clear_format"},
@@ -971,35 +989,10 @@ uniform float line_scale = 1.0;
 uniform vec2 view_origin = vec2(0.0);
 uniform float view_zoom = 1.0;
 uniform vec2 view_size = vec2(1280.0, 800.0);
-""" + Papers.SHADER + """
+""" + Papers.SHADER_ALL + """
 void fragment() {
-	if (grid_type_u == 0) {
-		COLOR = vec4(paper_col.rgb, 1.0);
-	} else if (grid_type_u > 3) {
-		vec2 wp = UV * view_size / max(0.001, view_zoom) + view_origin;
-		COLOR = vec4(mix(paper_col.rgb, grid_col.rgb, grid_col.a * paper_pattern(grid_type_u, wp, step_world, view_zoom, line_scale)), 1.0);
-	} else {
-		vec2 screen_px = UV * view_size;
-		vec2 world_p = screen_px / max(0.001, view_zoom) + view_origin;
-		vec2 g_mod = abs(mod(world_p + step_world * 0.5, step_world) - step_world * 0.5) * view_zoom;
-		float step_px = step_world * view_zoom;
-		float fade = smoothstep(2.0, 6.0, step_px);
-		float a = 0.0;
-		if (grid_type_u == 1) {
-			float d_dot = length(g_mod);
-			float r = 2.5 * max(0.4, line_scale) * view_zoom;
-			float eff_r = max(r, 0.5);
-			float sub_cov = min(1.0, (r * r) / (eff_r * eff_r));
-			a = (1.0 - smoothstep(eff_r - 0.5, eff_r + 0.5, d_dot)) * sub_cov * fade;
-		} else {
-			float dist_px = (grid_type_u == 2) ? g_mod.y : min(g_mod.x, g_mod.y);
-			float hw = max(0.4, line_scale) * 0.5 * view_zoom;
-			float eff_hw = max(hw, 0.5);
-			float sub_cov = min(1.0, hw / 0.5);
-			a = (1.0 - smoothstep(eff_hw - 0.5, eff_hw + 0.5, dist_px)) * sub_cov * fade;
-		}
-		COLOR = vec4(mix(paper_col.rgb, grid_col.rgb, grid_col.a * a), 1.0);
-	}
+	vec2 wp = UV * view_size / max(0.001, view_zoom) + view_origin;
+	COLOR = vec4(mix(paper_col.rgb, grid_col.rgb, grid_col.a * paper_lines(grid_type_u, wp, step_world, view_zoom, line_scale)), 1.0);
 }
 """
 	_grid_mat = ShaderMaterial.new()
@@ -1196,6 +1189,11 @@ void fragment() {
 	bg_hl_layer = Node2D.new()
 	bg_hl_layer.draw.connect(_draw_bg_highlights)
 	viewport.add_child(bg_hl_layer)
+
+	margins.setup(self)
+	text_pick.setup(self)
+	text_pick.changed.connect(func(): tool_changed.emit())
+	viewport.add_child(margins)
 
 	pdf_layer = Node2D.new()
 	pdf_layer.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
@@ -1670,6 +1668,8 @@ func _select_at_click(wp: Vector2) -> void:
 	var re_mask := _reattach_detached_selected_strokes()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
+	if text_pick.tap(wp):
+		return
 	var hit_r := 6.0 / zoom
 	var txt_pad := 4.0 / zoom
 	var near := _items_near(wp, 24.0 / zoom)
@@ -1785,6 +1785,14 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 				_recalculate_selection_bounds()
 				return true
 
+	# Marked text in a PDF: to give it another color or take it away
+	if Tuning.lasso_text > 0.5 and not _cached_pdf_pages.is_empty() and text_pick.pick_mark_at(wp):
+		selected_strokes.clear()
+		selected_images.clear()
+		selected_texts.clear()
+		_recalculate_selection_bounds()
+		return true
+
 	# 3. Hollow shape interior (topmost first)
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
@@ -1837,6 +1845,7 @@ static func wait_all_detached_tasks() -> void:
 
 static func clear_static_caches() -> void:
 	_shared_grid_shader = null
+	PageMargins.forget()
 	_shared_pdf_light_shader = null
 	_shared_pdf_dark_shader = null
 	_shared_dark_adapt_shader = null
@@ -2554,6 +2563,7 @@ func _queue_base_layers_redraw() -> void:
 			_bg_hl_had_content = not _bg_hl_strokes.is_empty()
 	if pdf_layer != null:
 		pdf_layer.queue_redraw()
+	margins.queue_redraw()
 	if layer != null:
 		layer.queue_redraw()
 
@@ -5745,13 +5755,13 @@ func add_selection_to_custom_outline(depth: int = 0, color_hex: String = "") -> 
 	var target_rect := Rect2()
 	if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
 		var r := text_editor.get_selection_range()
-		var sub := editing_text.text.substr(r.x, maxi(0, r.y - r.x)).strip_edges().replace("\r", " ").replace("\n", " ")
+		var sub := editing_text.readable(r.x, maxi(r.x, r.y)).strip_edges().replace("\r", " ").replace("\n", " ")
 		if sub.length() > 80:
 			sub = sub.substr(0, 77) + "..."
 		title = sub if not sub.is_empty() else ("Section %d" % (custom_outline.size() + 1))
 		target_rect = editing_text.get_bounds()
 	elif not selected_texts.is_empty() and selected_strokes.is_empty():
-		var raw_t := selected_texts[0].text.strip_edges()
+		var raw_t := selected_texts[0].readable(0, selected_texts[0].text.length()).strip_edges()
 		var first_ln := raw_t.split("\n")[0].strip_edges() if not raw_t.is_empty() else ""
 		if first_ln.length() > 80:
 			first_ln = first_ln.substr(0, 77) + "..."
@@ -6352,7 +6362,7 @@ func _process(delta: float) -> void:
 			continue
 		var im = res.get("img", null)
 		if im is Image and not (im as Image).is_empty():
-			item.texture = ImageTexture.create_from_image(im as Image)
+			item.texture = ImageTexture.create_from_image(item.cropped(im as Image))
 			uploaded_any = true
 		else:
 			if item.texture == null:
@@ -7417,6 +7427,7 @@ func _capture_state_sig() -> Dictionary:
 		"pml": pdf_margin_left,
 		"pmr": pdf_margin_right,
 		"pmb": pdf_margin_bottom,
+		"pmx": margins.key(),
 		"pgm": page_guide_mode,
 		"pca": pdf_cover_alone,
 		"plk": pdf_locked,
@@ -7478,6 +7489,7 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		"pdf_margin_left": pdf_margin_left,
 		"pdf_margin_right": pdf_margin_right,
 		"pdf_margin_bottom": pdf_margin_bottom,
+		"pdf_look": margins.to_dict(),
 		"page_guide_mode": page_guide_mode,
 		"pdf_cover_alone": pdf_cover_alone,
 		"pdf_locked": pdf_locked,
@@ -7774,9 +7786,7 @@ func load_notes() -> void:
 		var pc_val = cached_snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0))
 		paper_color = pc_val if pc_val is Color else Color.html(str(pc_val))
 		pdf_dual_page = bool(cached_snap.get("pdf_dual_page", pdf_dual_page))
-		pdf_margin_left = clampf(float(cached_snap.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
-		pdf_margin_right = clampf(float(cached_snap.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
-		pdf_margin_bottom = clampf(float(cached_snap.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
+		margins.read(cached_snap)
 		page_guide_mode = clampi(int(cached_snap.get("page_guide_mode", page_guide_mode)), 0, 2)
 		pdf_cover_alone = bool(cached_snap.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
@@ -7909,9 +7919,7 @@ func load_notes() -> void:
 		if parsed.has("paper_color"):
 			paper_color = Color.html(str(parsed.get("paper_color")))
 		pdf_dual_page = bool(parsed.get("pdf_dual_page", pdf_dual_page))
-		pdf_margin_left = clampf(float(parsed.get("pdf_margin_left", pdf_margin_left)), 0.0, 1.5)
-		pdf_margin_right = clampf(float(parsed.get("pdf_margin_right", pdf_margin_right)), 0.0, 1.5)
-		pdf_margin_bottom = clampf(float(parsed.get("pdf_margin_bottom", pdf_margin_bottom)), 0.0, 1.5)
+		margins.read(parsed)
 		page_guide_mode = clampi(int(parsed.get("page_guide_mode", page_guide_mode)), 0, 2)
 		pdf_cover_alone = bool(parsed.get("pdf_cover_alone", pdf_cover_alone))
 		pdf_locked = bool(parsed.get("pdf_locked", false))
@@ -7973,6 +7981,10 @@ func load_notes() -> void:
 		if json_size >= 0:
 			var warm_snap := _build_fast_snapshot()
 			notes_manager.schedule_note_cache_write(path, warm_snap)
+
+	if (cached_snap if cache_ver == 2 else parsed).get("pdf_look", {}).is_empty():
+		_guess_margin_room()
+	_margins_were = margins.key()
 
 	var saved_view := notes_manager.get_note_view(current_notebook, current_note)
 	if not saved_view.is_empty():
@@ -8041,7 +8053,7 @@ func load_notes() -> void:
 			var item: NoteImage = entry["item"]
 			var im := Image.load_from_file(str(entry["path"]))
 			if im != null and not im.is_empty():
-				item.texture = NoteImage.make_mipmapped_texture(im)
+				item.texture = NoteImage.make_mipmapped_texture(item.cropped(im))
 			else:
 				images.erase(item)
 				draw_order.erase(item)
@@ -8062,7 +8074,7 @@ func load_notes() -> void:
 				var item: NoteImage = vis_imgs[ii]["item"]
 				var im = decoded[ii]
 				if im is Image and not (im as Image).is_empty():
-					item.texture = ImageTexture.create_from_image(im as Image)
+					item.texture = ImageTexture.create_from_image(item.cropped(im as Image))
 				else:
 					images.erase(item)
 					draw_order.erase(item)
@@ -8252,6 +8264,9 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 		return
 	if aids.input(event):
+		accept_event()
+		return
+	if text_pick.wants_input() and text_pick.input(event):
 		accept_event()
 		return
 
@@ -9558,6 +9573,9 @@ func _show_page_menu(screen_p: Vector2) -> void:
 		items.append(["paste_sys", "image" if sys_img else "text", "Paste %s%s" % [what, " from Clipboard" if own else ""]])
 	if not items.is_empty():
 		items.append([])
+	var word := text_pick.word_at(at)
+	if word.x >= 0:
+		items.append(["words", "text", "Select Text"])
 	items.append(["image", "image", "Insert Image..."])
 	items.append(["sticker", "sticker", "Stickers..."])
 	if not strokes.is_empty() or not images.is_empty() or not texts.is_empty():
@@ -9568,8 +9586,68 @@ func _show_page_menu(screen_p: Vector2) -> void:
 			"paste": paste_selection(at)
 			"paste_sys": paste_clipboard_image(at)
 			"all": select_all_items()
+			"words":
+				text_pick.pick_word(word)
 			_: insert_requested.emit(id, at)
 	)
+
+
+## A small bar of buttons in the look of the other menus: [icon, text, what it does]
+func make_bar(list: Array) -> PanelContainer:
+	_ensure_gui_built()
+	var p := PanelContainer.new()
+	p.mouse_filter = Control.MOUSE_FILTER_STOP
+	p.theme = theme
+	p.z_index = 5
+	var look: StyleBox = text_format_menu.get_theme_stylebox("panel") if text_format_menu != null else null
+	if look != null:
+		p.add_theme_stylebox_override("panel", look)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	p.add_child(row)
+	for e: Array in list:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.custom_minimum_size = Vector2(38, 38 if UiIcons.touch_ui() else 32)
+		UiIcons.apply_button_icon(b, e[0], 16.0, e[1])
+		b.pressed.connect(e[2])
+		row.add_child(b)
+	p.visible = false
+	add_child(p)
+	return p
+
+
+# ---------------------------------------------------------------- Cropping
+
+func crop_selected_image() -> void:
+	for img in selected_images:
+		if not img.is_pdf_document_page() and img.texture != null:
+			_clear_selection()
+			_refresh()
+			CropView.open(self, img)
+			return
+
+
+func crop_image(img: NoteImage, part: Rect2, rect: Rect2, whole: Texture2D) -> void:
+	if part.size.x > 0.999 and part.size.y > 0.999:
+		part = Rect2(0, 0, 1, 1)
+	if part.is_equal_approx(img.crop):
+		return
+	var was := [img.crop, img.rect, img.texture]
+	img.crop = part
+	img.rect = rect
+	img.texture = NoteImage.make_mipmapped_texture(img.cropped(whole.get_image())) if img.is_cropped() else whole
+	undo_stack.append({"type": "crop", "image": img, "old": was, "new": [img.crop, img.rect, img.texture]})
+	redo_stack.clear()
+	mark_content_dirty()
+	_invalidate_render_batches()
+	_refresh()
+
+
+func _take_crop(img: NoteImage, k: Array) -> void:
+	img.crop = k[0]
+	img.rect = k[1]
+	img.texture = k[2]
 
 
 func _show_touch_context_menu(screen_p: Vector2) -> void:
@@ -10060,7 +10138,10 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			KEY_C:
-				copy_selection()
+				if text_pick.has():
+					text_pick.copy()
+				else:
+					copy_selection()
 				get_viewport().set_input_as_handled()
 				return
 			KEY_X:
@@ -10151,6 +10232,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			if screenshot_drag_active:
 				_cancel_live_drawing()
 				overlay.queue_redraw()
+			elif text_pick.has():
+				text_pick.clear()
 			elif _has_selection() and selection_drag_mode == 0:
 				_clear_selection()
 		KEY_E:
@@ -10163,7 +10246,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_S:
 			_request_tool_shortcut(Tool.LASSO_SELECT)
 		KEY_DELETE, KEY_BACKSPACE:
-			if _has_selection():
+			if text_pick.has():
+				text_pick.put("remove")
+			elif _has_selection():
 				_delete_selection()
 		KEY_BRACKETLEFT:
 			if current_tool == Tool.ERASER:
@@ -10209,7 +10294,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	screen_p = aids.start(screen_p)
 	_last_pen_msec = Time.get_ticks_msec()
 	_set_raw_input_active(true)
-	if _has_selection():
+	if _has_selection() or text_pick.has():
 		_clear_selection()
 	live = Stroke.new()
 	live.layer_id = active_layer_id
@@ -10538,6 +10623,12 @@ func _end_stroke(screen_p: Vector2) -> int:
 	_set_raw_input_active(false)
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
+	if screen_p.distance_to(start_screen) < 5.0 and _stroke_distance_px < 8.0 and current_tool == Tool.HIGHLIGHTER and Tuning.hl_text > 0.5 and not _cached_pdf_pages.is_empty() and text_pick.pick_mark_at(to_world(start_screen)):
+		# A tap on marked text selects it, to give it another color or take it away.
+		aids.done()
+		live = null
+		_sync_live_ink_viewport()
+		return 0
 	if not pen_stroke:
 		_shape_snapped = false
 		_shape_kind = ""
@@ -10608,6 +10699,14 @@ func _end_stroke(screen_p: Vector2) -> int:
 		return 0
 	if live.is_highlighter:
 		tool_done.emit.call_deferred("highlighter")
+		var lines: Array[Rect2] = []
+		if not _cached_pdf_pages.is_empty():
+			lines = text_pick.under_stroke(live)
+		if not lines.is_empty():
+			live = null
+			_sync_live_ink_viewport()
+			text_pick.mark_rects(lines)
+			return 0
 	var committed := live
 	_last_done = committed
 	if rewet.on:
@@ -12070,6 +12169,7 @@ func _open_text_editor(caret_world_pos: Vector2 = Vector2.INF) -> void:
 	text_editor.paper_color = paper_color
 	text_editor.dark_mode = dark_mode
 	_sync_text_editor_theme()
+	text_editor.widest = size.x / maxf(zoom, 0.01) * 0.9
 	text_editor.begin_edit(editing_text, zoom, caret_world_pos)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
@@ -12115,6 +12215,7 @@ func _commit_text_edit() -> void:
 	editing_text_is_new = false
 	editing_text_orig = {}
 	if text_editor != null:
+		text_editor.settle()
 		text_editor.end_edit()
 	if text_format_menu != null:
 		text_format_menu.visible = false
@@ -12475,6 +12576,7 @@ func _commit_lasso_erased_to_undo(extra_strokes: Array[Stroke] = [], extra_image
 func _begin_lasso(screen_p: Vector2) -> void:
 	if (current_tool == Tool.LASSO_ERASER or current_tool == Tool.HULL_HIGHLIGHTER) and layers.size() > 1 and not _check_active_layer_drawable():
 		return
+	text_pick.warm()
 	_set_raw_input_active(true)
 	lasso_active = true
 	var wp := to_world(screen_p)
@@ -13392,6 +13494,7 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 				return
 
 	_clear_selection()
+	text_pick.warm()
 	_set_raw_input_active(true)
 	lasso_active = true
 	lasso_points = [wp]
@@ -14213,6 +14316,16 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 	selected_images.clear()
 	selected_texts.clear()
 
+	if _lasso_means_text(cand_strokes, cand_texts, cand_images, sel_poly):
+		var ink := cand_strokes.any(func(s: Stroke) -> bool: return not s.is_highlighter)
+		if text_pick.pick_in(sel_poly, lasso_points if not selection_rect_mode else PackedVector2Array(), 3 if ink else 1):
+			lasso_points.clear()
+			_recalculate_selection_bounds()
+			if re_mask != 0:
+				_refresh_erase_mask(re_mask)
+			overlay.queue_redraw()
+			return
+
 	if cand_strokes.is_empty() and cand_texts.is_empty():
 		if images_locked:
 			var pdf_only: Array[NoteImage] = []
@@ -14244,6 +14357,22 @@ func _handle_lasso_select_release(screen_p: Vector2) -> void:
 		_refresh_erase_mask(re_mask)
 	else:
 		overlay.queue_redraw()
+
+
+# A loop around text in a PDF, and not around something that was put there. Ink that is only grazed doesn't count.
+func _lasso_means_text(st: Array[Stroke], tx: Array[NoteText], im: Array[NoteImage], poly: PackedVector2Array) -> bool:
+	if Tuning.lasso_text < 0.5 or _cached_pdf_pages.is_empty() or not tx.is_empty():
+		return false
+	for s in st:
+		if s.is_highlighter:
+			if s.is_hull and not text_pick.is_mark(s):
+				return false
+		elif _is_inside(s, poly):
+			return false
+	for i in im:
+		if not i.is_pdf_document_page() or i.is_fully_inside_polygon(poly):
+			return false
+	return true
 
 
 func _is_selection_only_inside_image(img: NoteImage, poly: PackedVector2Array) -> bool:
@@ -14308,6 +14437,8 @@ func _finish_hull_highlight() -> void:
 
 	lasso_points.clear()
 
+	if cand_strokes.is_empty() and cand_texts.is_empty() and target_images.all(func(i: NoteImage) -> bool: return i.is_pdf_document_page() and not i.is_fully_inside_polygon(hull_poly)) and text_pick.mark_in(hull_poly, PackedVector2Array()):
+		return
 	if cand_strokes.is_empty() and cand_texts.is_empty() and target_images.is_empty():
 		overlay.queue_redraw()
 		return
@@ -14625,6 +14756,7 @@ func _recalculate_selection_bounds() -> void:
 
 func _clear_selection() -> void:
 	_end_selection_live_proxy()
+	text_pick.clear()
 	_hide_touch_context_menu()
 	if _sel_color_popup_mode == "selection":
 		_hide_sel_color_popup()
@@ -14913,7 +15045,6 @@ func _change_selected_texts_size(new_size: float) -> void:
 			old_sizes.append({"text": txt, "size": txt.font_size, "runs": txt.clone_runs()})
 
 	for txt in selected_texts:
-		txt.font_size = clamped_size
 		txt.apply_format_to_range(0, txt.text.length(), {"size": clamped_size})
 
 	if coalesce:
@@ -15851,6 +15982,7 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.group_id = img.group_id
 	cloned.layer_id = img.layer_id
 	cloned.dark_look = img.dark_look
+	cloned.crop = img.crop
 	return cloned
 
 func _clone_text(txt: NoteText) -> NoteText:
@@ -15863,6 +15995,7 @@ func _clone_text(txt: NoteText) -> NoteText:
 	cloned.max_width = txt.max_width
 	cloned.group_id = txt.group_id
 	cloned.layer_id = txt.layer_id
+	cloned.fine = txt.fine
 	cloned.set_runs(txt.clone_runs())
 	return cloned
 
@@ -15961,6 +16094,7 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 	var dst_abs := assets_dir + "/" + fname
 	if item.texture == null:
 		item.texture = NoteImage.make_mipmapped_texture(image)
+	item.crop = Rect2(0, 0, 1, 1)
 	item.rel_path = _get_note_assets_rel_dir() + "/" + fname
 	item.is_pdf_page = false
 	item.pdf_thumb = null
@@ -16197,6 +16331,7 @@ func set_canvas_render_scale(sc: float) -> void:
 	if is_equal_approx(canvas_render_scale, cl):
 		return
 	canvas_render_scale = cl
+	NoteText.coarse = 1.0 / cl
 	if viewport != null:
 		_update_viewport_size()
 	if not images.is_empty():
@@ -16412,6 +16547,7 @@ func apply_performance_settings(r_scale: float, ss: int, msaa: int, pdf_q: int, 
 	var cl_rs := clampf(r_scale, 0.5, 1.0)
 	if not is_equal_approx(canvas_render_scale, cl_rs):
 		canvas_render_scale = cl_rs
+		NoteText.coarse = 1.0 / cl_rs
 		need_vp = true
 		need_pdf = not images.is_empty()
 	var cl_ss := clampi(ss, 1, 4)
@@ -16625,6 +16761,8 @@ func get_active_color_index() -> int:
 		var c: Color = st.get("color", editing_text.color)
 		var found := _find_palette_color_index(c)
 		return found if found != -1 else color_index
+	if text_pick.has():
+		return text_pick.color_index()
 	if _is_only_texts_selected():
 		var found := _find_palette_color_index(selected_texts[0].color)
 		return found if found != -1 else color_index
@@ -16640,6 +16778,8 @@ func set_active_color_index(idx: int) -> void:
 		_sync_text_editor_layout()
 		_update_text_format_menu()
 		text_editor.grab_focus()
+	elif text_pick.has():
+		text_pick.take_color(idx)
 	elif not selected_strokes.is_empty() or not selected_texts.is_empty():
 		_change_selected_strokes_color(colors[idx])
 	elif _is_highlighter_tool():
@@ -16695,6 +16835,18 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 	elif not clip_text.is_empty():
 		var world_pos := dst_world
 		var txt_item := NoteText.create(world_pos, clip_text, text_size, _safe_color(color_index), 0.0)
+		var got := NoteText.Markdown.parse(clip_text, NoteText.make_style(text_size, txt_item.color)) if Tuning.md_paste > 0.5 else {}
+		if got.get("styled", false):
+			txt_item.fine = true
+			txt_item.set_runs(got["runs"])
+		# Long lines are wrapped, and the text moves left when it would stick out of the screen.
+		var most := minf(text_size * 38.0, maxf(size.x / zoom * 0.9, text_size * 8.0))
+		if txt_item.size.x > most:
+			txt_item.max_width = most
+			txt_item.recalculate_size()
+		var view_right := to_world(size).x - 16.0 / zoom
+		if txt_item.position.x + txt_item.size.x > view_right:
+			txt_item.position.x = maxf(to_world(Vector2(16.0, 0.0)).x, view_right - txt_item.size.x)
 		txt_item.layer_id = _open_layer_id()
 		texts.append(txt_item)
 		draw_order.append(txt_item)
@@ -17262,6 +17414,11 @@ func _layout_pdf_group(pages: Array[NoteImage], start_y: float, center_x: float)
 	var row_gap := clampf(pdf_page_gap, 0.0, 200.0)
 	var col_gap := clampf(pdf_column_gap, 0.0, 200.0)
 	var cur_y := start_y
+	# Room for the margins, as much as the pages that are there already have.
+	if not images.any(func(im: NoteImage) -> bool: return im.is_pdf_document_page() and not im in pages):
+		margins.laid = margins.now_laid()
+		_margins_were = margins.key()
+	var m := margins.laid
 
 	var heights: Array[float] = []
 	for p in pages:
@@ -17275,38 +17432,125 @@ func _layout_pdf_group(pages: Array[NoteImage], start_y: float, center_x: float)
 	if not pdf_dual_page:
 		for i in range(pages.size()):
 			var h := heights[i]
+			cur_y += h * m.z
 			pages[i].rect = Rect2(center_x - target_w * 0.5, cur_y, target_w, h)
-			cur_y += h + row_gap
+			cur_y += h * (1.0 + m.w) + row_gap
 		return
 
 	var i := 0
 	if pdf_cover_alone and pages.size() > 1:
 		var h0 := heights[0]
+		cur_y += h0 * m.z
 		pages[0].rect = Rect2(center_x - target_w * 0.5, cur_y, target_w, h0)
-		cur_y += h0 + row_gap
+		cur_y += h0 * (1.0 + m.w) + row_gap
 		i = 1
 
 	while i < pages.size():
 		if i + 1 < pages.size():
 			var hl := heights[i]
 			var hr := heights[i + 1]
+			cur_y += maxf(hl, hr) * m.z
 			pages[i].rect = Rect2(center_x - col_gap * 0.5 - target_w, cur_y, target_w, hl)
-			pages[i + 1].rect = Rect2(center_x + col_gap * 0.5, cur_y, target_w, hr)
-			cur_y += maxf(hl, hr) + row_gap
+			pages[i + 1].rect = Rect2(center_x + col_gap * 0.5 + target_w * (m.x + m.y), cur_y, target_w, hr)
+			cur_y += maxf(hl, hr) * (1.0 + m.w) + row_gap
 			i += 2
 		else:
 			var hs := heights[i]
+			cur_y += hs * m.z
 			pages[i].rect = Rect2(center_x - col_gap * 0.5 - target_w, cur_y, target_w, hs)
-			cur_y += hs + row_gap
+			cur_y += hs * (1.0 + m.w) + row_gap
 			i += 1
 
 
 func set_pdf_margins(left_f: float, right_f: float, bottom_f: float, _reflow_existing: bool = false) -> void:
-	pdf_margin_left = clampf(left_f, 0.0, 1.5)
-	pdf_margin_right = clampf(right_f, 0.0, 1.5)
-	pdf_margin_bottom = clampf(bottom_f, 0.0, 1.5)
+	pdf_margin_left = left_f
+	pdf_margin_right = right_f
+	pdf_margin_bottom = bottom_f
+	margins_changed()
+
+
+var _margin_turn := 0
+var _margins_were: Array = []            # before the change that is going on, for undo
+
+
+## Shows new margins at once. The pages make room once the slider has come to rest.
+func margins_changed() -> void:
 	mark_content_dirty()
 	_refresh()
+	_margin_turn += 1
+	if not is_inside_tree() or margins.now_laid().is_equal_approx(margins.laid):
+		return
+	var turn := _margin_turn
+	var note := _note_key()
+	await get_tree().create_timer(0.35).timeout
+	if turn == _margin_turn and note == _note_key() and is_inside_tree():
+		make_room_for_margins()
+
+
+# Notes saved before margins were part of them don't say whether their pages are apart already.
+func _guess_margin_room() -> void:
+	margins.laid = Vector4.ZERO
+	var want := margins.now_laid()
+	var by_key := {}
+	for img in images:
+		if img.is_pdf_document_page():
+			by_key.get_or_add(img.get_pdf_group_key(), []).append(img)
+	var seen := false
+	for k: String in by_key:
+		var rows: Array = _pdf_group_now(by_key[k])["rows"]
+		for i in rows.size():
+			for j in range(1, rows[i].size()):
+				var a: Rect2 = rows[i][j - 1]["from"]
+				var b: Rect2 = rows[i][j]["from"]
+				seen = true
+				if b.position.x - a.end.x < want.y * a.size.x + want.x * b.size.x - 1.0:
+					return
+			if i > 0:
+				seen = true
+				if (rows[i][0]["from"] as Rect2).position.y - _row_end(rows[i - 1]) < want.w * _row_tall(rows[i - 1]) + want.z * _row_tall(rows[i]) - 1.0:
+					return
+	if seen:
+		margins.laid = want
+
+
+func make_room_for_margins() -> void:
+	if has_pdf_pages() and not margins.now_laid().is_equal_approx(margins.laid):
+		reflow_pdf_pages(true, true)
+
+
+# back and forth between the margins before and after pages made room
+func _take_margins(k: Array) -> void:
+	margins.left = k[0]
+	margins.right = k[1]
+	margins.top = k[2]
+	margins.bottom = k[3]
+	margins.room = k[9]
+	margins.laid = k[10]
+	_margins_were = margins.key()
+
+
+# All pages that can be seen with their margins; on: what to draw with
+func _draw_margins(on: Node2D) -> void:
+	_ensure_render_batches()
+	var ro := _render_origin()
+	var view := _visible_world_rect()
+	var z := zoom
+	var at := func(p: Vector2) -> Vector2: return (p - ro) * z
+	margins.update_look(z, dark_mode)
+	var moving := selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY
+	var rng := _find_pdf_page_range(view.position.y - _pdf_max_page_h * margins.bottom, view.end.y + _pdf_max_page_h * margins.top)
+	for i in range(rng.x, rng.y):
+		var img := _cached_pdf_pages[i]
+		var held := selected_images_map.has(img)
+		if _sel_live_active and held or not is_zero_approx(img.rotation):
+			continue
+		var r := img.rect
+		if moving and held:
+			if not is_zero_approx(selection_transform.get_rotation()):
+				continue
+			r = _transform_rect(r, selection_transform)
+		if view.intersects(margins.around(r)):
+			margins.paint_page(on, r, view, at, z)
 
 
 func has_pdf_pages() -> bool:
@@ -17363,7 +17607,8 @@ func set_pdf_locked(locked: bool) -> void:
 # Lays the PDF pages out again after a change of width, gap or pages per row.
 # Everything on, beside and below a page goes with it and keeps its size next
 # to it; room for pages between the PDF pages stays.
-func reflow_pdf_pages(record_undo: bool = true) -> void:
+# only_margins: the pages stay as they are and just make room for the margins.
+func reflow_pdf_pages(record_undo: bool = true, only_margins := false) -> void:
 	var by_key: Dictionary = {}
 	for img in images:
 		if img.is_pdf_document_page():
@@ -17394,6 +17639,7 @@ func reflow_pdf_pages(record_undo: bool = true) -> void:
 	for e in custom_outline:
 		marks.append([e, _pdf_page_for(groups, Rect2(float(e.get("cx", 0.0)), float(e.get("top_y", e.get("cy", 0.0))) + 1.0, 0.0, 0.0), false)])
 
+	var want := margins.now_laid()
 	for i in groups.size():
 		var g := groups[i]
 		var area: Rect2 = g["area"]
@@ -17406,7 +17652,12 @@ func reflow_pdf_pages(record_undo: bool = true) -> void:
 		if not above.is_empty():
 			var last: Dictionary = above["pages"][-1]
 			y = (last["to"] as Rect2).position.y + (y - (last["from"] as Rect2).position.y) * float(last["k"])
-		_place_pdf_group(g, y)
+			y += (want.w - margins.laid.w) * (last["to"] as Rect2).size.y + (want.z - margins.laid.z) * _row_tall(g["rows"][0])
+		if only_margins:
+			_spread_pdf_group(g, y, want - margins.laid)
+		else:
+			_place_pdf_group(g, y, want)
+	margins.laid = want
 
 	var img_records: Array = []
 	for g in groups:
@@ -17414,7 +17665,10 @@ func reflow_pdf_pages(record_undo: bool = true) -> void:
 			if not (pg["from"] as Rect2).is_equal_approx(pg["to"]):
 				(pg["img"] as NoteImage).rect = pg["to"]
 				img_records.append({"image": pg["img"], "old_rect": pg["from"], "new_rect": pg["to"]})
+	var margins_before := _margins_were
+	_margins_were = margins.key()
 	if img_records.is_empty():
+		mark_content_dirty()
 		_refresh()
 		return
 	var moved: Array = []
@@ -17430,7 +17684,7 @@ func reflow_pdf_pages(record_undo: bool = true) -> void:
 	origin = (see_page["to"] as Rect2).position + (see - (see_page["from"] as Rect2).position) * float(see_page["k"]) - size * 0.5 / maxf(0.001, zoom)
 
 	if record_undo:
-		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved})
+		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved, "margins": [margins_before if margins_before.size() == _margins_were.size() else _margins_were, _margins_were]})
 		redo_stack.clear()
 	mark_content_dirty()
 	_recalculate_selection_bounds()
@@ -17487,13 +17741,45 @@ func _pdf_group_now(imgs: Array) -> Dictionary:
 	# the gap between pages that nothing was put between
 	var gap := INF
 	for i in rows.size() - 1:
-		var d := tops[i + 1] - _row_end(rows[i])
+		var d := tops[i + 1] - _row_end(rows[i]) - _margin_between(rows, i)
 		if d >= -0.5:
 			gap = minf(gap, d)
 	if gap > 200.0:
 		gap = clampf(pdf_page_gap, 0.0, 200.0)
 	gap = maxf(gap, 0.0)
-	return {"pages": pages, "rows": rows, "tops": tops, "area": area, "gap": gap, "usual": widths[widths.size() / 2]}
+	var reach: PackedFloat32Array = []        # from where on things belong to a row, its upper margin included
+	for i in rows.size():
+		reach.append(tops[i] - margins.laid.z * _row_tall(rows[i]))
+	return {"pages": pages, "rows": rows, "tops": tops, "from": reach, "area": area, "gap": gap, "usual": widths[widths.size() / 2]}
+
+
+func _row_tall(row: Array) -> float:
+	var h := 0.0
+	for pg: Dictionary in row:
+		h = maxf(h, (pg["from"] as Rect2).size.y)
+	return h
+
+
+# How much of the space below row i belongs to margins
+func _margin_between(rows: Array, i: int) -> float:
+	return margins.laid.w * _row_tall(rows[i]) + margins.laid.z * _row_tall(rows[i + 1])
+
+
+# Moves the pages of a PDF apart by what the margins have grown (or together again).
+func _spread_pdf_group(g: Dictionary, y: float, more: Vector4) -> void:
+	var rows: Array = g["rows"]
+	var by := y - float(g["tops"][0])
+	for i in rows.size():
+		if i > 0:
+			by += more.w * _row_tall(rows[i - 1]) + more.z * _row_tall(rows[i])
+		var dx := 0.0
+		for j in rows[i].size():
+			var pg: Dictionary = rows[i][j]
+			var r: Rect2 = pg["from"]
+			if j > 0:
+				dx += more.y * (rows[i][j - 1]["from"] as Rect2).size.x + more.x * r.size.x
+			pg["k"] = 1.0
+			pg["to"] = Rect2(r.position + Vector2(dx, by), r.size)
 
 
 func _row_end(row: Array) -> float:
@@ -17515,28 +17801,28 @@ func _pdf_page_for(groups: Array[Dictionary], what: Rect2, note_reach := true) -
 			if d < best:
 				best = d
 				g = o
-	var tops: PackedFloat32Array = g["tops"]
+	var tops: PackedFloat32Array = g["from"]
 	var row: Array = g["rows"][maxi(0, tops.bsearch(c.y + minf(20.0, float(g["gap"]) * 0.5), false) - 1)]
 	var pg: Dictionary = row[0]
 	for i in range(1, row.size()):
-		if (row[i]["from"] as Rect2).position.x - 8.0 <= c.x:
+		if (row[i]["from"] as Rect2).position.x - 8.0 - margins.laid.x * (row[i]["from"] as Rect2).size.x <= c.x:
 			pg = row[i]
 	if note_reach:
 		var r: Rect2 = pg["from"]
-		pg["side"] = maxf(pg["side"], what.end.x - r.end.x)
+		pg["side"] = maxf(pg["side"], what.end.x - r.end.x - margins.laid.y * r.size.x)
 		if c.y > r.end.y:
-			pg["reach"] = maxf(pg["reach"], what.end.y - r.end.y)
+			pg["reach"] = maxf(pg["reach"], what.end.y - r.end.y - margins.laid.w * r.size.y)
 	return pg
 
 
-func _place_pdf_group(g: Dictionary, y: float) -> void:
+func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
 	var pages: Array[Dictionary] = g["pages"]
 	var rows: Array = g["rows"]
 	var target := clampf(pdf_page_width, 300.0, 2000.0)
 	var row_gap := clampf(pdf_page_gap, 0.0, 200.0)
 	var col_gap := clampf(pdf_column_gap, 0.0, 200.0)
 	for i in rows.size() - 1:
-		var extra := float(g["tops"][i + 1]) - _row_end(rows[i]) - float(g["gap"])
+		var extra := float(g["tops"][i + 1]) - _row_end(rows[i]) - float(g["gap"]) - _margin_between(rows, i)
 		if extra > 1.0:
 			var at: Dictionary = rows[i][-1]
 			for pg: Dictionary in rows[i]:
@@ -17567,7 +17853,10 @@ func _place_pdf_group(g: Dictionary, y: float) -> void:
 	while i < pages.size():
 		var left := pages[i]
 		var a: Rect2 = left["to"]
-		var h := a.size.y + float(left["extra"]) * float(left["k"])
+		var h := a.size.y * (1.0 + want.w) + float(left["extra"]) * float(left["k"])
+		var pair := pdf_dual_page and not (i == 0 and pdf_cover_alone and pages.size() > 1) and i + 1 < pages.size()
+		if i > 0:
+			y += want.z * (maxf(a.size.y, (pages[i + 1]["to"] as Rect2).size.y) if pair else a.size.y)
 		if not pdf_dual_page or (i == 0 and pdf_cover_alone and pages.size() > 1):
 			a.position = Vector2(center - a.size.x * 0.5, y)
 			i += 1
@@ -17577,9 +17866,9 @@ func _place_pdf_group(g: Dictionary, y: float) -> void:
 				var right := pages[i + 1]
 				var b: Rect2 = right["to"]
 				var side := float(left["side"]) * float(left["k"])
-				b.position = Vector2(center + col_gap * 0.5 + (side + 20.0 if side > 20.0 else 0.0), y)
+				b.position = Vector2(center + col_gap * 0.5 + (side + 20.0 if side > 20.0 else 0.0) + want.y * a.size.x + want.x * b.size.x, y)
 				right["to"] = b
-				h = maxf(h, b.size.y + float(right["extra"]) * float(right["k"]))
+				h = maxf(h, b.size.y * (1.0 + want.w) + float(right["extra"]) * float(right["k"]))
 			i += 2
 		left["to"] = a
 		y += h + row_gap
@@ -17872,6 +18161,19 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 		cap_grid.position = -sel_r.position
 		cap_grid.size = size
 		cap_vp.add_child(cap_grid)
+
+		if margins.any():
+			var cap_margins := Node2D.new()
+			var cap_mat: ShaderMaterial = margins.own_material()
+			margins.update_look(zoom, false, cap_mat)
+			cap_margins.material = cap_mat
+			var cap_at := func(p: Vector2) -> Vector2: return (p - _render_origin()) * zoom - sel_r.position
+			cap_margins.draw.connect(func():
+				for pi: NoteImage in _cached_pdf_pages:
+					if is_zero_approx(pi.rotation) and world_rect.intersects(margins.around(pi.rect)):
+						margins.paint_page(cap_margins, pi.rect, world_rect, cap_at, zoom)
+			)
+			cap_vp.add_child(cap_margins)
 
 		var cap_base_node := Node2D.new()
 		cap_base_node.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
@@ -18173,8 +18475,18 @@ func _filter_remove_set(rm_set: Dictionary, do_strokes: bool, do_images: bool, d
 		_cached_images_size = images.size()
 
 
+func can_undo() -> bool:
+	return text_editor.can_undo() or not undo_stack.is_empty() if _is_editing_text() else not undo_stack.is_empty()
+
+
+func can_redo() -> bool:
+	return text_editor.can_redo() if _is_editing_text() else not redo_stack.is_empty()
+
+
 func undo() -> void:
 	if _is_editing_text():
+		if text_editor.undo():
+			return
 		_commit_text_edit()
 	if live != null or live_erasing or vspace_active or undo_stack.is_empty():
 		return
@@ -18182,6 +18494,10 @@ func undo() -> void:
 	var mask := 0
 	var need_full_rebuild := false
 	match a["type"]:
+		"crop":
+			_take_crop(a["image"], a["old"])
+			_clear_selection()
+			need_full_rebuild = true
 		"add_stroke":
 			var s: Stroke = a["stroke"]
 			_erase_from_back(strokes, s)
@@ -18448,6 +18764,8 @@ func undo() -> void:
 				item["image"].rect = item["old_rect"]
 			for m: Array in a["moved"]:
 				_move_with_page(m, true)
+			if a.has("margins"):
+				_take_margins(a["margins"][0])
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -18481,13 +18799,18 @@ func undo() -> void:
 
 func redo() -> void:
 	if _is_editing_text():
-		_commit_text_edit()
+		text_editor.redo()
+		return
 	if live != null or live_erasing or vspace_active or redo_stack.is_empty():
 		return
 	var a: Dictionary = redo_stack.pop_back()
 	var mask := 0
 	var need_full_rebuild := false
 	match a["type"]:
+		"crop":
+			_take_crop(a["image"], a["new"])
+			_clear_selection()
+			need_full_rebuild = true
 		"add_stroke":
 			var s: Stroke = a["stroke"]
 			strokes.append(s)
@@ -18695,7 +19018,6 @@ func redo() -> void:
 		"text_size_change":
 			for item in a["old_sizes"]:
 				var txt: NoteText = item["text"]
-				txt.font_size = a["new_size"]
 				txt.apply_format_to_range(0, txt.text.length(), {"size": a["new_size"]})
 			_recalculate_selection_bounds()
 			mask |= 4
@@ -18753,6 +19075,8 @@ func redo() -> void:
 				item["image"].rect = item["new_rect"]
 			for m: Array in a["moved"]:
 				_move_with_page(m, false)
+			if a.has("margins"):
+				_take_margins(a["margins"][1])
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -19238,20 +19562,6 @@ func _draw_pdf_pages() -> void:
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
-				if pdf_margin_left > 0.001 or pdf_margin_right > 0.001 or pdf_margin_bottom > 0.001:
-					var ml_w := img.rect.size.x * pdf_margin_left
-					var mr_w := img.rect.size.x * pdf_margin_right
-					var mb_h := img.rect.size.y * pdf_margin_bottom
-					var full_m := Rect2(img.rect.position.x - ml_w, img.rect.position.y, img.rect.size.x + ml_w + mr_w, img.rect.size.y + mb_h)
-					var m_bg := Color(0.99, 0.99, 0.985, 1.0)
-					var m_div := Color(0.75, 0.78, 0.82, 0.6)
-					pdf_layer.draw_rect(full_m, m_bg, true)
-					if mr_w > 1.0:
-						pdf_layer.draw_line(Vector2(img.rect.end.x, img.rect.position.y), Vector2(img.rect.end.x, full_m.end.y), m_div, maxf(1.0, 1.0 / zoom))
-					if ml_w > 1.0:
-						pdf_layer.draw_line(Vector2(img.rect.position.x, img.rect.position.y), Vector2(img.rect.position.x, full_m.end.y), m_div, maxf(1.0, 1.0 / zoom))
-					if mb_h > 1.0:
-						pdf_layer.draw_line(Vector2(full_m.position.x, img.rect.end.y), Vector2(full_m.end.x, img.rect.end.y), m_div, maxf(1.0, 1.0 / zoom))
 				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 				_draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale)
 				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
@@ -20176,11 +20486,67 @@ func _get_badge_digit_metrics(f: Font, fsz: int) -> Vector2:
 	return fb
 
 
+# The number on every page: which corner, how large and whether it grows with the page is up to the settings.
+func _draw_page_numbers(f: Font, box: StyleBox, col: Color, view: Rect2) -> void:
+	var in_margin := Tuning.pn_edge > 0.5 and margins.any()
+	var more := _pdf_max_page_h if in_margin else 0.0
+	var rng := _find_pdf_page_range(view.position.y - more * margins.bottom, view.end.y + more * margins.top)
+	var k := Tuning.pn_size * (zoom if Tuning.pn_grow > 0.5 else 1.0)
+	if 11.0 * k < 3.0:
+		return
+	# Large numbers are drawn from a few fixed sizes, so that zooming doesn't make new letters all the time.
+	var fsz := roundi(11.0 * k)
+	if fsz > 24:
+		for s: int in NoteText.RASTER_STEPS:
+			fsz = s
+			if s >= 11.0 * k:
+				break
+	var soft := 11.0 * k / fsz
+	var dm := _get_badge_digit_metrics(f, fsz)
+	var place := roundi(Tuning.pn_place)
+	var screen := Rect2(Vector2.ZERO, size)
+	for i in range(rng.x, rng.y):
+		var img: NoteImage = _cached_pdf_pages[i]
+		if img.rect.size.x * zoom < 64.0:
+			continue
+		var on := margins.around(img.rect) if in_margin and is_zero_approx(img.rotation) else img.rect
+		if not view.intersects(on):
+			continue
+		var t := str(img.pdf_page_index + 1)
+		var key := "%d:%d:%s" % [f.get_instance_id(), fsz, t]
+		if not _pdf_badge_size_cache.has(key):
+			if _pdf_badge_size_cache.size() > 256:
+				_pdf_badge_size_cache.clear()
+			_pdf_badge_size_cache[key] = f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
+		var u := fsz / 11.0                  # one unit of the usual size
+		var bh := maxf(18.0 * u, ceilf(dm.y + 8.0 * u))
+		var bw := maxf(bh, ceilf((_pdf_badge_size_cache[key] as Vector2).x) + 10.0 * u)
+		var bs := Vector2(bw, bh) * soft
+		var a := to_screen(on.position)
+		var e := to_screen(on.end)
+		var off := 6.0 * k
+		var p := Vector2(e.x - bs.x - off, e.y - bs.y - off)
+		match (place - 1) % 3:
+			1: p.x = (a.x + e.x - bs.x) * 0.5
+			2: p.x = a.x + off
+		if place > 3:
+			p.y = a.y + off
+		if not screen.intersects(Rect2(p, bs)):
+			continue
+		overlay.draw_set_transform(p, 0.0, Vector2(soft, soft))
+		overlay.draw_style_box(box, Rect2(0.0, 0.0, bw, bh))
+		overlay.draw_string(f, Vector2(0.0, bh * 0.5 - (dm.x + dm.y * 0.5)), t, HORIZONTAL_ALIGNMENT_CENTER, bw, fsz, col)
+	overlay.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
 func _draw_overlay() -> void:
 	if stamp_tex != null and _stamp_at != Vector2.INF:
 		var ss := stamp_size * zoom
 		overlay.draw_texture_rect(stamp_tex, Rect2(_stamp_at - ss * 0.5, ss), false, Color(1, 1, 1, 0.75))
 	aids.draw(overlay)
+	if text_pick.has() or lasso_active or not text_pick.hits.is_empty():
+		text_pick.draw(overlay)
+		text_pick.place_bar()
 	if _last_pdf_stats_origin != origin or _last_pdf_stats_zoom != zoom or _last_pdf_stats_size != size or _last_pdf_stats_img_count != images.size():
 		_last_pdf_stats_origin = origin
 		_last_pdf_stats_zoom = zoom
@@ -20248,34 +20614,8 @@ func _draw_overlay() -> void:
 			_pdf_badge_style_dark.set_corner_radius_all(UiIcons.soft(5))
 		var b_style := _pdf_badge_style_themed if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (_pdf_badge_style_dark if dark_mode else _pdf_badge_style_light)
 		var b_txt_col := _pdf_badge_text_color if (_pdf_badge_has_theme and _pdf_badge_style_themed != null) else (Color(0.10, 0.12, 0.16, 0.95) if dark_mode else Color(0.96, 0.97, 0.99, 0.95))
-		var b_rng := _find_pdf_page_range(view_ov.position.y, view_ov.end.y)
-		for bi in range(b_rng.x, b_rng.y):
-			var img: NoteImage = _cached_pdf_pages[bi]
-			if not view_ov.intersects(img.get_bounds()):
-				continue
-			if img.rect.size.x * zoom < 64.0:
-				continue
-			var br := to_screen(img.rect.position + img.rect.size)
-			var p_txt := str(img.pdf_page_index + 1)
-			var fsz := 11
-			var sz_key := "%d:%d:%s" % [f_badge.get_instance_id(), fsz, p_txt]
-			var tsz: Vector2
-			if _pdf_badge_size_cache.has(sz_key):
-				tsz = _pdf_badge_size_cache[sz_key]
-			else:
-				if _pdf_badge_size_cache.size() > 256:
-					_pdf_badge_size_cache.clear()
-				tsz = f_badge.get_string_size(p_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz)
-				_pdf_badge_size_cache[sz_key] = tsz
-			var dm := _get_badge_digit_metrics(f_badge, fsz)
-			var digit_top := dm.x
-			var digit_h := dm.y
-			var bh := maxf(18.0, ceilf(digit_h + 8.0))
-			var bw := maxf(bh, ceilf(tsz.x) + 10.0)
-			var brect := Rect2(br.x - bw - 6.0, br.y - bh - 6.0, bw, bh)
-			overlay.draw_style_box(b_style, brect)
-			var baseline_y := brect.position.y + bh * 0.5 - (digit_top + digit_h * 0.5)
-			overlay.draw_string(f_badge, Vector2(brect.position.x, baseline_y), p_txt, HORIZONTAL_ALIGNMENT_CENTER, bw, fsz, b_txt_col)
+		if Tuning.pn_place > 0.5:
+			_draw_page_numbers(f_badge, b_style, b_txt_col, view_ov)
 
 	# Brief pulse highlight when jumping to a custom outline bookmark
 	if _outline_jump_flash_until_msec > 0:
@@ -20698,6 +21038,8 @@ func _set_tool(t: Tool) -> void:
 	#canvas_activated.emit()
 	current_tool = t
 	aids.special = ""
+	if text_pick.on:
+		text_pick.set_on(false)
 	if stamp_tex != null:
 		set_stamp(null)
 	_clear_selection()
@@ -20812,6 +21154,12 @@ func _update_text_format_menu() -> void:
 	_mark_chosen(btn_fmt_italic, is_i)
 	_mark_chosen(btn_fmt_underline, is_u)
 	_mark_chosen(btn_fmt_strike, is_s)
+	_mark_chosen(btn_tf_formula, st.has("raw"))
+	_mark_chosen(btn_tf_markdown, text_editor.as_source)
+	btn_tf_markdown.tooltip_text = "Done with Markdown" if text_editor.as_source else ("Show Markdown" if text_editor.has_markdown() else "Read as Markdown")
+	var link := text_editor.link_here()
+	btn_tf_link.visible = link != ""
+	btn_tf_link.tooltip_text = "Open " + link
 
 	_syncing_text_menu = true
 	slider_fmt_size.set_value_no_signal(clampf(sz, slider_fmt_size.min_value, slider_fmt_size.max_value))
@@ -20959,6 +21307,8 @@ func _update_selection_menu() -> void:
 			btn_sel_whole_pdf.visible = active_items.has("whole_pdf") and has_pdf_sel
 		if btn_sel_lock_pdf != null:
 			btn_sel_lock_pdf.visible = active_items.has("lock_pdf") and has_pdf_sel and not pdf_locked
+		if btn_sel_crop != null:
+			btn_sel_crop.visible = active_items.has("crop") and selected_images.size() == 1 and non_pdf_count == 1
 		if btn_sel_lock_img != null:
 			btn_sel_lock_img.visible = active_items.has("lock_img") and (non_pdf_count > 0)
 			if btn_sel_lock_img.visible:
@@ -21743,6 +22093,15 @@ func _setup_gui() -> void:
 	btn_sel_lock_img.pressed.connect(func(): set_images_locked(not images_locked))
 	m_hbox.add_child(btn_sel_lock_img)
 
+	btn_sel_crop = Button.new()
+	btn_sel_crop.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_crop, "crop", 18.0)
+	btn_sel_crop.focus_mode = Control.FOCUS_NONE
+	btn_sel_crop.tooltip_text = "Crop"
+	btn_sel_crop.visible = false
+	btn_sel_crop.pressed.connect(crop_selected_image)
+	m_hbox.add_child(btn_sel_crop)
+
 	btn_sel_arrange_grid = Button.new()
 	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")
 	btn_sel_arrange_grid.focus_mode = Control.FOCUS_NONE
@@ -21917,6 +22276,7 @@ func _setup_gui() -> void:
 		"whole_pdf": btn_sel_whole_pdf,
 		"lock_pdf": btn_sel_lock_pdf,
 		"lock_img": btn_sel_lock_img,
+		"crop": btn_sel_crop,
 		"arrange_grid": btn_sel_arrange_grid,
 		"group": btn_sel_group,
 		"add_outline": btn_sel_add_outline,
@@ -21998,6 +22358,28 @@ func _setup_gui() -> void:
 	)
 	tf_btns.add_child(btn_fmt_strike)
 
+	btn_tf_formula = Button.new()
+	UiIcons.apply_button_icon(btn_tf_formula, "formula", 16.0)
+	btn_tf_formula.focus_mode = Control.FOCUS_NONE
+	btn_tf_formula.tooltip_text = "Formula in LaTeX. Edits the one at the cursor"
+	btn_tf_formula.custom_minimum_size = Vector2(30, 28)
+	btn_tf_formula.pressed.connect(func():
+		if _is_editing_text():
+			text_editor.edit_formula()
+			text_editor.grab_focus()
+	)
+
+	btn_tf_markdown = Button.new()
+	UiIcons.apply_button_icon(btn_tf_markdown, "markdown", 16.0)
+	btn_tf_markdown.focus_mode = Control.FOCUS_NONE
+	btn_tf_markdown.tooltip_text = "Show Markdown"
+	btn_tf_markdown.custom_minimum_size = Vector2(30, 28)
+	btn_tf_markdown.pressed.connect(func():
+		if _is_editing_text():
+			text_editor.toggle_source()
+			text_editor.grab_focus()
+	)
+
 	var tf_size_row := HBoxContainer.new()
 	tf_size_row.add_theme_constant_override("separation", 6)
 	tf_vbox.add_child(tf_size_row)
@@ -22009,7 +22391,7 @@ func _setup_gui() -> void:
 	btn_tf_copy.custom_minimum_size = Vector2(30, 28)
 	btn_tf_copy.pressed.connect(func():
 		if _is_editing_text():
-			DisplayServer.clipboard_set(editing_text.text)
+			text_editor.copy_text(0, editing_text.text.length())
 			text_editor.grab_focus()
 	)
 
@@ -22093,6 +22475,8 @@ func _setup_gui() -> void:
 		"italic": btn_fmt_italic,
 		"underline": btn_fmt_underline,
 		"strike": btn_fmt_strike,
+		"formula": btn_tf_formula,
+		"markdown": btn_tf_markdown,
 		"color": btn_tf_color,
 		"font": btn_tf_font,
 		"clear_format": btn_tf_clear_fmt,
@@ -22139,6 +22523,16 @@ func _setup_gui() -> void:
 	lbl_fmt_size.custom_minimum_size = Vector2(32, 0)
 	lbl_fmt_size.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
 	tf_size_row.add_child(lbl_fmt_size)
+
+	btn_tf_link = Button.new()
+	btn_tf_link.text = "Open Link"
+	btn_tf_link.focus_mode = Control.FOCUS_NONE
+	btn_tf_link.visible = false
+	btn_tf_link.pressed.connect(func():
+		if _is_editing_text():
+			RichNoteTextEditor.open_link(text_editor.link_here())
+	)
+	tf_vbox.add_child(btn_tf_link)
 
 	add_child(text_format_menu)
 

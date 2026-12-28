@@ -7,6 +7,24 @@ const NAMES := ["Blank", "Dots", "Lines", "Grid", "Isometric", "Iso Dots", "Hexa
 const HINTS := ["", "", "", "", "For 3D sketches", "For 3D sketches", "For organic chemistry and maps", "Every fifth line is bold", "Like graph paper", "Logarithmic upward", "Logarithmic both ways",
 	"Staves", "Lines with a margin", "With a middle line, for practice", "Frames with room for notes", "Circles and angles"]
 
+## Every pattern, the plain ones too: how much of the line color there is at a place of the page
+const SHADER_ALL := SHADER + """
+float paper_lines(int t, vec2 wp, float s, float z, float scale) {
+	if (t == 0) return 0.0;
+	if (t > 3) return paper_pattern(t, wp, s, z, scale);
+	vec2 g_mod = abs(mod(wp + s * 0.5, s) - s * 0.5) * z;
+	float fade = smoothstep(2.0, 6.0, s * z);
+	if (t == 1) {
+		float r = 2.5 * max(0.4, scale) * z;
+		float eff_r = max(r, 0.5);
+		return (1.0 - smoothstep(eff_r - 0.5, eff_r + 0.5, length(g_mod))) * min(1.0, (r * r) / (eff_r * eff_r)) * fade;
+	}
+	float hw = max(0.4, scale) * 0.5 * z;
+	float eff_hw = max(hw, 0.5);
+	return (1.0 - smoothstep(eff_hw - 0.5, eff_hw + 0.5, (t == 2) ? g_mod.y : min(g_mod.x, g_mod.y))) * min(1.0, hw / 0.5) * fade;
+}
+"""
+
 const SHADER := """
 float rep(float v, float s) { return abs(mod(v + s * 0.5, s) - s * 0.5); }
 float ln(float d, float w, float z, float scale) {

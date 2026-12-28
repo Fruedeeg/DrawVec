@@ -19,6 +19,8 @@ static var _nothing: ImageTexture
 var look := -1                           # a fixed one, for the samples in the settings
 var _t := 0.0                            # 0 off, 1 on, and in between on the way
 var _hover := false
+var _mine: StyleBox                      # what it looks like, to notice when something else was put there
+var _named := false
 
 
 func _init() -> void:
@@ -97,10 +99,12 @@ func restyle() -> void:
 	var m := _mark()
 	var side := _side()
 	var edge := _edge()
+	_named = text != ""
 	var tall := (Tuning.row_height if Tuning.height(Tuning.row_height) > 0.0 else (36.0 if UiIcons.touch_ui() else 30.0)) if text != "" else 0.0
 	custom_minimum_size = Vector2(maxf(custom_minimum_size.x, m.x) if text == "" else custom_minimum_size.x, maxf(tall, m.y + (6.0 if text != "" else 0.0)))
 	for st: String in ["normal", "hover", "pressed", "hover_pressed", "disabled", "hover_mirrored", "normal_mirrored", "pressed_mirrored", "hover_pressed_mirrored", "disabled_mirrored"]:
 		add_theme_stylebox_override(st, _back(st, edge + (m.x + 9.0 if side == Side.LEFT and text != "" else 0.0), edge + (m.x + 9.0 if side != Side.LEFT else 0.0), int(pal.get("btn_radius", 6))))
+	_mine = get_theme_stylebox("normal")
 	queue_redraw()
 
 
@@ -162,6 +166,9 @@ func _soft(h: float) -> float:
 
 
 func _draw() -> void:
+	# A name that came later or a style from elsewhere: the switch needs its room next to the name.
+	if _named != (text != "") or get_theme_stylebox("normal") != _mine:
+		restyle.call_deferred()
 	# Pressing without a signal leaves no other trace.
 	if absf(_t - float(button_pressed)) > 0.001 and not (has_meta("_motion_toggle") and get_meta("_motion_toggle") is Tween and (get_meta("_motion_toggle") as Tween).is_running()):
 		_t = float(button_pressed)

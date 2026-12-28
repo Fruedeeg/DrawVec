@@ -57,6 +57,16 @@ static var nudge := 1.0
 static var nudge_big := 10.0
 static var lasso_inside := 0.0
 static var move_snap := 0.0
+static var md_paste := 1.0
+static var version_keep := 60.0
+static var version_min := 10.0
+static var hl_text := 1.0
+static var lasso_text := 1.0
+static var pn_place := 1.0
+static var pn_edge := 0.0
+static var pn_size := 1.0
+static var pn_grow := 0.0
+static var md_type := 1.0
 static var shape_snap := 0.0
 static var handle_size := 1.0
 static var open_at := 0.0
@@ -216,6 +226,16 @@ const ALL := {
 	"nudge": [1.0, 0.5, 20.0, 0.5, "Arrow Key Nudge", " px", "Moves the selection"],
 	"nudge_big": [10.0, 2.0, 100.0, 1.0, "Nudge with Shift", " px", ""],
 	"lasso_inside": [0.0, 0.0, 1.0, 1.0, "Lasso Selects What It", "pick", "", ["Touches", "Surrounds"]],
+	"pn_place": [1.0, 0.0, 6.0, 1.0, "Position", "pick", "", ["Off", "Bottom Right", "Bottom", "Bottom Left", "Top Right", "Top", "Top Left"]],
+	"pn_edge": [0.0, 0.0, 1.0, 1.0, "Place It", "pick", "Only matters for pages with margins", ["On the Page", "In the Margin"]],
+	"pn_size": [1.0, 0.5, 6.0, 0.05, "Size", "%", ""],
+	"pn_grow": [0.0, 0.0, 1.0, 1.0, "Grow with the Page", "on", "Zooming in makes the number larger too"],
+	"hl_text": [1.0, 0.0, 1.0, 1.0, "Highlighter Follows Text in PDFs", "on", "A mark along a line of text becomes straight and as tall as the letters"],
+	"lasso_text": [1.0, 0.0, 1.0, 1.0, "Lasso Selects Text in PDFs", "on", "Circle text to select it. Tap a highlight to select it, tap twice for a word, three times for a line"],
+	"version_keep": [60.0, 0.0, 300.0, 10.0, "Older Versions per Note", "", "0 keeps none. The oldest go first"],
+	"version_min": [10.0, 1.0, 60.0, 1.0, "Keep One Every", " min", "While you work on a note"],
+	"md_paste": [1.0, 0.0, 1.0, 1.0, "When Pasting", "on", "Pasted Markdown and LaTeX show up as they are meant to look. Ctrl+Shift+V pastes the plain text"],
+	"md_type": [1.0, 0.0, 1.0, 1.0, "While Typing", "on", "**bold**, # headline, - list, $x^2$ and so on. Backspace right after brings back what you typed"],
 	"move_snap": [0.0, 0.0, 1.0, 1.0, "Moving Snaps to Page Lines", "on", "While you drag a selection"],
 	"shape_snap": [0.0, 0.0, 1.0, 1.0, "Shapes Snap to Page Lines", "on", "While you draw them"],
 	"handle_size": [1.0, 0.6, 3.0, 0.1, "Handle Size", "x", ""],

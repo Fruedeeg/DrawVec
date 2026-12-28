@@ -598,6 +598,7 @@ func _own_row(box: VBoxContainer, with_import := false) -> void:
 
 
 const ART_PAPERS := [0, 1, 2, 3, 4, 5, 14]
+const MARGIN_COLORS := ["fcfcfb", "faf7f0", "f5ecd7", "e6e8ed", "e3efe3", "24292f"]
 const NOTE_PAPER_COLORS := ["faf7f0", "ffffff", "f5ecd7", "e6e8ed", "e3efe3", "24292f", "0f1217"]
 const ART_PAPER_COLORS := ["faf7f0", "ffffff", "d8d4cc", "c9b89e", "8a8d91", "36393f", "181a1f"]
 
@@ -849,6 +850,11 @@ func _selecting(p: VBoxContainer) -> void:
 	tune(sl, "move_snap")
 	tune(sl, "shape_snap")
 
+	var md := card(p, "Markdown and Formulas")
+	tune(md, "md_paste")
+	tune(md, "md_type")
+	hint(md, "In text boxes. Tap a formula twice to edit it.")
+
 	var ly := card(p, "Layers")
 	tune(ly, "layers_erase")
 	tune(ly, "layers_select")
@@ -936,17 +942,52 @@ func _pdf(p: VBoxContainer) -> void:
 	toggle(t, "Lock Images", func() -> bool: return _c().images_locked, func(on: bool): _c().set_images_locked(on), "Selected only when nothing else is")
 
 	var m := card(p, "Page Margins")
-	for e in [["Left", "pdf_margin_left"], ["Right", "pdf_margin_right"], ["Bottom", "pdf_margin_bottom"]]:
-		slider(m, e[0], 0.0, 1.0, 0.05, func() -> float: return float(_c().get(e[1])), func(v: float):
-			ws.workspace_settings[e[1]] = v
-			var c := _c()
-			c.set_pdf_margins(v if e[1] == "pdf_margin_left" else c.pdf_margin_left, v if e[1] == "pdf_margin_right" else c.pdf_margin_right, v if e[1] == "pdf_margin_bottom" else c.pdf_margin_bottom, false)
-		, _pct, _usual_of(e[1]))
-	hint(m, "Included in exported PDFs.")
+	for e in [["Left", "left"], ["Right", "right"], ["Top", "top"], ["Bottom", "bottom"]]:
+		slider(m, e[0], 0.0, 3.0, 0.05, func() -> float: return float(_c().margins.get(e[1])), func(v: float): _set_margin(e[1], v), _pct, 0.0)
+	var mr := row(m, "Color")
+	var ms := SwatchRow.new()
+	ms.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	ms.custom_minimum_size.x = MARGIN_COLORS.size() * 34.0
+	mr.add_child(ms)
+	ms.picked.connect(func(hex: String):
+		_set_margin("color", Color.html(hex))
+		sync()
+	)
+	mr.add_child(_picker(func() -> Color: return _c().margins.color, func(col: Color): _set_margin("color", col)))
+	_sync.append(func():
+		var pal: Dictionary = ws._get_active_theme_def()
+		ms.setup(MARGIN_COLORS, _c().margins.color.to_html(false), Color(pal["accent"], 1.0), pal["text"], 34.0)
+	)
+	var pats: Array = [[-1, "Same as Paper"]]
+	for i in Papers.NAMES.size():
+		pats.append([i, Papers.NAMES[i]])
+	choice(m, "Pattern", pats, func() -> int: return _c().margins.pattern, func(v: int): _set_margin("pattern", v))
+	_only_if(m, func():
+		var lr := row(m, "Line Color")
+		lr.add_child(_picker(func() -> Color: return Color(_c().margins.lines, 1.0), func(col: Color): _set_margin("lines", Color(col, _c().margins.lines.a))))
+		slider(m, "Line Opacity", 0.05, 1.0, 0.05, func() -> float: return _c().margins.lines.a, func(v: float): _set_margin("lines", Color(_c().margins.lines, v)), _pct, 0.45)
+		slider(m, "Line Spacing", 12.0, 100.0, 1.0, func() -> float: return _c().margins.spacing, func(v: float): _set_margin("spacing", v), func(v: float) -> String: return "%d" % roundi(v), 32.0)
+		slider(m, "Line Thickness", 0.5, 3.0, 0.1, func() -> float: return _c().margins.thick, func(v: float): _set_margin("thick", v), func(v: float) -> String: return "%.1fx" % v, 1.0)
+	, func() -> bool: return _c().margins.pattern > 0)
+	toggle(m, "Make Room for Margins", func() -> bool: return _c().margins.room, func(on: bool): _set_margin("room", on), "Pages move apart so that their margins don't overlap")
+	hint(m, "For this note and new ones. Included in exported PDFs.")
+
+	var pn := card(p, "Page Numbers")
+	pick(pn, "pn_place")
+	_only_if(pn, func():
+		tune(pn, "pn_edge")
+		tune(pn, "pn_size")
+		tune(pn, "pn_grow")
+	, func() -> bool: return Tuning.pn_place > 0.5)
+
+	var tx := card(p, "Text in PDFs")
+	tune(tx, "lasso_text")
+	tune(tx, "hl_text")
+	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
 
 	var n := card(p, "Page Layout")
 	slider(n, "Page Width", 500.0, 1400.0, 25.0, func() -> float: return _c().pdf_page_width, func(v: float): put("pdf_page_width", v), func(v: float) -> String: return "%d" % roundi(v), _usual_of("pdf_page_width"))
-	slider(n, "Page Gap", 0.0, 120.0, 5.0, func() -> float: return _c().pdf_page_gap, func(v: float):
+	slider(n, "Page Gap", 0.0, 120.0, 1.0, func() -> float: return _c().pdf_page_gap, func(v: float):
 		put("pdf_page_gap", v)
 		put("pdf_column_gap", v * 0.7)
 	, func(v: float) -> String: return "%d" % roundi(v), _usual_of("pdf_page_gap"))
@@ -957,6 +998,19 @@ func _pdf(p: VBoxContainer) -> void:
 		ws.workspace_settings["show_top_add_outline_btn"] = on
 		ws._sync_pdf_nav_ui()
 	)
+
+
+func _set_margin(what: String, v: Variant) -> void:
+	var c := _c()
+	c.margins.set(what, v)
+	if what in ["left", "right", "bottom"]:
+		ws.workspace_settings["pdf_margin_" + what] = v
+	else:
+		var look: Dictionary = c.margins.to_dict()
+		look.erase("laid")
+		ws.workspace_settings["pdf_look"] = look
+	InkCanvas.PageMargins.set_usual(ws.workspace_settings)
+	c.margins_changed()
 
 
 func _general(p: VBoxContainer) -> void:
@@ -973,6 +1027,10 @@ func _general(p: VBoxContainer) -> void:
 	tune(nn, "note_name")
 	tune(nn, "new_zoom")
 	tune(nn, "open_at")
+
+	var hp := card(p, "Help")
+	button(hp, "Show the Short Tour", func(): ws.show_tour(), "book_open")
+	own_toggle(hp, "Count Time per Note", "time_log", true, "Shown in the Timer. Stays on this device")
 
 	var pg := card(p, "On the Page")
 	tune(pg, "back_button")
@@ -1308,6 +1366,8 @@ func _set_tune(key: String, v: float) -> void:
 		_later("look", ws.restyle_look, 0.05)
 	elif key.begins_with("quick_") and ws._quick_menu != null:
 		_later("quick", ws._quick_menu.rebuild)
+	elif key.begins_with("pn_") and _c() != null:
+		_c().overlay.queue_redraw()
 	elif key == "back_button" and _c() != null:
 		ws._assist.set_off_content(_c().is_off_content())
 
@@ -1480,8 +1540,9 @@ func _adv_tools(p: VBoxContainer) -> void:
 		e_hl.visible = not_art
 	)
 	tunes(p, "Undo, Images and Trash", ["undo_steps", "image_max", "trash_keep"])
+	tunes(p, "Older Versions", ["version_keep", "version_min"])
 	tunes(p, "Autosave", ["save_rest", "save_gap"])
-	_reset_row(p, ["nudge", "nudge_big", "copy_shift", "handle_size", "snap_deg", "ruler_h", "ruler_near", "scribble_tight", "layers_fade", "undo_steps", "image_max", "trash_keep", "save_rest", "save_gap"],
+	_reset_row(p, ["nudge", "nudge_big", "copy_shift", "handle_size", "snap_deg", "ruler_h", "ruler_near", "scribble_tight", "layers_fade", "undo_steps", "image_max", "trash_keep", "version_keep", "version_min", "save_rest", "save_gap"],
 		func(): _back_to_usual(["min_selection_box_px", "rotate_zone_px", "theme_selection_handles", "select_strokes", "select_highlights", "select_images", "select_pdfs", "eraser_radius_px", "eraser_affects_highlighters", "eraser_partial", "pen_inverted_uses_whole_stroke"]))
 
 

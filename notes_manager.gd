@@ -14,6 +14,9 @@ signal local_files_changed()
 signal note_write_failed(note_path: String)
 signal sync_requested()
 signal backup_requested()
+signal beside_requested(folder: String, title: String)
+signal versions_requested(folder: String, title: String)
+const Versions := preload("res://note_versions.gd")
 signal export_requested(folders: Array, note_keys: Array)
 signal zip_import_requested(path: String, parent_folder: String, title: String)
 
@@ -1059,6 +1062,7 @@ static func atomic_write_bytes(path: String, bytes: PackedByteArray, backup_path
 		DirAccess.remove_absolute(tmp_p)
 		return false
 	if backup_path != "" and FileAccess.file_exists(path) and _get_file_length(path) > 0:
+		Versions.keep(path)
 		var bak_dir := backup_path.get_base_dir()
 		if not DirAccess.dir_exists_absolute(bak_dir):
 			DirAccess.make_dir_recursive_absolute(bak_dir)
@@ -2218,6 +2222,10 @@ static func _json_header_plain(snap: Dictionary) -> Dictionary:
 		"paper_color": pcol.to_html(false),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_margin_left": float(snap.get("pdf_margin_left", 0.0)),
+		"pdf_margin_right": float(snap.get("pdf_margin_right", 0.0)),
+		"pdf_margin_bottom": float(snap.get("pdf_margin_bottom", 0.0)),
+		"pdf_look": snap.get("pdf_look", {}),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
@@ -2372,6 +2380,10 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"paper_color": snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0)),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_margin_left": float(snap.get("pdf_margin_left", 0.0)),
+		"pdf_margin_right": float(snap.get("pdf_margin_right", 0.0)),
+		"pdf_margin_bottom": float(snap.get("pdf_margin_bottom", 0.0)),
+		"pdf_look": snap.get("pdf_look", {}),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
@@ -2698,6 +2710,9 @@ func _relocate_note_cache(old_note_p: String, new_note_p: String) -> void:
 
 
 func _relocate_preview(old_note_p: String, new_note_p: String) -> void:
+	Versions.moved(old_note_p, new_note_p)
+	var StudyLog := preload("res://study_log.gd")
+	StudyLog.moved(old_note_p.trim_prefix(notebooks_root + "/").get_basename(), new_note_p.trim_prefix(notebooks_root + "/").get_basename())
 	if old_note_p == new_note_p:
 		return
 	_relocate_note_cache(old_note_p, new_note_p)
@@ -2828,7 +2843,7 @@ func _evict_preview_cache_if_needed() -> void:
 		ci += 1
 
 
-func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}) -> Image:
+func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}, files_at := "") -> Image:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var paper := Color(0.985, 0.985, 0.975, 1.0)
 	if not FileAccess.file_exists(note_path):
@@ -2901,7 +2916,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 						if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
 							img.set_pixelv(q, soft)
 
-	var base_dir := note_path.get_base_dir()
+	var base_dir := note_path.get_base_dir() if files_at == "" else files_at
 	var img_dicts: Array[Dictionary] = []
 	var hl_dicts: Array[Dictionary] = []
 	var ink_dicts: Array[Dictionary] = []
@@ -3031,7 +3046,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		var px := float(tdata.get("x", 0.0))
 		var py := float(tdata.get("y", 0.0))
 		var fsz := maxf(10.0, float(tdata.get("size", tdata.get("font_size", 22.0))))
-		var lines := txt_s.split("\n")
+		var lines := _wrapped(txt_s, tdata, fsz)
 		var max_len := 1
 		for ln in lines:
 			max_len = maxi(max_len, ln.length())
@@ -3162,6 +3177,9 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					loaded_img = PDFImporter.load_or_render_thumb_image(gp, int(idata.get("page", idata.get("pdf_page", 0))))
 			elif FileAccess.file_exists(gp):
 				loaded_img = Image.load_from_file(gp)
+				var part := NoteImage.new()
+				part.crop = NoteImage.read_crop(idata)
+				loaded_img = part.cropped(loaded_img)
 		if loaded_img != null and not loaded_img.is_empty():
 			var scaled := loaded_img.duplicate() as Image
 			if scaled.is_compressed():
@@ -3286,7 +3304,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			continue
 		var tpos := Vector2(float(tdata.get("x", 0.0)), float(tdata.get("y", 0.0)))
 		var fsz := maxf(10.0, float(tdata.get("size", tdata.get("font_size", 22.0))))
-		var lines := txt_s.split("\n")
+		var lines := _wrapped(txt_s, tdata, fsz)
 		var line_h := fsz * 1.35
 		var tr := Rect2(tpos, Vector2(80.0 * fsz, lines.size() * line_h))
 		if has_clip and not tr.intersects(clip_rect):
@@ -3987,7 +4005,10 @@ func _set_layout(l: String) -> void:
 
 # ---------------------------------------------------------------- Typed text of notes, for search
 
-const TEXT_INDEX_PATH := "user://.note_text_index.json"
+const PDFText := preload("res://pdf_text.gd")
+## What was searched for when a note was opened, so that it can be shown there
+var opened_with := ""
+const TEXT_INDEX_PATH := "user://.note_text_index_2.json"
 var _text_index: Dictionary = {}        # note path -> lower-case typed text
 var _text_index_times: Dictionary = {}  # note path -> file time the text was read at
 var _text_index_loaded := false
@@ -4009,6 +4030,24 @@ func _load_text_index() -> void:
 
 
 # Reads the typed text of notes that changed since the last time, away from the main thread.
+# Roughly where the lines of a text box with a fixed width break
+static func _wrapped(t: String, d: Dictionary, size: float) -> PackedStringArray:
+	var wide := float(d.get("max_w", 0.0))
+	if wide <= 0.0:
+		return t.split("\n")
+	var n := maxi(4, int(wide / (size * 0.5)))
+	var out := PackedStringArray()
+	for l in t.split("\n"):
+		while l.length() > n and out.size() < 200:
+			var cut := l.rfind(" ", n)
+			if cut <= 0:
+				cut = n
+			out.append(l.left(cut))
+			l = l.substr(cut).strip_edges(true, false)
+		out.append(l)
+	return out
+
+
 func _index_missing_note_texts() -> void:
 	_load_text_index()
 	if _text_index_busy:
@@ -4028,14 +4067,25 @@ func _index_missing_note_texts() -> void:
 	_text_index_busy = true
 	_preview_task_ids.append(WorkerThreadPool.add_task(func():
 		var rx := RegEx.create_from_string("\"text\":(\"(?:[^\"\\\\]|\\\\.)*\")")
+		var pdf_rx := RegEx.create_from_string("\"rel_path\":(\"(?:[^\"\\\\]|\\\\.)*\\.pdf\")")
 		var found := {}
 		for e in todo:
 			var parts := PackedStringArray()
-			for m in rx.search_all(FileAccess.get_file_as_string(e[0])):
+			var raw := FileAccess.get_file_as_string(e[0])
+			for m in rx.search_all(raw):
 				var t: Variant = JSON.parse_string(m.get_string(1))
 				if t is String:
 					parts.append(t)
-			found[e[0]] = [e[1], " ".join(parts).to_lower().left(20000)]
+			var body := " ".join(parts).to_lower().left(20000)
+			# The text of its PDFs
+			var pdfs := {}
+			for m in pdf_rx.search_all(raw):
+				var rel: Variant = JSON.parse_string(m.get_string(1))
+				if rel is String:
+					pdfs[rel] = true
+			for rel: String in pdfs:
+				body += "\n" + PDFText.whole(str(e[0]).get_base_dir().path_join(rel))
+			found[e[0]] = [e[1], body.left(260000)]
 		_on_texts_indexed.call_deferred(found)
 	))
 
@@ -4147,9 +4197,9 @@ func _prompt_named_note() -> void:
 
 
 func _open_note_context_menu(folder: String, title: String, anchor: Rect2) -> void:
-	var items := [["open", "book_open", "Open"], ["pin", "pin", "Unpin" if is_note_pinned(folder, title) else "Pin"], [],
+	var items := [["open", "book_open", "Open"], ["beside", "split_v", "Open Beside"], ["pin", "pin", "Unpin" if is_note_pinned(folder, title) else "Pin"], [],
 		["rename", "pen", "Rename"], ["move", "folder", "Move"], ["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"],
-		["export", "export_pdf", "Export"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
+		["export", "export_pdf", "Export"], ["versions", "history", "Older Versions"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
 	_sheet(anchor, items, _on_note_action.bind(folder, title), title)
 
 
@@ -4219,6 +4269,7 @@ func _open_grid_context_menu(at: Variant = null) -> void:
 
 
 func _open_note(folder: String, title: String) -> void:
+	opened_with = _search if _search != "" and not title.to_lower().contains(_search) else ""
 	close_manager(true)
 	mark_note_opened(folder, title)
 	note_opened.emit(folder, title)
@@ -4228,6 +4279,10 @@ func _on_note_action(id: String, f: String, t: String) -> void:
 	match id:
 		"export":
 			export_requested.emit([], [_note_key(f, t)])
+		"beside":
+			beside_requested.emit(f, t)
+		"versions":
+			versions_requested.emit(f, t)
 		"open":
 			_open_note(f, t)
 		"pin":

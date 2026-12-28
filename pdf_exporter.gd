@@ -39,6 +39,11 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 
 	var bounds := _compute_content_bounds(canvas)
 	var pages := _build_page_specs(canvas, bounds, mode, margin_pt, options)
+	if options.has("areas"):
+		# Exactly these parts of the note
+		pages.clear()
+		for r: Rect2 in options["areas"]:
+			pages.append({"world_rect": r, "page_w": r.size.x, "page_h": r.size.y, "scale": 1.0, "off_x": 0.0, "off_y": 0.0})
 	var page_range_str := str(options.get("page_range", "")).strip_edges()
 	if not page_range_str.is_empty():
 		var wanted := _parse_page_range(page_range_str, pages.size())
@@ -110,6 +115,8 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 
 		if include_bg:
 			_emit_background(parts, canvas, world_rect, scale, force_light)
+			if canvas.margins.any():
+				_emit_margins(parts, canvas, world_rect, scale)
 
 		# Brushes that are worked out by the graphics card become pictures.
 		var to_paint := {}
@@ -409,6 +416,11 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	writer.set_obj_dict(pages_id, "<< /Type /Pages /Count %d /Kids [%s] >>" % [page_ids.size(), " ".join(kids_strs)])
 	writer.set_obj_dict(catalog_id, "<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
 
+	if options.has("into"):
+		# The pages are wanted as they are, to make something else of them.
+		options["into"]["objs"] = writer._objs
+		options["into"]["pages"] = page_ids
+		return {"ok": true, "pages": page_ids.size(), "bytes": 0, "error": ""}
 	var pdf_bytes := writer.finalize(catalog_id)
 	var fa := FileAccess.open(gp, FileAccess.WRITE)
 	if fa == null:
@@ -490,19 +502,10 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 						if not nt.text.is_empty():
 							item_boxes.append(nt.get_bounds())
 
-			var ml_f := clampf(canvas.pdf_margin_left, 0.0, 1.5)
-			var mr_f := clampf(canvas.pdf_margin_right, 0.0, 1.5)
-			var mb_f := clampf(canvas.pdf_margin_bottom, 0.0, 1.5)
-
 			var orig_pdf_rects: Array[Rect2] = []
 			for p_img in pdf_imgs:
 				var pr := p_img.rect
-				var w_rect := Rect2(
-					pr.position.x - pr.size.x * ml_f,
-					pr.position.y,
-					pr.size.x * (1.0 + ml_f + mr_f),
-					pr.size.y * (1.0 + mb_f)
-				)
+				var w_rect: Rect2 = canvas.margins.around(pr)
 				if annotated_only:
 					var has_ann := false
 					for ib in item_boxes:
@@ -650,27 +653,54 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 	parts.append("%.3f %.3f %.3f rg %.3f %.3f %.3f %.3f re f\n" % [
 		pc.r, pc.g, pc.b, view.position.x, view.position.y, view.size.x, view.size.y
 	])
-	if canvas.grid_type == InkCanvas.GridType.NONE:
-		return
-
-	var step := maxf(8.0, canvas.grid_spacing)
-	var special := canvas.grid_type > InkCanvas.GridType.GRID
-	while (step * scale) < 8.0 and not special:
-		step *= 2.0
 	var gc := canvas.grid_color
 	if force_light and canvas.paper_color.get_luminance() < 0.35:
 		gc = Color(0.62, 0.62, 0.66, 0.45)
+	_emit_pattern(parts, view, scale, int(canvas.grid_type), canvas.grid_spacing, canvas.grid_line_scale, pc, gc)
+
+
+# The margins around the pages, each with a pattern that starts at the corner of its page
+static func _emit_margins(parts: PackedStringArray, canvas: InkCanvas, view: Rect2, scale: float) -> void:
+	var m := canvas.margins
+	var look := m.colors(false)
+	for img in canvas.images:
+		if not img.is_pdf_document_page() or not is_zero_approx(img.rotation) or not view.intersects(m.around(img.rect)):
+			continue
+		for r: Rect2 in m.parts(img.rect, 0.5):
+			var s := r.intersection(view)
+			if s.size.x <= 0.0 or s.size.y <= 0.0:
+				continue
+			parts.append("q %.2f %.2f %.2f %.2f re W n %.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f\n" % [s.position.x, s.position.y, s.size.x, s.size.y, look[0].r, look[0].g, look[0].b, s.position.x, s.position.y, s.size.x, s.size.y])
+			parts.append("1 0 0 1 %.3f %.3f cm\n" % [img.rect.position.x, img.rect.position.y])
+			_emit_pattern(parts, Rect2(s.position - img.rect.position, s.size), scale, m.kind(), m.gap_lines(), m.line_scale(), look[0], look[1])
+			parts.append("Q\n")
+		var p := img.rect
+		var o := m.around(p)
+		parts.append("%.3f %.3f %.3f RG 1 w\n" % [look[2].r, look[2].g, look[2].b])
+		for e: Array in [[m.left, Vector2(p.position.x - 0.5, p.position.y), Vector2(p.position.x - 0.5, p.end.y)], [m.right, Vector2(p.end.x + 0.5, p.position.y), Vector2(p.end.x + 0.5, p.end.y)],
+				[m.top, Vector2(o.position.x, p.position.y - 0.5), Vector2(o.end.x, p.position.y - 0.5)], [m.bottom, Vector2(o.position.x, p.end.y + 0.5), Vector2(o.end.x, p.end.y + 0.5)]]:
+			if e[0] > 0.001:
+				parts.append("%.2f %.2f m %.2f %.2f l S\n" % [e[1].x, e[1].y, e[2].x, e[2].y])
+
+
+static func _emit_pattern(parts: PackedStringArray, view: Rect2, scale: float, kind: int, spacing: float, thick: float, pc: Color, gc: Color) -> void:
+	if kind == InkCanvas.GridType.NONE:
+		return
+	var step := maxf(8.0, spacing)
+	var special := kind > InkCanvas.GridType.GRID
+	while (step * scale) < 8.0 and not special:
+		step *= 2.0
 	var blended := Color(
 		lerpf(pc.r, gc.r, gc.a),
 		lerpf(pc.g, gc.g, gc.a),
 		lerpf(pc.b, gc.b, gc.a)
 	)
 	if special:
-		for e: Array in InkCanvas.Papers.lines(int(canvas.grid_type), view, step):
+		for e: Array in InkCanvas.Papers.lines(kind, view, step):
 			var g: PackedVector2Array = e[0]
 			if g.is_empty():
 				continue
-			var wide := maxf(0.4, canvas.grid_line_scale) * float(e[1])
+			var wide := maxf(0.4, thick) * float(e[1])
 			parts.append("q 1 J %.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, wide])
 			for i in range(0, g.size() - 1, 2):
 				parts.append("%.2f %.2f m %.2f %.2f l\n" % [g[i].x, g[i].y, g[i + 1].x, g[i + 1].y])
@@ -683,8 +713,8 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 	var end_x := view.position.x + view.size.x
 	var end_y := view.position.y + view.size.y
 
-	if canvas.grid_type == InkCanvas.GridType.DOTS:
-		var dr := clampf(1.8 * maxf(0.4, canvas.grid_line_scale), 0.5, step * 0.25)
+	if kind == InkCanvas.GridType.DOTS:
+		var dr := clampf(1.8 * maxf(0.4, thick), 0.5, step * 0.25)
 		parts.append("%.3f %.3f %.3f rg\n" % [blended.r, blended.g, blended.b])
 		var y := start_y
 		while y <= end_y:
@@ -694,13 +724,13 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 				x += step
 			y += step
 	else:
-		var lw := maxf(0.4, canvas.grid_line_scale)
+		var lw := maxf(0.4, thick)
 		parts.append("%.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, lw])
 		var y := start_y
 		while y <= end_y:
 			parts.append("%.2f %.2f m %.2f %.2f l S\n" % [view.position.x, y, end_x, y])
 			y += step
-		if canvas.grid_type == InkCanvas.GridType.GRID:
+		if kind == InkCanvas.GridType.GRID:
 			var x := start_x
 			while x <= end_x:
 				parts.append("%.2f %.2f m %.2f %.2f l S\n" % [x, view.position.y, x, end_y])
@@ -1348,7 +1378,7 @@ static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage, canvas: I
 		# Not on screen yet, so only the placeholder is loaded.
 		var file := canvas._get_note_base_dir().path_join(img_item.rel_path)
 		if img_item.rel_path != "" and FileAccess.file_exists(file):
-			src_img = Image.load_from_file(file)
+			src_img = img_item.cropped(Image.load_from_file(file))
 	if (src_img == null or src_img.is_empty()) and img_item.texture != null:
 		src_img = img_item.texture.get_image()
 	if src_img == null or src_img.is_empty():
@@ -1431,54 +1461,204 @@ static func _encode_pdf_winansi_escaped(s: String) -> String:
 	return "".join(out)
 
 
+static var _outlines := {}                # font and letter: its outline as PDF commands, 64 units high
+
+
+# Letters as shapes: for formulas, own fonts and everything Helvetica doesn't have.
+# frame turns the text's own coordinates into those of the page.
+static func _emit_shapes(parts: PackedStringArray, frame: Transform2D, at: Vector2, t: String, f: Font, em: float, c: Color, lean := 0.0) -> void:
+	var ts := TextServerManager.get_primary_interface()
+	var line := TextLine.new()
+	line.add_string(t, f, 64)
+	var k := em / 64.0
+	parts.append("%.3f %.3f %.3f rg\n" % [c.r, c.g, c.b])
+	for g: Dictionary in ts.shaped_text_get_glyphs(line.get_rid()):
+		for _n in maxi(1, int(g["repeat"])):
+			var font: RID = g["font_rid"]
+			if font.is_valid() and int(g["index"]) > 0:
+				var key := [font, int(g["index"])]
+				if not _outlines.has(key):
+					_outlines[key] = _outline(ts, font, int(g["font_size"]), int(g["index"]))
+				var path: String = _outlines[key]
+				if path != "":
+					var m := frame * Transform2D(Vector2(k, 0.0), Vector2(-lean * k, k), at + (g["offset"] as Vector2) * k)
+					parts.append("q %.5f %.5f %.5f %.5f %.3f %.3f cm %sf Q\n" % [m.x.x, m.x.y, m.y.x, m.y.y, m.origin.x, m.origin.y, path])
+			at.x += float(g["advance"]) * k
+
+
+static func _outline(ts: TextServer, font: RID, size: int, index: int) -> String:
+	var d := ts.font_get_glyph_contours(font, size, index)
+	var pts: PackedVector3Array = d.get("points", PackedVector3Array())
+	var ends: PackedInt32Array = d.get("contours", PackedInt32Array())
+	var out := PackedStringArray()
+	var from := 0
+	for e in ends:
+		var n := e - from + 1
+		if n >= 3:
+			_contour(out, pts, from, n)
+		from = e + 1
+	return "".join(out)
+
+
+# Points on the line have z 1, those that pull it z 0 (quadratic) or 2 (cubic).
+static func _contour(out: PackedStringArray, pts: PackedVector3Array, from: int, n: int) -> void:
+	var p := func(i: int) -> Vector2: return Vector2(pts[from + i % n].x, pts[from + i % n].y)
+	var kind := func(i: int) -> int: return int(pts[from + i % n].z)
+	var s := 0
+	while s < n and kind.call(s) != 1:
+		s += 1
+	var cur: Vector2
+	if s == n:
+		s = 0
+		cur = (p.call(0) as Vector2).lerp(p.call(n - 1), 0.5)
+		s = n - 1
+	else:
+		cur = p.call(s)
+	out.append("%.2f %.2f m " % [cur.x, cur.y])
+	var i := s + 1
+	while i <= s + n:
+		var a: Vector2 = p.call(i)
+		match kind.call(i):
+			1:
+				out.append("%.2f %.2f l " % [a.x, a.y])
+				cur = a
+				i += 1
+			2:
+				var b: Vector2 = p.call(i + 1)
+				var c: Vector2 = p.call(i + 2)
+				out.append("%.2f %.2f %.2f %.2f %.2f %.2f c " % [a.x, a.y, b.x, b.y, c.x, c.y])
+				cur = c
+				i += 3
+			_:
+				var c: Vector2 = p.call(i + 1)
+				var step := 2
+				if kind.call(i + 1) != 1:
+					c = a.lerp(c, 0.5)
+					step = 1
+				var c1 := cur.lerp(a, 2.0 / 3.0)
+				var c2 := c.lerp(a, 2.0 / 3.0)
+				out.append("%.2f %.2f %.2f %.2f %.2f %.2f c " % [c1.x, c1.y, c2.x, c2.y, c.x, c.y])
+				cur = c
+				i += step
+	out.append("h ")
+
+
+static func _emit_box(parts: PackedStringArray, frame: Transform2D, r: Rect2, c: Color) -> void:
+	parts.append("%.3f %.3f %.3f rg\n" % [c.r, c.g, c.b])
+	for i in 4:
+		var q := frame * (r.position + r.size * Vector2(float(i == 1 or i == 2), float(i > 1)))
+		parts.append("%.2f %.2f %s " % [q.x, q.y, "m" if i == 0 else "l"])
+	parts.append("h f\n")
+
+
+static func _emit_line(parts: PackedStringArray, frame: Transform2D, pts: PackedVector2Array, w: float, c: Color) -> void:
+	parts.append("%.3f %.3f %.3f RG %.3f w\n" % [c.r, c.g, c.b, w])
+	for i in pts.size():
+		var q := frame * pts[i]
+		parts.append("%.2f %.2f %s " % [q.x, q.y, "m" if i == 0 else "l"])
+	parts.append("S\n")
+
+
+static func _pale(c: Color, much: float) -> Color:
+	return Color.WHITE.lerp(Color(c, 1.0), much)
+
+
+static func _emit_formula(parts: PackedStringArray, frame: Transform2D, at: Vector2, b: RefCounted, em: float, col: Color) -> void:
+	for i: Array in b.items:
+		var c: Color = col if i[-1] == null else i[-1]
+		match i[0]:
+			NoteText.Latex.LETTER:
+				var f: Font = NoteText.Latex.font(i[4]) if i[4] >= 0 else NoteText.get_styled_font(false, false, "lora")
+				_emit_shapes(parts, frame, at + Vector2(i[1], i[2]) * em, String.chr(i[5]), f, em * float(i[3]), c)
+			NoteText.Latex.BAR:
+				_emit_box(parts, frame, Rect2(at + Vector2(i[1], i[2]) * em, Vector2(i[3], i[4]) * em), c)
+			NoteText.Latex.LINE:
+				var pts := PackedVector2Array()
+				for q: Vector2 in i[1]:
+					pts.append(at + q * em)
+				_emit_line(parts, frame, pts, float(i[2]) * em, c)
+
+
+static func _emit_object(parts: PackedStringArray, frame: Transform2D, at: Vector2, seg: Dictionary) -> void:
+	var em := float(seg["size"])
+	var c: Color = seg["color"]
+	match str(seg["obj"]):
+		"math":
+			_emit_formula(parts, frame, at, seg["box"], float(seg["em"]), c)
+		"hr":
+			_emit_box(parts, frame, Rect2(at.x, at.y - em * 0.025, float(seg["width"]), em * 0.05), _pale(c, 0.4))
+		"check":
+			var b := Rect2(at.x + em * 0.02, at.y - em * 0.72, em * 0.78, em * 0.78)
+			if seg["src"] == "x":
+				_emit_box(parts, frame, b, _pale(c, 0.14))
+				_emit_line(parts, frame, PackedVector2Array([b.position + b.size * Vector2(0.2, 0.52), b.position + b.size * Vector2(0.42, 0.74), b.position + b.size * Vector2(0.82, 0.24)]), em * 0.1, c)
+			_emit_line(parts, frame, PackedVector2Array([b.position, b.position + Vector2(b.size.x, 0.0), b.end, b.position + Vector2(0.0, b.size.y), b.position]), em * 0.07, _pale(c, 0.7))
+		"table":
+			var t: Dictionary = seg["table"]
+			var o := at - Vector2(0.0, float(t["h"]))
+			var th := float(t["line"])
+			_emit_box(parts, frame, Rect2(o, Vector2(float(t["w"]), float(t["ys"][1]))), _pale(c, 0.07))
+			for y: float in t["ys"]:
+				_emit_box(parts, frame, Rect2(o.x, o.y + y - th * 0.5, float(t["w"]), th), _pale(c, 0.3))
+			for x: float in t["xs"]:
+				_emit_box(parts, frame, Rect2(o.x + x - th * 0.5, o.y, th, float(t["h"])), _pale(c, 0.3))
+			for cell: Array in t["cells"]:
+				_emit_text_lines(parts, cell[0], frame * Transform2D(0.0, o + (cell[1] as Vector2)))
+
+
+static func _in_helvetica(s: String) -> bool:
+	for i in s.length():
+		var cp := s.unicode_at(i)
+		if not (cp >= 0x20 and cp <= 0x7E or cp >= 0xA0 and cp <= 0xFF or cp == 9 or WINANSI_SPECIAL.has(cp)):
+			return false
+	return true
+
+
 static func _emit_note_text(parts: PackedStringArray, txt: NoteText) -> void:
 	if txt.layout_lines.is_empty() or txt.size.x <= 0.0:
 		txt.recalculate_size()
-	var tc := txt.get_center()
-	var hs := txt.size * 0.5
-	var cs := cos(txt.rotation)
-	var sn := sin(txt.rotation)
+	_emit_text_lines(parts, txt, Transform2D(txt.rotation, txt.get_center()) * Transform2D(0.0, -txt.size * 0.5))
 
+
+static func _emit_text_lines(parts: PackedStringArray, txt: NoteText, frame: Transform2D) -> void:
+	for d: Array in txt._decor:
+		_emit_box(parts, frame, d[1], _pale(d[2], 0.35 if d[0] == "quote" else 0.08))
 	for vline in txt.layout_lines:
-		var line_y := float(vline["y"])
-		var line_asc := float(vline["ascent"])
-		var seg_x := 0.0
+		var base := float(vline["y"]) + float(vline["ascent"])
 		var segs: Array = vline["segments"]
-		for seg in segs:
+		for seg: Dictionary in segs:
 			var s_txt := str(seg["text"])
-			var sw := float(seg["width"])
-			if s_txt.is_empty():
-				seg_x += sw
+			var at := Vector2(float(seg["x"]), base)
+			if seg.has("obj"):
+				_emit_object(parts, frame, at, seg)
 				continue
+			if s_txt.is_empty() or seg.has("tab"):
+				continue
+			var sw := float(seg["width"])
 			var sz := float(seg["size"])
-			var sc: Color = seg["color"]
+			var sc: Color = NoteText.LINK_COLOR if seg.has("link") else seg["color"]
 			var is_b := bool(seg["bold"])
 			var is_i := bool(seg["italic"])
 			var font_ref := "/F4" if (is_b and is_i) else ("/F2" if is_b else ("/F3" if is_i else "/F1"))
-
-			var rel_base := Vector2(seg_x, line_y + line_asc) - hs
-			var wb := tc + rel_base.rotated(txt.rotation)
-
-			var escaped := _encode_pdf_winansi_escaped(s_txt)
-			# Inner Y axis flipped (sn, -cs) so outer -scale flip keeps glyphs upright in PDF space
-			parts.append("BT %s %.2f Tf %.3f %.3f %.3f rg %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET\n" % [
-				font_ref, sz, sc.r, sc.g, sc.b, cs, sn, sn, -cs, wb.x, wb.y, escaped
+			var f_id := str(seg.get("font", ""))
+			# Next to formulas every letter has to be where it is on the page. The text itself is
+			# there too, unseen, so that it can still be searched and copied.
+			var shapes := txt.fine or f_id != "" or not _in_helvetica(s_txt)
+			if shapes:
+				_emit_shapes(parts, frame, at, s_txt.replace("\t", " "), NoteText.get_styled_font(is_b, is_i, f_id), sz, sc, 0.22 if is_i and NoteText.needs_italic_shear(is_b, true, f_id) else 0.0)
+			var wb := frame * at
+			# Inner Y axis flipped so outer -scale flip keeps glyphs upright in PDF space
+			parts.append("BT %s%s %.2f Tf %.3f %.3f %.3f rg %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj%s ET\n" % [
+				"3 Tr " if shapes else "", font_ref, sz, sc.r, sc.g, sc.b, frame.x.x, frame.x.y, -frame.y.x, -frame.y.y, wb.x, wb.y, _encode_pdf_winansi_escaped(s_txt), " 0 Tr" if shapes else ""
 			])
-
 			if bool(seg["underline"]) or bool(seg["strike"]):
 				var lw := maxf(1.0, sz * 0.075)
-				parts.append("%.3f %.3f %.3f RG %.3f w\n" % [sc.r, sc.g, sc.b, lw])
 				if bool(seg["underline"]):
-					var uy := line_y + line_asc + maxf(1.5, sz * 0.1)
-					var u0 := tc + (Vector2(seg_x, uy) - hs).rotated(txt.rotation)
-					var u1 := tc + (Vector2(seg_x + sw, uy) - hs).rotated(txt.rotation)
-					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [u0.x, u0.y, u1.x, u1.y])
+					var uy := base + maxf(1.5, sz * 0.1)
+					_emit_line(parts, frame, PackedVector2Array([Vector2(at.x, uy), Vector2(at.x + sw, uy)]), lw, sc)
 				if bool(seg["strike"]):
-					var sy := line_y + line_asc - sz * 0.30
-					var s0 := tc + (Vector2(seg_x, sy) - hs).rotated(txt.rotation)
-					var s1 := tc + (Vector2(seg_x + sw, sy) - hs).rotated(txt.rotation)
-					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [s0.x, s0.y, s1.x, s1.y])
-			seg_x += sw
+					var sy := base - sz * 0.30
+					_emit_line(parts, frame, PackedVector2Array([Vector2(at.x, sy), Vector2(at.x + sw, sy)]), lw, sc)
 
 
 class _PDFWriter:

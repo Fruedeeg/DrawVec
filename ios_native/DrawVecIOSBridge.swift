@@ -421,11 +421,21 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let outPath = req["out"] as? String ?? ""
 			let rawMode = req["raw"] as? Bool ?? false
 			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath, rawMode: rawMode)
+		case "pdf_text":
+			let path = req["path"] as? String ?? ""
+			let pageIdx = req["page"] as? Int ?? 0
+			return getPDFWords(path: path, pageIndex: pageIdx)
 		case "pdf_close":
 			let path = req["path"] as? String ?? ""
 			lock.lock()
 			pdfDocs.removeValue(forKey: path)
 			lock.unlock()
+			textDocLock.lock()
+			if textDocPath == path {
+				textDoc = nil
+				textDocPath = ""
+			}
+			textDocLock.unlock()
 			return ["ok": true]
 		case "set_status_bar_hidden":
 			let hidden = req["hidden"] as? Bool ?? true
@@ -1261,6 +1271,66 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 		pdfRenderLock.unlock()
 		return ["ok": true, "sizes": sizes]
+	}
+
+	// The PDF whose text was asked for last stays open: reading goes page by page.
+	private let textDocLock = NSLock()
+	private var textDoc: PDFDocument? = nil
+	private var textDocPath: String = ""
+
+	/// The words of a page with their places as parts of the page as it is shown (0 to 1, from the top left).
+	private func getPDFWords(path: String, pageIndex: Int) -> [String: Any] {
+		textDocLock.lock()
+		defer { textDocLock.unlock() }
+		if textDocPath != path || textDoc == nil {
+			textDoc = PDFDocument(url: URL(fileURLWithPath: path))
+			textDocPath = path
+		}
+		guard let doc = textDoc, pageIndex >= 0, pageIndex < doc.pageCount, let page = doc.page(at: pageIndex) else {
+			return ["ok": false]
+		}
+		var words: [[Any]] = []
+		autoreleasepool {
+			var box = page.bounds(for: .cropBox)
+			if box.isEmpty {
+				box = page.bounds(for: .mediaBox)
+			}
+			let text = (page.string ?? "") as NSString
+			guard box.width > 0, box.height > 0, text.length > 0 else { return }
+			let rot = ((page.rotation % 360) + 360) % 360
+			let gaps = CharacterSet.whitespacesAndNewlines
+			var at = 0
+			while at < text.length && words.count < 6000 {
+				let gap = text.rangeOfCharacter(from: gaps, options: [], range: NSRange(location: at, length: text.length - at))
+				let end = gap.location == NSNotFound ? text.length : gap.location
+				if end > at {
+					let range = NSRange(location: at, length: end - at)
+					if let r = page.selection(for: range)?.bounds(for: page), !r.isNull, !r.isInfinite, r.width > 0, r.height > 0 {
+						let u0 = Double((r.minX - box.minX) / box.width)
+						let u1 = Double((r.maxX - box.minX) / box.width)
+						let v0 = Double((r.minY - box.minY) / box.height)
+						let v1 = Double((r.maxY - box.minY) / box.height)
+						var x = u0, y = 1.0 - v1, w = u1 - u0, h = v1 - v0
+						switch rot {
+						case 90:
+							x = v0; y = u0; w = v1 - v0; h = u1 - u0
+						case 180:
+							x = 1.0 - u1; y = v0
+						case 270:
+							x = 1.0 - v1; y = 1.0 - u1; w = v1 - v0; h = u1 - u0
+						default:
+							break
+						}
+						if x.isFinite && y.isFinite && w.isFinite && h.isFinite {
+							let one: [Any] = [text.substring(with: range), x, y, w, h]
+							words.append(one)
+						}
+					}
+				}
+				at = end + (gap.location == NSNotFound ? 0 : max(1, gap.length))
+			}
+		}
+		return ["ok": true, "words": words]
 	}
 
 	private func collectPDFOutlineItems(_ node: PDFOutline, doc: PDFDocument, depth: Int, out: inout [[String: Any]]) {

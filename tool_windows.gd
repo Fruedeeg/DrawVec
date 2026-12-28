@@ -989,7 +989,7 @@ func _timer() -> void:
 		)
 		qb.tooltip_text = "%d minutes" % m
 	_when(quick, func() -> bool: return _mode == "down")
-	for e in [["Focus", "focus_min", 25, 120, ["focus", "break"]], ["Break", "break_min", 5, 30, ["focus", "break"]], ["Minutes", "down_min", 10, 180, ["down"]]]:
+	for e in [["Focus", "focus_min", 25, 120, ["focus", "break"]], ["Break", "break_min", 5, 30, ["focus", "break"]], ["Long Break", "long_min", 15, 60, ["focus", "break"]], ["Minutes", "down_min", 10, 180, ["down"]]]:
 		_when(ui.slider(_box, e[0], 1, e[3], 1, func() -> float: return float(ws.workspace_settings.get(e[1], e[2])), func(v: float):
 			ws.workspace_settings[e[1]] = int(v)
 			ws._save_aids_later()
@@ -1000,6 +1000,21 @@ func _timer() -> void:
 		ws.workspace_settings["timer_sound"] = on
 		ws._save_aids_later()
 	), func() -> bool: return _mode != "watch")
+	var by_itself := ui.toggle(_box, "Next One Starts by Itself", func() -> bool: return bool(ws.workspace_settings.get("timer_goes_on", false)), func(on: bool):
+		ws.workspace_settings["timer_goes_on"] = on
+		ws._save_aids_later()
+	, "Focus and breaks follow each other. Every fourth break is a long one")
+	_when(by_itself, func() -> bool: return _mode in ["focus", "break"])
+	_study = VBoxContainer.new()
+	_study.add_theme_constant_override("separation", 3)
+	_box.add_child(_study)
+	_when(_study, func() -> bool: return _mode in ["focus", "break"] and bool(ws.workspace_settings.get("time_log", true)))
+	visibility_changed.connect(func():
+		if visible:
+			_show_study()
+		_sync_chip()
+	)
+	_show_study()
 	_tick = Timer.new()
 	_tick.wait_time = 0.25
 	_tick.timeout.connect(_on_tick)
@@ -1015,8 +1030,87 @@ func _set_mode(m: String) -> void:
 	_show_laps()
 
 
+# ---- What is left, small in the corner while the window is closed
+
+const StudyLog := preload("res://study_log.gd")
+var _chip: Button
+var _study: VBoxContainer
+
+
+func _sync_chip() -> void:
+	if _chip == null:
+		if not _run:
+			return
+		_chip = Button.new()
+		_chip.focus_mode = Control.FOCUS_NONE
+		_chip.tooltip_text = "Open the timer"
+		_chip.z_index = 2
+		_chip.pressed.connect(func(): ws._open_tool_window("timer"))
+		get_parent().add_child(_chip)
+	_chip.visible = _run and not visible
+	if not _chip.visible:
+		return
+	UiIcons.apply_button_icon(_chip, "timer", 15.0, _clock.text)
+	_chip.add_theme_stylebox_override("normal", ws._make_hud_style(10, 6, 4))
+	_chip.add_theme_stylebox_override("hover", ws._make_hud_style(10, 6, 4))
+	_chip.custom_minimum_size = Vector2(88, 36)
+	_chip.reset_size()
+	_chip.position = Vector2(14.0, get_parent_control().size.y - _chip.size.y - 14.0)
+
+
+# How long you worked today, the last seven days and on which notes
+func _show_study() -> void:
+	if _study == null:
+		return
+	for ch in _study.get_children():
+		ch.queue_free()
+	var l := Label.new()
+	l.text = "Worked today: %s" % StudyLog.say(StudyLog.total(0)) + ("   ·   %d round%s" % [_rounds, "" if _rounds == 1 else "s"] if _rounds > 0 else "")
+	_study.add_child(l)
+	var bars := Control.new()
+	bars.custom_minimum_size.y = 74
+	bars.draw.connect(func():
+		var pal: Dictionary = ws._get_active_theme_def()
+		var most := 60.0 * 30.0
+		for i in 7:
+			most = maxf(most, StudyLog.total(i))
+		var w := bars.size.x / 7.0
+		var f := bars.get_theme_font("font", "Label")
+		for i in 7:
+			var back := 6 - i
+			var h := 48.0 * StudyLog.total(back) / most
+			var r := Rect2(w * i + w * 0.2, 52.0 - h, w * 0.6, maxf(h, 2.0))
+			var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			sb.bg_color = Color(pal["accent"], 1.0 if back == 0 else 0.5)
+			sb.set_corner_radius_all(mini(3, int(pal.get("btn_radius", 6))))
+			bars.draw_style_box(sb, r)
+			var d: int = Time.get_datetime_dict_from_datetime_string(StudyLog.today(back), true)["weekday"]
+			bars.draw_string(f, Vector2(w * i, 68.0), ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d], HORIZONTAL_ALIGNMENT_CENTER, w, 11, Color(pal["text"], 1.0 if back == 0 else 0.6))
+	)
+	_study.add_child(bars)
+	for e: Array in StudyLog.notes(7).filter(func(x: Array) -> bool: return float(x[1]) >= 60.0).slice(0, 4):
+		var h := HBoxContainer.new()
+		var n := Label.new()
+		n.text = str(e[0]).get_file()
+		n.tooltip_text = str(e[0])
+		n.mouse_filter = Control.MOUSE_FILTER_PASS
+		n.clip_text = true
+		n.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		n.add_theme_font_size_override("font_size", 13)
+		n.modulate.a = 0.8
+		h.add_child(n)
+		var t := Label.new()
+		t.text = StudyLog.say(e[1])
+		t.add_theme_font_size_override("font_size", 13)
+		t.modulate.a = 0.8
+		h.add_child(t)
+		_study.add_child(h)
+
+
 func _set_running(on: bool) -> void:
 	_run = on
+	_sync_chip.call_deferred()
 	_go.text = "Pause" if on else "Start"
 	_stamp = Time.get_ticks_msec()
 	if _tick != null:
@@ -1044,7 +1138,16 @@ func _on_tick() -> void:
 		if was == "focus":
 			_rounds += 1
 		_set_mode("break" if was == "focus" else "focus")
-		ws._assist.notify_user("Time for a break" if was == "focus" else "Back to work", "Start", func(): _set_running(true), true)
+		var long: bool = was == "focus" and _rounds % 4 == 0
+		if long:
+			_left = 60.0 * float(ws.workspace_settings.get("long_min", 15))
+		var text := ("Time for a long break" if long else "Time for a break") if was == "focus" else "Back to work"
+		if bool(ws.workspace_settings.get("timer_goes_on", false)):
+			_set_running(true)
+			ws._assist.notify_user(text, "Pause", func(): _set_running(false), false, 8.0)
+		else:
+			ws._assist.notify_user(text, "Start", func(): _set_running(true), true)
+		_show_study()
 	_show_time()
 
 
@@ -1098,6 +1201,8 @@ func _show_time() -> void:
 	var t := "%02d:%02d" % [s / 60, s % 60] if s < 3600 else "%d:%02d:%02d" % [s / 3600, s / 60 % 60, s % 60]
 	if _clock.text != t:
 		_clock.text = t
+		if _chip != null:
+			_sync_chip()
 	_clock.tooltip_text = "%d rounds done" % _rounds if _rounds > 0 else ""
 
 
