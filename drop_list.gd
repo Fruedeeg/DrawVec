@@ -24,7 +24,14 @@ static func take_over(ob: OptionButton, ws: Control) -> void:
 		return
 	ob.set_meta("_drop", Vector2.INF)
 	ob.gui_input.connect(func(ev: InputEvent):
-		if not ev is InputEventMouseButton or ev.button_index != MOUSE_BUTTON_LEFT or ob.get_window() != ws.get_window():
+		if ob.get_window() != ws.get_window():
+			return
+		if ev is InputEventScreenTouch or ev is InputEventScreenDrag:
+			# A button also takes the finger itself and would open the engine's menu on top. The click made
+			# out of the touch comes on its own.
+			ob.accept_event()
+			return
+		if not ev is InputEventMouseButton or ev.button_index != MOUSE_BUTTON_LEFT:
 			return
 		ob.accept_event()
 		if ev.pressed:
