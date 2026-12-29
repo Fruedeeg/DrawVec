@@ -20202,6 +20202,7 @@ func _draw_pdf_pages() -> void:
 				var img_xform := Transform2D(img.rotation, img.rect.get_center())
 				pdf_layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
 				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
@@ -20214,11 +20215,29 @@ func _draw_pdf_pages() -> void:
 					)
 					if view.intersects(tile_world):
 						_draw_pdf_tex_snapped(img.pdf_tile_tex, tile_world, ro, phys_scale)
+				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, 0.0, Vector2(zoom, zoom))
+				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			else:
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
+
+
+# The boxes a PDF wants around its links. The PDF renderers leave them out. Drawn around the middle of the page.
+func _draw_link_boxes(img: NoteImage) -> void:
+	if Tuning.link_boxes < 0.5 or not img.is_pdf_page or img.pdf_global_path == "" or img.rect.size.x * zoom < 260.0:
+		return
+	var got: Variant = PdfLinks.soon(img.pdf_global_path, img.pdf_page_index, _refresh_erase_mask.bind(1))
+	if got == null:
+		return
+	for l: Array in got:
+		if l[3] <= 0.0:
+			continue
+		var u: Rect2 = l[0]
+		var w := maxf(l[3] * img.rect.size.x, 0.8 / zoom)
+		pdf_layer.draw_rect(Rect2((u.position - Vector2(0.5, 0.5)) * img.rect.size, u.size * img.rect.size), l[4], false, w)
 
 
 func _img_tint(img: NoteImage) -> Color:

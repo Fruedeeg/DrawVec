@@ -10,6 +10,8 @@ const SwatchRow := preload("res://swatch_row.gd")
 
 const Sure := preload("res://sure.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
+const UiThemes := preload("res://ui_themes.gd")
+const Tuning := preload("res://tuning.gd")
 
 var asks := false                       # deleting wants a second tap: notes and folders
 var _closing := false
@@ -35,26 +37,31 @@ static func open(host: Control, anchor: Rect2, pal: Dictionary, items: Array, co
 	return s
 
 
-func _build(pal: Dictionary, items: Array, colors: Array, current: String, title: String) -> void:
-	z_index = 120
-	mouse_filter = Control.MOUSE_FILTER_STOP
-	var bg: Color = pal.get("hud_bg", Color(0.12, 0.14, 0.18))
-	var txt: Color = pal.get("text", Color.WHITE)
-	var acc: Color = pal.get("accent", Color(0.42, 0.68, 1.0))
-	var rad := int(pal.get("hud_radius", 10))
-	var brad := int(pal.get("btn_radius", 6))
+## The panel of menus and lists
+static func panel_box(pal: Dictionary) -> StyleBoxFlat:
+	var light := bool(pal.get("is_light", false))
+	var bw := int(pal.get("border_w", 1))
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	sb.bg_color = pal.get("menu_bg", pal.get("hud_bg", Color(0.12, 0.14, 0.18)))
 	sb.border_color = pal.get("border", Color(1, 1, 1, 0.14))
-	sb.set_border_width_all(maxi(1, int(pal.get("border_w", 1))))
-	sb.set_corner_radius_all(rad)
+	sb.set_border_width_all(0 if roundi(Tuning.ui_border) == 1 else maxi(1, bw))
+	UiThemes.set_corners(sb, pal, "hud_corners", int(pal.get("hud_radius", 10)))
 	sb.set_content_margin_all(6)
 	# Themes with a hard shadow keep it here too.
-	var hard: bool = int(pal.get("border_w", 1)) > 1 and int(pal.get("shadow_size", 0)) > 0
-	sb.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, 0.32 if not bool(pal.get("is_light", false)) else 0.16)
-	sb.shadow_size = int(pal["shadow_size"]) if hard else 14
+	var hard: bool = bw > 1 and int(pal.get("shadow_size", 0)) > 0
+	sb.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, minf(0.6, (0.16 if light else 0.32) * Tuning.ui_shadow_ink))
+	sb.shadow_size = int(pal["shadow_size"]) if hard else roundi(14.0 * minf(Tuning.ui_shadow, 2.0))
 	sb.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 4)
-	add_theme_stylebox_override("panel", sb)
+	return sb
+
+
+func _build(pal: Dictionary, items: Array, colors: Array, current: String, title: String) -> void:
+	z_index = 120
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	var txt: Color = pal.get("text", Color.WHITE)
+	var acc: Color = pal.get("accent", Color(0.42, 0.68, 1.0))
+	var brad := int(pal.get("btn_radius", 6))
+	add_theme_stylebox_override("panel", panel_box(pal))
 	draw.connect(func(): preload("res://ui_themes.gd").paint_surface(self, pal))
 	_scroll = ScrollContainer.new()
 	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -94,7 +101,7 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 		var b := Button.new()
 		b.focus_mode = Control.FOCUS_NONE
 		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		b.custom_minimum_size = Vector2(212, 42 if UiIcons.touch_ui() else 36)
+		b.custom_minimum_size = Vector2(212, Tuning.height(Tuning.row_height) if Tuning.height(Tuning.row_height) > 0.0 else (42.0 if UiIcons.touch_ui() else 36.0))
 		b.add_theme_font_size_override("font_size", 15)
 		b.add_theme_constant_override("h_separation", 12)
 		UiIcons.apply_button_icon(b, it[1], 18.0, it[2])
@@ -103,8 +110,8 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 		plain.content_margin_right = 14
 		b.add_theme_stylebox_override("normal", plain)
 		var hov := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		hov.bg_color = Color(acc, 0.2)
-		hov.set_corner_radius_all(brad)
+		hov.bg_color = UiThemes.shade(pal, 1.6, true)
+		UiThemes.set_corners(hov, pal, "btn_corners", mini(brad, 16))
 		hov.content_margin_left = 10
 		hov.content_margin_right = 14
 		b.add_theme_stylebox_override("hover", hov)

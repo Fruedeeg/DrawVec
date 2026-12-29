@@ -1092,6 +1092,7 @@ func _pdf(p: VBoxContainer) -> void:
 
 	var tx := card(p, "Text in PDFs")
 	tune(tx, "pdf_links")
+	tune(tx, "link_boxes")
 	tune(tx, "lasso_text")
 	tune(tx, "hl_text")
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
@@ -1508,6 +1509,9 @@ func _set_tune(key: String, v: float) -> void:
 			ws.restyle_sliders()
 			sync()
 		, 0.05)
+	elif key == "link_boxes":
+		for cv: InkCanvas in ws.canvases:
+			cv._refresh_erase_mask(1)
 	elif key.begins_with("nb_"):
 		ws.notes_manager.look_changed()
 	elif key.get_slice("_", 0) in ["ui", "toggle", "field", "sl", "sb", "row"]:
@@ -1698,25 +1702,33 @@ func _adv_tools(p: VBoxContainer) -> void:
 ## What isn't named is as in the theme.
 const READY_LOOKS := [
 	["As in the Theme", {}, "Nothing changed.", "Calm"],
-	["Clean", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_ch_tint": 0.22, "ui_lines": 0.4, "ui_shadow": 0.6, "ui_card": 0.5, "ui_pattern": 0.0}, "No outlines, hardly any lines."],
-	["Flat", {"ui_btn": 1, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 0.0, "ui_ch_fill": 0.7, "ui_lines": 0.6, "ui_tab": 1, "toggle_look": 1}, "Plain areas of color without shadows."],
-	["Quiet", {"ui_sat": 0.35, "ui_border_ink": 0.6, "ui_shadow": 0.5, "ui_lines": 0.5, "ui_pattern": 0.3, "ui_ch_tint": 0.16, "ui_ch_line": 2, "toggle_look": 6, "toggle_sat": 0.5, "field_sat": 0.5}, "Muted colors that stay in the background."],
-	["Lines", {"ui_btn": 2, "ui_border": 2, "ui_shadow": 0.0, "ui_solid_btn": 0.3, "ui_ch_line": 3, "ui_tab": 3, "toggle_look": 6, "toggle_back": 0.0, "field_num": 2}, "Thin outlines, underlined selection."],
-	["Mono", {"ui_sat": 0.0, "ui_pattern": 0.0, "ui_ch_tint": 0.1, "ui_ch_rim": 2, "toggle_sat": 0.0, "field_sat": 0.0, "ui_shadow": 0.5}, "Gray, with color only where something is on."],
-	["Soft", {"ui_round": 1.8, "ui_btn": 3, "ui_border": 1, "ui_shadow": 1.8, "ui_shadow_ink": 0.7, "ui_tab": 5, "ui_ch_fill": 0.7, "sl_thick": 10, "ui_gap": 1.1}, "Round buttons and gentle shadows.", "Round"],
-	["Bubbly", {"ui_round": 2.8, "ui_btn": 3, "ui_border": 1, "ui_pad": 1.25, "ui_gap": 1.15, "ui_ch_fill": 0.85, "ui_tab": 5, "ui_bold": 0.2, "sl_thick": 12, "sl_knob": 1.3, "ui_shadow": 1.4, "ui_shadow_ink": 0.6, "toggle_size": 1.1}, "As round as it gets, a bit larger."],
-	["Floating", {"ui_round": 1.6, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 2.8, "ui_shadow_ink": 0.8, "ui_ch_fill": 0.55, "ui_solid_btn": 0.4, "ui_tab": 1}, "Windows hover over the page."],
-	["Glass", {"ui_solid": 0.72, "ui_solid_bar": 0.6, "ui_solid_menu": 0.9, "ui_solid_btn": 0.5, "ui_round": 1.5, "ui_shadow": 1.6, "ui_ch_tint": 0.22, "ui_ch_rim": 1}, "The page shines through."],
-	["Sharp", {"ui_round": 0.0, "ui_border": 2, "ui_border_btn": 2, "ui_shadow": 0.0, "ui_ch_rim": 2, "ui_tab": 1, "toggle_look": 4}, "Square with thin outlines.", "Strong"],
-	["Bold", {"ui_bold": 0.35, "ui_icon_line": 1.3, "ui_border": 3, "ui_border_ink": 1.6, "ui_contrast": 0.5, "ui_ch_fill": 0.7, "sl_thick": 10, "sl_knob": 1.2}, "Thick lines and heavy text."],
-	["High Contrast", {"ui_contrast": 1.0, "ui_border": 3, "ui_border_btn": 3, "ui_border_ink": 2.0, "ui_bold": 0.25, "ui_icon_line": 1.25, "ui_shadow": 0.0, "ui_ch_fill": 0.8, "ui_ch_rim": 2, "toggle_look": 4, "toggle_back": 1.6, "field_back": 1.6, "field_num": 3}, "Easy to read in bright light."],
-	["Vivid", {"ui_tint": 0.2, "ui_sat": 1.5, "ui_ch_fill": 0.9, "toggle_look": 3, "toggle_back": 1.4, "toggle_sat": 1.8, "field_back": 1.4, "field_sat": 1.8}, "Lots of the accent color."],
-	["Tinted", {"ui_tint": 0.35, "ui_border_ink": 0.7, "ui_ch_tint": 0.3, "ui_ch_rim": 1, "toggle_look": 1}, "Everything in shades of the accent color."],
-	["Retro", {"ui_btn": 5, "ui_round": 0.0, "ui_border": 2, "ui_shadow": 0.0, "ui_tab": 2, "ui_ch_tint": 0.26, "ui_ch_line": 2, "toggle_look": 2, "sl_knob_look": 3}, "Raised buttons and check boxes."],
-	["Compact", {"ui_gap": 0.6, "ui_pad": 0.7, "ui_text": 0.9, "row_height": 26, "ui_tab_h": -5, "ui_tab_text": 13, "toggle_size": 0.85}, "Fits more on the screen.", "Size"],
-	["Studio", {"slider_field": 1, "field_h": 22, "row_height": 24, "ui_round": 0.6, "ui_gap": 0.6, "ui_pad": 0.75, "ui_text": 0.9, "ui_tab_h": -5, "ui_tab_text": 13, "ui_ch_fill": 0.6, "ui_shadow": 0.6, "toggle_look": 2, "toggle_side": 1, "toggle_size": 0.85, "sb_width": 5}, "Dense, with sliders as fields, like in Blender."],
-	["Roomy", {"ui_gap": 1.4, "ui_pad": 1.4, "row_height": 44, "ui_tab_h": 6, "ui_text": 1.05, "toggle_size": 1.1}, "More space for fingers."],
-	["Large", {"ui_text": 1.25, "ui_icon": 1.2, "ui_bold": 0.15, "row_height": 46, "ui_gap": 1.2, "ui_pad": 1.2, "ui_tab_h": 6, "toggle_size": 1.25, "sl_knob": 1.3, "sl_thick": 8}, "Large text and icons."],
+	["Clean", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_ch_tint": 0.22, "ui_lines": 0.4, "ui_shadow": 0.6, "ui_card": 0.5, "ui_pattern": 0.0, "toggle_look": 1, "toggle_back": 0.5, "field_back": 0.8, "sb_width": 4, "sb_ink": 0.7}, "No outlines, hardly any lines."],
+	["Flat", {"ui_btn": 1, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 0.0, "ui_ch_fill": 0.7, "ui_lines": 0.6, "ui_tab": 1, "ui_pattern": 0.0, "toggle_look": 1, "sl_knob_look": 2}, "Plain areas of color without shadows."],
+	["Zen", {"ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_shadow": 0.3, "ui_lines": 0.0, "ui_card": 0.0, "ui_pattern": 0.0, "ui_ch_line": 2, "ui_ch_ink": 0.8, "ui_tab": 3, "ui_bold": -0.1, "ui_icon_line": 0.85, "ui_gap": 1.15, "ui_row_gap": 10, "toggle_look": 6, "toggle_back": 0.0, "toggle_size": 0.9, "field_back": 0.5, "field_sat": 0.5, "sl_thick": 3, "sl_knob_look": 2, "sl_knob": 0.8, "sb_width": 3, "sb_ink": 0.5}, "Only words and icons. The rest steps back."],
+	["Quiet", {"ui_sat": 0.35, "ui_border_ink": 0.6, "ui_shadow": 0.5, "ui_lines": 0.5, "ui_pattern": 0.3, "ui_ch_tint": 0.16, "ui_ch_line": 2, "toggle_look": 6, "toggle_sat": 0.5, "toggle_back": 0.7, "field_sat": 0.5, "field_back": 0.8, "sl_thick": 4, "sb_ink": 0.6}, "Muted colors that stay in the background."],
+	["Lines", {"ui_btn": 2, "ui_border": 2, "ui_shadow": 0.0, "ui_solid_btn": 0.3, "ui_ch_line": 3, "ui_tab": 3, "toggle_look": 6, "toggle_back": 0.0, "field_num": 2, "field_back": 0.6, "sl_thick": 3, "sl_knob_look": 1, "ui_row_gap": 8}, "Thin outlines, underlined selection."],
+	["Mono", {"ui_sat": 0.0, "ui_pattern": 0.0, "ui_ch_tint": 0.1, "ui_ch_rim": 2, "toggle_look": 2, "toggle_sat": 0.0, "field_sat": 0.0, "ui_shadow": 0.5}, "Gray, with color only where something is on."],
+	["Editorial", {"ui_round": 0.3, "ui_border": 1, "ui_border_btn": 1, "ui_solid_btn": 0.0, "ui_shadow": 0.8, "ui_lines": 1.8, "ui_card": 0.3, "ui_pattern": 0.0, "ui_text": 1.05, "ui_track": 0.5, "ui_bold": 0.1, "ui_icon_line": 0.8, "ui_ch_line": 3, "ui_tab": 3, "ui_tab_gap": 14, "ui_gap": 1.2, "ui_row_gap": 12, "toggle_look": 2, "toggle_back": 0.0, "field_back": 0.6, "sl_thick": 2, "sl_knob_look": 4}, "Airy like a magazine, with fine lines."],
+	["Soft", {"ui_round": 1.8, "ui_btn": 3, "ui_border": 1, "ui_shadow": 1.8, "ui_shadow_ink": 0.7, "ui_tab": 5, "ui_ch_fill": 0.7, "sl_thick": 10, "ui_gap": 1.1, "ui_row_gap": 8, "toggle_flush": 1, "sb_width": 8}, "Round buttons and gentle shadows.", "Round"],
+	["Bubbly", {"ui_round": 2.8, "ui_btn": 3, "ui_border": 1, "ui_pad": 1.25, "ui_gap": 1.15, "ui_row_gap": 9, "ui_ch_fill": 0.85, "ui_tab": 5, "ui_tab_h": 4, "ui_bold": 0.2, "ui_press": 2.0, "sl_thick": 12, "sl_knob": 1.3, "ui_shadow": 1.4, "ui_shadow_ink": 0.6, "toggle_size": 1.1, "sb_width": 9}, "As round as it gets, a bit larger."],
+	["Pebble", {"ui_round": 2.2, "ui_btn": 4, "ui_border": 1, "ui_border_btn": 1, "ui_sat": 0.7, "ui_shadow": 1.2, "ui_shadow_ink": 0.5, "ui_card": 1.6, "ui_ch_tint": 0.28, "ui_ch_rim": 2, "ui_ch_ink": 0.7, "ui_tab": 5, "ui_gap": 1.1, "ui_row_gap": 10, "toggle_look": 5, "toggle_back": 1.3, "toggle_sat": 0.7, "field_back": 1.3, "field_sat": 0.7, "sl_thick": 8, "sl_knob_look": 2}, "Smooth stones: matte, soft and evenly spaced."],
+	["Floating", {"ui_round": 1.6, "ui_border": 1, "ui_border_btn": 1, "ui_shadow": 2.8, "ui_shadow_ink": 0.8, "ui_ch_fill": 0.55, "ui_solid_btn": 0.4, "ui_tab": 1, "ui_tab_top": 4, "ui_tab_room": 6, "ui_card": 0.6}, "Windows hover over the page."],
+	["Glass", {"ui_solid": 0.72, "ui_solid_bar": 0.6, "ui_solid_menu": 0.9, "ui_solid_btn": 0.5, "ui_round": 1.5, "ui_shadow": 1.6, "ui_card": 0.4, "ui_ch_tint": 0.22, "ui_ch_rim": 1, "toggle_look": 1, "toggle_back": 0.6, "field_back": 0.7, "ui_pattern": 0.0}, "The page shines through."],
+	["Sharp", {"ui_round": 0.0, "ui_border": 2, "ui_border_btn": 2, "ui_shadow": 0.0, "ui_ch_rim": 2, "ui_tab": 1, "toggle_look": 4, "sl_knob_look": 3, "ui_row_gap": 4, "field_num": 2}, "Square with thin outlines.", "Strong"],
+	["Bold", {"ui_bold": 0.35, "ui_icon_line": 1.3, "ui_border": 3, "ui_border_ink": 1.6, "ui_contrast": 0.5, "ui_ch_fill": 0.7, "ui_lines": 1.6, "sl_thick": 10, "sl_knob": 1.2, "toggle_size": 1.1, "toggle_back": 1.4, "field_back": 1.4}, "Thick lines and heavy text."],
+	["Poster", {"ui_btn": 6, "ui_round": 0.8, "ui_border": 4, "ui_border_btn": 3, "ui_border_ink": 2.0, "ui_bold": 0.45, "ui_icon_line": 1.4, "ui_sat": 1.4, "ui_ch_fill": 0.8, "ui_tab": 1, "ui_tab_room": 8, "ui_gap": 1.1, "ui_row_gap": 10, "ui_press": 1.6, "toggle_look": 3, "toggle_back": 1.3, "field_back": 1.4, "field_sat": 1.4, "sl_thick": 12, "sl_knob_look": 3, "sl_knob": 1.2}, "Buttons that pop off the page."],
+	["High Contrast", {"ui_contrast": 1.0, "ui_border": 3, "ui_border_btn": 3, "ui_border_ink": 2.0, "ui_bold": 0.25, "ui_icon_line": 1.25, "ui_shadow": 0.0, "ui_pattern": 0.0, "ui_ch_fill": 0.8, "ui_ch_rim": 2, "ui_row_gap": 8, "toggle_look": 4, "toggle_back": 1.6, "field_back": 1.6, "field_num": 3, "sb_width": 9, "sb_ink": 2.0}, "Easy to read in bright light."],
+	["Vivid", {"ui_tint": 0.2, "ui_sat": 1.5, "ui_ch_fill": 0.9, "toggle_look": 3, "toggle_back": 1.4, "toggle_sat": 1.8, "field_back": 1.4, "field_sat": 1.8, "sl_thick": 9, "ui_bold": 0.1}, "Lots of the accent color."],
+	["Neon", {"ui_round": 0.7, "ui_tint": 0.12, "ui_sat": 1.6, "ui_light": -0.08, "ui_contrast": 0.25, "ui_btn": 2, "ui_border": 2, "ui_border_btn": 2, "ui_border_ink": 1.8, "ui_solid_btn": 0.35, "ui_shadow": 2.2, "ui_ch_tint": 0.14, "ui_ch_rim": 2, "ui_tab": 4, "ui_track": 0.25, "toggle_look": 5, "toggle_back": 0.7, "toggle_sat": 2.0, "field_back": 0.8, "field_sat": 2.2, "field_num": 1, "sl_thick": 3, "sl_knob_look": 1}, "Glowing lines, best in dark mode."],
+	["Tinted", {"ui_tint": 0.35, "ui_border_ink": 0.7, "ui_ch_tint": 0.3, "ui_ch_rim": 1, "toggle_look": 1, "toggle_sat": 1.5, "field_sat": 1.5, "ui_card": 1.3}, "Everything in shades of the accent color."],
+	["Retro", {"ui_btn": 5, "ui_round": 0.0, "ui_border": 2, "ui_shadow": 0.0, "ui_tab": 2, "ui_ch_tint": 0.26, "ui_ch_line": 2, "ui_row_gap": 4, "toggle_look": 2, "toggle_side": 1, "toggle_back": 0.0, "field_num": 2, "sl_knob_look": 4, "sb_width": 12, "sb_ink": 1.5}, "Raised buttons and check boxes."],
+	["Terminal", {"ui_round": 0.0, "ui_btn": 2, "ui_border": 2, "ui_border_btn": 2, "ui_border_ink": 1.3, "ui_solid_btn": 0.2, "ui_shadow": 0.0, "ui_sat": 0.5, "ui_pattern": 0.0, "ui_card": 0.4, "ui_track": 1.0, "ui_text": 0.95, "ui_icon_line": 0.9, "ui_ch_fill": 0.9, "ui_tab": 4, "ui_tab_text": 13, "ui_row_gap": 4, "toggle_look": 4, "toggle_side": 2, "toggle_back": 0.0, "slider_field": 1, "slider_arrows": 3, "slider_signs": 1, "field_back": 0.7, "field_sat": 0.4, "field_num": 2, "sb_width": 4}, "Square, spaced letters, plus and minus."],
+	["Compact", {"ui_gap": 0.6, "ui_pad": 0.7, "ui_text": 0.9, "ui_row_gap": 4, "row_height": 26, "ui_tab_h": -5, "ui_tab_text": 13, "ui_tab_gap": 5, "toggle_size": 0.85, "sl_knob": 0.85, "sl_thick": 5, "sb_width": 5}, "Fits more on the screen.", "Size"],
+	["Studio", {"slider_field": 1, "slider_arrows": 1, "slider_signs": 0, "slider_bar": 1, "field_h": 24, "toggle_h": 24, "row_height": 24, "ui_round": 0.6, "ui_gap": 0.6, "ui_pad": 0.75, "ui_text": 0.9, "ui_row_gap": 3, "ui_tab_h": -5, "ui_tab_text": 13, "ui_tab_gap": 4, "ui_ch_fill": 0.6, "ui_shadow": 0.6, "toggle_look": 2, "toggle_side": 1, "toggle_size": 0.85, "toggle_back": 0.0, "sb_width": 5}, "Dense, with sliders as fields, like in Blender."],
+	["Control Panel", {"slider_field": 1, "slider_arrows": 2, "slider_signs": 1, "slider_bar": 1, "field_h": 34, "toggle_h": 34, "row_height": 34, "field_num": 1, "field_back": 1.3, "toggle_look": 4, "toggle_back": 1.3, "toggle_flush": 1, "ui_round": 0.8, "ui_btn": 5, "ui_ch_fill": 0.65, "ui_card": 1.5, "ui_row_gap": 6, "ui_shadow": 1.2, "ui_tab": 1}, "Fields with large buttons on both sides."],
+	["Roomy", {"ui_gap": 1.4, "ui_pad": 1.4, "row_height": 44, "ui_row_gap": 10, "ui_tab_h": 6, "ui_text": 1.05, "toggle_size": 1.1, "sl_thick": 7, "sl_knob": 1.15}, "More space for fingers."],
+	["Thumbs", {"slider_field": 1, "slider_arrows": 2, "slider_signs": 0, "slider_bar": 1, "field_h": 48, "toggle_h": 48, "row_height": 48, "field_text": 1.1, "ui_round": 1.4, "ui_gap": 1.2, "ui_pad": 1.35, "ui_row_gap": 10, "ui_text": 1.05, "ui_icon": 1.1, "ui_tab_h": 8, "ui_ch_fill": 0.65, "ui_border": 1, "ui_press": 1.6, "toggle_size": 1.25, "sb_width": 10}, "Tall fields and buttons, made for a tablet."],
+	["Large", {"ui_text": 1.25, "ui_icon": 1.2, "ui_bold": 0.15, "row_height": 46, "ui_gap": 1.2, "ui_pad": 1.2, "ui_row_gap": 9, "ui_tab_h": 6, "ui_tab_text": 18, "toggle_size": 1.25, "sl_knob": 1.3, "sl_thick": 8, "sb_width": 9}, "Large text and icons."],
 ]
 ## The parts selected buttons can be put together from: key, name, where it starts, least value.
 const CHOSEN := [["ui_ch_fill", "Filled", 0.7, 0.05], ["ui_ch_tint", "Tinted", 0.22, 0.02], ["ui_ch_rim", "Outlined", 2.0, 1.0], ["ui_ch_line", "Underlined", 3.0, 1.0]]
@@ -1736,8 +1748,12 @@ const LOOK_CARDS := [
 ]
 
 
+## How fields are used. A look leaves these alone unless it is about them.
+const FIELD_KEYS := ["slider_arrows", "slider_signs", "slider_bar"]
+
+
 static func look_keys() -> Array:
-	var out: Array = []
+	var out: Array = FIELD_KEYS.duplicate()
 	for c: Array in LOOK_CARDS:
 		out.append_array(c[1])
 	return out
@@ -1745,7 +1761,7 @@ static func look_keys() -> Array:
 
 # Sliders stay lines or fields unless the look says otherwise.
 static func _wants(look: Dictionary, key: String) -> float:
-	return float(look.get(key, Tuning.now(key) if key == "slider_field" else Tuning.usual(key)))
+	return float(look.get(key, Tuning.now(key) if key == "slider_field" or key in FIELD_KEYS else Tuning.usual(key)))
 
 
 static func _look_now() -> int:
@@ -1755,18 +1771,19 @@ static func _look_now() -> int:
 	return -1
 
 
-var _fields_before := 0.0                # whether sliders were fields before a look changed that
+var _fields_before := {}                 # whether sliders were fields and how they were used, before a look changed that
 
 
 func _start_from(i: int) -> void:
 	var was := {}
 	var from := _look_now()
 	var next: Dictionary = (READY_LOOKS[i][1] as Dictionary).duplicate()
-	var had: bool = from >= 0 and (READY_LOOKS[from][1] as Dictionary).has("slider_field")
-	if next.has("slider_field") and not had:
-		_fields_before = Tuning.slider_field
-	elif had and not next.has("slider_field"):
-		next["slider_field"] = _fields_before
+	for k: String in ["slider_field"] + FIELD_KEYS:
+		var had: bool = from >= 0 and (READY_LOOKS[from][1] as Dictionary).has(k)
+		if next.has(k) and not had:
+			_fields_before[k] = Tuning.now(k)
+		elif had and not next.has(k):
+			next[k] = _fields_before.get(k, Tuning.usual(k))
 	var mine: bool = from < 0 and (str(_v("own_theme", "")) == "" or ws.own_themes.changed())
 	for k: String in look_keys():
 		was[k] = Tuning.now(k)
@@ -1786,10 +1803,13 @@ func _ready_looks(p: VBoxContainer) -> void:
 	var o := OptionButton.new()
 	o.focus_mode = Control.FOCUS_NONE
 	o.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var subs := {}
 	for i in READY_LOOKS.size():
 		if (READY_LOOKS[i] as Array).size() > 3:
 			o.add_separator(READY_LOOKS[i][3])
 		o.add_item(READY_LOOKS[i][0], i)
+		subs[o.item_count - 1] = READY_LOOKS[i][2]
+	o.set_meta("subs", subs)
 	h.add_child(o)
 	var about := Label.new()
 	about.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART

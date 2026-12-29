@@ -8041,6 +8041,7 @@ const SETTINGS_ICONS := {
 const SETTINGS_GROUPS := {"Appearance": "Look", "Pen & Eraser": "Writing", "Selection & Layers": "Editing", "General": "App"}
 const SettingsPages := preload("res://settings_pages.gd")
 const FileBox := preload("res://file_box.gd")
+const DropList := preload("res://drop_list.gd")
 var _settings_pages: SettingsPages
 const OwnThemes := preload("res://own_themes.gd")
 var own_themes := OwnThemes.new(self)
@@ -10047,6 +10048,15 @@ func _apply_ui_theme_and_icons() -> void:
 			var sph := sb_pop_h as StyleBoxFlat
 			sph.bg_color = btn_hover
 			sph.set_corner_radius_all(btn_rad)
+		# The engine's own menus are only left in a few places. A tick instead of dots.
+		var none := ImageTexture.create_from_image(Image.create_empty(1, 1, false, Image.FORMAT_RGBA8))
+		for ik: String in ["radio_checked", "checked", "radio_checked_disabled", "checked_disabled"]:
+			theme.set_icon(ik, "PopupMenu", UiIcons.get_icon("check", 14.0))
+		for ik: String in ["radio_unchecked", "unchecked", "radio_unchecked_disabled", "unchecked_disabled"]:
+			theme.set_icon(ik, "PopupMenu", none)
+		theme.set_color("font_separator_color", "PopupMenu", Color(txt_col, 0.6))
+		theme.set_font_size("font_separator_size", "PopupMenu", 12)
+		theme.set_font_size("font_size", "PopupMenu", roundi(UiIcons.body_text() * Tuning.ui_text))
 
 		var sharp_widgets := (btn_rad <= 2)
 		var w_aa := 1.0 if not sharp_widgets else 0.0
@@ -10619,6 +10629,8 @@ func _on_any_node_added(n: Node) -> void:
 		_to_fit.append(n)
 		if _to_fit.size() == 1:
 			_fit_new.call_deferred()
+	if n is OptionButton:
+		DropList.take_over(n, self)
 	if n is BaseButton:
 		var row := n.get_parent()
 		if (row is HBoxContainer or row is HFlowContainer or row is GridContainer) and not row.has_meta("btn_row"):

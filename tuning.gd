@@ -76,6 +76,7 @@ static var tap_texts := 0.0
 static var tap_strokes := 0.0
 static var hold_list := 1.0
 static var pdf_links := 1.0
+static var link_boxes := 1.0
 static var sys_files := 1.0
 static var timer_shown := 1.0
 static var timer_size := 1.0
@@ -271,6 +272,7 @@ const ALL := {
 	"hl_text": [1.0, 0.0, 1.0, 1.0, "Highlighter Follows Text in PDFs", "on", "A mark along a line of text becomes straight and as tall as the letters"],
 	"lasso_text": [1.0, 0.0, 1.0, 1.0, "Lasso Selects Text in PDFs", "on", "Circle text to select it. Tap a highlight to select it, tap twice for a word, three times for a line"],
 	"pdf_links": [1.0, 0.0, 1.0, 1.0, "Links Can Be Tapped", "on", "With a finger, or with the lasso and Select Text. On a computer also with Ctrl and a click"],
+	"link_boxes": [1.0, 0.0, 1.0, 1.0, "Boxes Around Links", "on", "In PDFs that have them"],
 	"version_keep": [60.0, 0.0, 300.0, 10.0, "Older Versions per Note", "", "0 keeps none. The oldest go first"],
 	"share_paper": [0.0, 0.0, 1.0, 1.0, "Selection with Paper", "on", "Otherwise the picture is transparent. The share box always takes the paper along"],
 	"share_light": [1.0, 0.0, 1.0, 1.0, "Always on Light Paper", "on", ""],

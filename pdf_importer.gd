@@ -68,6 +68,9 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 		"-W", str(pw), "-H", str(ph),
 		global_path, prefix
 	])
+	if load("res://pdf_links.gd").only_links(global_path, page_index):
+		# The boxes around links are drawn on top at every zoom, see _draw_link_boxes in ink_canvas.gd.
+		args.insert(0, "-hide-annotations")
 	var out: Array = []
 	var rc := OS.execute("pdftoppm", args, out, true)
 	var img: Image = Image.load_from_file(out_png) if (rc == 0 and FileAccess.file_exists(out_png)) else null
@@ -135,7 +138,9 @@ static func clear_static_caches() -> void:
 	var keys := _docs.keys()
 	_docs.clear()
 	_outline_cache.clear()
+	_rx_mutex.lock()
 	_rx_cache.clear()
+	_rx_mutex.unlock()
 	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
 		for k in keys:
@@ -493,12 +498,18 @@ static func peek_pdf_title(global_path: String) -> String:
 	return title.strip_edges()
 
 
+static var _rx_mutex := Mutex.new()
+
+
 static func _get_rx(pattern: String) -> RegEx:
+	# Links are read in the background, so two threads may ask at once.
+	_rx_mutex.lock()
 	var rx: RegEx = _rx_cache.get(pattern, null)
 	if rx == null:
 		rx = RegEx.new()
 		rx.compile(pattern)
 		_rx_cache[pattern] = rx
+	_rx_mutex.unlock()
 	return rx
 
 
@@ -619,8 +630,10 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 	return out_items
 
 
-## The links of a page: [[Rect2 0..1, address or page number (int), how far down the page 0..1]]
-static func page_links(b: Dictionary, page: int) -> Array:
+## The links of a page: [[Rect2 0..1, address or page number (int) or null, how far down the page 0..1,
+## how thick its box is as a part of the page width, color of the box]]
+## `more` gets "others" when there are notes, highlights and the like on the page as well.
+static func page_links(b: Dictionary, page: int, more := {}) -> Array:
 	var out: Array = []
 	var order: Array = b["pages"]
 	if page < 0 or page >= order.size():
@@ -643,6 +656,7 @@ static func page_links(b: Dictionary, page: int) -> Array:
 	for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(refs):
 		var a := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, int(m.get_string(1))))
 		if a.find("/Link") == -1:
+			more["others"] = true
 			continue
 		var rm := _get_rx("/Rect\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)").search(a)
 		if rm == null:
@@ -655,6 +669,8 @@ static func page_links(b: Dictionary, page: int) -> Array:
 			90: u = Rect2(1.0 - u.end.y, u.position.x, u.size.y, u.size.x)
 			180: u = Rect2(1.0 - u.end.x, 1.0 - u.end.y, u.size.x, u.size.y)
 			270: u = Rect2(u.position.y, 1.0 - u.end.x, u.size.y, u.size.x)
+		var line := _link_box(a)
+		line[0] /= box.size.x if posmod(turn, 180) == 0 else box.size.y
 		var act := a
 		var act_id := _pdf_ref_for_key(a, "A")
 		if act_id > 0:
@@ -663,13 +679,34 @@ static func page_links(b: Dictionary, page: int) -> Array:
 		if um != null:
 			var url := um.get_string(1).replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip_edges()
 			if url != "":
-				out.append([u, url, 0.0])
+				out.append([u, url, 0.0] + line)
 			continue
 		var to := _resolve_outline_page_ctx(ctx, a, b["index"], b["dests"])
-		if to < 0:
-			continue
-		out.append([u, to, _dest_down(ctx, a + " " + act, b, to)])
+		out.append(([u, to, _dest_down(ctx, a + " " + act, b, to)] if to >= 0 else [u, null, 0.0]) + line)
 	return out
+
+
+# How the box around a link looks: [thickness, color], 0 for none
+static func _link_box(a: String) -> Array:
+	var cm := _get_rx("/C\\s*\\[([^\\]]*)\\]").search(a)
+	var n := cm.get_string(1).split(" ", false) if cm != null else PackedStringArray()
+	if n.is_empty():
+		return [0.0, Color.BLACK]
+	var wide := 1.0
+	var bm := _get_rx("/Border\\s*\\[\\s*[-\\d.]+\\s+[-\\d.]+\\s+([-\\d.]+)").search(a)
+	if bm != null:
+		wide = float(bm.get_string(1))
+	var wm := _get_rx("/BS\\s*<<[^>]*/W\\s+([\\d.]+)").search(a)
+	if wm != null:
+		wide = float(wm.get_string(1))
+	var col := Color.BLACK
+	match n.size():
+		1: col = Color(float(n[0]), float(n[0]), float(n[0]))
+		3: col = Color(float(n[0]), float(n[1]), float(n[2]))
+		4:
+			var k := 1.0 - float(n[3])
+			col = Color((1.0 - float(n[0])) * k, (1.0 - float(n[1])) * k, (1.0 - float(n[2])) * k)
+	return [clampf(wide, 0.0, 12.0), col]
 
 
 # Something a page has itself or takes over from the group of pages it is in

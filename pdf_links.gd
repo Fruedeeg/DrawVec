@@ -5,7 +5,9 @@ const Tuning := preload("res://tuning.gd")
 
 static var _lock := Mutex.new()
 static var _files := {}                  # path: what is needed to find the links of a page
-static var _pages := {}                  # "path|page": [[Rect2 0..1, address or page (int), how far down it 0..1]]
+static var _pages := {}                  # "path|page": what page_links in pdf_importer.gd returns
+static var _others := {}                 # "path|page" of pages with other notes than links
+static var _asked := {}                  # "path|page" that are being read
 
 
 ## The links on a page. Works from any thread.
@@ -19,10 +21,42 @@ static func of(path: String, page: int) -> Array:
 			_files[path] = PDFImporter.open_basics(path)
 		if _pages.size() > 2000:
 			_pages.clear()
-		_pages[key] = PDFImporter.page_links(_files[path], page) if not (_files[path] as Dictionary).is_empty() else []
+		var more := {}
+		_pages[key] = PDFImporter.page_links(_files[path], page, more) if not (_files[path] as Dictionary).is_empty() else []
+		if more.has("others"):
+			_others[key] = true
 	var got: Array = _pages[key]
 	_lock.unlock()
 	return got
+
+
+## The same without waiting: null while the page is still being read, and `then` is called afterwards.
+static func soon(path: String, page: int, then: Callable) -> Variant:
+	var key := "%s|%d" % [path, page]
+	var got: Variant = null
+	if _lock.try_lock():
+		got = _pages.get(key)
+		_lock.unlock()
+	if got == null and not _asked.has(key):
+		_asked[key] = true
+		WorkerThreadPool.add_task(func():
+			of(path, page)
+			(func():
+				_asked.erase(key)
+				if then.is_valid():
+					then.call()
+			).call_deferred()
+		)
+	return got
+
+
+## Whether a page has links and no other notes. Works from any thread.
+static func only_links(path: String, page: int) -> bool:
+	var any := not of(path, page).is_empty()
+	_lock.lock()
+	any = any and not _others.has("%s|%d" % [path, page])
+	_lock.unlock()
+	return any
 
 
 static func forget() -> void:
@@ -43,7 +77,7 @@ static func at(c: Control, w: Vector2) -> Array:
 		for l: Array in of(img.pdf_global_path, img.pdf_page_index):
 			var u: Rect2 = l[0]
 			var r := Rect2(img.rect.position + u.position * img.rect.size, u.size * img.rect.size)
-			if r.grow(near).has_point(w):
+			if l[1] != null and r.grow(near).has_point(w):
 				return [l[1], l[2], r, img]
 		return []
 	return []

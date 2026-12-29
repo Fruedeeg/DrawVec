@@ -45,7 +45,7 @@ func active() -> Dictionary:
 func clean(look: Dictionary) -> Dictionary:
 	var base := str(look.get("base", ""))
 	var acc := str(look.get("accent", ""))
-	var out := {"base": base if base in ws.UI_THEME_IDS else "midnight", "accent": acc if Color.html_is_valid(acc) else "", "tuning": {}}
+	var out := {"base": base if base in ws.UI_THEME_IDS else "midnight", "accent": acc if Color.html_is_valid(acc) else "", "tuning": {}, "full": bool(look.get("full", false))}
 	var t: Variant = Tuning.upgrade(look.get("tuning"))
 	for k: String in SettingsPages.look_keys():
 		if t is Dictionary and t.has(k) and typeof(t[k]) in [TYPE_FLOAT, TYPE_INT] and is_finite(float(t[k])):
@@ -61,7 +61,7 @@ func clean(look: Dictionary) -> Dictionary:
 ## The look as it is right now.
 func now() -> Dictionary:
 	var st: Dictionary = ws.workspace_settings
-	var look := {"base": str(st.get("ui_theme", "midnight")), "accent": accent(), "tuning": st.get("tuning", {})}
+	var look := {"base": str(st.get("ui_theme", "midnight")), "accent": accent(), "tuning": st.get("tuning", {}), "full": true}
 	for k: String in EXTRAS:
 		look[k] = st.get(k, EXTRAS[k])
 	return clean(look)
@@ -71,8 +71,12 @@ static func same(a: Dictionary, b: Dictionary) -> bool:
 	for k: String in ["base", "accent"] + EXTRAS.keys():
 		if a.get(k) != b.get(k):
 			return false
-	var x: Dictionary = a["tuning"]
-	var y: Dictionary = b["tuning"]
+	var x: Dictionary = (a["tuning"] as Dictionary).duplicate()
+	var y: Dictionary = (b["tuning"] as Dictionary).duplicate()
+	if not (bool(a.get("full", false)) and bool(b.get("full", false))):
+		for k: String in SettingsPages.FIELD_KEYS:
+			x.erase(k)
+			y.erase(k)
 	return x.size() == y.size() and x.keys().all(func(k: String) -> bool: return y.has(k) and is_equal_approx(float(x[k]), float(y[k])))
 
 
@@ -260,6 +264,9 @@ func _put(look: Dictionary) -> void:
 	var st: Dictionary = ws.workspace_settings
 	var stored: Dictionary = (st.get("tuning", {}) as Dictionary).duplicate()
 	for k: String in SettingsPages.look_keys():
+		if k in SettingsPages.FIELD_KEYS and not bool(look.get("full", false)):
+			# Themes saved before these belonged to them leave them alone.
+			continue
 		stored.erase(k)
 		if (look["tuning"] as Dictionary).has(k):
 			stored[k] = look["tuning"][k]
