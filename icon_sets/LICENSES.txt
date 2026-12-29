@@ -1,15 +1,19 @@
-Where the icons in this folder come from. All were taken from the iconify packages, chosen and renamed for this app.
+Where the icons in this folder come from. All were chosen, renamed and in part recolored for this app, and what
+a set does not have was added in its look.
 
-pixel.gd                   Pixelarticons, Copyright (c) 2019 Gerrit Halfmann, MIT, https://github.com/halfmage/pixelarticons
-                           with some more drawn for this app
-streamline.gd              Pixel icons by Streamline, https://github.com/webalys-hq/streamline-vectors
-                           Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/, stored as pixel data
-tabler.gd                  Tabler Icons, Copyright (c) 2020-2026 Pawel Kuna, MIT
-iconoir.gd                 Iconoir, Copyright (c) 2021 Luca Burgio, MIT
-fluent.gd                  Fluent UI System Icons, Copyright (c) 2020 Microsoft Corporation, MIT
-phosphor*.gd               Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT
-material.gd                Material Symbols by Google, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
-remix.gd                   Remix Icon, Apache License 2.0
+pixel.gd          Pixelarticons, Copyright (c) 2019 Gerrit Halfmann, MIT, https://github.com/halfmage/pixelarticons
+classic.gd        Farm-Fresh Web Icons by FatCow Web Hosting, http://www.fatcow.com/free-icons
+                  Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/
+silk.gd           Silk by Mark James, http://www.famfamfam.com/lab/icons/silk/
+                  Creative Commons Attribution 2.5, https://creativecommons.org/licenses/by/2.5/
+                  filled up with the 16 x 16 icons of the set above
+poly.gd           Glyphs Poly, Copyright (c) Goran Spasojevic, MIT, https://github.com/gorango/glyphs
+hand.gd           Freehand by Streamline, https://github.com/webalys-hq/streamline-vectors
+plump.gd          Plump by Streamline, the same
+                  Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
+phosphor*.gd      Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT
+material.gd       Material Symbols by Google, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+remix.gd          Remix Icon, Apache License 2.0
 
 MIT License:
 Permission is hereby granted, free of charge, to any person obtaining a copy

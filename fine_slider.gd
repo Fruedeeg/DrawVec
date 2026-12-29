@@ -678,6 +678,7 @@ func _draw_field() -> void:
 	var f := get_theme_font("font", "Label")
 	# Smaller in low fields, so that it stays inside the outline.
 	var fs := clampi(roundi(UiIcons.body_text() * Tuning.ui_text * Tuning.field_text), 8, maxi(8, floori((h - 2.0 * (bw if back.border_width_top > 0 else 0)) / f.get_height(100) * 100.0)))
+	fs = UiIcons.whole_text(fs)
 	var y := size.y * 0.5 + (f.get_ascent(fs) - f.get_descent(fs)) * 0.5
 	var ink := Color(txt, 1.0 if editable else 0.45)
 	var num := shown()

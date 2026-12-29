@@ -289,67 +289,79 @@ var lbl_pan_decay_val: Label
 var _font_cache: Dictionary = {}
 
 # Those with "-" are headings in the list.
-const UI_FONT_IDS := ["-Sans", "default", "inter", "dmsans", "outfit", "poppins", "grotesk", "chakra", "-Easy to Read", "readable", "lexend",
-	"-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "bitter", "playfair", "-Monospace", "mono", "jetbrains", "typewriter",
-	"-Handwriting", "hand", "comic", "architect", "gochi", "caveat", "-Pixel", "pixel", "pixelify", "jersey", "silkscreen"]
+const UI_FONT_IDS := ["-Sans", "default", "inter", "jakarta", "outfit", "poppins", "sora", "grotesk", "bricolage", "chakra", "-Easy to Read", "readable", "lexend", "-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "fraunces", "-Monospace", "mono", "jetbrains", "geist_mono", "typewriter", "-Handwriting", "hand", "comic", "mali", "delius", "-Pixel, Small to Large", "tiny5", "galmuri7", "monocraft", "departure", "galmuri9", "pixel", "jersey", "galmuri11", "jersey15", "geist_pixel"]
 const UI_FONT_NAMES := {
 	"default": "System Sans",
-	"grotesk": "Space Grotesk",
-	"mono": "IBM Plex Mono",
-	"rounded": "Nunito",
-	"serif": "Lora",
-	"poppins": "Poppins",
-	"readable": "Atkinson",
-	"hand": "Patrick Hand",
-	"comic": "Comic Neue",
-	"pixel": "VT323",
 	"inter": "Inter",
-	"dmsans": "DM Sans",
+	"jakarta": "Plus Jakarta Sans",
 	"outfit": "Outfit",
+	"poppins": "Poppins",
+	"sora": "Sora",
+	"grotesk": "Space Grotesk",
+	"bricolage": "Bricolage Grotesque",
 	"chakra": "Chakra Petch",
+	"readable": "Atkinson",
 	"lexend": "Lexend",
+	"rounded": "Nunito",
 	"quicksand": "Quicksand",
 	"fredoka": "Fredoka",
+	"serif": "Lora",
 	"literata": "Literata",
-	"bitter": "Bitter",
-	"playfair": "Playfair Display",
+	"fraunces": "Fraunces",
+	"mono": "IBM Plex Mono",
 	"jetbrains": "JetBrains Mono",
+	"geist_mono": "Geist Mono",
 	"typewriter": "Courier Prime",
-	"architect": "Architects Daughter",
-	"gochi": "Gochi Hand",
-	"caveat": "Caveat",
-	"pixelify": "Pixelify Sans",
+	"hand": "Patrick Hand",
+	"comic": "Comic Neue",
+	"mali": "Mali",
+	"delius": "Delius",
+	"tiny5": "Tiny5",
+	"galmuri7": "Galmuri 7",
+	"monocraft": "Monocraft",
+	"departure": "Departure Mono",
+	"galmuri9": "Galmuri 9",
+	"pixel": "VT323",
 	"jersey": "Jersey 10",
-	"silkscreen": "Silkscreen"
+	"galmuri11": "Galmuri 11",
+	"jersey15": "Jersey 15",
+	"geist_pixel": "Geist Pixel"
 }
 const UI_FONT_PATHS := {
-	"grotesk": "res://fonts/SpaceGrotesk.ttf",
-	"mono": "res://fonts/IBMPlexMono.ttf",
-	"rounded": "res://fonts/Nunito.ttf",
-	"serif": "res://fonts/Lora.ttf",
-	"poppins": "res://fonts/Poppins.ttf",
-	"readable": "res://fonts/AtkinsonHyperlegible.ttf",
-	"hand": "res://fonts/PatrickHand.ttf",
-	"comic": "res://fonts/ComicNeue.ttf",
-	"pixel": "res://fonts/VT323.ttf",
 	"inter": "res://fonts/Inter.ttf",
-	"dmsans": "res://fonts/DMSans.ttf",
+	"jakarta": "res://fonts/PlusJakartaSans.ttf",
 	"outfit": "res://fonts/Outfit.ttf",
+	"poppins": "res://fonts/Poppins.ttf",
+	"sora": "res://fonts/Sora.ttf",
+	"grotesk": "res://fonts/SpaceGrotesk.ttf",
+	"bricolage": "res://fonts/BricolageGrotesque.ttf",
 	"chakra": "res://fonts/ChakraPetch.ttf",
+	"readable": "res://fonts/AtkinsonHyperlegible.ttf",
 	"lexend": "res://fonts/Lexend.ttf",
+	"rounded": "res://fonts/Nunito.ttf",
 	"quicksand": "res://fonts/Quicksand.ttf",
 	"fredoka": "res://fonts/Fredoka.ttf",
+	"serif": "res://fonts/Lora.ttf",
 	"literata": "res://fonts/Literata.ttf",
-	"bitter": "res://fonts/Bitter.ttf",
-	"playfair": "res://fonts/PlayfairDisplay.ttf",
+	"fraunces": "res://fonts/Fraunces.ttf",
+	"mono": "res://fonts/IBMPlexMono.ttf",
 	"jetbrains": "res://fonts/JetBrainsMono.ttf",
+	"geist_mono": "res://fonts/GeistMono.ttf",
 	"typewriter": "res://fonts/CourierPrime.ttf",
-	"architect": "res://fonts/ArchitectsDaughter.ttf",
-	"gochi": "res://fonts/GochiHand.ttf",
-	"caveat": "res://fonts/Caveat.ttf",
-	"pixelify": "res://fonts/PixelifySans.ttf",
+	"hand": "res://fonts/PatrickHand.ttf",
+	"comic": "res://fonts/ComicNeue.ttf",
+	"mali": "res://fonts/Mali.ttf",
+	"delius": "res://fonts/Delius.ttf",
+	"tiny5": "res://fonts/Tiny5.ttf",
+	"galmuri7": "res://fonts/Galmuri7.ttf",
+	"monocraft": "res://fonts/Monocraft.ttf",
+	"departure": "res://fonts/DepartureMono.otf",
+	"galmuri9": "res://fonts/Galmuri9.ttf",
+	"pixel": "res://fonts/VT323.ttf",
 	"jersey": "res://fonts/Jersey10.ttf",
-	"silkscreen": "res://fonts/Silkscreen.ttf"
+	"galmuri11": "res://fonts/Galmuri11.ttf",
+	"jersey15": "res://fonts/Jersey15.ttf",
+	"geist_pixel": "res://fonts/GeistPixel.ttf"
 }
 
 const UiThemes := preload("res://ui_themes.gd")
@@ -9670,6 +9682,10 @@ func _load_ui_font(font_id: String) -> Font:
 			ff.hinting = TextServer.HINTING_LIGHT
 			ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_AUTO
 			ff.generate_mipmaps = false
+			if UiIcons.PIXEL_FONTS.has(font_id):
+				ff.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+				ff.hinting = TextServer.HINTING_NONE
+				ff.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 			var fv := UiIcons.with_symbol_fallback(ff)
 			if font_id in ["grotesk", "rounded", "serif"]:
 				fv.variation_opentype = {2003265652: 500}
@@ -9994,6 +10010,7 @@ func _apply_ui_theme_and_icons() -> void:
 	if is_inside_tree():
 		get_tree().call_group.call_deferred("fine_sliders", "queue_redraw")
 	UiIcons.set_light_ui_mode(is_light, icon_hex)
+	UiIcons.accent_hex = "#" + Color(pal["accent"], 1.0).to_html(false)
 	UiIcons.set_icon_set(icon_set)
 	var active_c := get_active_canvas()
 	if active_c != null:
@@ -10024,9 +10041,11 @@ func _apply_ui_theme_and_icons() -> void:
 			UiIcons.update_theme_corner_detail(theme, detail, aa_sz)
 			_th_last_detail = detail
 			_th_last_aa = aa_sz
-		var font_key := "%s|%.2f|%.2f|%.2f" % [font_id, Tuning.ui_bold, Tuning.ui_track, Tuning.ui_text]
+		UiIcons.pixel_font = UiIcons.PIXEL_FONTS.get(font_id, [])
+		var font_key := "%s|%.2f|%.2f|%.2f|%.2f" % [font_id, Tuning.ui_bold, Tuning.ui_track, Tuning.ui_text, UiIcons.PixelIcon._density() if not UiIcons.pixel_font.is_empty() else 1.0]
 		if _th_last_font_id != font_key:
 			_th_last_font_id = font_key
+			_fit_all.call_deferred(self)
 			var font := _load_ui_font(font_id)
 			if Tuning.ui_bold != 0.0 or Tuning.ui_track != 0.0:
 				var fv: FontVariation = (font as FontVariation).duplicate() if font is FontVariation else UiIcons.with_symbol_fallback(font)
@@ -10034,7 +10053,7 @@ func _apply_ui_theme_and_icons() -> void:
 				fv.spacing_glyph = roundi(Tuning.ui_track)
 				font = fv
 			theme.default_font = font
-			theme.default_font_size = roundi(16.0 * Tuning.ui_text)
+			theme.default_font_size = UiIcons.whole_text(roundi(16.0 * Tuning.ui_text))
 		var txt_col: Color = pal["text"]
 		var btn_bg: Color = pal["btn_bg"]
 		var btn_hover: Color = pal["btn_hover"]
@@ -10098,7 +10117,7 @@ func _apply_ui_theme_and_icons() -> void:
 			theme.set_icon(ik, "PopupMenu", none)
 		theme.set_color("font_separator_color", "PopupMenu", Color(txt_col, 0.6))
 		theme.set_font_size("font_separator_size", "PopupMenu", 12)
-		theme.set_font_size("font_size", "PopupMenu", roundi(UiIcons.body_text() * Tuning.ui_text))
+		theme.set_font_size("font_size", "PopupMenu", UiIcons.whole_text(roundi(UiIcons.body_text() * Tuning.ui_text)))
 
 		var sharp_widgets := (btn_rad <= 2)
 		var w_aa := 1.0 if not sharp_widgets else 0.0
@@ -10646,7 +10665,7 @@ func _fit_one(c: Control, k: String, much: float, font: bool) -> void:
 	var known: Array = c.get_meta("_fit_" + k, [])
 	# [as it was meant, as it was made]. If it is something else by now, that is what is meant.
 	var usual: int = known[0] if known.size() == 2 and known[1] == now else now
-	var want := maxi(7, roundi(usual * much)) if font else roundi(usual * much)
+	var want := UiIcons.whole_text(maxi(7, roundi(usual * much))) if font else roundi(usual * much)
 	if want == now and known.is_empty():
 		return
 	c.set_meta("_fit_" + k, [usual, want])
@@ -10690,7 +10709,7 @@ func _watch_touch(event: InputEvent) -> void:
 
 # Every button gives a little when it is pressed, the same way everywhere.
 func _on_any_node_added(n: Node) -> void:
-	if n is Control and (Tuning.ui_text != 1.0 or Tuning.ui_gap != 1.0):
+	if n is Control and (Tuning.ui_text != 1.0 or Tuning.ui_gap != 1.0 or not UiIcons.pixel_font.is_empty()):
 		_to_fit.append(n)
 		if _to_fit.size() == 1:
 			_fit_new.call_deferred()

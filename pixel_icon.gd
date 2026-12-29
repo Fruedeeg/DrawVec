@@ -1,74 +1,92 @@
 extends Texture2D
 ## An icon made of square pixels. It is drawn as rectangles, and each of its pixels covers a whole
 ## number of screen pixels, so it stays sharp at every interface size. A scaled picture blurs.
-## Next to the drawing with 24 pixels there can be a finer one with 32, for where there is room.
+## All icons of a set have the same grid and, at ordinary sizes, the same size of pixel, whatever
+## size was asked for: pixels of different sizes next to each other are what makes pixel art look wrong.
 
 ## White check with a dark edge, for the chosen color: "#" is white, "+" is black.
 const CHECK := "......++++/.....++##+/....++###+/+++++###++/+##+###++./+#####++../++###++.../.+++++...."
+const USUAL := 19.0                      # how large ordinary icons should come out
 
 var _side := 16.0
-var _col := Color.WHITE
-var _arts: Array[Dictionary] = []        # {"w", "h", "runs", "edge"}, the finer one second
+var _cells := Vector2i(12, 12)
+var _runs: Array = []                    # [Rect2 in cells, Color]
+var _free := false                       # any size of pixel will do
 
 
-## The icons come as in icon_sets/pixel.gd: one hex digit for four pixels.
-static func make(big: String, fine: String, size_px: float, col: Color) -> Texture2D:
+## Three hex digits a row, as in icon_sets/pixel.gd.
+static func make(hex: String, size_px: float, col: Color) -> Texture2D:
 	var t := new()
 	t._side = size_px
-	t._col = col
-	t._arts.append(_read(big, 24))
-	if fine != "":
-		t._arts.append(_read(fine, 32))
+	for y in 12:
+		t._add(String.num_int64(hex.substr(y * 3, 3).hex_to_int(), 2).lpad(12, "0"), y, {"1": col})
+	return t
+
+
+## One digit a pixel, see COLORED in icon_sets/pixel.gd.
+static func make_colored(digits: String, base: Color, shade: Color, size_px: float, on_light: bool) -> Texture2D:
+	var t := new()
+	t._side = size_px
+	# The edge is dark and has the color of what it surrounds. Bare lines have to stand out themselves.
+	var look := {"1": Color(shade.darkened(0.5), 1.0), "2": base, "3": shade, "4": shade.darkened(0.12) if on_light else base}
+	for y in 12:
+		t._add(digits.substr(y * 12, 12), y, look)
+	return t
+
+
+static func from_image(img: Image, size_px: float) -> Texture2D:
+	var t := new()
+	t._side = size_px
+	t._cells = img.get_size()
+	for y in img.get_height():
+		var x := 0
+		while x < img.get_width():
+			var c := img.get_pixel(x, y)
+			var from := x
+			while x < img.get_width() and img.get_pixel(x, y) == c:
+				x += 1
+			if c.a > 0.02:
+				t._runs.append([Rect2(from, y, x - from, 1), c])
 	return t
 
 
 static func swatch_check(size_px: float) -> Texture2D:
 	var t := new()
 	t._side = size_px
+	t._free = true
 	var rows := CHECK.split("/")
-	var a := {"w": rows[0].length(), "h": rows.size(), "runs": [], "edge": []}
+	t._cells = Vector2i(rows[0].length(), rows.size())
 	for y in rows.size():
-		_runs(rows[y], "#", y, a["runs"])
-		_runs(rows[y], "+", y, a["edge"])
-	t._arts.append(a)
+		t._add(rows[y], y, {"#": Color.WHITE, "+": Color.BLACK})
 	return t
 
 
-static func _read(hex: String, side: int) -> Dictionary:
-	var a := {"w": side, "h": side, "runs": [], "edge": []}
-	var step := side / 4
-	for y in side:
-		_runs(String.num_int64(hex.substr(y * step, step).hex_to_int(), 2).lpad(side, "0"), "1", y, a["runs"])
-	return a
-
-
-static func _runs(row: String, what: String, y: int, into: Array) -> void:
+func _add(row: String, y: int, look: Dictionary) -> void:
 	var x := 0
 	while x < row.length():
+		var ch := row[x]
 		var from := x
-		while x < row.length() and row[x] == what:
+		while x < row.length() and row[x] == ch:
 			x += 1
-		if x > from:
-			into.append(Rect2(from, y, x - from, 1))
-		else:
-			x += 1
+		if look.has(ch):
+			_runs.append([Rect2(from, y, x - from, 1), look[ch]])
 
 
-# Which drawing, and the size of one of its pixels. It may come out a little larger than asked for.
-func _pick() -> Array:
+# The size of one pixel of the icon.
+func _pixel() -> float:
 	var on := _density()
-	var room := _side * on
-	var a := _arts[1] if _arts.size() > 1 and room >= 19.0 else _arts[0]
-	if not (a["edge"] as Array).is_empty():
-		return [a, maxf(1.0, floorf(room * 1.1 / float(a["w"]))) / on]
-	# Most of them leave a little space at the edge.
-	return [a, maxf(1.0, roundf(room / (float(a["w"]) * 0.92))) / on]
+	if _free:
+		return maxf(1.0, floorf(_side * on * 1.1 / _cells.x)) / on
+	var usual := maxf(1.0, roundf(USUAL * on / _cells.x))
+	if _side > 27.0:
+		return maxf(usual, roundf(_side * on * 0.95 / _cells.x)) / on
+	# Only in tight places one step smaller
+	return (usual - 1.0 if _side < 13.5 and usual > 1.0 else usual) / on
 
 
-# Small icons can come out a little bigger than asked for. Text next to them has to know.
+# Icons can come out a little bigger than asked for. Text next to them has to know.
 func _get_width() -> int:
-	var p := _pick()
-	return maxi(roundi(_side), ceili(float(p[0]["w"]) * float(p[1])))
+	return maxi(roundi(_side), ceili(_cells.x * _pixel()))
 
 
 func _get_height() -> int:
@@ -99,13 +117,9 @@ static func _density() -> float:
 
 func _paint(ci: RID, rect: Rect2, modulate: Color) -> void:
 	var on := _density()
-	var p := _pick()
-	var a: Dictionary = p[0]
-	var px: float = p[1]
-	var at := rect.position + (rect.size - Vector2(a["w"], a["h"]) * px) * 0.5
+	var px := _pixel()
+	var at := rect.position + (rect.size - Vector2(_cells) * px) * 0.5
 	# On whole screen pixels, and a hair beside them so that rounding always goes the same way.
 	at = (at * on).floor() / on + Vector2(0.02, 0.02)
-	for r: Rect2 in a["edge"]:
-		RenderingServer.canvas_item_add_rect(ci, Rect2(at + r.position * px, r.size * px), Color(0, 0, 0, modulate.a))
-	for r: Rect2 in a["runs"]:
-		RenderingServer.canvas_item_add_rect(ci, Rect2(at + r.position * px, r.size * px), _col * modulate)
+	for r: Array in _runs:
+		RenderingServer.canvas_item_add_rect(ci, Rect2(at + (r[0] as Rect2).position * px, (r[0] as Rect2).size * px), (r[1] as Color) * modulate)

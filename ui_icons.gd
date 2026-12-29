@@ -164,6 +164,7 @@ const SVG_DATA: Dictionary = {
 }
 
 const PixelIcon := preload("res://pixel_icon.gd")
+const SheetIcon := preload("res://sheet_icon.gd")
 
 static var _cache: Dictionary = {}
 static var current_icon_set: String = "lucide"  # one of ICON_SET_NAMES
@@ -172,27 +173,42 @@ static var custom_mono_hex: String = ""  # Optional theme tint for monochrome pa
 static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
-const ICON_SET_IDS := ["-Outline", "lucide", "lucide_thin", "lucide_bold", "tabler", "iconoir", "fluent", "material", "-Filled", "phosphor", "phosphor_fill", "remix", "-Pixel", "pixel", "streamline", "-Color", "colorful_lucide", "flat_color"]
+const ICON_SET_IDS := ["-Symbolic", "lucide", "lucide_thin", "lucide_bold", "material", "phosphor", "phosphor_fill", "remix",
+	"-Color", "poly", "classic", "plump", "hand", "colorful_lucide", "flat_color", "-Grayscale", "classic_gray", "-Pixel", "pixel", "pixel_color", "silk"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
 	"lucide_bold": "Lucide Bold",
-	"tabler": "Tabler",
-	"iconoir": "Iconoir",
-	"fluent": "Fluent",
 	"material": "Material",
 	"phosphor": "Phosphor",
 	"phosphor_fill": "Phosphor Solid",
 	"remix": "Remix",
-	"pixel": "Pixelarticons",
-	"streamline": "Streamline Pixel",
+	"poly": "Multicolor",
+	"classic": "Classic",
+	"classic_gray": "Classic Gray",
+	"plump": "Plump",
+	"hand": "Hand-Drawn",
+	"colorful_lucide": "Lucide Color",
 	"flat_color": "Flat Color",
-	"colorful_lucide": "Lucide Color"
+	"pixel": "Pixelarticons",
+	"pixel_color": "Pixel Color",
+	"silk": "Silk"
 }
+## Who has to be named where the icons are used
+const CREDITS := {
+	"classic": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
+	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
+	"plump": "Plump icons by Streamline, CC BY 4.0, colors changed.",
+	"hand": "Freehand icons by Streamline, CC BY 4.0, colors changed.",
+	"silk": "Silk icons by Mark James, famfamfam.com, CC BY 2.5, with additions, some by FatCow, fatcow.com/free-icons, CC BY 3.0."
+}
+## Sets that are no longer there, and what comes closest
+const GONE := {"tabler": "lucide", "iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel"}
 
 ## How strong the lines of a Lucide icon are when a set has none of its own for something
-const STAND_IN := {"tabler": "2", "iconoir": "1.5", "fluent": "1.6", "material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5"}
+const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5", "poly": "2.4", "plump": "2.5", "hand": "1.6"}
 static var _sets := {}                   # what was read from icon_sets so far
+static var accent_hex := "#58a6f6"       # some sets take on the accent color
 
 
 static func _extra(set_id: String) -> Dictionary:
@@ -204,7 +220,37 @@ static func _extra(set_id: String) -> Dictionary:
 
 
 static func pixels() -> bool:
-	return current_icon_set in ["pixel", "streamline"]
+	return current_icon_set in ["pixel", "pixel_color", "silk"]
+
+
+# One picture out of a sheet. Dark gray and black would vanish on a dark theme, so they turn light there.
+static func _from_sheet(set_id: String, icon_name: String, gray: bool) -> Image:
+	var d := _extra(set_id)
+	if not d.has("_img"):
+		var sheet := Image.new()
+		sheet.load_webp_from_buffer(Marshalls.base64_to_raw(str(d["SHEET"])))
+		sheet.convert(Image.FORMAT_RGBA8)
+		d = d.duplicate()
+		d["_img"] = sheet
+		_sets[set_id] = d
+	var at := (d["NAMES"] as Array).find(icon_name)
+	if at < 0:
+		return null
+	var side: int = d["SIDE"]
+	var img: Image = (d["_img"] as Image).get_region(Rect2i(at % 13 * side, at / 13 * side, side, side))
+	for y in side:
+		for x in side:
+			var c := img.get_pixel(x, y)
+			if c.a == 0.0:
+				continue
+			if gray:
+				var g := c.get_luminance()
+				c = Color(g, g, g, c.a)
+			if not light_ui_mode and c.v < 0.5 and c.s < 0.25:
+				var v := 0.92 - c.v * 0.5
+				c = Color(v, v, v, c.a)
+			img.set_pixel(x, y, c)
+	return img
 
 
 ## An icon of any set, for choosing one.
@@ -383,8 +429,8 @@ static func set_icon_set(set_id: String) -> void:
 		set_id = "remix"
 	elif set_id == "colorful" or set_id == "pastel":
 		set_id = "flat_color"
-	elif set_id == "pixel_solid":
-		set_id = "pixel"
+	elif GONE.has(set_id):
+		set_id = GONE[set_id]
 	if not ICON_SET_NAMES.has(set_id):
 		set_id = "lucide"
 	current_icon_set = set_id
@@ -441,9 +487,26 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 			return norm_fc.replace("#ffffff", mono_hex).replace("currentColor", mono_hex)
 		return norm_fc
 	if STAND_IN.has(current_icon_set):
-		if raw_svg == str(SVG_DATA.get(icon_name, "")):
+		var stand_in := raw_svg == str(SVG_DATA.get(icon_name, ""))
+		if stand_in:
 			raw_svg = raw_svg.replace("stroke-width=\"2\"", "stroke-width=\"%s\"" % STAND_IN[current_icon_set])
 		var norm := _normalize_svg_24(raw_svg)
+		var acc := Color.html(accent_hex)
+		match current_icon_set:
+			"poly":
+				if stand_in:
+					mono_hex = str(COLORFUL_PALETTE.get(icon_name, "#2f80ed" if light_ui_mode else "#56ccf2"))
+				elif light_ui_mode:
+					norm = norm.replace("#f2f2f2", "#d5dde6")
+				else:
+					norm = norm.replace("#2f80ed", "#5aa2f7").replace("#4f4f4f", "#9aa6b5").replace("#333\"", "#9aa6b5\"")
+			"hand":
+				norm = norm.replace("#020202", mono_hex).replace("#0c6fff", accent_hex)
+			"plump":
+				var line := acc.darkened(0.35) if light_ui_mode else acc.lightened(0.55)
+				mono_hex = "#" + line.to_html(false)
+				norm = norm.replace("#fff\"", "#%s\"" % (Color.WHITE if light_ui_mode else acc.darkened(0.65)).to_html(false))
+				norm = norm.replace("#2859c5", mono_hex).replace("#8fbffa", "#" + (acc.lightened(0.5) if light_ui_mode else acc.darkened(0.2)).to_html(false))
 		return norm.replace("currentColor", mono_hex).replace("#ffffff", mono_hex)
 	if current_icon_set == "lucide":
 		return raw_svg.replace("#ffffff", mono_hex)
@@ -476,7 +539,7 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 ## The interface got another size, so the pixels of pixel icons have to be measured again.
 static func redraw_pixel_icons() -> void:
 	for t in _cache.values():
-		if t is PixelIcon:
+		if t is PixelIcon or t is SheetIcon:
 			t.emit_changed()
 
 
@@ -517,15 +580,24 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	var tool_key := ""
 	if current_icon_set == "colorful_lucide" and icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text", "highlighter", "lasso_highlighter"]:
 		tool_key = "_%s_%s" % [dynamic_pen_color.to_html(false), dynamic_hl_color.to_html(false)]
+	if current_icon_set in ["plump", "hand"]:
+		tool_key = accent_hex
 	var key := "%s_%d_%s_%s%s_%.2f_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px, icon_line]
 	if _cache.has(key):
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
-	if pixels() and _extra("pixel").get("BIG", {}).has(icon_name):
+	if current_icon_set in ["classic", "classic_gray", "silk"]:
+		var img := _from_sheet("silk" if pixels() else "classic", icon_name, current_icon_set == "classic_gray")
+		if img != null:
+			return _keep(key, PixelIcon.from_image(img, size_px) if pixels() else SheetIcon.make(img, size_px), icon_name, size_px)
+	elif pixels() and _extra("pixel")["CELLS"].has(icon_name):
+		if current_icon_set == "pixel_color":
+			var a: Array = _extra("pixel")["COLORED"][icon_name]
+			var cols: Array = _extra("pixel")["COLORS"][a[0]]
+			return _keep(key, PixelIcon.make_colored(a[1], Color.html(cols[0]), Color.html(cols[1]), size_px, light_ui_mode), icon_name, size_px)
 		var mono := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
-		var fine := str(_extra("streamline")["FINE"].get(icon_name, "")) if current_icon_set == "streamline" else ""
-		return _keep(key, PixelIcon.make(_extra("pixel")["BIG"][icon_name], fine, size_px, Color.html(mono)), icon_name, size_px)
+		return _keep(key, PixelIcon.make(_extra("pixel")["CELLS"][icon_name], size_px, Color.html(mono)), icon_name, size_px)
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
 		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
@@ -597,6 +669,26 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 	tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tr.modulate = tint
 	return tr
+
+
+## Fonts made of pixels: [pixels of the whole font size, pixels a capital letter is high]
+const PIXEL_FONTS := {"tiny5": [8.0, 5.0], "galmuri7": [8.0, 7.0], "monocraft": [9.0, 7.0], "departure": [11.0, 8.0], "galmuri9": [10.0, 9.0],
+	"pixel": [25.0, 14.0], "jersey": [18.67, 10.0], "galmuri11": [12.0, 11.0], "jersey15": [27.0, 15.0], "geist_pixel": [26.32, 19.0]}
+static var pixel_font: Array = []        # what is in use, empty for ordinary fonts
+
+
+## The nearest size at which every pixel of a pixel font covers a whole number of screen pixels, with
+## letters about as high as those of other fonts. Ordinary fonts stay as they are.
+static func whole_text(wanted: int) -> int:
+	if pixel_font.is_empty():
+		return wanted
+	var on := PixelIcon._density()
+	var fit := 0.7 * wanted * on / float(pixel_font[1])
+	if fit < 0.72:
+		# A font with many pixels on a screen with few: there is no room for whole ones.
+		return maxi(6, roundi(float(pixel_font[0]) * fit / on))
+	var k := maxf(1.0, roundf(fit - 0.05))
+	return maxi(6, roundi(float(pixel_font[0]) * k / on))
 
 
 ## The size of ordinary text in windows: the names of settings, buttons, switches and fields alike.

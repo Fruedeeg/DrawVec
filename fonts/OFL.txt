@@ -18,9 +18,6 @@ Copyright 2020 Braille Institute of America, Inc.
 == inter
 Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)
 
-== dmsans
-Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)
-
 == outfit
 Copyright 2021 The Outfit Project Authors (https://github.com/Outfitio/Outfit-Fonts)
 
@@ -39,38 +36,55 @@ Copyright 2018 The Chakra Petch Project Authors (https://github.com/m4rc1e/Chakr
 == literata
 Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata)
 
-== playfairdisplay
-Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display".
-
-== bitter
-Copyright 2011 The Bitter Project Authors (https://github.com/solmatas/BitterPro)
-
 == jetbrainsmono
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
 == courierprime
 Copyright 2015 The Courier Prime Project Authors (https://github.com/quoteunquoteapps/CourierPrime).
 
-== caveat
-Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
-
-== architectsdaughter
-Copyright (c) 2010, Kimberly Geswein (kimberlygeswein.com)
-
-== gochihand
-Copyright (c) 2011, Huerta Tipografica (www.huertatipografica.com.ar),  with Reserved Font Names "Gochi" and "Gochi Hand"
-
-== pixelifysans
-Copyright 2021 The Pixelify Sans Project Authors (https://github.com/eifetx/Pixelify-Sans)
-
-== silkscreen
-Copyright 2001 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen)
-
 == jersey10
 Copyright 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)
 
-== pressstart2p
-Copyright 2012 The Press Start 2P Project Authors (cody@zone38.net), with Reserved Font Name "Press Start 2P"
+== plusjakartasans
+Copyright 2020 The Plus Jakarta Sans Project Authors (https://github.com/tokotype/PlusJakartaSans)
+
+== bricolagegrotesque
+Copyright 2022 The Bricolage Grotesque Project Authors (https://github.com/ateliertriay/bricolage)
+
+== sora
+Copyright 2019 The Sora Project Authors (https://github.com/sora-xor/sora-font)
+
+== fraunces
+Copyright 2020 The Fraunces Project Authors (github.com/undercasetype/Fraunces)
+
+== geistmono
+Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
+
+== mali
+Copyright 2018 The Mali Project Authors (https://github.com/cadsondemak/Mali)
+
+== delius
+Copyright (c) 2010 by Natalia Raices. All rights reserved.
+
+== jersey15
+Copyright 2023 The Soft Type Project Authors (https://github.com/scfried/soft-type-jersey)
+
+== tiny5
+Copyright 2026 The Tiny5 Project Authors (https://github.com/Gissio/font_Tiny5)
+
+== galmuri7
+Copyright (c) 2019-2025 Lee Minseo (quiple@quiple.dev)
+
+== monocraft
+Idrees Hassan, https://github.com/IdreesInc/Monocraft
+
+== departuremono
+Copyright 2022–2024 Helena Zhang
+
+== geistpixel
+Copyright 2026 The Geist Pixel Project Authors (https://github.com/vercel/geistpixel-font.git)
+
+(Galmuri 9 and 11 as Galmuri 7. The Galmuri fonts, Tiny5, Monocraft and Geist Pixel are cut down to Latin, Greek and Cyrillic.)
 
 == math (KaTeX fonts, for formulas)
 Copyright (c) 2009-2010, Design Science, Inc. (www.mathjax.org)
