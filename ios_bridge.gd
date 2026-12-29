@@ -394,6 +394,13 @@ static func set_status_bar_hidden(hidden: bool, light_content: bool = true, styl
 	return bool(res.get("ok", false))
 
 
+## What the iPad really did with the status bar, see statusBarReport in the Swift part. Empty when unknown.
+static func status_bar_report() -> Dictionary:
+	if not is_available():
+		return {}
+	return _rpc_call({"cmd": "get_status_bar_hidden"}, 1500)
+
+
 static func reconnect(force: bool = false) -> bool:
 	_reconnect_mutex.lock()
 	var now_ms := Time.get_ticks_msec()

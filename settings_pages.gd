@@ -124,6 +124,42 @@ func card(page: VBoxContainer, title: String) -> VBoxContainer:
 	return v
 
 
+## What full_screen_note() has to say, below the switch. Later, because the iPad takes a moment.
+func _tell_full_screen(w: VBoxContainer, wait: float) -> void:
+	# Twice: the first call makes the other side look again.
+	for t: float in [wait, wait + 0.5]:
+		ws.get_tree().create_timer(t).timeout.connect(_show_full_screen_note.bind(w))
+
+
+func _show_full_screen_note(w: Variant) -> void:
+	if not is_instance_valid(w):
+		return
+	var box: VBoxContainer = w
+	var txt := full_screen_note(IOSBridge.status_bar_report())
+	var l: Label = box.get_node_or_null("FullScreenNote")
+	if l == null:
+		if txt.is_empty():
+			return
+		l = ws._add_setting_hint(box, txt)
+		l.name = "FullScreenNote"
+		for c in box.get_children():
+			if c is CheckButton:
+				box.move_child(l, c.get_index() + 1)
+				break
+	l.text = txt
+	l.visible = not txt.is_empty()
+
+
+static func full_screen_note(r: Dictionary) -> String:
+	if r.is_empty() or not r.has("really"):
+		return ""
+	if not bool(r.get("fills", true)):
+		return "InkNotes is in a window right now, and there the iPad shows the clock and the window buttons itself. To fill the screen, double-tap the top edge of the window, or choose Full Screen Apps in the iPad settings under Multitasking & Gestures."
+	if bool(r["really"]) != bool(r.get("hidden", true)):
+		return "The iPad did not follow this switch. Details: iPadOS %s, %s, %s, %s." % [r.get("system", "?"), r.get("root", "?"), r.get("root_says", "?"), r.get("extra_window", "?")]
+	return ""
+
+
 func hint(box: VBoxContainer, text: String) -> void:
 	ws._add_setting_hint(box, text)
 
@@ -1200,7 +1236,12 @@ func _general(p: VBoxContainer) -> void:
 			return bool(_v("ios_fullscreen", true))
 		if OS.get_name() == "Android":
 			return bool(_v("android_fullscreen", true))
-		return DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN], func(_on: bool): ws.toggle_fullscreen())
+		return DisplayServer.window_get_mode() in [DisplayServer.WINDOW_MODE_FULLSCREEN, DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN], func(_on: bool):
+			ws.toggle_fullscreen()
+			if OS.get_name() == "iOS":
+				_tell_full_screen(w, 1.2))
+	if OS.get_name() == "iOS":
+		_tell_full_screen(w, 0.1)
 	var h := HBoxContainer.new()
 	h.add_theme_constant_override("separation", 6)
 	w.add_child(h)
