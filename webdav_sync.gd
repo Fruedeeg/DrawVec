@@ -824,6 +824,19 @@ func _merge_notes_meta(local_notes: Dictionary, remote_notes: Dictionary, base_n
 	}
 
 
+# Folder colors: {folder path: {"c": color or "", "t": time of the change}}; the newer change wins.
+static func _merge_folder_colors(a: Dictionary, b: Dictionary) -> Dictionary:
+	var out := a.duplicate(true)
+	for k in b:
+		if b[k] is Dictionary and (not out.has(k) or float(b[k].get("t", 0.0)) > float((out[k] as Dictionary).get("t", 0.0))):
+			out[k] = (b[k] as Dictionary).duplicate()
+	return out
+
+
+static func _meta_hash(notes: Dictionary, colors: Dictionary) -> String:
+	return (JSON.stringify(notes) + ("" if colors.is_empty() else JSON.stringify(colors, "", true))).md5_text()
+
+
 static func _extract_scoped_notes_meta(all_notes: Dictionary, local_folder: String) -> Dictionary:
 	if local_folder.is_empty():
 		return all_notes.duplicate(true)
@@ -951,7 +964,9 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 	var local_meta := _load_local_meta(nb_root)
 	var local_all_notes_meta: Dictionary = local_meta.get("notes", {})
 	var local_scoped_notes_meta := _extract_scoped_notes_meta(local_all_notes_meta, local_folder)
-	var scoped_meta_hash := JSON.stringify(local_scoped_notes_meta).md5_text()
+	var local_all_colors: Dictionary = local_meta.get("folder_colors", {})
+	var local_scoped_colors := _extract_scoped_notes_meta(local_all_colors, local_folder)
+	var scoped_meta_hash := _meta_hash(local_scoped_notes_meta, local_scoped_colors)
 
 	var any_local_diff := (local_files.size() != prev_files.size())
 	if not any_local_diff:
@@ -1317,33 +1332,40 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 	var meta_updated := false
 	var final_scoped_meta_hash := scoped_meta_hash
 
-	if need_meta_fetch or (local_meta_changed and (not local_scoped_notes_meta.is_empty() or has_remote_meta)):
+	if need_meta_fetch or (local_meta_changed and (not local_scoped_notes_meta.is_empty() or not local_scoped_colors.is_empty() or has_remote_meta)):
 		var remote_notes_meta: Dictionary = {}
+		var remote_colors: Dictionary = {}
 		if has_remote_meta:
 			var m_res := http.request("GET", root_url + _encode_segment(".browser_meta.json"))
 			if bool(m_res.get("ok", false)) and int(m_res.get("code", 0)) == 200:
 				var m_parsed: Variant = JSON.parse_string((m_res["body"] as PackedByteArray).get_string_from_utf8())
 				if m_parsed is Dictionary and m_parsed.has("notes") and typeof(m_parsed["notes"]) == TYPE_DICTIONARY:
 					remote_notes_meta = m_parsed["notes"]
+				if m_parsed is Dictionary and m_parsed.get("folder_colors") is Dictionary:
+					remote_colors = m_parsed["folder_colors"]
 				if not str(m_res.get("etag", "")).is_empty():
 					remote_meta_etag = str(m_res["etag"])
 		var m_out := _merge_notes_meta(local_scoped_notes_meta, remote_notes_meta, prev_meta_notes)
 		var merged_scoped_notes: Dictionary = m_out["merged"]
-		if bool(m_out["local_changed"]):
+		var merged_colors := _merge_folder_colors(local_scoped_colors, remote_colors)
+		var colors_new_here := _meta_hash({}, merged_colors) != _meta_hash({}, local_scoped_colors)
+		var colors_new_there := _meta_hash({}, merged_colors) != _meta_hash({}, remote_colors)
+		if bool(m_out["local_changed"]) or colors_new_here:
+			local_meta["folder_colors"] = _apply_scoped_notes_meta(local_all_colors, merged_colors, local_folder)
 			local_meta["notes"] = _apply_scoped_notes_meta(local_all_notes_meta, merged_scoped_notes, local_folder)
 			if not DirAccess.dir_exists_absolute(nb_root):
 				DirAccess.make_dir_recursive_absolute(nb_root)
 			NotesManager.atomic_write_text(meta_abs, JSON.stringify(local_meta))
 			meta_updated = true
-		if bool(m_out["remote_changed"]) or (not has_remote_meta and not merged_scoped_notes.is_empty()):
-			var up_body := JSON.stringify({"notes": merged_scoped_notes}).to_utf8_buffer()
+		if bool(m_out["remote_changed"]) or colors_new_there or (not has_remote_meta and not merged_scoped_notes.is_empty()):
+			var up_body := JSON.stringify({"notes": merged_scoped_notes, "folder_colors": merged_colors}).to_utf8_buffer()
 			var up_m := http.request("PUT", root_url + _encode_segment(".browser_meta.json"), {"Content-Type": "application/json; charset=utf-8"}, up_body)
 			if bool(up_m.get("ok", false)) and (int(up_m.get("code", 0)) == 200 or int(up_m.get("code", 0)) == 201 or int(up_m.get("code", 0)) == 204):
 				new_meta_remote_etag = str(up_m.get("etag", ""))
 		else:
 			new_meta_remote_etag = remote_meta_etag
 		new_meta_notes_base = merged_scoped_notes.duplicate(true)
-		final_scoped_meta_hash = JSON.stringify(merged_scoped_notes).md5_text()
+		final_scoped_meta_hash = _meta_hash(merged_scoped_notes, merged_colors)
 
 	# 8. Refresh final root ETag & save state
 	var final_root_etag := root_etag
@@ -1413,6 +1435,7 @@ func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: 
 	if not bool(res["ok"]):
 		return res
 	if backup_existing and FileAccess.file_exists(abs_path) and NotesManager._get_file_length(abs_path) > 0:
+		NotesManager.Versions.keep(abs_path, "sync")
 		var bak_p := NotesManager.get_note_backup_path(abs_path)
 		var bak_dir := bak_p.get_base_dir()
 		if not DirAccess.dir_exists_absolute(bak_dir):

@@ -49,21 +49,35 @@ var fill_mesh: ArrayMesh = null
 var _mesh_dirty := false
 
 var _dirty := false
-var _pv := PackedVector2Array()
-var _pw := PackedFloat32Array()
 
-var _baked_tris := PackedVector2Array()
-var _baked_count := 0
-var _baked_mesh_count := -1
-var _baked_has_start := false
-var _baked_has_seg := false
-var _baked_last_p := Vector2.ZERO
-var _baked_last_r := 0.0
-var _baked_prev_dir := Vector2.ZERO
-var _baked_prev_ln := Vector2.ZERO
-var _baked_prev_rn := Vector2.ZERO
-var _baked_prev_lb := Vector2.ZERO
-var _baked_prev_rrb := Vector2.ZERO
+# State that only the stroke being drawn needs. Kept in its own object so the thousands of
+# finished strokes in a note don't each carry it around.
+class LiveState extends RefCounted:
+	var pv := PackedVector2Array()
+	var pw := PackedFloat32Array()
+	var tris := PackedVector2Array()
+	var frozen: Array[ArrayMesh] = []   # finished stretches, never uploaded again
+	var frozen_bands := PackedInt32Array()
+	var band := 0
+	var count := 0
+	var mesh_count := -1
+	var has_start := false
+	var has_seg := false
+	var last_p := Vector2.ZERO
+	var last_r := 0.0
+	var prev_dir := Vector2.ZERO
+	var prev_ln := Vector2.ZERO
+	var prev_rn := Vector2.ZERO
+	var prev_lb := Vector2.ZERO
+	var prev_rrb := Vector2.ZERO
+	var brush: RefCounted = null         # strokes with a look
+	var looks := []                      # what to draw for it: [mesh, color], from the bottom up
+	var chunks := {}                     # layer and color -> finished meshes
+	var open := {}                       # layer and color -> [mesh, corners in it]
+	var ends := {}                       # layer and color -> mesh of the open end
+
+const LIVE_FREEZE_VERTS := 3000
+var _lv: LiveState = null
 
 var _stale := false
 # Near the other vars at the top of stroke.gd:
@@ -83,7 +97,7 @@ var shape_half_size := Vector2.ZERO
 var shape_rotation := 0.0
 var shape_corner_radius := 0.0
 var arrow_head_scale := 1.0
-var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle
+var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle; +4 a head at both ends
 var shape_control_points := PackedVector2Array()
 var curve_closed: bool = false
 var curve_corner_flags := PackedByteArray()  # 0=smooth spline point, 1=straight corner
@@ -97,10 +111,38 @@ var grid_rows: int = 4
 var grid_cols: int = 4
 var grid_row_fracs := PackedFloat32Array()
 var grid_col_fracs := PackedFloat32Array()
+# Ink that changes along the stroke: one tone per point, 0 = color, 255 = color2 (or once
+# around the color wheel). Empty for ordinary strokes.
+const TONE_BLEND := 1
+const TONE_HUE := 2
+const TONE_BANDS := 56
+var tone_kind: int = 0
+var color2 := Color.WHITE
+var tones := PackedByteArray()
+
+const Brush := preload("res://ink_brush.gd")
+const PaperGrain := preload("res://paper_grain.gd")
+## What the pen leaves behind, see ink_brush.gd. Empty for an ordinary line. Shared between strokes
+## and never changed in place.
+var look := {}
+var look_seed := 0
+var look_from := 0.0                    # where in its pattern the stroke begins
+var look_full := 0.0                    # usual width while drawing; 0 afterwards, then look_k says it
+var sense := {}                         # what the pen did, for looks that follow it: input -> a byte per point
+var on_dark := false                     # drawn on a dark page right now; only while it is being drawn
+var look_m := Transform2D.IDENTITY       # for mirrored copies: from how it was drawn to how it lies here
+var look_k := 1.0                       # usual width / average width
 var grid_line_styles: Dictionary = {}   # "r:<idx>" or "c:<idx>" -> {"w": float, "c": String}
 var cached_extra_color_tris: Array = [] # [{"color": Color, "tris": PackedVector2Array}]
 var extra_color_meshes: Array = []      # [{"color": Color, "mesh": ArrayMesh}]
 var group_id: String = ""
+var layer_id: String = ""
+# Last known positions in the canvas' draw_order / strokes arrays (hints, verified on use).
+var ord_hint := -1
+var st_hint := -1
+# True while the geometry has never been built (freshly loaded) or was evicted to save
+# memory, i.e. nothing is on screen for it and it may be built in the background.
+var _cold := false
 
 static func grid_line_key(axis: String, idx: int) -> String:
 	return ("r:%d" % idx) if axis == "row" else ("c:%d" % idx)
@@ -198,8 +240,461 @@ func ensure_explicit_grid_fracs() -> void:
 	if grid_col_fracs.is_empty() and grid_cols > 1:
 		grid_col_fracs = get_grid_col_fracs()
 
+func has_tones() -> bool:
+	return tone_kind != 0 and shape_type == "" and not is_highlighter and not tones.is_empty()
+
+
+func copy_tones_from(s: Stroke) -> void:
+	tone_kind = s.tone_kind
+	color2 = s.color2
+	tones = s.tones.duplicate()
+
+
+func has_look() -> bool:
+	return not look.is_empty() and not is_hull and not (shape_type in ["arrow", "coords", "grid"])
+
+
+func copy_look_from(s: Stroke) -> void:
+	look = s.look
+	look_seed = s.look_seed
+	look_from = s.look_from
+	look_full = s.look_full
+	look_k = s.look_k
+	look_m = s.look_m
+	color2 = s.color2
+	sense = {}
+	for k: String in s.sense:
+		sense[k] = (s.sense[k] as PackedByteArray).duplicate()
+
+
+## The usual width of the line, which pressure and the like make thinner or wider.
+func full_width() -> float:
+	return look_full if look_full > 0.0 else maxf(0.02, _mean_width() * look_k)
+
+
+# How far along the stroke a place is, in widths, as its brush counts them.
+func _way_to(at: Vector2) -> float:
+	var near := INF
+	var u := look_from
+	var best := u
+	var full := full_width()
+	var b := _brush_run(full)
+	for i in points.size():
+		if i > 0:
+			u += points[i - 1].distance_to(points[i]) / b._unit(widths[i - 1], widths[i])
+		var d := points[i].distance_squared_to(at)
+		if d < near:
+			near = d
+			best = u
+	return best
+
+
+func _mean_width_of(ws: PackedFloat32Array) -> float:
+	var sum := 0.0
+	for w in ws:
+		sum += w
+	return sum / maxf(1.0, ws.size())
+
+
+func _mean_width() -> float:
+	return _mean_width_of(widths)
+
+
+## Whether the tooth of the paper shows in it.
+const PAINT_KEY := 2500                   # among the parts of a brush: above its main ink, below its center line
+
+
+## Whether it lets what is below shine through like a filter, and has to be drawn that way.
+func is_glaze() -> bool:
+	return not (_hides() and not look.has("stay") and not look.has("pick")) and not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
+
+
+var _area := [0, 0.0]
+
+
+## How much of the page it covers, roughly. Only worked out again when points were added.
+func ink_area() -> float:
+	if _area[0] != points.size():
+		var sum := 0.0
+		for i in range(1, points.size()):
+			sum += points[i].distance_to(points[i - 1]) * widths[i]
+		_area = [points.size(), sum]
+	return _area[1]
+
+
+func has_grit() -> bool:
+	return not is_highlighter and not look.is_empty() and ([look] + Brush.layers(look)).any(func(l: Dictionary) -> bool: return Brush.value(l, "tooth") > 0.0 or Brush.value(l, "settle") > 0.0 or Brush.is_rich(l))
+
+
+## The stroke is finished: from now on the usual width follows from its widths, so it stays right
+## when they are changed.
+func seal_look() -> void:
+	on_dark = false
+	if look_full > 0.0:
+		look_k = look_full / maxf(0.0001, _mean_width())
+		look_full = 0.0
+
+
+# Black and nearly black ink is so dense that nothing laid on it can be seen, and it stays black.
+func _hides() -> bool:
+	return maxf(color.r, maxf(color.g, color.b)) < 0.26
+
+
+# The look with the changes that come from the color.
+func _look_now() -> Dictionary:
+	if is_glaze() or not (look.has("glaze") or (look.get("more", []) as Array).any(func(m: Dictionary) -> bool: return m.has("glaze"))):
+		return look
+	var l := look.duplicate()
+	l.erase("glaze")
+	if l.has("more"):
+		l["more"] = (l["more"] as Array).map(func(m: Dictionary) -> Dictionary:
+			m = m.duplicate()
+			m.erase("glaze")
+			return m)
+	return l
+
+
+func _brush_run(full: float) -> RefCounted:
+	var b := Brush.new()
+	b.setup(_look_now(), full, look_seed, look_from, Vector2(3.2 * dash_scale, 2.4 * gap_scale) if is_dashed else Vector2.ZERO,
+		[] if is_highlighter else [color, color2, tone_kind == TONE_HUE and has_tones(), on_dark])
+	return b
+
+
+## Whether every corner has a color of its own. Those colors are in "cols" of cached_extra_color_tris.
+func is_rich() -> bool:
+	return has_look() and not is_highlighter and (Brush.is_rich(look) or look.has("more"))
+
+
+# Everything a brush and its layers left behind: number for the order -> [triangles, colors or null, color].
+func _parts(b: RefCounted) -> Dictionary:
+	var out := {}
+	for k: int in b.out:
+		out[k] = [b.out[k], b.cols.get(k), Color.WHITE if b.rich else _look_color(k), b._lift, b.grit]
+	if b.paint != null and not b.paint.is_empty():
+		out[PAINT_KEY] = [b.paint.verts, b.paint.cols, Color.WHITE, b._lift, Vector2.ZERO, b.paint]
+	for e: Array in b.subs:
+		for k: int in e[1].out:
+			out[int(e[0]) + k] = [e[1].out[k], e[1].cols.get(k), Color.WHITE, e[1]._lift, e[1].grit]
+		if e[1].paint != null and not e[1].paint.is_empty():
+			out[int(e[0]) + PAINT_KEY] = [e[1].paint.verts, e[1].paint.cols, Color.WHITE, e[1]._lift, Vector2.ZERO, e[1].paint]
+	return out
+
+
+func _bands(from := 0) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	if has_tones():
+		out.resize(points.size())
+		for i in range(from, out.size()):
+			out[i] = _band_at(i)
+	return out
+
+
+func _look_color(key: int) -> Color:
+	if is_highlighter:
+		return Color(color, 0.0) if key / Brush.LAYER != Brush.MAIN else color
+	match key / Brush.LAYER:
+		Brush.SHADOW:
+			return color.lerp(Color(0.62, 0.62, 0.64) if color.get_luminance() < 0.6 else Color(0.36, 0.36, 0.4), 0.72)
+		Brush.HALO, Brush.CORE:
+			return color2
+	var band := key % Brush.LAYER
+	return band_color(band) if has_tones() else color.lerp(color2, float(band) / (TONE_BANDS - 1))
+
+
+# The stroke as its brush draws it. Fills cached_extra_color_tris like strokes with tones do.
+func _look_tris(pts: PackedVector2Array, ws: PackedFloat32Array) -> PackedVector2Array:
+	var b := _brush_run(full_width())
+	b.feed(pts if look_m == Transform2D.IDENTITY else look_m.affine_inverse() * pts, ws, _bands(), 0, sense)
+	b.end()
+	var parts := _parts(b)
+	var keys: Array = parts.keys()
+	keys.sort()
+	cached_extra_color_tris = []
+	var base := PackedVector2Array()
+	for k: int in keys:
+		var tris: PackedVector2Array = parts[k][0]
+		if parts[k].size() > 5:
+			var a: Array = parts[k][5].arrays()
+			cached_extra_color_tris.append({"color": Color.WHITE, "tris": a[0] if look_m == Transform2D.IDENTITY else look_m * (a[0] as PackedVector2Array), "cols": a[1], "uvs": a[2], "cust": a[3], "idx": a[4], "runs": a[6] if a.size() > 6 else PackedByteArray(), "lift": parts[k][3], "grit": Vector2.ZERO})
+			if look_m != Transform2D.IDENTITY:
+				cached_extra_color_tris[-1]["own"] = a[0]
+			continue
+		if tris.is_empty():
+			continue
+		if look_m != Transform2D.IDENTITY:
+			tris = look_m * tris
+		if is_highlighter:
+			# One even color: everything goes into one layer.
+			if posmod(k, 10000) / Brush.LAYER == Brush.MAIN:
+				base.append_array(tris)
+		elif parts[k][1] == null and k == Brush.MAIN * Brush.LAYER and cached_extra_color_tris.is_empty() and not (has_tones() and tone_kind == TONE_HUE):
+			base = tris
+		elif parts[k][1] == null:
+			cached_extra_color_tris.append({"color": parts[k][2], "tris": tris})
+		else:
+			cached_extra_color_tris.append({"color": Color.WHITE, "tris": tris, "cols": parts[k][1], "lift": parts[k][3], "grit": parts[k][4]})
+	if base.is_empty():
+		# Drawing code takes a stroke without main triangles for an empty one.
+		for i in 3:
+			base.append(pts[0])
+	return base
+
+
+## The colors of a part for a dark page. turned: for a picture that gets turned into its dark version
+## as a whole afterwards, which has to come out the same.
+static func dark_inks(e: Dictionary, turned: bool) -> PackedColorArray:
+	var lift: bool = e.get("lift", false)
+	var inks: PackedColorArray = e["cols"]
+	if turned and not lift:
+		return inks
+	inks = inks.duplicate()
+	var known := {}
+	for i in inks.size():
+		var c := inks[i]
+		var k := c.to_rgba32() >> 8
+		if not known.has(k):
+			var d := Brush.for_dark(Color(c, 1.0), lift)
+			known[k] = InkCanvas.dark_unadapt_color(d) if turned else d
+		inks[i] = Color(known[k], c.a)
+	return inks
+
+
+## Whether it brings colors of its own, which are handled differently on a dark page.
+func has_own_colors() -> bool:
+	if look.is_empty() or is_highlighter:
+		return false
+	if Brush.has_own_colors(look):
+		return true
+	for l: Dictionary in Brush.layers(look):
+		if Brush.has_own_colors(l):
+			return true
+	return false
+
+
+## A mesh with colors of its own, made for a dark page. turned: see dark_inks().
+static func dark_mesh(em: Dictionary, turned := false) -> ArrayMesh:
+	var slot := "turned" if turned else "dark"
+	if not em.has(slot):
+		var e: Dictionary = em["from"]
+		var inks := dark_inks(e, turned)
+		if e.has("cust"):
+			em[slot] = Brush.Paint.make_mesh([e["tris"], inks, e["uvs"], e["cust"], e["idx"], e.get("own")])
+			return em[slot]
+		var arr := []
+		arr.resize(Mesh.ARRAY_MAX)
+		arr[Mesh.ARRAY_VERTEX] = e["tris"]
+		arr[Mesh.ARRAY_COLOR] = inks
+		if e.get("grit", Vector2.ZERO) != Vector2.ZERO:
+			arr[Mesh.ARRAY_TEX_UV] = PaperGrain.spread(e["grit"], inks.size())
+		var m := ArrayMesh.new()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		em[slot] = m
+	return em[slot]
+
+
+## The color of a stroke too far away to show any detail.
+func far_color(turned := false) -> Color:
+	if not is_rich():
+		return color
+	var c := Brush.mean_ink(look, color, color2)
+	if look.has("print_own"):
+		c.a = clampf(c.a * Brush.Own.mean(look["print_own"]) * 1.2, 0.004, 1.0)
+	elif look.has("print"):
+		c.a = clampf(c.a * Brush.PRINT_COVER[clampi(int(look["print"]), 0, Brush.PRINT_COVER.size() - 1)], 0.004, 1.0)
+	if look.has("pick") and _has_mix("mix_"):
+		# What it carried along on its way, or for a blender, all there is.
+		var got := [0.0, 0.0, 0.0, 0.0]
+		for k in 4:
+			var row: PackedByteArray = sense["mix_" + "rgba"[k]]
+			var sum := 0
+			var by := maxi(1, row.size() / 24)
+			for i in range(0, row.size(), by):
+				sum += row[i]
+			got[k] = sum / 255.0 / maxf(1.0, ceilf(row.size() / float(by)))
+		c = Color(got[0], got[1], got[2], c.a * got[3])
+	if Brush.value(look, "glaze") > 0.5:
+		# The light a thin coat lets through.
+		return Brush.Paint.through(c, c.a)
+	return Color(InkCanvas.dark_unadapt_color(Brush.for_dark(c, true)), c.a) if turned and Brush.has_own_colors(look) else c
+
+
+## The ink at a place on the page, without any if the stroke doesn't cover it.
+func ink_at(p: Vector2) -> Color:
+	var best := INF
+	var at := -1
+	var n := points.size()
+	# Looks only at the parts of the stroke that come near.
+	if _runs_of != n:
+		_find_runs()
+	for k in _runs.size():
+		if _runs[k].has_point(p):
+			for i in range(k * RUN, mini(k * RUN + RUN + 1, n)):
+				var d := p.distance_squared_to(points[i])
+				if d < best:
+					best = d
+					at = i
+	if at < 0:
+		if fill_alpha > 0.0 and n > 2 and Geometry2D.is_point_in_polygon(p, points):
+			return Color(color, fill_alpha)
+		return Color(0, 0, 0, 0)
+	var r := widths[at] * 0.5
+	if best > r * r:
+		# Points can be far apart on straight parts.
+		var near := INF
+		for j: int in [at - 1, at]:
+			if j >= 0 and j + 1 < points.size():
+				near = minf(near, p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, points[j], points[j + 1])))
+		if near > r * r:
+			if fill_alpha > 0.0 and points.size() > 2 and Geometry2D.is_point_in_polygon(p, points):
+				return Color(color, fill_alpha)
+			return Color(0, 0, 0, 0)
+	if _has_mix("mix_"):
+		var c := _mix_of("mix_", at)
+		if n > 1 and _has_mix("mix2_"):
+			# Each side of the stroke has its own color.
+			var out := (points[mini(at + 1, n - 1)] - points[maxi(at - 1, 0)]).orthogonal().normalized()
+			var side := clampf((p - points[at]).dot(out) / maxf(r, 0.01) * 0.5 + 0.5, 0.0, 1.0)
+			c = _mix_of("mix2_", at).lerp(c, side)
+		c.a *= Brush.value(look, "opacity") * (1.0 - 0.5 * Brush.value(look, "thin"))
+		return c
+	if is_rich():
+		if _far_of[0] != look or _far_of[1] != color:
+			_far_of = [look, color, far_color()]
+		var c: Color = _far_of[2]
+		if not is_glaze():
+			return c
+		# Clear ink: as much color on as little paper as gives the same light.
+		var least := minf(c.r, minf(c.g, c.b))
+		return Color((c.r - least) / (1.0 - least), (c.g - least) / (1.0 - least), (c.b - least) / (1.0 - least), 1.0 - least) if least < 0.99 else Color(0, 0, 0, 0)
+	return band_color(_band_at(at)) if has_tones() else color
+
+
+# Whether it is known which color was on the brush. Dots in older notes don't have that.
+func _has_mix(side: String) -> bool:
+	for k in 4:
+		if (sense.get(side + "rgba"[k], PackedByteArray()) as PackedByteArray).is_empty():
+			return false
+	return true
+
+
+func _mix_of(side: String, at: int) -> Color:
+	var c := Color()
+	for k in 4:
+		var row: PackedByteArray = sense[side + "rgba"[k]]
+		c[k] = row[mini(at, row.size() - 1)] / 255.0
+	return c
+
+
+const RUN := 16
+var _runs: Array[Rect2] = []             # boxes around every so many points, for ink_at()
+var _runs_of := -1
+var _far_of := [null, null, Color()]
+
+
+func _find_runs() -> void:
+	_runs_of = points.size()
+	_runs.clear()
+	var k := 0
+	while k < _runs_of:
+		var box := Rect2(points[k], Vector2.ZERO)
+		var most := widths[k]
+		for i in range(k + 1, mini(k + RUN + 1, _runs_of)):
+			box = box.expand(points[i])
+			most = maxf(most, widths[i])
+		_runs.append(box.grow(most * 0.5 + 0.01))
+		k += RUN
+
+
+func clear_tones() -> void:
+	tone_kind = 0
+	tones = PackedByteArray()
+	if shape_type != "grid" and shape_type != "coords":
+		cached_extra_color_tris = []
+
+
+func _band_at(i: int) -> int:
+	return int(tones[mini(i, tones.size() - 1)]) * TONE_BANDS / 256
+
+
+func band_color(b: int) -> Color:
+	if b <= 0 and tone_kind != TONE_HUE:
+		return color
+	if tone_kind == TONE_HUE:
+		return Color.from_hsv(fposmod(color.h + float(b) / TONE_BANDS, 1.0), maxf(color.s, 0.72), clampf(color.v, 0.62, 0.92))
+	return color.lerp(color2, float(b) / (TONE_BANDS - 1))
+
+
+## One color for places too small to show the change.
+func mean_color() -> Color:
+	return band_color(_band_at(tones.size() >> 1)) if has_tones() else color
+
+
+## Keeps one tone per point after the points were redistributed.
+func fit_tones() -> void:
+	if tone_kind != 0:
+		tones = _fitted(tones)
+	for k: String in sense:
+		sense[k] = _fitted(sense[k])
+
+
+func _fitted(row: PackedByteArray) -> PackedByteArray:
+	var n := points.size()
+	var m := row.size()
+	if m == n or m < 2:
+		return row
+	var out := PackedByteArray()
+	out.resize(n)
+	for i in n:
+		out[i] = row[roundi(float(i) * (m - 1) / maxf(1.0, n - 1))]
+	return out
+
+
+## For points that no longer say anything about how the pen moved: one average for all of them.
+func flatten_sense() -> void:
+	for k: String in sense:
+		var row: PackedByteArray = sense[k]
+		if row.size() > 1:
+			var sum := 0
+			for v in row:
+				sum += v
+			sense[k] = PackedByteArray([sum / row.size()])
+
+
+## Everything to draw for the stroke being written: [mesh, color].
+func live_draw_list() -> Array:
+	var out := []
+	if _lv != null and _lv.brush != null:
+		return _lv.looks
+	var toned := has_tones()
+	if _lv != null:
+		for i in _lv.frozen.size():
+			out.append([_lv.frozen[i], band_color(_lv.frozen_bands[i]) if toned else color])
+	var cur := band_color(_lv.band) if toned and _lv != null else color
+	if mesh != null and mesh.get_surface_count() > 0:
+		out.append([mesh, cur])
+	if (toned and _lv == null) or has_look():
+		for em in extra_color_meshes:
+			out.append([em["mesh"], em["color"]])
+	if preview_mesh != null and preview_mesh.get_surface_count() > 0:
+		out.append([preview_mesh, cur])
+	return out
+
+
+func _freeze_live_tris() -> void:
+	var fm := ArrayMesh.new()
+	var farr := []
+	farr.resize(Mesh.ARRAY_MAX)
+	farr[Mesh.ARRAY_VERTEX] = _lv.tris
+	fm.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, farr)
+	_lv.frozen.append(fm)
+	_lv.frozen_bands.append(_lv.band)
+	_lv.tris = PackedVector2Array()
+
+
 func ensure_tris() -> PackedVector2Array:
 	if _stale or _dirty:
+		_cold = false
 		_dirty = false
 		_stale = false
 		_reset_incremental_bake()
@@ -246,6 +741,176 @@ func release_standalone_meshes(drop_cpu_tris: bool = false) -> void:
 		_reset_incremental_bake()
 
 
+# Drops all derived geometry. It is rebuilt from the points when needed again.
+func evict_geometry() -> void:
+	release_standalone_meshes(true)
+	_cold = true
+
+
+# Independent copy with just what triangulation needs, safe to hand to a worker thread.
+func render_clone() -> Stroke:
+	var c := Stroke.new()
+	c.layer_id = layer_id
+	c.points = points.duplicate()
+	c.widths = widths.duplicate()
+	c.color = color
+	c.opacity = opacity
+	c.is_highlighter = is_highlighter
+	c.is_hull = is_hull
+	c.is_dashed = is_dashed
+	c.dash_scale = dash_scale
+	c.gap_scale = gap_scale
+	c.fill_alpha = fill_alpha
+	c.bounds = bounds
+	c.copy_tones_from(self)
+	c.copy_look_from(self)
+	if shape_type != "":
+		c.shape_type = shape_type
+		c.shape_center = shape_center
+		c.shape_half_size = shape_half_size
+		c.shape_rotation = shape_rotation
+		c.shape_corner_radius = shape_corner_radius
+		c.arrow_head_scale = arrow_head_scale
+		c.arrow_head_style = arrow_head_style
+		c.shape_control_points = shape_control_points.duplicate()
+		c.curve_closed = curve_closed
+		c.curve_corner_flags = curve_corner_flags.duplicate()
+		c.coord_axes_mode = coord_axes_mode
+		c.coord_arrows = coord_arrows
+		c.coord_ticks = coord_ticks
+		c.coord_grid = coord_grid
+		c.coord_tick_step = coord_tick_step
+		c.coord_origin_frac = coord_origin_frac
+		c.grid_rows = grid_rows
+		c.grid_cols = grid_cols
+		c.grid_row_fracs = grid_row_fracs.duplicate()
+		c.grid_col_fracs = grid_col_fracs.duplicate()
+		c.grid_line_styles = duplicate_grid_line_styles()
+	c._stale = true
+	c.hidden = hidden
+	return c
+
+
+# Takes over geometry a worker built from render_clone().
+func adopt_geometry(c: Stroke) -> void:
+	cached_tris = c.cached_tris
+	cached_fill_tris = c.cached_fill_tris
+	cached_extra_color_tris = c.cached_extra_color_tris
+	bounds = c.bounds
+	_stale = false
+	_dirty = false
+	_cold = false
+	_mesh_dirty = true
+	_reset_incremental_bake()
+
+
+# Simplified triangles for zoomed-out views: one plain quad per segment, skipping points
+# closer than min_step. Returns false when the stroke needs its full geometry instead.
+func append_lod_tris(out: PackedVector2Array, min_step: float, max_width: float) -> bool:
+	var n := points.size()
+	if n == 0:
+		return true
+	if is_hull or is_dashed or fill_alpha > 0.001 or shape_type != "" or sense.has("gap") or widths[0] > max_width or widths[n >> 1] > max_width:
+		return false
+	var fat := 0.25
+	if not look.is_empty():
+		if Brush.reach(look) > 1.2 and full_width() * Brush.reach(look) > max_width:
+			return false
+		fat *= Brush.cover(look)
+	var wpos := out.size()
+	if n == 1:
+		var r := widths[0] * 0.5
+		var c := points[0]
+		out.resize(wpos + 6)
+		out[wpos] = c + Vector2(-r, -r)
+		out[wpos + 1] = c + Vector2(r, -r)
+		out[wpos + 2] = c + Vector2(r, r)
+		out[wpos + 3] = c + Vector2(-r, -r)
+		out[wpos + 4] = c + Vector2(r, r)
+		out[wpos + 5] = c + Vector2(-r, r)
+		return true
+	var step_sq := min_step * min_step
+	out.resize(wpos + (n - 1) * 6)
+	var a := points[0]
+	var wa := widths[0]
+	var last := n - 1
+	for i in range(1, n):
+		var b := points[i]
+		var d := b - a
+		var len_sq := d.length_squared()
+		if len_sq < step_sq and i != last:
+			continue
+		var wb := widths[i]
+		var hw := (wa + wb) * fat
+		# Overlap the ends by half the width; stands in for round joins and caps.
+		var t := d * (hw / sqrt(len_sq)) if len_sq > 1e-10 else Vector2(hw, 0.0)
+		var nrm := Vector2(-t.y, t.x)
+		var p0 := a - t
+		var p1 := b + t
+		var v0 := p0 + nrm
+		var v2 := p1 - nrm
+		out[wpos] = v0
+		out[wpos + 1] = p1 + nrm
+		out[wpos + 2] = v2
+		out[wpos + 3] = v0
+		out[wpos + 4] = v2
+		out[wpos + 5] = p0 - nrm
+		wpos += 6
+		a = b
+		wa = wb
+	out.resize(wpos)
+	return true
+
+
+func _gap_between(a: int, b: int) -> bool:
+	var at := (sense["gap"] as PackedByteArray).find(1, maxi(a + 1, 1))
+	return at >= 0 and at <= b
+
+
+## Only the way and the color, for the moment until the real triangles are there. Skips most points.
+func append_rough(out: PackedVector2Array, cols: PackedColorArray, as_opacity: bool, dark := false) -> void:
+	var from := out.size()
+	var n := points.size()
+	if n == 0:
+		return
+	if is_hull or fill_alpha > 0.001:
+		var tris := ensure_tris() if is_hull else ensure_fill_tris()
+		out.append_array(tris)
+		var fc := Color(opacity, opacity, opacity, 1.0) if as_opacity else (color if is_hull else Color(color, fill_alpha))
+		for i in tris.size():
+			cols.append(fc)
+		if is_hull:
+			return
+		from = out.size()
+	var col := Color(opacity, opacity, opacity, 1.0) if as_opacity else far_color(dark)
+	var fat := 0.5 if look.is_empty() else 0.5 * Brush.cover(look)
+	var by := maxi(1, n / 48) if shape_type == "" else 1
+	var a := points[0]
+	var wa := widths[0]
+	var i := 0
+	while i < n - 1 or (n == 1 and i == 0):
+		i = mini(i + by, n - 1)
+		if sense.has("gap") and i > 0 and _gap_between(i - by, i):
+			a = points[i]
+			wa = widths[i]
+			continue
+		var b := points[i]
+		var wb := widths[i]
+		var d := b - a
+		var hw := (wa + wb) * 0.5 * fat
+		var t := d.normalized() * hw * 0.8 if d.length_squared() > 1e-8 else Vector2(hw, 0.0)
+		var nrm := t.orthogonal() / 0.8
+		var p0 := a - t
+		var p1 := b + t
+		out.append_array(PackedVector2Array([p0 + nrm, p1 + nrm, p1 - nrm, p0 + nrm, p1 - nrm, p0 - nrm]))
+		a = b
+		wa = wb
+		if n == 1:
+			break
+	for k in out.size() - from:
+		cols.append(col)
+
+
 func last_point() -> Vector2:
 	return points[points.size() - 1]
 
@@ -255,21 +920,43 @@ func last_width() -> float:
 
 
 func has_geometry() -> bool:
-	return (mesh != null and mesh.get_surface_count() > 0) or (preview_mesh != null and preview_mesh.get_surface_count() > 0)
+	return (_lv != null and not _lv.frozen.is_empty()) or (mesh != null and mesh.get_surface_count() > 0) or (preview_mesh != null and preview_mesh.get_surface_count() > 0)
 
 
 func set_preview(pts: PackedVector2Array, ws: PackedFloat32Array) -> void:
-	_pv = pts.duplicate()
-	_pw = ws.duplicate()
+	if _lv == null:
+		_lv = LiveState.new()
+	_lv.pv = pts.duplicate()
+	_lv.pw = ws.duplicate()
 	_dirty = true
+
+
+func preview_points() -> PackedVector2Array:
+	return _lv.pv if _lv != null else PackedVector2Array()
+
+
+## How far ink can lie from the way of the pen.
+func edge_reach() -> float:
+	var wmax := full_width()
+	if not widths.is_empty():
+		wmax = maxf(wmax, maxf(widths[0], widths[-1]))
+	return maxf(wmax * 0.5, wmax * Brush.reach(look) if has_look() else 0.0)
 
 
 func clear_preview() -> void:
-	_pv.clear()
-	_pw.clear()
+	if _lv != null:
+		_lv.pv.clear()
+		_lv.pw.clear()
 	if preview_mesh != null:
 		preview_mesh.clear_surfaces()
 	_dirty = true
+
+
+# Meshes of the stretches already finished while the stroke is still being drawn.
+func get_frozen_meshes() -> Array[ArrayMesh]:
+	if _lv == null:
+		return [] as Array[ArrayMesh]
+	return _lv.frozen
 
 
 func add_point(p: Vector2, w: float) -> void:
@@ -281,23 +968,22 @@ func add_point(p: Vector2, w: float) -> void:
 
 
 func translate(delta: Vector2) -> void:
-	for i in range(points.size()):
-		points[i] += delta
+	if is_rich():
+		look_m = Transform2D(0.0, delta) * look_m
+	var by := Transform2D(0.0, delta)
+	points = by * points
 	for i in range(shape_control_points.size()):
 		shape_control_points[i] += delta
 	if shape_type != "":
 		shape_center += delta
 	bounds.position += delta
 	if not _stale and not cached_tris.is_empty():
-		for i in range(cached_tris.size()):
-			cached_tris[i] += delta
-		for i in range(cached_fill_tris.size()):
-			cached_fill_tris[i] += delta
+		cached_tris = by * cached_tris
+		cached_fill_tris = by * cached_fill_tris
 		for extra_e in cached_extra_color_tris:
-			var etris: PackedVector2Array = extra_e["tris"]
-			for i in range(etris.size()):
-				etris[i] += delta
-			extra_e["tris"] = etris
+			if extra_e.has("cust") and not extra_e.has("own"):
+				extra_e["own"] = extra_e["tris"]
+			extra_e["tris"] = Transform2D(0.0, delta) * (extra_e["tris"] as PackedVector2Array)
 		if mesh != null:
 			_build(cached_tris)
 			if fill_alpha > 0.001 and not is_hull:
@@ -310,9 +996,13 @@ func translate(delta: Vector2) -> void:
 
 
 func scale_around(pivot: Vector2, factor: Vector2) -> void:
+	if look.has("near"):
+		var m := look_m.affine_inverse() * Transform2D(Vector2(factor.x, 0.0), Vector2(0.0, factor.y), pivot - pivot * factor) * look_m
+		look = look.duplicate()
+		look["near"] = Brush.pack_near(m * Brush.unpack_near(look["near"]))
 	var avg_factor := (absf(factor.x) + absf(factor.y)) * 0.5
-	for i in range(points.size()):
-		points[i] = pivot + (points[i] - pivot) * factor
+	points = Transform2D(Vector2(factor.x, 0.0), Vector2(0.0, factor.y), pivot) * (Transform2D(0.0, -pivot) * points)
+	for i in range(widths.size()):
 		widths[i] = maxf(0.2, widths[i] * avg_factor)
 	if shape_type == "rect" or shape_type == "circle":
 		if not is_zero_approx(shape_rotation) and not is_equal_approx(absf(factor.x), absf(factor.y)):
@@ -336,7 +1026,11 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 			sum_c += shape_control_points[i]
 		if not shape_control_points.is_empty():
 			shape_center = sum_c / float(shape_control_points.size())
-	_recalculate_bounds()
+	if shape_type == "" and factor.x > 0.0 and factor.x == factor.y and bounds.has_area() and not has_look():
+		var inner := bounds.grow(-2.0)
+		bounds = Rect2(pivot + (inner.position - pivot) * factor.x, inner.size * factor.x).grow(2.0)
+	else:
+		_recalculate_bounds()
 	_stale = true
 	_reset_incremental_bake()
 
@@ -344,6 +1038,8 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 func rotate_around(pivot: Vector2, angle: float) -> void:
 	var cs := cos(angle)
 	var sn := sin(angle)
+	if is_rich():
+		look_m = Transform2D(angle, pivot) * Transform2D(0.0, -pivot) * look_m
 	for i in range(points.size()):
 		var rel := points[i] - pivot
 		points[i] = Vector2(pivot.x + rel.x * cs - rel.y * sn, pivot.y + rel.x * sn + rel.y * cs)
@@ -616,24 +1312,29 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 	elif shape_type == "arrow":
 		var p0 := shape_control_points[0] if shape_control_points.size() >= 2 else (points[0] if points.size() >= 2 else Vector2.ZERO)
 		var p1 := shape_control_points[1] if shape_control_points.size() >= 2 else (points[1] if points.size() >= 2 else Vector2.ZERO)
-		shape_control_points = PackedVector2Array([p0, p1])
+		# A third point, where the arrow passes through halfway, bends it.
+		var mid := shape_control_points[2] if shape_control_points.size() >= 3 else Vector2.INF
+		if mid != Vector2.INF and mid.distance_to((p0 + p1) * 0.5) < maxf(0.75, p0.distance_to(p1) * 0.012):
+			mid = Vector2.INF
+		shape_control_points = PackedVector2Array([p0, p1]) if mid == Vector2.INF else PackedVector2Array([p0, p1, mid])
+		var shaft := arrow_line()
 		var d := p1 - p0
 		var len_d := d.length()
-		var dir := (d / len_d) if len_d > 0.001 else Vector2.RIGHT
-		var perp := Vector2(-dir.y, dir.x)
 		var base_head := maxf(6.0, w * 5.2)
 		if len_d > 0.001:
 			base_head = minf(base_head, maxf(10.0, len_d * 0.38))
 		var head_len := base_head * clampf(arrow_head_scale, 0.35, 3.5)
 		if len_d > 0.001:
-			head_len = minf(head_len, len_d * 0.85)
-		var head_half_w := head_len * 0.48
-		var lw := p1 - dir * head_len + perp * head_half_w
-		var rw := p1 - dir * head_len - perp * head_half_w
-		points = PackedVector2Array([p0, p1, lw, p1, rw])
-		widths = PackedFloat32Array([w, w, w, w, w])
+			head_len = minf(head_len, len_d * (0.85 if arrow_head_style < 4 else 0.45))
+		points = shaft.duplicate()
+		points.append_array(_arrow_wings(shaft, head_len))
+		if arrow_head_style >= 4:
+			shaft.reverse()
+			points.append_array(_arrow_wings(shaft, head_len))
+		widths.resize(points.size())
+		widths.fill(w)
 		shape_center = (p0 + p1) * 0.5
-		shape_rotation = dir.angle()
+		shape_rotation = d.angle()
 	elif shape_type == "rect":
 		var hw := maxf(2.0, shape_half_size.x)
 		var hh := maxf(2.0, shape_half_size.y)
@@ -808,11 +1509,14 @@ func get_max_corner_radius() -> float:
 
 
 func _reset_incremental_bake() -> void:
-	_baked_tris.clear()
-	_baked_count = 0
-	_baked_mesh_count = -1
-	_baked_has_start = false
-	_baked_has_seg = false
+	if _lv != null:
+		var keep_pv := _lv.pv
+		var keep_pw := _lv.pw
+		_lv = null
+		if not keep_pv.is_empty():
+			_lv = LiveState.new()
+			_lv.pv = keep_pv
+			_lv.pw = keep_pw
 	if preview_mesh != null:
 		preview_mesh.clear_surfaces()
 
@@ -886,56 +1590,74 @@ func update_mesh() -> void:
 		return
 	_dirty = false
 
-	if not is_dashed and not is_hull and shape_type == "" and points.size() >= _baked_count:
+	if has_look() and shape_type == "":
+		if look_full > 0.0:
+			_update_look()
+		else:
+			_rebuild_mesh()
+		return
+	if not is_dashed and not is_hull and shape_type == "" and (_lv == null or points.size() >= _lv.count):
+		if _lv == null:
+			_lv = LiveState.new()
 		var bake_state := {
-			"has_seg": _baked_has_seg,
-			"prev_dir": _baked_prev_dir,
-			"prev_ln": _baked_prev_ln,
-			"prev_rn": _baked_prev_rn,
-			"prev_lb": _baked_prev_lb,
-			"prev_rrb": _baked_prev_rrb
+			"has_seg": _lv.has_seg,
+			"prev_dir": _lv.prev_dir,
+			"prev_ln": _lv.prev_ln,
+			"prev_rn": _lv.prev_rn,
+			"prev_lb": _lv.prev_lb,
+			"prev_rrb": _lv.prev_rrb
 		}
 		var n_pts := points.size()
-		while _baked_count < n_pts:
-			var p := points[_baked_count]
-			var r := maxf(widths[_baked_count], 0.01) * 0.5
-			_baked_count += 1
-			if _baked_has_start and p.distance_squared_to(_baked_last_p) < MIN_PT_DIST_SQ:
+		while _lv.count < n_pts:
+			var p := points[_lv.count]
+			var r := maxf(widths[_lv.count], 0.01) * 0.5
+			if has_tones():
+				var nb := _band_at(_lv.count)
+				if nb != _lv.band:
+					if not _lv.tris.is_empty():
+						_freeze_live_tris()
+					_lv.band = nb
+			_lv.count += 1
+			if _lv.has_start and p.distance_squared_to(_lv.last_p) < MIN_PT_DIST_SQ:
 				continue
-			if not _baked_has_start:
-				_append_disc(p, r, _baked_tris)
-				_baked_last_p = p
-				_baked_last_r = r
-				_baked_has_start = true
+			if not _lv.has_start:
+				_append_disc(p, r, _lv.tris)
+				_lv.last_p = p
+				_lv.last_r = r
+				_lv.has_start = true
 			else:
-				_append_segment_and_join(_baked_last_p, p, _baked_last_r, r, _baked_tris, bake_state)
-				_baked_last_p = p
-				_baked_last_r = r
+				_append_segment_and_join(_lv.last_p, p, _lv.last_r, r, _lv.tris, bake_state)
+				_lv.last_p = p
+				_lv.last_r = r
 
-		_baked_has_seg = bake_state["has_seg"]
-		_baked_prev_dir = bake_state["prev_dir"]
-		_baked_prev_ln = bake_state["prev_ln"]
-		_baked_prev_rn = bake_state["prev_rn"]
-		_baked_prev_lb = bake_state["prev_lb"]
-		_baked_prev_rrb = bake_state["prev_rrb"]
+		_lv.has_seg = bake_state["has_seg"]
+		_lv.prev_dir = bake_state["prev_dir"]
+		_lv.prev_ln = bake_state["prev_ln"]
+		_lv.prev_rn = bake_state["prev_rn"]
+		_lv.prev_lb = bake_state["prev_lb"]
+		_lv.prev_rrb = bake_state["prev_rrb"]
 
-		if not _baked_has_start and _pv.is_empty():
+		if not _lv.has_start and _lv.pv.is_empty():
 			_build(PackedVector2Array())
 			_build_preview(PackedVector2Array())
-			_baked_mesh_count = _baked_count
+			_lv.mesh_count = _lv.count
 			return
 
-		if _baked_count != _baked_mesh_count:
-			_build(_baked_tris)
-			_baked_mesh_count = _baked_count
+		if _lv.count != _lv.mesh_count:
+			if _lv.tris.size() > LIVE_FREEZE_VERTS:
+				# Set this stretch aside; otherwise a long stroke would upload all of
+				# itself again for every new point.
+				_freeze_live_tris()
+			_build(_lv.tris)
+			_lv.mesh_count = _lv.count
 
 		var pv_tris := PackedVector2Array()
-		var cur_p := _baked_last_p
-		var cur_r := _baked_last_r
-		var has_start := _baked_has_start
-		for j in range(_pv.size()):
-			var p := _pv[j]
-			var r := maxf(_pw[j], 0.01) * 0.5
+		var cur_p := _lv.last_p
+		var cur_r := _lv.last_r
+		var has_start := _lv.has_start
+		for j in range(_lv.pv.size()):
+			var p := _lv.pv[j]
+			var r := maxf(_lv.pw[j], 0.01) * 0.5
 			if has_start and p.distance_squared_to(cur_p) < MIN_PT_DIST_SQ:
 				continue
 			if not has_start:
@@ -952,8 +1674,8 @@ func update_mesh() -> void:
 		_build_preview(pv_tris)
 		if fill_alpha > 0.001 and not is_hull:
 			var fpts := points.duplicate()
-			if not _pv.is_empty():
-				fpts.append_array(_pv)
+			if not _lv.pv.is_empty():
+				fpts.append_array(_lv.pv)
 			_build_fill(_generate_fill_tris(fpts))
 		elif fill_mesh != null:
 			fill_mesh.clear_surfaces()
@@ -961,10 +1683,20 @@ func update_mesh() -> void:
 
 	var pts := points.duplicate()
 	var ws := widths.duplicate()
-	if not _pv.is_empty():
-		for i in _pv.size():
-			pts.append(_pv[i])
-			ws.append(_pw[i])
+	if _lv != null:
+		for i in _lv.pv.size():
+			pts.append(_lv.pv[i])
+			ws.append(_lv.pw[i])
+		# Everything is drawn from here on; stretches set aside while it was still a freehand
+		# stroke would stay on screen behind the shape.
+		_lv.brush = null
+		_lv.frozen.clear()
+		_lv.frozen_bands.clear()
+		_lv.tris.clear()
+		_lv.count = 0
+		_lv.mesh_count = -1
+		_lv.has_start = false
+		_lv.has_seg = false
 
 	_build_preview(PackedVector2Array())
 	_build(_generate_continuous_mesh(pts, ws))
@@ -974,12 +1706,235 @@ func update_mesh() -> void:
 		fill_mesh.clear_surfaces()
 
 
+# The next points of a stroke with a look. Only what is new gets worked out and uploaded.
+func _update_look() -> void:
+	if _lv == null:
+		_lv = LiveState.new()
+	if _lv.brush == null or points.size() < _lv.count:
+		if wash != null:
+			_lv.brush = wash.copy()
+			_lv.brush.flow_on(wash_ink)
+		else:
+			_lv.brush = _brush_run(full_width())
+		_lv.count = 0
+		_lv.chunks.clear()
+		_lv.open.clear()
+	var b: RefCounted = _lv.brush
+	if points.size() > _lv.count:
+		b.feed(points, widths, _bands(_lv.count), _lv.count, sense)
+		_lv.count = points.size()
+	var done := _parts(b)
+	for k: int in done:
+		var tris: PackedVector2Array = done[k][0]
+		if done[k].size() > 5 and done[k][5].field:
+			continue
+		var o: Array = _lv.open.get(k, [null, 0])
+		if tris.size() != int(o[1]):
+			o = [_mesh_of(tris, o[0], done[k][1], done[k][4], done[k][5] if done[k].size() > 5 else null), tris.size()]
+			if tris.size() > LIVE_FREEZE_VERTS:
+				if not _lv.chunks.has(k):
+					_lv.chunks[k] = []
+				_lv.chunks[k].append(o[0])
+				o = [null, 0]
+				# Finished: the brush starts over with an empty list.
+				tris.clear()
+				if done[k][1] != null:
+					var inks: PackedColorArray = done[k][1]
+					inks.clear()
+				if done[k].size() > 5:
+					done[k][5].uvs.clear()
+					done[k][5].cust.clear()
+			_lv.open[k] = o
+	var e: RefCounted = b.copy()
+	var pb := PackedInt32Array()
+	if has_tones():
+		pb.resize(_lv.pv.size())
+		pb.fill(_band_at(points.size()))
+	var now := {}
+	for k: String in sense:
+		var row: PackedByteArray = sense[k]
+		if not row.is_empty():
+			now[k] = PackedByteArray([row[row.size() - 1]])
+	e.feed(_lv.pv, _lv.pw, pb, 0, now)
+	e.end()
+	var ends := _parts(e)
+	var keys := {}
+	for part: Dictionary in [_lv.chunks, _lv.open, ends]:
+		for k: int in part:
+			keys[k] = true
+	var order: Array = keys.keys()
+	order.sort()
+	_lv.looks = []
+	for k: int in order:
+		# Colors of a rich brush are part of its mesh and already made for the page.
+		var rich: bool = (done.has(k) and done[k][1] != null) or (ends.has(k) and ends[k][1] != null)
+		var col := Color.WHITE if rich else _look_color(k)
+		var field: RefCounted = done[k][5] if done.has(k) and done[k].size() > 5 and done[k][5].field else null
+		var tail: RefCounted = ends[k][5] if ends.has(k) and ends[k].size() > 5 and ends[k][5].field else null
+		if field != null or tail != null:
+			# Tiles the open end touches are drawn as it leaves them.
+			if field != null:
+				for at: Vector2i in field.tiles:
+					if tail == null or not tail.tiles.has(at):
+						_lv.looks.append([field.tiles[at].to_mesh(), col, true])
+			if tail != null:
+				for at: Vector2i in tail.tiles:
+					_lv.looks.append([tail.tiles[at].to_mesh(), col, true])
+			if wash != null:
+				# What the new stroke has not reached yet.
+				var old: Dictionary = wash.paint.tiles
+				for at: Vector2i in old:
+					if not (field != null and field.tiles.has(at)) and not (tail != null and tail.tiles.has(at)):
+						_lv.looks.append([old[at].to_mesh(), col, true])
+			continue
+		for m in _lv.chunks.get(k, []):
+			_lv.looks.append([m, col, rich])
+		if _lv.open.has(k) and int(_lv.open[k][1]) > 0:
+			_lv.looks.append([_lv.open[k][0], col, rich])
+		if ends.has(k) and not (ends[k][0] as PackedVector2Array).is_empty():
+			_lv.ends[k] = _mesh_of(ends[k][0], _lv.ends.get(k), ends[k][1], ends[k][4], ends[k][5] if ends[k].size() > 5 else null)
+			_lv.looks.append([_lv.ends[k], col, rich])
+	Brush.Paint.turn_page()
+	# Others ask these whether there is anything to see.
+	mesh = _lv.looks[0][0] if not _lv.looks.is_empty() else null
+	if fill_alpha > 0.001:
+		var all := points.duplicate()
+		all.append_array(_lv.pv)
+		_build_fill(_generate_fill_tris(all))
+
+
+func _mesh_of(tris: PackedVector2Array, into: Variant, inks: Variant = null, grit := Vector2.ZERO, paint: RefCounted = null) -> ArrayMesh:
+	if paint != null:
+		return Brush.Paint.make_mesh([paint.verts, paint.cols, paint.uvs, paint.cust, null], into if into is ArrayMesh else null)
+	var m: ArrayMesh = into if into is ArrayMesh else ArrayMesh.new()
+	m.clear_surfaces()
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = tris
+	if inks != null:
+		arrays[Mesh.ARRAY_COLOR] = inks
+		if grit != Vector2.ZERO:
+			arrays[Mesh.ARRAY_TEX_UV] = PaperGrain.spread(grit, tris.size())
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return m
+
+
 func finalize() -> void:
 	clear_preview()
 	_rebuild_mesh()
 
 
+# Watercolor that is still wet. New strokes that touch it run into it and become one with it.
+var wet_until := 0
+var wet_brush: RefCounted = null         # its brush as the pen left it, to go on from
+var wash: RefCounted = null              # while drawing: the brush of the wash this one runs into
+var wash_ink := 1.0                      # and how strong its color may be
+var hidden := false                      # while it is part of the stroke being drawn
+
+
+## The brush after all of the stroke, ready to go on. May take a while, for any thread.
+func brush_so_far() -> RefCounted:
+	var b := _brush_run(full_width())
+	b.feed(points, widths, _bands(), 0, sense)
+	return b
+
+
+## Whether watercolor of this look can flow together with other watercolor.
+func can_flow() -> bool:
+	return not look.is_empty() and not is_highlighter and Brush.value(look, "stay") > 0.0 and is_glaze() and tone_kind == 0 and shape_type == "" and fill_alpha <= 0.001 and not is_dashed \
+		and look_m == Transform2D.IDENTITY and not ["grad", "tint", "twin", "across", "more", "by_none", "offset"].any(func(k: String) -> bool: return look.has(k))
+
+
+## Whether a place is on the stroke or next to it.
+func comes_near(p: Vector2, r: float) -> bool:
+	if not bounds.grow(r).has_point(p):
+		return false
+	if _runs_of != points.size():
+		_find_runs()
+	for k in _runs.size():
+		if _runs[k].grow(r).has_point(p):
+			for i in range(k * RUN, mini(k * RUN + RUN, points.size())):
+				var a := points[i]
+				var b := points[mini(i + 1, points.size() - 1)]
+				var far := widths[i] * 0.5 + r
+				if p.distance_squared_to(Geometry2D.get_closest_point_to_segment(p, a, b)) <= far * far:
+					return true
+	return false
+
+
+const MIX := ["mix_r", "mix_g", "mix_b", "mix_a", "mix2_r", "mix2_g", "mix2_b", "mix2_a"]
+
+
+## This wash with another stroke that ran into it, as a new stroke.
+func with_wash(s: Stroke) -> Stroke:
+	var m := render_clone()
+	var n := points.size()
+	var full := maxf(full_width(), 0.01)
+	var mine := Brush.value(look, "opacity") / maxf(s.wash_ink, 0.01)
+	m.look = s.look.duplicate(true)
+	m.points.append_array(s.points)
+	m.widths.append_array(s.widths)
+	if n > 0 and m.points[n].distance_to(m.points[n - 1]) < MIN_SEG * 1.5:
+		m.points[n] += Vector2(MIN_SEG * 1.5, 0.0)
+	var gaps: PackedByteArray = sense.get("gap", PackedByteArray()).duplicate()
+	gaps.resize(m.points.size())
+	gaps[n] = 255
+	var all := {}
+	for k: String in sense.keys() + s.sense.keys():
+		if k == "gap":
+			var more: PackedByteArray = s.sense.get("gap", PackedByteArray())
+			for i in more.size():
+				if more[i] > 0:
+					gaps[n + i] = 255
+			continue
+		var row := PackedByteArray()
+		var was: PackedByteArray = sense.get(k, PackedByteArray())
+		if not was.is_empty():
+			row = was.duplicate()
+			var last := row[row.size() - 1]
+			while row.size() < n:
+				row.append(last)
+			if k.ends_with("_a") and mine < 0.999:
+				for i in n:
+					row[i] = roundi(row[i] * mine)
+		else:
+			row.resize(n)
+			var at := MIX.find(k)
+			row.fill(clampi(roundi((color[at % 4] if at % 4 < 3 else minf(mine, 1.0)) * 255.0), 0, 255) if at >= 0 else int({"aim": 32, "barrel": 0}.get(k, 150)))
+		var more: PackedByteArray = s.sense.get(k, PackedByteArray())
+		var fill := more[more.size() - 1] if not more.is_empty() else 150
+		for i in s.points.size():
+			row.append(more[i] if i < more.size() else fill)
+		all[k] = row
+	all["gap"] = gaps
+	m.sense = all
+	m.look_full = 0.0
+	m.look_k = full / maxf(0.0001, m._mean_width())
+	m._recalculate_bounds()
+	return m
+
+
+var later: Array = []                    # what the pen drew, until the finished stroke has been worked out
+
+
+## Like finalize(), for strokes that take long: they are worked out in the background with the part
+## of the page they are in. Until then "later" shows them.
+func finalize_later() -> void:
+	later = live_draw_list().duplicate()
+	mesh = null
+	preview_mesh = null
+	extra_color_meshes = []
+	_lv = null
+	release_standalone_meshes(true)
+	_dirty = false
+	_cold = true
+	_recalculate_bounds()
+
+
 func _rebuild_mesh() -> void:
+	if _lv != null and _lv.brush != null:
+		_lv = null
+		mesh = null
 	_dirty = false
 	_stale = false
 	_reset_incremental_bake()
@@ -1016,7 +1971,39 @@ func _recalculate_bounds() -> void:
 			mx = mx.max(wc)
 		bounds = Rect2(mn, mx - mn).grow(maxf(wmax * 4.0, 14.0))
 	else:
-		bounds = Rect2(mn, mx - mn).grow(wmax * 0.5 + 2.0)
+		var side := wmax * 0.5
+		if has_look():
+			side = maxf(side, maxf(wmax, full_width()) * Brush.reach(look))
+		bounds = Rect2(mn, mx - mn).grow(side + 2.0)
+	if not bounds.is_finite() and _heal():
+		_recalculate_bounds()
+
+
+# Tapered strokes of older versions could end in a width that was not a number, which broke the
+# selection box around them. The neighbor's value is the right one.
+func _heal() -> bool:
+	var ok_w := 1.0
+	var ok_p := Vector2.ZERO
+	for i in points.size():
+		if is_finite(widths[i]) and points[i].is_finite():
+			ok_w = widths[i]
+			ok_p = points[i]
+			break
+	var fixed := false
+	for i in points.size():
+		if is_finite(widths[i]):
+			ok_w = widths[i]
+		else:
+			widths[i] = ok_w
+			fixed = true
+		if points[i].is_finite():
+			ok_p = points[i]
+		else:
+			points[i] = ok_p
+			fixed = true
+	if fixed:
+		_stale = true
+	return fixed
 
 
 # ---------------------------------------------------------------- Mesh generation
@@ -1085,6 +2072,52 @@ func _append_flat_segment(p0: Vector2, p1: Vector2, w: float, dashed: bool, tris
 		_append_flat_quad(p0, p1, w, tris)
 
 
+## The line of an arrow without its heads, from the first end to the second
+func arrow_line() -> PackedVector2Array:
+	var p := shape_control_points
+	if p.size() < 2:
+		return PackedVector2Array([points[0], points[1]]) if points.size() >= 2 else PackedVector2Array([Vector2.ZERO, Vector2.ZERO])
+	if p.size() < 3:
+		return PackedVector2Array([p[0], p[1]])
+	var ctl := 2.0 * p[2] - (p[0] + p[1]) * 0.5
+	var out := PackedVector2Array()
+	for i in 29:
+		var t := i / 28.0
+		out.append(p[0].lerp(ctl, t).lerp(ctl.lerp(p[1], t), t))
+	return out
+
+
+# The head at the end of a line: one wing, the tip, the other wing
+static func _arrow_wings(line: PackedVector2Array, size: float) -> PackedVector2Array:
+	var tip := line[-1]
+	# The direction over the length of the head, so that it sits well on a bent line too.
+	var from := line[0]
+	for i in range(line.size() - 2, -1, -1):
+		from = line[i]
+		if from.distance_to(tip) >= size * 0.7:
+			break
+	var dir := (tip - from).normalized() if tip.distance_to(from) > 0.001 else Vector2.RIGHT
+	var side := Vector2(-dir.y, dir.x) * size * 0.48
+	return PackedVector2Array([tip - dir * size + side, tip, tip - dir * size - side])
+
+
+# How many points belong to the line itself
+func _arrow_shaft_n(n: int) -> int:
+	return maxi(2, n - (6 if arrow_head_style >= 4 else 3))
+
+
+# Takes a length off the end of a line.
+static func _cut_end(line: PackedVector2Array, by: float) -> PackedVector2Array:
+	var out := line.duplicate()
+	while out.size() > 2 and out[-2].distance_to(out[-1]) <= by:
+		by -= out[-2].distance_to(out[-1])
+		out.remove_at(out.size() - 1)
+	var last := out[-2].distance_to(out[-1])
+	if last > 0.0001:
+		out[-1] = out[-1].lerp(out[-2], clampf(by / last, 0.0, 0.98))
+	return out
+
+
 func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: PackedVector2Array) -> void:
 	var d := dir.normalized()
 	var perp := Vector2(-d.y, d.x)
@@ -1092,9 +2125,9 @@ func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: Packed
 	var head_half_w := head_len * 0.45
 	var lw := tip - d * head_len + perp * head_half_w
 	var rw := tip - d * head_len - perp * head_half_w
-	if arrow_head_style == 2 or arrow_head_style == 3:
+	if arrow_head_style & 3 >= 2:
 		_append_polyline_mesh(PackedVector2Array([lw, tip, rw, lw]), PackedFloat32Array([w, w, w, w]), tris)
-		if arrow_head_style == 3:
+		if arrow_head_style & 3 == 3:
 			tris.append(lw)
 			tris.append(tip)
 			tris.append(rw)
@@ -1161,9 +2194,10 @@ func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
 	if pts_in.size() < 3 or shape_type == "line":
 		return out
 	if shape_type == "arrow" and pts_in.size() >= 5:
-		if arrow_head_style == 3:
-			return out
-		return PackedVector2Array([pts_in[2], pts_in[3], pts_in[4]])
+		if arrow_head_style & 3 != 3:
+			for i in range(_arrow_shaft_n(pts_in.size()), pts_in.size() - 2, 3):
+				out.append_array(pts_in.slice(i, i + 3))
+		return out
 	var poly := PackedVector2Array()
 	poly.resize(pts_in.size())
 	var n := 0
@@ -1199,6 +2233,15 @@ func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
 		for i in range(sidx.size()):
 			out[base + i] = sp[sidx[i]]
 	return out
+
+
+func _append_even(line: PackedVector2Array, w: float, tris: PackedVector2Array) -> void:
+	if line.size() < 2:
+		return
+	var ws := PackedFloat32Array()
+	ws.resize(line.size())
+	ws.fill(w)
+	_append_polyline_mesh(line, ws, tris)
 
 
 func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array) -> PackedVector2Array:
@@ -1353,53 +2396,65 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 		return tris
 
 	if shape_type == "arrow" and pts_in.size() >= 5:
-		var p0 := pts_in[0]
-		var p1 := pts_in[1]
-		var lw := pts_in[2]
-		var tip := pts_in[3]
-		var rw := pts_in[4]
-		var base_mid := (lw + rw) * 0.5
-		var shaft_end := p1
-		if arrow_head_style == 1:
-			shaft_end = tip.lerp(base_mid, 0.72)
-		elif arrow_head_style == 2 or arrow_head_style == 3:
-			shaft_end = base_mid
-		var shaft_dir := p1 - p0
-		if (shaft_end - p0).dot(shaft_dir) > 0.0:
-			var shaft_pts := PackedVector2Array([p0, shaft_end])
-			var shaft_ws := PackedFloat32Array([ws_in[0], ws_in[1]])
-			if is_dashed:
-				var avg_w := (ws_in[0] + ws_in[1]) * 0.5
-				var dash_len := maxf(4.0, avg_w * 3.2 * clampf(dash_scale, 0.25, 5.0))
-				var gap_len := maxf(3.0, avg_w * 2.4 * clampf(gap_scale, 0.25, 5.0))
-				var seg_len := p0.distance_to(shaft_end)
-				var pos := 0.0
-				var in_dash := true
-				while pos < seg_len - 0.0001:
-					var take := minf(dash_len if in_dash else gap_len, seg_len - pos)
+		var n := _arrow_shaft_n(pts_in.size())
+		var line := pts_in.slice(0, n)
+		var kind := arrow_head_style & 3
+		var w := ws_in[0]
+		var back := false
+		for i in range(n, pts_in.size() - 2, 3):
+			var lw := pts_in[i]
+			var tip := pts_in[i + 1]
+			var rw := pts_in[i + 2]
+			var head := ((lw + rw) * 0.5).distance_to(tip)
+			if kind > 0:
+				if back:
+					line.reverse()
+				line = _cut_end(line, head * (0.72 if kind == 1 else 1.0))
+				if back:
+					line.reverse()
+			back = true
+			_append_polyline_mesh(PackedVector2Array([lw, tip, rw, lw] if kind >= 2 else [lw, tip, rw]), PackedFloat32Array([w, w, w, w] if kind >= 2 else [w, w, w]), tris)
+			if kind == 3:
+				tris.append_array(PackedVector2Array([lw, tip, rw]))
+		if is_dashed:
+			var on_len := maxf(4.0, w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+			var off_len := maxf(3.0, w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+			var in_dash := true
+			var left := on_len
+			var dash := PackedVector2Array([line[0]])
+			for i in line.size() - 1:
+				var a := line[i]
+				var b := line[i + 1]
+				var seg := a.distance_to(b)
+				var at := 0.0
+				while seg - at > left:
+					at += left
+					var q := a.lerp(b, at / seg)
 					if in_dash:
-						var pa := p0.lerp(shaft_end, pos / maxf(0.0001, seg_len))
-						var pb := p0.lerp(shaft_end, (pos + take) / maxf(0.0001, seg_len))
-						_append_polyline_mesh(PackedVector2Array([pa, pb]), PackedFloat32Array([avg_w, avg_w]), tris)
-					pos += take
+						dash.append(q)
+						_append_even(dash, w, tris)
 					in_dash = not in_dash
-			else:
-				_append_polyline_mesh(shaft_pts, shaft_ws, tris)
-		if arrow_head_style == 2 or arrow_head_style == 3:
-			var head_pts := PackedVector2Array([lw, tip, rw, lw])
-			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4], ws_in[2]])
-			_append_polyline_mesh(head_pts, head_ws, tris)
-			if arrow_head_style == 3:
-				tris.append(lw)
-				tris.append(tip)
-				tris.append(rw)
+					dash = PackedVector2Array([q])
+					left = on_len if in_dash else off_len
+				left -= seg - at
+				if in_dash:
+					dash.append(b)
+			if in_dash:
+				_append_even(dash, w, tris)
 		else:
-			var head_pts := PackedVector2Array([lw, tip, rw])
-			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4]])
-			_append_polyline_mesh(head_pts, head_ws, tris)
+			_append_even(line, w, tris)
 		return tris
 
+	if has_look():
+		return _look_tris(pts_in, ws_in)
+
+	var toned := has_tones()
+	var bands := {}
+	if toned:
+		cached_extra_color_tris = []
+
 	if is_dashed and pts_in.size() >= 2:
+		var dash_i := 0
 		var w_sum := 0.0
 		for w in ws_in:
 			w_sum += w
@@ -1432,22 +2487,71 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 				rem -= take
 				if rem <= 0.0001:
 					if in_dash:
-						_append_polyline_mesh(sub_pts, sub_ws, tris)
+						_append_polyline_mesh(sub_pts, sub_ws, _band_tris(dash_i, tris, bands) if toned else tris)
 						sub_pts.clear()
 						sub_ws.clear()
 						in_dash = false
 						rem = gap_len
 					else:
 						in_dash = true
+						dash_i = i
 						rem = dash_len
 						sub_pts = PackedVector2Array([p_end])
 						sub_ws = PackedFloat32Array([w_end])
 		if in_dash and not sub_pts.is_empty():
-			_append_polyline_mesh(sub_pts, sub_ws, tris)
-		return tris
+			_append_polyline_mesh(sub_pts, sub_ws, _band_tris(dash_i, tris, bands) if toned else tris)
+		return _store_bands(bands, tris, pts_in[0]) if toned else tris
+
+	if toned:
+		# Each stretch of one tone is a line of its own; their round ends hide the seams.
+		var from := 0
+		var n_p := pts_in.size()
+		for i in range(1, n_p + 1):
+			if i == n_p or _band_at(i) != _band_at(from):
+				var to := mini(i, n_p - 1)
+				_append_polyline_mesh(pts_in.slice(from, to + 1), ws_in.slice(from, to + 1), _band_tris(from, tris, bands))
+				from = i
+		return _store_bands(bands, tris, pts_in[0])
 
 	_append_polyline_mesh(pts_in, ws_in, tris)
 	return tris
+
+
+func _band_tris(i: int, base: PackedVector2Array, bands: Dictionary) -> PackedVector2Array:
+	var b := _band_at(i)
+	if b == 0 and tone_kind == TONE_BLEND:
+		return base
+	if not bands.has(b):
+		bands[b] = PackedVector2Array()
+	return bands[b]
+
+
+func _store_bands(bands: Dictionary, base: PackedVector2Array, at: Vector2) -> PackedVector2Array:
+	for b: int in bands:
+		cached_extra_color_tris.append({"color": band_color(b), "tris": bands[b]})
+	if base.is_empty():
+		# Drawing code takes a stroke without main triangles for an empty one.
+		for k in 3:
+			base.append(at)
+	return base
+
+
+## The colors to go with append_lod_tris().
+func append_lod_cols(out: PackedColorArray, min_step: float) -> void:
+	var step_sq := min_step * min_step
+	var a := points[0]
+	var last := points.size() - 1
+	if last == 0:
+		for k in 6:
+			out.append(band_color(_band_at(0)))
+		return
+	for i in range(1, points.size()):
+		if (points[i] - a).length_squared() < step_sq and i != last:
+			continue
+		var c := band_color(_band_at(i))
+		for k in 6:
+			out.append(c)
+		a = points[i]
 
 
 func _append_polyline_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array, tris: PackedVector2Array) -> void:
@@ -1676,8 +2780,17 @@ func _build(v: PackedVector2Array) -> void:
 		var earr := []
 		earr.resize(Mesh.ARRAY_MAX)
 		earr[Mesh.ARRAY_VERTEX] = ev
+		if entry.has("cust"):
+			extra_color_meshes.append({"color": Color.WHITE, "mesh": Brush.Paint.make_mesh([ev, entry["cols"], entry["uvs"], entry["cust"], entry["idx"], entry.get("own")]), "from": entry})
+			continue
+		if entry.has("cols"):
+			earr[Mesh.ARRAY_COLOR] = entry["cols"]
+			if entry["grit"] != Vector2.ZERO:
+				earr[Mesh.ARRAY_TEX_UV] = PaperGrain.spread(entry["grit"], ev.size())
 		em.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, earr)
 		extra_color_meshes.append({"color": entry["color"], "mesh": em})
+		if entry.has("cols"):
+			extra_color_meshes[-1]["from"] = entry
 
 
 func _build_preview(v: PackedVector2Array) -> void:
@@ -1911,9 +3024,36 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 	p.dash_scale = dash_scale
 	p.gap_scale = gap_scale
 	p.is_hull = hull_flag
+	p.layer_id = layer_id
+	if not look.is_empty() and not hull_flag:
+		p.copy_look_from(self)
+		p.look_k = full_width() / maxf(0.0001, p._mean_width_of(ws_p))
+		p.look_from = _way_to(pts_p[0])
 	p.shape_type = ""
 	p.points = pts_p
 	p.widths = ws_p
+	var toned := has_tones()
+	if (toned or not sense.is_empty()) and not hull_flag:
+		# Points of a piece are points of this stroke, except for the new cut ends.
+		if toned:
+			p.tone_kind = tone_kind
+			p.color2 = color2
+			p.tones.resize(pts_p.size())
+		for k: String in sense:
+			if (sense[k] as PackedByteArray).size() > 1:
+				p.sense[k].resize(pts_p.size())
+		var j := maxi(0, points.find(pts_p[mini(1, pts_p.size() - 1)]) - 1)
+		var was := -1
+		for i in pts_p.size():
+			while j < points.size() - 1 and pts_p[i].distance_squared_to(points[j + 1]) < pts_p[i].distance_squared_to(points[j]):
+				j += 1
+			if toned:
+				p.tones[i] = tones[mini(j, tones.size() - 1)]
+			for k: String in sense:
+				var row: PackedByteArray = sense[k]
+				if row.size() > 1:
+					p.sense[k][i] = row[mini(j, row.size() - 1)] if k != "gap" or j != was else 0
+			was = j
 	p._recalculate_bounds()
 	p._stale = true
 	return p
@@ -1921,6 +3061,46 @@ func _make_piece(pts_p: PackedVector2Array, ws_p: PackedFloat32Array, hull_flag:
 
 ## Splits this stroke against an eraser circle, returning {"changed": bool, "pieces": Array[Stroke]}.
 func erase_circle(center: Vector2, radius: float) -> Dictionary:
+	return _still_one(_without_circle(center, radius))
+
+
+func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
+	return _still_one(_without_polygon(poly, poly_bounds))
+
+
+# What is left of a wash stays one wash, or its strokes would lie on each other like dry ones.
+func _still_one(got: Dictionary) -> Dictionary:
+	var parts: Array = got["pieces"]
+	if not got["changed"] or parts.size() < 2 or not sense.has("gap"):
+		return got
+	var full := full_width()
+	var m: Stroke = parts[0]
+	var rows := {}
+	for k: String in sense:
+		rows[k] = PackedByteArray()
+	for s: Stroke in parts:
+		for k: String in rows:
+			var row: PackedByteArray = s.sense.get(k, PackedByteArray()).duplicate()
+			var fill := row[row.size() - 1] if not row.is_empty() else 0
+			while row.size() < s.points.size():
+				row.append(0 if k == "gap" else fill)
+			if k == "gap":
+				row[0] = 255
+			rows[k].append_array(row)
+	for i in range(1, parts.size()):
+		m.points.append_array(parts[i].points)
+		m.widths.append_array(parts[i].widths)
+	m.sense = rows
+	m.look_full = 0.0
+	m.look_k = full / maxf(0.0001, m._mean_width())
+	m._stale = true
+	m._mesh_dirty = true
+	m._recalculate_bounds()
+	var out: Array[Stroke] = [m]
+	return {"changed": true, "pieces": out}
+
+
+func _without_circle(center: Vector2, radius: float) -> Dictionary:
 	if not bounds.grow(radius + 2.0).has_point(center):
 		return {"changed": false, "pieces": [self]}
 
@@ -2119,7 +3299,7 @@ func erase_circle(center: Vector2, radius: float) -> Dictionary:
 
 
 ## Splits or clips this stroke against an arbitrary polygon, returning {"changed": bool, "pieces": Array[Stroke]}.
-func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
+func _without_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Dictionary:
 	var pn := poly.size()
 	if pn < 3 or points.is_empty():
 		return {"changed": false, "pieces": [self]}
@@ -2249,6 +3429,8 @@ func erase_polygon(poly: PackedVector2Array, poly_bounds: Rect2 = Rect2()) -> Di
 
 # ---------------------------------------------------------------- Serialization
 func to_dict() -> Dictionary:
+	if not bounds.is_finite():
+		_recalculate_bounds()
 	var n := points.size()
 	var flat := []
 	flat.resize(n * 3)
@@ -2327,14 +3509,39 @@ func to_dict() -> Dictionary:
 				d["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		d["gid"] = group_id
+	if not layer_id.is_empty():
+		d["ly"] = layer_id
+	if has_tones():
+		d["tk"] = tone_kind
+		d["c2"] = color2.to_html(false)
+		d["tn"] = Marshalls.raw_to_base64(tones)
+	if not look.is_empty():
+		d["lk"] = look
+		d["lp"] = [look_seed, snappedf(look_from, 0.001), snappedf(look_k, 0.0001)]
+		if not sense.is_empty():
+			var ls := {}
+			for k: String in sense:
+				ls[k] = Marshalls.raw_to_base64(sense[k])
+			d["ls"] = ls
+		if look_m != Transform2D.IDENTITY:
+			d["lx"] = _look_m_list()
+		d["c2"] = color2.to_html(false)
 	return d
 
 
+func _look_m_list() -> Array:
+	return [snappedf(look_m.x.x, 0.000001), snappedf(look_m.x.y, 0.000001), snappedf(look_m.y.x, 0.000001), snappedf(look_m.y.y, 0.000001), snappedf(look_m.origin.x, 0.001), snappedf(look_m.origin.y, 0.001)]
+
+
 func to_fast_dict() -> Dictionary:
+	if not bounds.is_finite():
+		_recalculate_bounds()
+	# duplicate() is copy-on-write and cheap. Without it the snapshot would alias the live
+	# arrays, and edits made while a background save runs would end up half in the file.
 	var fd := {
 		"c": color,
-		"p": points,
-		"w": widths,
+		"p": points.duplicate(),
+		"w": widths.duplicate(),
 		"b": bounds
 	}
 	if is_highlighter:
@@ -2389,7 +3596,56 @@ func to_fast_dict() -> Dictionary:
 				fd["gls"] = duplicate_grid_line_styles()
 	if not group_id.is_empty():
 		fd["gid"] = group_id
+	if not layer_id.is_empty():
+		fd["ly"] = layer_id
+	if has_tones():
+		fd["tk"] = tone_kind
+		fd["c2"] = color2
+		fd["tn"] = tones.duplicate()
+	if not look.is_empty():
+		fd["lk"] = look
+		fd["lp"] = [look_seed, snappedf(look_from, 0.001), snappedf(look_k, 0.0001)]
+		if not sense.is_empty():
+			fd["ls"] = sense.duplicate(true)
+		if look_m != Transform2D.IDENTITY:
+			fd["lx"] = _look_m_list()
+		fd["c2"] = color2
 	return fd
+
+
+func read_look(d: Dictionary) -> void:
+	if not d.get("lk") is Dictionary:
+		return
+	look = Brush.tidy(d["lk"])
+	var lp: Variant = d.get("lp")
+	if lp is Array and lp.size() >= 3:
+		look_seed = int(lp[0])
+		look_from = float(lp[1])
+		look_k = clampf(float(lp[2]), 0.05, 50.0)
+	sense = {}
+	var lx: Variant = d.get("lx")
+	if lx is Array and lx.size() == 6:
+		look_m = Transform2D(Vector2(lx[0], lx[1]), Vector2(lx[2], lx[3]), Vector2(lx[4], lx[5]))
+	var ls: Variant = d.get("ls")
+	if ls is Dictionary:
+		for k: String in ls:
+			if Brush.INPUTS.has(k) or k in ["gap", "aim", "barrel"] or (k.begins_with("mix") and k.length() < 7):
+				sense[k] = (ls[k] as PackedByteArray).duplicate() if ls[k] is PackedByteArray else Marshalls.base64_to_raw(str(ls[k]))
+	var c2: Variant = d.get("c2", color)
+	color2 = c2 if c2 is Color else Color.html(str(c2))
+
+
+func read_tones(d: Dictionary) -> void:
+	read_look(d)
+	if not d.has("tn"):
+		return
+	var tn: Variant = d["tn"]
+	tones = (tn as PackedByteArray).duplicate() if tn is PackedByteArray else Marshalls.base64_to_raw(str(tn))
+	tone_kind = clampi(int(d.get("tk", TONE_BLEND)), TONE_BLEND, TONE_HUE)
+	var c2: Variant = d.get("c2", color)
+	color2 = c2 if c2 is Color else Color.html(str(c2))
+	if tones.is_empty():
+		tone_kind = 0
 
 
 static func from_fast_dict(fd: Dictionary) -> Stroke:
@@ -2416,7 +3672,7 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 		s.shape_rotation = float(fd.get("sr", 0.0))
 		s.shape_corner_radius = float(fd.get("scr", 0.0))
 		s.arrow_head_scale = clampf(float(fd.get("ahs", 1.0)), 0.35, 3.5)
-		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 3)
+		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 7)
 		s.shape_control_points = fd.get("scp", PackedVector2Array())
 		if s.shape_type == "curve":
 			s.curve_closed = bool(fd.get("cc", false))
@@ -2447,7 +3703,9 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 					var sv: Variant = (gls_v as Dictionary)[k_var]
 					s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate() if sv is Dictionary else sv
 	s.group_id = str(fd.get("gid", ""))
-	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO:
+	s.layer_id = str(fd.get("ly", ""))
+	s.read_tones(fd)
+	if fd.has("b") and fd["b"] is Rect2 and (fd["b"] as Rect2).size != Vector2.ZERO and (fd["b"] as Rect2).is_finite():
 		s.bounds = fd["b"]
 	else:
 		s._recalculate_bounds()
@@ -2555,6 +3813,23 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 	var gid_fd := str(fd.get("gid", ""))
 	if not gid_fd.is_empty():
 		d["gid"] = gid_fd
+	var ly_fd := str(fd.get("ly", ""))
+	if not ly_fd.is_empty():
+		d["ly"] = ly_fd
+	if fd.has("lk"):
+		d["lk"] = fd["lk"]
+		d["lp"] = fd["lp"]
+		if fd.has("ls"):
+			var ls := {}
+			for k: String in fd["ls"]:
+				var row: Variant = fd["ls"][k]
+				ls[k] = Marshalls.raw_to_base64(row) if row is PackedByteArray else row
+			d["ls"] = ls
+		d["c2"] = (fd["c2"] as Color).to_html(false)
+	if fd.has("tn"):
+		d["tk"] = fd["tk"]
+		d["c2"] = (fd["c2"] as Color).to_html(false)
+		d["tn"] = Marshalls.raw_to_base64(fd["tn"])
 	return d
 
 
@@ -2580,7 +3855,7 @@ static func from_dict(d: Dictionary) -> Stroke:
 		s.shape_rotation = float(d.get("sr", 0.0))
 		s.shape_corner_radius = float(d.get("scr", 0.0))
 		s.arrow_head_scale = clampf(float(d.get("ahs", 1.0)), 0.35, 3.5)
-		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 3)
+		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 7)
 		var scp = d.get("scp", [])
 		if typeof(scp) == TYPE_ARRAY and scp.size() >= 2:
 			var cp_cnt := int(scp.size() / 2.0)
@@ -2620,7 +3895,13 @@ static func from_dict(d: Dictionary) -> Stroke:
 					if sv is Dictionary:
 						s.grid_line_styles[str(k_var)] = (sv as Dictionary).duplicate()
 	s.group_id = str(d.get("gid", ""))
+	s.layer_id = str(d.get("ly", ""))
+	s.read_tones(d)
 	var flat: Array = d["pts"]
+	if flat.has(null):
+		# An invalid number, written by an older version. Read as one, it is repaired below;
+		# before, the whole stroke was dropped.
+		flat = flat.map(func(v: Variant) -> float: return NAN if v == null else float(v))
 	var n := int(flat.size() / 3.0)
 	if n == 0:
 		return null

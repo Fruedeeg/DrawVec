@@ -33,8 +33,116 @@ var _touch_word_mode := false
 var _touch_word_anchor := Vector2i.ZERO
 var _drag_handle_mode: int = 0   # 0: none, 1: start handle, 2: end handle
 
+const Markdown := preload("res://markdown.gd")
+const Latex := preload("res://latex.gd")
+const Tuning := preload("res://tuning.gd")
+
+## Shows the Markdown itself instead of what it looks like
+var as_source := false
+## How wide pasted text may get before it is wrapped, in the units of the page
+var widest := 0.0
+static var _copied := {}                 # {"text", "runs"}: what was copied here, with its look
+var _before := {}                        # how it was before typing turned into something else
+
+
+# ---------------------------------------------------------------- Undo while typing
+
+var _past: Array = []                    # states before each step
+var _future: Array = []
+var _now := {}                           # the state after the last step
+var _step_kind := ""                     # letters typed one after the other are one step
+var _step_msec := 0
+var _turning_back := false
+
+
+func _state() -> Dictionary:
+	return {"runs": target.runs_between(0, target.text.length()), "text": target.text, "caret": sel_caret, "anchor": sel_anchor, "style": typing_style.duplicate(), "source": as_source,
+		"fine": target.fine, "size": target.font_size, "color": target.color, "font": target.font_id, "width": target.max_width}
+
+
+func _start_history() -> void:
+	_past.clear()
+	_future.clear()
+	_step_kind = ""
+	_now = _state()
+
+
+# Called after every change.
+func _record() -> void:
+	if target == null or _turning_back or _now.is_empty():
+		return
+	var after := _state()
+	var before: String = _now["text"]
+	var text: String = after["text"]
+	var same: bool = before == text and after["runs"] == _now["runs"] and after["source"] == _now["source"] and after["size"] == _now["size"] and after["color"] == _now["color"] and after["width"] == _now["width"]
+	if same:
+		return
+	var kind := "other"
+	var more := text.length() - before.length()
+	if more == 1 and sel_caret > 0 and after["runs"].size() <= _now["runs"].size() + 1 and text.left(sel_caret - 1) == before.left(sel_caret - 1):
+		kind = "type"
+	elif more == -1:
+		kind = "delete"
+	var msec := Time.get_ticks_msec()
+	var ch := text.substr(sel_caret - 1, 1) if kind == "type" else ""
+	# A new step begins with every word and after a pause.
+	var goes_on: bool = kind != "other" and kind == _step_kind and msec - _step_msec < 1500 and not (ch != " " and before.substr(sel_caret - 2, 1) in [" ", "\n"] and kind == "type")
+	if not goes_on:
+		_past.append(_now)
+		if _past.size() > 200:
+			_past.pop_front()
+	_future.clear()
+	_step_kind = kind
+	_step_msec = msec
+	_now = after
+
+
+func can_undo() -> bool:
+	return target != null and not _past.is_empty()
+
+
+func can_redo() -> bool:
+	return target != null and not _future.is_empty()
+
+
+func undo() -> bool:
+	if not can_undo():
+		return false
+	_future.append(_now)
+	_go_to(_past.pop_back())
+	return true
+
+
+func redo() -> bool:
+	if not can_redo():
+		return false
+	_past.append(_now)
+	_go_to(_future.pop_back())
+	return true
+
+
+func _go_to(s: Dictionary) -> void:
+	_turning_back = true
+	_now = s
+	_before = {}
+	_step_kind = ""
+	as_source = s["source"]
+	target.font_size = s["size"]
+	target.color = s["color"]
+	target.font_id = s["font"]
+	target.max_width = s["width"]
+	target.set_runs(s["runs"])
+	target.fine = s["fine"]
+	target.recalculate_size()
+	sel_caret = clampi(s["caret"], 0, target.text.length())
+	sel_anchor = clampi(s["anchor"], 0, target.text.length())
+	typing_style = (s["style"] as Dictionary).duplicate()
+	_changed_now()
+	_turning_back = false
+
 
 func _ready() -> void:
+	content_changed.connect(_record)
 	focus_mode = Control.FOCUS_CLICK
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	mouse_default_cursor_shape = Control.CURSOR_IBEAM
@@ -91,22 +199,37 @@ func begin_edit(item: NoteText, z: float, caret_world_pos: Vector2 = Vector2.INF
 	view_zoom = maxf(0.05, z)
 	var start_idx := target.text.length()
 	if caret_world_pos != Vector2.INF:
-		var local_pt: Vector2
-		if is_zero_approx(item.rotation):
-			local_pt = caret_world_pos - item.position
-		else:
-			local_pt = (caret_world_pos - item.get_center()).rotated(-item.rotation) + item.size * 0.5
-		start_idx = target.get_char_index_at_local_point(local_pt)
+		start_idx = target.get_char_index_at_local_point(_spot(item, caret_world_pos))
 	sel_anchor = start_idx
 	sel_caret = start_idx
-	typing_style = target.get_style_at(maxi(0, start_idx - 1))
+	typing_style = target.style_for_typing(start_idx)
+	as_source = false
+	_before = {}
 	visible = true
+	_start_history()
+	if caret_world_pos != Vector2.INF and _tap_object(start_idx, _spot(item, caret_world_pos), false):
+		content_changed.emit.call_deferred()
 	_dragging = false
 	_reset_touch_state()
 	_reset_blink()
 	grab_focus()
 	call_deferred("show_virtual_keyboard")
 	queue_redraw()
+
+
+static func _spot(item: NoteText, world: Vector2) -> Vector2:
+	if is_zero_approx(item.rotation):
+		return world - item.position
+	return (world - item.get_center()).rotated(-item.rotation) + item.size * 0.5
+
+
+## Everything that is open for editing becomes what it stands for.
+func settle() -> void:
+	if target == null:
+		return
+	if as_source:
+		show_source(false)
+	target.close_sources()
 
 
 func end_edit() -> void:
@@ -150,7 +273,7 @@ func get_active_style() -> Dictionary:
 		return target.get_range_format_state(r.x, r.y)
 	if not typing_style.is_empty():
 		return typing_style
-	return target.get_style_at(maxi(0, sel_caret - 1))
+	return target.style_for_typing(sel_caret)
 
 
 func _sync_typing_style_from_caret() -> void:
@@ -160,7 +283,484 @@ func _sync_typing_style_from_caret() -> void:
 		var r := get_selection_range()
 		typing_style = target.get_range_format_state(r.x, r.y)
 	else:
-		typing_style = target.get_style_at(maxi(0, sel_caret - 1))
+		_leave_sources()
+		typing_style = target.style_for_typing(sel_caret)
+
+
+# ---------------------------------------------------------------- Markdown and formulas
+
+# A formula shows its source only as long as the caret is in it.
+func _leave_sources() -> void:
+	if not target.fine or target.next_source().x < 0:
+		return
+	var n := target.text.length()
+	var at := target.close_sources(sel_caret, sel_caret)
+	if at == sel_caret and target.text.length() == n:
+		return
+	sel_caret = clampi(at, 0, target.text.length())
+	sel_anchor = sel_caret
+	content_changed.emit.call_deferred()
+
+
+func _base_style() -> Dictionary:
+	var st := typing_style.duplicate() if not typing_style.is_empty() else target.style_for_typing(sel_caret)
+	if st.has("hd"):
+		st["size"] = target.font_size
+		st["bold"] = false
+	for k: String in Markdown.EXTRAS:
+		st.erase(k)
+	return st
+
+
+func _put_runs(a: int, b: int, runs: Array) -> void:
+	target.replace_with_runs(a, b, runs)
+	var n := 0
+	for r: Dictionary in runs:
+		n += str(r["text"]).length()
+	sel_caret = clampi(a + n, 0, target.text.length())
+	sel_anchor = sel_caret
+
+
+func _changed_now() -> void:
+	_reset_blink()
+	content_changed.emit()
+	selection_changed.emit()
+	queue_redraw()
+
+
+func _remember() -> void:
+	_before = {"runs": target.runs_between(0, target.text.length()), "caret": sel_caret, "fine": target.fine}
+
+
+## What was copied here comes back as it was; Markdown and formulas from elsewhere are laid out.
+func paste_text(plain := false) -> void:
+	if target == null:
+		return
+	var clip := DisplayServer.clipboard_get().replace("\r\n", "\n").replace("\r", "\n")
+	if clip.is_empty():
+		return
+	_before = {}
+	var inside := typing_style.has("raw") or typing_style.has("cb")
+	var runs: Array = []
+	if not plain and not inside and not as_source:
+		if _copied.get("text", "") == clip:
+			runs = _copied["runs"].duplicate(true)
+		elif Tuning.md_paste > 0.5:
+			var got := Markdown.parse(clip.strip_edges(false, true) if "\n" in clip else clip, _base_style())
+			if got["styled"]:
+				runs = got["runs"]
+	if runs.is_empty():
+		_insert_text(clip)
+	else:
+		var r := get_selection_range()
+		target.fine = true
+		# A list or a headline starts on a line of its own.
+		var own := false
+		for k: String in Markdown.OF_LINE:
+			own = own or runs[0].has(k)
+		if own and target.line_around(r.x).x < r.x:
+			var nl := _base_style()
+			nl["text"] = "\n"
+			runs.push_front(nl)
+		_put_runs(r.x, r.y, runs)
+		typing_style = target.style_for_typing(sel_caret)
+	fit_width()
+	_changed_now()
+
+
+## Long lines get a width at which they are easy to read.
+func fit_width() -> void:
+	var most := target.font_size * 38.0
+	if widest > 0.0:
+		most = maxf(minf(most, widest), target.font_size * 8.0)
+	if target.max_width <= 0.0 and target.size.x > most:
+		target.max_width = most
+		target.recalculate_size()
+
+
+func copy_text(a: int, b: int) -> void:
+	var runs := target.runs_between(a, b)
+	var t := target.text.substr(a, b - a)
+	if target.fine and not as_source:
+		t = Markdown.source(runs)
+	_copied = {"text": t, "runs": runs}
+	DisplayServer.clipboard_set(t)
+
+
+## Between the Markdown and what it looks like
+func show_source(on: bool) -> void:
+	if target == null or on == as_source:
+		return
+	_before = {}
+	var st := NoteText.make_style(target.font_size, target.color, false, false, false, false, target.font_id)
+	if on:
+		target.close_sources()
+		st["text"] = Markdown.source(target.runs_between(0, target.text.length()))
+		target.set_runs([st] if st["text"] != "" else [])
+	else:
+		target.fine = true
+		target.set_runs(Markdown.parse(target.text, st)["runs"])
+	as_source = on
+	sel_caret = target.text.length()
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	if not on:
+		fit_width()
+	_changed_now()
+
+
+func has_markdown() -> bool:
+	for r in target.runs:
+		if r.size() > 8 or r["bold"] or r["italic"] or r["strike"]:
+			return true
+	return false
+
+
+func toggle_source() -> void:
+	if target == null:
+		return
+	if not as_source and not has_markdown():
+		# Text that was typed or pasted as it is
+		as_source = true
+	show_source(not as_source)
+
+
+## The formula at the caret opens, the selected text becomes one, or a new one starts.
+func edit_formula() -> void:
+	if target == null or as_source:
+		return
+	_before = {}
+	var r := get_selection_range()
+	if typing_style.has("raw"):
+		_close_source()
+		return
+	for at: int in [r.x, r.x - 1]:
+		if at >= 0 and at < target.text.length() and target._run_at(at).get("obj", "") in ["math", "table"] and r.y - r.x <= 1:
+			_open_source(at)
+			return
+	var st := _base_style()
+	for k: String in Markdown.OF_LINE:
+		if typing_style.has(k):
+			st[k] = typing_style[k]
+	var picked := target.text.substr(r.x, r.y - r.x).strip_edges()
+	if picked != "" and not Markdown.OBJ in picked:
+		_put_runs(r.x, r.y, [Markdown.object("math", picked.replace("\n", " "), st)])
+	else:
+		st["raw"] = "math"
+		st["text"] = "$$"
+		_put_runs(r.x, r.y, [st])
+		sel_caret = r.x + 1
+		sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	_changed_now()
+
+
+func _open_source(at: int) -> void:
+	var r := target._run_at(at).duplicate()
+	var kind: String = r["obj"]
+	var t: String = r["src"]
+	if kind == "math":
+		t = "$$%s$$" % t if r.get("disp", false) else "$%s$" % t
+	for k: String in ["obj", "src", "disp"]:
+		r.erase(k)
+	r["raw"] = kind
+	r["text"] = t
+	target.replace_with_runs(at, at + 1, [r])
+	sel_caret = at + t.length() - (0 if kind == "table" else (2 if t.begins_with("$$") else 1))
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	_changed_now()
+
+
+func _close_source() -> void:
+	var spot := _source_here()
+	if spot.x < 0:
+		return
+	sel_caret = target.close_sources(-1, spot.y)
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	_changed_now()
+
+
+func _source_here() -> Vector2i:
+	var spot := target.next_source()
+	while spot.x >= 0 and not (sel_caret >= spot.x and sel_caret <= spot.y):
+		spot = target.next_source(spot.y)
+	return spot
+
+
+# Two taps open a formula or table, one is enough for a check box.
+func _tap_object(idx: int, at: Vector2, twice: bool) -> bool:
+	if not target.fine:
+		return false
+	for l in target.layout_lines:
+		if at.y < float(l["y"]) or at.y > float(l["y"]) + float(l["height"]):
+			continue
+		for s: Dictionary in l["segments"]:
+			if not s.has("obj") or at.x < float(s["x"]) or at.x > float(s["x"]) + float(s["width"]):
+				continue
+			var i := int(s["char_start"])
+			if s["obj"] == "check":
+				var r := target._run_at(i).duplicate()
+				r["src"] = "" if r["src"] == "x" else "x"
+				target.replace_with_runs(i, i + 1, [r])
+				_changed_now()
+				return true
+			if twice and s["obj"] in ["math", "table"]:
+				_open_source(i)
+				return true
+	return false
+
+
+func link_here() -> String:
+	if target == null or not target.fine:
+		return ""
+	for at: int in [sel_caret - 1, sel_caret]:
+		if at >= 0 and at < target.text.length() and target._run_at(at).has("link"):
+			return str(target._run_at(at)["link"])
+	return ""
+
+
+# Typed Markdown takes effect as soon as it is complete. Backspace brings back what was typed.
+func _live(ch: String) -> void:
+	if Tuning.md_type < 0.5 or as_source or not ch in " $*_~`" or typing_style.has("raw") or typing_style.has("cb"):
+		return
+	var line := target.line_around(sel_caret)
+	var t := target.text.substr(line.x, sel_caret - line.x)
+	if ch == " ":
+		_live_line(line.x, t)
+		return
+	# In a list its sign doesn't count.
+	var off := t.find("\t") + 1 if typing_style.has("in") else 0
+	for i in range(off, t.length() - 1):
+		if t[i] != ch or i > 0 and t[i - 1] == ch or i > 0 and t[i - 1] == "\\":
+			continue
+		if ch == "$":
+			var e := Markdown.formula_end(t, i)
+			var two := t.substr(i, 2) == "$$"
+			if e < 0 or e + (2 if two else 1) != t.length():
+				continue
+			_remember()
+			target.fine = true
+			var n := 2 if two else 1
+			var alone := two and t.left(i).strip_edges() == "" and target.text.substr(sel_caret, line.y - sel_caret).strip_edges() == ""
+			_put_runs(line.x + i, sel_caret, [Markdown.object("math", t.substr(i + n, e - i - n).strip_edges(), typing_style, alone)])
+			_after_live()
+			return
+		var got := Markdown.span(t, i)
+		if got.is_empty():
+			continue
+		_remember()
+		target.fine = true
+		var n: int = got["n"]
+		var runs := target.runs_between(line.x + i + n, sel_caret - n)
+		for r: Dictionary in runs:
+			for k: String in got["set"]:
+				r[k] = got["set"][k]
+			if ch == "`":
+				r["size"] = float(r["size"]) * 0.92
+		var st := typing_style.duplicate()
+		_put_runs(line.x + i, sel_caret, runs)
+		typing_style = st
+		_changed_now()
+		return
+
+
+func _live_line(from: int, t: String) -> void:
+	var sign := t.strip_edges()
+	var st := target.style_for_typing(from)
+	if typing_style.has("in"):
+		if t.begins_with("•\t") and sign.substr(2) in ["[]", "[ ]", "[x]", "[X]"]:
+			_remember()
+			var box := _base_style()
+			var tab := box.duplicate()
+			tab["text"] = "\t"
+			box = Markdown.object("check", "x" if "x" in sign.to_lower() else "", box)
+			box["in"] = typing_style["in"]
+			_put_runs(from, sel_caret, [box, tab])
+			_after_live()
+		return
+	if typing_style.has("hd"):
+		return
+	var change := {}
+	var mark := ""
+	if sign in ["#", "##", "###", "####", "#####", "######"]:
+		change = {"hd": sign.length(), "bold": true, "size": target.font_size * float(Markdown.HEADS[sign.length()])}
+	elif sign == ">":
+		change = {"qt": 1}
+	elif sign in ["-", "*", "+"]:
+		change = {"in": Markdown.STEP}
+		mark = "•\t"
+	elif sign.length() <= 4 and sign.length() >= 2 and sign.left(-1).is_valid_int() and sign[-1] in ".)" and t.length() == sign.length() + 1:
+		change = {"in": Markdown.STEP}
+		mark = sign + "\t"
+	if change.is_empty() or t != sign + " ":
+		return
+	_remember()
+	target.fine = true
+	if mark != "":
+		var r := _base_style()
+		r["text"] = mark
+		_put_runs(from, sel_caret, [r])
+	else:
+		_put_runs(from, sel_caret, [])
+	if from < target.text.length():
+		target.set_line(from, change)
+	st = _base_style()
+	for k: String in change:
+		st[k] = change[k]
+	typing_style = st
+	_changed_now()
+
+
+func _after_live() -> void:
+	typing_style = target.style_for_typing(sel_caret)
+	_changed_now()
+
+
+# Back to what was typed. True when there was something to bring back.
+func _back_to_typed(b: Dictionary) -> bool:
+	if b.is_empty():
+		return false
+	target.set_runs(b["runs"])
+	target.fine = b["fine"]
+	target.recalculate_size()
+	sel_caret = b["caret"]
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	_changed_now()
+	return true
+
+
+# Enter goes on with a list, ends a headline and closes a formula. True when that was all.
+func _enter(shift: bool) -> bool:
+	if not target.fine and Tuning.md_type < 0.5 or as_source or has_text_selection():
+		return false
+	if typing_style.has("raw"):
+		if shift or typing_style["raw"] == "table":
+			return false
+		_close_source()
+		return true
+	var line := target.line_around(sel_caret)
+	var t := target.text.substr(line.x, line.y - line.x)
+	var bare := t.strip_edges()
+	if sel_caret == line.y and not typing_style.has("cb") and Tuning.md_type > 0.5:
+		if bare.begins_with("```") and not "`" in bare.substr(3):
+			_remember()
+			target.fine = true
+			_put_runs(line.x, line.y, [])
+			var st := _base_style()
+			st["cb"] = true
+			st["font"] = Markdown.CODE_FONT
+			st["size"] = target.font_size * 0.92
+			typing_style = st
+			_changed_now()
+			return true
+		if bare in ["---", "***", "___"]:
+			_remember()
+			target.fine = true
+			var nl := _base_style()
+			nl["text"] = "\n"
+			_put_runs(line.x, line.y, [Markdown.object("hr", "---", _base_style()), nl])
+			_after_live()
+			return true
+	if shift:
+		return false
+	if typing_style.has("cb"):
+		# An empty line at the end leaves the code.
+		if t == "" and line.x > 0:
+			typing_style = _base_style()
+			typing_style["font"] = target.font_id
+			typing_style["size"] = target.font_size
+			if line.x < target.text.length():
+				target.set_line(line.x, {"cb": null, "in": null})
+			_changed_now()
+			return true
+		return false
+	if typing_style.has("in"):
+		var tab := t.find("\t")
+		if tab < 0:
+			return false
+		if t.substr(tab + 1).strip_edges() == "":
+			_end_line_kind(line)
+			return true
+		if sel_caret <= line.x + tab:
+			return false
+		var mark := t.left(tab)
+		var st := _base_style()
+		st["in"] = typing_style["in"]
+		if typing_style.has("qt"):
+			st["qt"] = typing_style["qt"]
+		var nl := st.duplicate()
+		nl["text"] = "\n"
+		var next := st.duplicate()
+		var runs: Array = [nl]
+		if mark == Markdown.OBJ:
+			runs.append(Markdown.object("check", "", st))
+			next["text"] = "\t"
+		else:
+			if mark.left(-1).is_valid_int():
+				mark = str(int(mark.left(-1)) + 1) + mark[-1]
+			next["text"] = mark + "\t"
+		runs.append(next)
+		_put_runs(sel_caret, sel_caret, runs)
+		typing_style = st
+		_changed_now()
+		return true
+	if typing_style.has("qt") and bare == "":
+		_end_line_kind(line)
+		return true
+	if typing_style.has("hd") and sel_caret == line.y:
+		_insert_text("\n")
+		typing_style = _base_style()
+		return true
+	return false
+
+
+# The line becomes ordinary text again.
+func _end_line_kind(line: Vector2i) -> void:
+	var tab := target.text.substr(line.x, line.y - line.x).find("\t") + 1 if typing_style.has("in") else 0
+	if tab > 0:
+		_put_runs(line.x, line.x + tab, [])
+	var change := {"in": null, "qt": null, "hd": null}
+	if typing_style.has("hd"):
+		change["size"] = target.font_size
+		change["bold"] = false
+	if line.x < target.text.length():
+		target.set_line(line.x, change)
+	sel_caret = line.x
+	sel_anchor = line.x
+	typing_style = _base_style()
+	_changed_now()
+
+
+# Backspace at the start of a list item, quote or headline takes that away first.
+func _unline() -> bool:
+	if not target.fine or has_text_selection():
+		return false
+	var line := target.line_around(sel_caret)
+	var tab := target.text.substr(line.x, line.y - line.x).find("\t") + 1 if typing_style.has("in") else 0
+	if sel_caret != line.x + tab or not (typing_style.has("in") or typing_style.has("qt") or typing_style.has("hd")):
+		return false
+	_end_line_kind(line)
+	return true
+
+
+# Tab moves a list item in, with Shift out.
+func _shift_item(out: bool) -> bool:
+	if not typing_style.has("in"):
+		return false
+	var to := clampf(float(typing_style["in"]) + (-Markdown.STEP if out else Markdown.STEP), Markdown.STEP, Markdown.STEP * 8.0)
+	target.set_line(sel_caret, {"in": to})
+	var line := target.line_around(sel_caret)
+	var level := roundi(to / Markdown.STEP) - 1
+	if target.text.substr(line.x, 1) in Markdown.BULLETS:
+		var r := target._run_at(line.x).duplicate()
+		r["text"] = Markdown.BULLETS[level % Markdown.BULLETS.size()]
+		target.replace_with_runs(line.x, line.x + 1, [r])
+	typing_style["in"] = to
+	_changed_now()
+	return true
 
 
 func toggle_format(key: String) -> void:
@@ -212,10 +812,10 @@ func apply_font_size(new_size: float) -> void:
 		target.apply_format_to_range(r.x, r.y, {"size": clamped})
 		typing_style["size"] = clamped
 	else:
-		target.font_size = clamped
 		if not target.text.is_empty():
 			target.apply_format_to_range(0, target.text.length(), {"size": clamped})
 		else:
+			target.font_size = clamped
 			target.recalculate_size()
 		typing_style["size"] = clamped
 	_reset_blink()
@@ -248,6 +848,9 @@ func clear_formatting() -> void:
 	if target == null:
 		return
 	var clr := {"bold": false, "italic": false, "underline": false, "strike": false, "font": ""}
+	if target.fine:
+		for k: String in ["code", "link", "hd", "cb", "qt"]:
+			clr[k] = null
 	if has_text_selection():
 		var r := get_selection_range()
 		target.apply_format_to_range(r.x, r.y, clr)
@@ -256,7 +859,10 @@ func clear_formatting() -> void:
 		if not target.text.is_empty():
 			target.apply_format_to_range(0, target.text.length(), clr)
 	for k in clr.keys():
-		typing_style[k] = clr[k]
+		if clr[k] == null:
+			typing_style.erase(k)
+		else:
+			typing_style[k] = clr[k]
 	_reset_blink()
 	content_changed.emit()
 	selection_changed.emit()
@@ -275,11 +881,7 @@ func select_all_text() -> void:
 
 
 func paste_clipboard_text() -> void:
-	if target == null:
-		return
-	var clip := DisplayServer.clipboard_get()
-	if not clip.is_empty():
-		_insert_text(clip.replace("\r\n", "\n").replace("\r", "\n"))
+	paste_text()
 
 
 func get_preferred_screen_size(canvas_size: Vector2) -> Vector2:
@@ -445,10 +1047,12 @@ func _insert_text(s: String) -> void:
 	if target == null or s.is_empty():
 		return
 	var r := get_selection_range()
-	var style := typing_style if not typing_style.is_empty() else target.get_style_at(maxi(0, r.x - 1))
+	var style := typing_style if not typing_style.is_empty() else target.style_for_typing(r.x)
 	target.replace_text_range(r.x, r.y, s, style)
 	sel_caret = r.x + s.length()
 	sel_anchor = sel_caret
+	if style.has("raw"):
+		_sync_typing_style_from_caret()
 	_reset_blink()
 	content_changed.emit()
 	selection_changed.emit()
@@ -501,6 +1105,20 @@ func _input(event: InputEvent) -> void:
 			return
 
 
+func _open_link_at(idx: int) -> bool:
+	if not target.fine or idx >= target.text.length() or not target._run_at(idx).has("link"):
+		return false
+	open_link(str(target._run_at(idx)["link"]))
+	return true
+
+
+static func open_link(url: String) -> void:
+	if url.begins_with("www."):
+		url = "https://" + url
+	if url.begins_with("https://") or url.begins_with("http://") or url.begins_with("mailto:"):
+		OS.shell_open(url)
+
+
 func _gui_input(event: InputEvent) -> void:
 	if target == null or not visible:
 		return
@@ -530,6 +1148,14 @@ func _gui_input(event: InputEvent) -> void:
 					_drag_handle_mode = 0
 					_touch_word_mode = false
 					var idx := target.get_char_index_at_local_point(_local_to_world(mb.position))
+					var spot := _local_to_world(mb.position)
+					if not mb.shift_pressed and _tap_object(idx, spot, mb.double_click):
+						_dragging = false
+						accept_event()
+						return
+					if mb.is_command_or_control_pressed() and _open_link_at(idx):
+						accept_event()
+						return
 					if mb.double_click:
 						var wb := _word_bounds_at(idx)
 						sel_anchor = wb.x
@@ -585,6 +1211,10 @@ func _gui_input(event: InputEvent) -> void:
 				_last_tap_msec = now
 				_last_tap_pos = st.position
 				var idx := target.get_char_index_at_local_point(_local_to_world(st.position))
+				if _tap_object(idx, _local_to_world(st.position), _tap_count == 2):
+					_dragging = false
+					accept_event()
+					return
 				if _tap_count >= 3:
 					var lb := _line_bounds_at(idx)
 					sel_anchor = lb.x
@@ -642,6 +1272,15 @@ func _gui_input(event: InputEvent) -> void:
 		if not k.pressed:
 			return
 
+		var typed := _before
+		if not k.keycode in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META]:
+			_before = {}
+
+		if k.keycode == KEY_ESCAPE and typing_style.has("raw") and not as_source:
+			_close_source()
+			accept_event()
+			return
+
 		if k.keycode == KEY_ESCAPE:
 			commit_requested.emit()
 			accept_event()
@@ -654,6 +1293,17 @@ func _gui_input(event: InputEvent) -> void:
 
 		if k.is_command_or_control_pressed():
 			match k.keycode:
+				KEY_Z:
+					if k.shift_pressed:
+						redo()
+					else:
+						undo()
+					accept_event()
+					return
+				KEY_Y:
+					redo()
+					accept_event()
+					return
 				KEY_B:
 					toggle_format("bold")
 					accept_event()
@@ -678,29 +1328,36 @@ func _gui_input(event: InputEvent) -> void:
 				KEY_C:
 					if has_text_selection():
 						var r := get_selection_range()
-						DisplayServer.clipboard_set(target.text.substr(r.x, r.y - r.x))
+						copy_text(r.x, r.y)
 					accept_event()
 					return
 				KEY_X:
 					if has_text_selection():
 						var r := get_selection_range()
-						DisplayServer.clipboard_set(target.text.substr(r.x, r.y - r.x))
+						copy_text(r.x, r.y)
 						_delete_range(r.x, r.y)
 					accept_event()
 					return
 				KEY_V:
-					var clip := DisplayServer.clipboard_get()
-					if not clip.is_empty():
-						_insert_text(clip.replace("\r\n", "\n").replace("\r", "\n"))
+					paste_text(k.shift_pressed)
 					accept_event()
 					return
 
 		match k.keycode:
 			KEY_ENTER, KEY_KP_ENTER:
-				_insert_text("\n")
+				if not _enter(k.shift_pressed):
+					_insert_text("\n")
+				accept_event()
+				return
+			KEY_TAB:
+				if not _shift_item(k.shift_pressed) and typing_style.has("cb"):
+					_insert_text("    ")
 				accept_event()
 				return
 			KEY_BACKSPACE:
+				if _back_to_typed(typed) or _unline():
+					accept_event()
+					return
 				if has_text_selection():
 					var r := get_selection_range()
 					_delete_range(r.x, r.y)
@@ -772,10 +1429,14 @@ func _gui_input(event: InputEvent) -> void:
 				return
 
 		if k.unicode == 10 or k.unicode == 13:
-			_insert_text("\n")
+			if not _enter(k.shift_pressed):
+				_insert_text("\n")
 			accept_event()
 			return
 		if k.unicode == 8:
+			if _back_to_typed(typed) or _unline():
+				accept_event()
+				return
 			if has_text_selection():
 				var r := get_selection_range()
 				_delete_range(r.x, r.y)
@@ -785,7 +1446,13 @@ func _gui_input(event: InputEvent) -> void:
 			return
 
 		if k.unicode >= 32 and not k.is_command_or_control_pressed():
-			_insert_text(String.chr(k.unicode))
+			var ch := String.chr(k.unicode)
+			# The $ at the end of a formula is there already.
+			if ch == "$" and typing_style.has("raw") and not has_text_selection() and target.text.substr(sel_caret, 1) == "$":
+				_close_source()
+			else:
+				_insert_text(ch)
+				_live(ch)
 			accept_event()
 
 
@@ -867,6 +1534,8 @@ func _draw() -> void:
 				draw_circle(hpos["end_knob"], 4.5, pin_col)
 				draw_circle(hpos["end_knob"], 1.8, fill_col)
 
+	_draw_preview(base_xform, dpi_scale)
+
 	# Draw blinking caret
 	if _caret_visible and has_focus() and not target.layout_lines.is_empty():
 		var li := target.get_line_index_for_char(sel_caret)
@@ -887,3 +1556,31 @@ func _draw() -> void:
 			if dark_mode:
 				caret_col = InkCanvas.dark_adapt_color(caret_col)
 		draw_line(Vector2(caret_x, caret_y0), Vector2(caret_x, caret_y1), caret_col, caret_w, true)
+
+
+# While the source of a formula is open, the formula itself is shown below.
+func _draw_preview(xform: Transform2D, dpi: float) -> void:
+	if not typing_style.has("raw") or typing_style["raw"] != "math":
+		return
+	var spot := _source_here()
+	if spot.x < 0:
+		return
+	var src := target.text.substr(spot.x, spot.y - spot.x).strip_edges()
+	var disp := src.begins_with("$$") and src.length() > 3
+	src = src.trim_prefix("$$" if disp else "$").trim_suffix("$$" if disp else "$").strip_edges()
+	if src == "":
+		return
+	var b := Latex.box(src, disp)
+	var em := maxf(target.font_size * view_zoom, 15.0) * Latex.LARGER
+	var line: Dictionary = target.layout_lines[target.get_line_index_for_char(spot.y)]
+	var at := xform * Vector2(target.get_char_x_in_line(line, clampi(spot.x, int(line["char_start"]), int(line["char_end"]))), float(line["y"]) + float(line["height"]))
+	var gap := Vector2(10.0, 8.0)
+	var box := Rect2(at + Vector2(0.0, 7.0), Vector2(b.w * em, (b.h + b.d) * em) + gap * 2.0)
+	draw_set_transform_matrix(Transform2D.IDENTITY)
+	draw_rect(box, paper_color if not dark_mode else InkCanvas.dark_adapt_color(paper_color) if paper_color.get_luminance() > 0.5 else paper_color)
+	draw_rect(box, _get_accent(0.7), false, 1.2)
+	var col: Color = target.color
+	if dark_mode:
+		col = InkCanvas.dark_adapt_color(col)
+	Latex.draw(self, Transform2D(0.0, box.position + gap + Vector2(0.0, b.h * em)), b, em, dpi, col, InkCanvas.dark_adapt_color if dark_mode else Callable())
+	draw_set_transform_matrix(Transform2D.IDENTITY)

@@ -18,6 +18,9 @@ static var pencil_has_roll: bool = false
 static var pencil_last_msec: int = -100000
 
 static var hover_active: bool = false
+static var hover_tilt := Vector2.ZERO
+static var hover_roll := 0.0
+static var hover_has_roll := false
 static var hover_norm_pos: Vector2 = Vector2.ZERO
 static var hover_last_msec: int = -100000
 
@@ -156,6 +159,10 @@ static func _ingest_event(d: Dictionary) -> void:
 		hover_active = bool(d.get("active", false))
 		hover_norm_pos = Vector2(float(d.get("nx", 0.0)), float(d.get("ny", 0.0)))
 		hover_last_msec = Time.get_ticks_msec()
+		# Older versions of the native part only send the place.
+		hover_tilt = Vector2(float(d.get("tx", 0.0)), float(d.get("ty", 0.0)))
+		hover_roll = float(d.get("roll", 0.0))
+		hover_has_roll = bool(d.get("has_roll", false))
 		return
 	if ev_name == "wake_poll":
 		_force_poll_tcp = true
@@ -339,6 +346,20 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float) 
 	return img
 
 
+## Older builds of the native part don't know this and answer with an error: then there is no text.
+static func pdf_page_words(global_path: String, page_index: int) -> Array:
+	var out: Array = []
+	if not is_available() or global_path.is_empty():
+		return out
+	var res := _rpc_call({"cmd": "pdf_text", "path": ProjectSettings.globalize_path(global_path), "page": page_index}, 8000)
+	if not bool(res.get("ok", false)) or not res.get("words") is Array:
+		return out
+	for w: Variant in res["words"]:
+		if w is Array and w.size() == 5:
+			out.append([str(w[0]), Rect2(float(w[1]), float(w[2]), float(w[3]), float(w[4]))])
+	return out
+
+
 static func pdf_close(global_path: String) -> void:
 	if not is_available() or global_path.is_empty():
 		return
@@ -366,11 +387,18 @@ static func share_file(global_path: String) -> bool:
 	return bool(res.get("ok", false))
 
 
-static func set_status_bar_hidden(hidden: bool, light_content: bool = true) -> bool:
+static func set_status_bar_hidden(hidden: bool, light_content: bool = true, style := "") -> bool:
 	if not is_available():
 		return false
-	var res := _rpc_call({"cmd": "set_status_bar_hidden", "hidden": hidden, "light_content": light_content}, 3000)
+	var res := _rpc_call({"cmd": "set_status_bar_hidden", "hidden": hidden, "light_content": light_content, "style": style}, 3000)
 	return bool(res.get("ok", false))
+
+
+## What the iPad really did with the status bar, see statusBarReport in the Swift part. Empty when unknown.
+static func status_bar_report() -> Dictionary:
+	if not is_available():
+		return {}
+	return _rpc_call({"cmd": "get_status_bar_hidden"}, 1500)
 
 
 static func reconnect(force: bool = false) -> bool:

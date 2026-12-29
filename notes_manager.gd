@@ -8,16 +8,36 @@ signal note_renamed(notebook: String, old_title: String, new_title: String)
 signal pdf_note_imported(notebook: String, note_title: String, pdf_path: String)
 signal note_moved(old_folder: String, old_title: String, new_folder: String, new_title: String)
 signal folder_moved(old_folder_path: String, new_folder_path: String)
+signal folder_colors_changed
 signal folder_deleted(folder_path: String)
 signal local_files_changed()
+signal note_write_failed(note_path: String)
 signal sync_requested()
 signal backup_requested()
+signal beside_requested(folder: String, title: String)
+const Sure := preload("res://sure.gd")
 
+signal versions_requested(folder: String, title: String)
+const Versions := preload("res://note_versions.gd")
+signal export_requested(folders: Array, note_keys: Array)
+signal zip_import_requested(path: String, parent_folder: String, title: String)
+
+const Tuning := preload("res://tuning.gd")
+const FileBox := preload("res://file_box.gd")
+const UiThemes := preload("res://ui_themes.gd")
+const PreviewInk := preload("res://preview_ink.gd")
+const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
 const PREVIEW_W := 360
 const PREVIEW_H := 480
 const DEFAULT_FOLDER := "General"
 const SORT_CREATED := "created"
 const SORT_LAST_OPENED := "last_opened"
+const SORT_MODIFIED := "modified"
+const SORT_NAME := "name"
+const SORT_MODES := [SORT_CREATED, SORT_LAST_OPENED, SORT_MODIFIED, SORT_NAME]
+const Motion := preload("res://motion.gd")
+const TouchScroll := preload("res://touch_scroll.gd")
+const WorkspaceAssist := preload("res://workspace_assist.gd")
 
 @export var notebooks_root: String = "user://notebooks"
 
@@ -59,8 +79,7 @@ var _preview_queued_set: Dictionary = {}
 var _previews_dir_ready: bool = false
 var _pending_card_infos: Array[Dictionary] = []
 var _rendered_folder: String = ""
-var _rendered_titles := PackedStringArray()
-var _rendered_sort_mode: String = ""
+var _rendered_sig := PackedStringArray()
 var can_close_to_canvas: bool = true
 var _btn_close_manager: Button
 var _btn_sync_manager: Button
@@ -69,39 +88,32 @@ var synced_folder_path: String = ""
 
 # Multi-select & bulk actions state
 var _multi_select_mode: bool = false
-var _selected_notes: Dictionary = {}        # title -> true
+var _selected_notes: Dictionary = {}        # note key ("folder/title") -> true
 var _selected_folders: Dictionary = {}      # full_folder_path -> true
 var _displayed_subfolders: Array[String] = []
-var _displayed_note_titles: Array[String] = []
-var _last_selected_note_title: String = ""
-var _card_by_title: Dictionary = {}         # title -> _NoteCard
+var _displayed_note_keys: Array[String] = []
+var _last_selected_note_key: String = ""
+var _card_by_key: Dictionary = {}           # note key -> _NoteCard
 var _folder_card_by_path: Dictionary = {}   # folder_path -> _FolderCard
 var _folder_row_by_path: Dictionary = {}    # folder_path -> _FolderRow
 
 # UI Node References
 var modal_backdrop: ColorRect
 var modal_card: PanelContainer
-var lbl_breadcrumb: Label
-var sort_option: OptionButton
-var btn_paste_note: Button
 var btn_select_mode: Button
-var btn_backup_all: Button
 var bulk_action_bar: PanelContainer
 var lbl_bulk_count: Label
 var btn_bulk_all: Button
 var btn_bulk_copy: Button
 var btn_bulk_duplicate: Button
+var btn_bulk_export: Button
 var btn_bulk_move: Button
 var btn_bulk_delete: Button
 var bulk_move_menu: PopupMenu
-var _lbl_browser_status: Label
-var _status_timer: Timer
 var folder_tree_box: VBoxContainer
 var root_drop_zone: Control
 var notes_scroll: ScrollContainer
 var notes_grid: GridContainer
-var lbl_notes_section_title: Label
-var lbl_empty_state: Label
 var _modal_card_style: StyleBoxFlat
 var _left_panel_style: StyleBoxFlat
 var _right_panel_style: StyleBoxFlat
@@ -111,7 +123,6 @@ var _header_title_lbl: Label
 var _theme_accent_bar: TextureRect
 var _theme_charm_box: HBoxContainer
 var _forest_moss_bg: TextureRect
-var _hint_lbl: Label
 var _btn_toggle_folders: Button
 var _is_compact_layout := false
 var _portrait_folders_open := false
@@ -124,22 +135,16 @@ var prompt_line_edit: LineEdit
 var prompt_action_callable: Callable
 
 # Context menus
-var note_context_menu: PopupMenu
-var folder_context_menu: PopupMenu
-var grid_context_menu: PopupMenu
-var _ctx_folder: String = ""
-var _ctx_title: String = ""
-var _ctx_target_folder: String = ""
+const PopupSheet := preload("res://popup_sheet.gd")
+var open_sheet: PanelContainer
 
 # Unified Mouse/Touch Drag-and-Drop State
 var _folder_rows: Array = []
 var _folder_cards: Array = []
-var _rendered_subfolders := PackedStringArray()
 var _drag_candidate: Dictionary = {}
 var _drag_active := false
 var _drag_hold_ready := false
 var _drag_scrolling := false
-var _drag_scroll_start_val: int = 0
 var _drag_hold_timer: Timer
 var _drag_ghost: PanelContainer
 var _drag_ghost_icon: TextureRect
@@ -152,6 +157,13 @@ var _ui_built: bool = false
 var _cached_theme_pal: Dictionary = {}
 var _cached_theme_deco: bool = true
 var _theme_dirty: bool = false
+var _np_importer_script = null
+
+
+func _get_np_importer_script():
+	if _np_importer_script == null:
+		_np_importer_script = load("res://np_importer.gd")
+	return _np_importer_script
 
 
 func _ensure_ui_built() -> void:
@@ -223,7 +235,28 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				_hide_prompt_popup()
 				get_viewport().set_input_as_handled()
 			return
-		if event.keycode == KEY_ESCAPE:
+		var cmd: bool = event.ctrl_pressed or event.meta_pressed
+		if cmd and event.keycode == KEY_F:
+			_search_edit.grab_focus()
+			_search_edit.select_all()
+			get_viewport().set_input_as_handled()
+		elif cmd and event.keycode == KEY_N:
+			_create_note_now()
+			get_viewport().set_input_as_handled()
+		elif cmd and event.keycode == KEY_A:
+			_toggle_multi_select_mode(true)
+			_on_bulk_select_all_pressed()
+			get_viewport().set_input_as_handled()
+		elif event.keycode in [KEY_DELETE, KEY_BACKSPACE] and not (_selected_notes.is_empty() and _selected_folders.is_empty()):
+			_on_bulk_delete_pressed()
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE and _search != "":
+			_reset_search_field()
+			refresh_dialog(false)
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE and on_escape.is_valid() and on_escape.call():
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE:
 			if _multi_select_mode or not _selected_notes.is_empty() or not _selected_folders.is_empty():
 				_clear_multi_selection(true)
 			else:
@@ -271,14 +304,23 @@ func open_manager() -> void:
 			else:
 				var all_f := get_all_folders()
 				chosen = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+	var start := roundi(Tuning.nb_start)
+	var here := sanitize_folder_path(current_notebook)
+	if start == 1 and here != "" and DirAccess.dir_exists_absolute(get_folder_dir(here)):
+		chosen = here
+	_view = {1: "", 2: VIEW_ALL, 3: VIEW_RECENT}.get(start, _view)
+	_smart_box.visible = Tuning.nb_side > 0.5
 	_manager_opened_once = true
 	_set_selected_folder(chosen, true)
 	_clear_multi_selection(true)
 	if _btn_close_manager != null:
 		_btn_close_manager.visible = can_close_to_canvas
 	visible = true
+	if _search != "":
+		_reset_search_field()
 	_update_responsive_layout()
 	refresh_dialog(true)
+	Motion.fade_in(self, Motion.NORMAL)
 	_update_preview_process_state()
 
 
@@ -296,14 +338,10 @@ func close_manager(force: bool = false) -> void:
 	_preview_card_map.clear()
 	visible = false
 	_hide_prompt_popup()
-	if note_context_menu != null:
-		note_context_menu.hide()
-	if grid_context_menu != null:
-		grid_context_menu.hide()
-	if folder_context_menu != null:
-		folder_context_menu.hide()
-	if bulk_move_menu != null:
-		bulk_move_menu.hide()
+	if _search_edit != null:
+		_search_edit.release_focus()
+	for m in _all_menus:
+		m.hide()
 	_update_preview_process_state()
 
 
@@ -311,10 +349,9 @@ func set_current_active(nb_name: String, note_title: String) -> void:
 	current_notebook = sanitize_folder_path(nb_name)
 	current_note = sanitize_name(note_title)
 	if visible:
-		for t in _card_by_title.keys():
-			var c = _card_by_title[t]
+		for c in _card_by_key.values():
 			if is_instance_valid(c):
-				c.set_active(current_notebook == selected_manager_notebook and str(t) == current_note)
+				c.set_active(c.folder_path == current_notebook and c.note_title == current_note)
 
 
 func sanitize_name(raw_name: String) -> String:
@@ -372,7 +409,7 @@ func _meta_path() -> String:
 
 
 func _previews_dir() -> String:
-	return notebooks_root + "/.previews"
+	return notebooks_root + "/.previews" + PREVIEW_VER
 
 
 func _note_cache_dir() -> String:
@@ -410,6 +447,22 @@ func set_note_view(folder: String, title: String, view_origin: Vector2, view_zoo
 	mark_preview_stale(folder, title)
 
 
+## A stored number, or the default where the file has something else, such as the null that
+## JSON makes out of an invalid number.
+static func num(v: Variant, def: float) -> float:
+	return float(v) if (v is float or v is int) and is_finite(v) else def
+
+
+# A view with a hole in it is as good as none.
+static func _whole_view(v: Variant) -> Dictionary:
+	if not (v is Dictionary):
+		return {}
+	for k in ["x", "y", "z"]:
+		if v.has(k) and is_nan(num(v[k], NAN)):
+			return {}
+	return v
+
+
 func _get_note_view_for_path(note_path: String) -> Dictionary:
 	_load_meta()
 	var pref := notebooks_root if notebooks_root.ends_with("/") else (notebooks_root + "/")
@@ -420,7 +473,7 @@ func _get_note_view_for_path(note_path: String) -> Dictionary:
 	if not notes_dict.has(key):
 		return {}
 	var v = (notes_dict[key] as Dictionary).get("view", null)
-	return (v as Dictionary).duplicate() if typeof(v) == TYPE_DICTIONARY else {}
+	return _whole_view(v).duplicate()
 
 
 func get_note_view(folder: String, title: String) -> Dictionary:
@@ -430,7 +483,7 @@ func get_note_view(folder: String, title: String) -> Dictionary:
 	if not notes_dict.has(key):
 		return {}
 	var v = (notes_dict[key] as Dictionary).get("view", null)
-	return v if typeof(v) == TYPE_DICTIONARY else {}
+	return _whole_view(v)
 
 
 func clear_note_view(folder: String, title: String) -> void:
@@ -464,9 +517,14 @@ func _load_meta() -> void:
 	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 	var sm := str(parsed.get("sort_mode", SORT_CREATED))
-	_meta["sort_mode"] = sm if (sm == SORT_CREATED or sm == SORT_LAST_OPENED) else SORT_CREATED
+	_meta["sort_mode"] = sm if sm in SORT_MODES else SORT_CREATED
 	if parsed.has("collapsed_folders") and typeof(parsed["collapsed_folders"]) == TYPE_DICTIONARY:
 		_meta["collapsed_folders"] = (parsed["collapsed_folders"] as Dictionary).duplicate()
+	if parsed.get("folder_colors") is Dictionary:
+		_meta["folder_colors"] = (parsed["folder_colors"] as Dictionary).duplicate(true)
+	for k in ["layout", "sidebar_hidden", "sort_reverse"]:
+		if parsed.has(k):
+			_meta[k] = parsed[k]
 	if parsed.has("last_folder"):
 		_meta["last_folder"] = sanitize_folder_path(str(parsed.get("last_folder", "")))
 	if parsed.has("notes") and typeof(parsed["notes"]) == TYPE_DICTIONARY:
@@ -615,10 +673,8 @@ func get_sort_mode() -> String:
 
 func set_sort_mode(mode: String) -> void:
 	_load_meta()
-	_meta["sort_mode"] = mode if (mode == SORT_CREATED or mode == SORT_LAST_OPENED) else SORT_CREATED
+	_meta["sort_mode"] = mode if mode in SORT_MODES else SORT_CREATED
 	_save_meta()
-	if sort_option != null:
-		sort_option.select(1 if _meta["sort_mode"] == SORT_LAST_OPENED else 0)
 	refresh_dialog(false)
 
 
@@ -649,6 +705,68 @@ func set_folder_collapsed(folder_path: String, collapsed: bool) -> void:
 	else:
 		cf.erase(clean)
 	_save_meta()
+
+
+# ---------------------------------------------------------------- Folder colors
+
+const FOLDER_COLORS := ["", "#ef4444", "#f97316", "#f59e0b", "#84cc16", "#22c55e", "#14b8a6",
+	"#38bdf8", "#3b82f6", "#6366f1", "#a855f7", "#ec4899", "#a16207", "#94a3b8"]
+
+
+func _folder_colors() -> Dictionary:
+	_load_meta()
+	if not _meta.has("folder_colors"):
+		_meta["folder_colors"] = {}
+	return _meta["folder_colors"]
+
+
+## The color given to exactly this folder, or "".
+func get_own_folder_color(path: String) -> String:
+	var e: Variant = _folder_colors().get(path, null)
+	return str(e.get("c", "")) if e is Dictionary else ""
+
+
+## The color a folder is shown in: its own, or that of the nearest folder around it.
+func get_folder_color(path: String) -> String:
+	var fc := _folder_colors()
+	if fc.is_empty():
+		return ""
+	var p := path
+	while p != "":
+		var c := get_own_folder_color(p)
+		if c != "":
+			return c
+		p = p.get_base_dir()
+	return ""
+
+
+func set_folder_colors(paths: Array, hex: String) -> void:
+	var fc := _folder_colors()
+	for p: String in paths:
+		# "No color" is remembered too, so that syncing does not bring the old color back.
+		fc[p] = {"c": hex, "t": Time.get_unix_time_from_system()}
+	_save_meta()
+	for r in _folder_rows:
+		if is_instance_valid(r):
+			r.refresh_color()
+	for c in _folder_cards:
+		if is_instance_valid(c):
+			c.refresh_color()
+	for c in _card_by_key.values():
+		if is_instance_valid(c):
+			c.refresh_color()
+	_title_glyph.set_color(get_folder_color(selected_manager_notebook))
+	folder_colors_changed.emit()
+	local_files_changed.emit()
+
+
+func _move_folder_colors(old_prefix: String, new_prefix: String, copy := false) -> void:
+	var fc := _folder_colors()
+	for k: String in fc.keys():
+		if k == old_prefix or k.begins_with(old_prefix + "/"):
+			fc[new_prefix + k.substr(old_prefix.length())] = {"c": fc[k].get("c", ""), "t": Time.get_unix_time_from_system()}
+			if not copy:
+				fc[k] = {"c": "", "t": Time.get_unix_time_from_system()}
 
 
 # ---------------------------------------------------------------- Folder & Note Listing
@@ -738,6 +856,7 @@ func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
 
 	var meta_dirty := false
 	var notes_dict: Dictionary = _meta["notes"]
+	var sort_mode := get_sort_mode()
 
 	for f in dir.get_files():
 		if f.begins_with(".") or not f.ends_with(".json"):
@@ -759,42 +878,23 @@ func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
 		var created_at := float(entry.get("created_at", 0.0))
 		var last_opened_at := float(entry.get("last_opened_at", created_at))
 		var pinned := bool(entry.get("pinned", false))
-		var disp_ts := int(last_opened_at) if get_sort_mode() == SORT_LAST_OPENED else int(created_at)
-		var dt := Time.get_datetime_dict_from_unix_time(maxi(0, disp_ts))
-		var time_str := "%04d-%02d-%02d %02d:%02d" % [
-			int(dt.get("year", 1970)), int(dt.get("month", 1)), int(dt.get("day", 1)),
-			int(dt.get("hour", 0)), int(dt.get("minute", 0))
-		]
+		var modified_at := float(FileAccess.get_modified_time(full_file))
 		res.append({
 			"title": title,
+			"folder": clean_folder,
 			"filename": f,
 			"path": full_file,
-			"modified": time_str,
+			"shown_at": last_opened_at if sort_mode == SORT_LAST_OPENED else (created_at if sort_mode == SORT_CREATED else modified_at),
 			"created_at": created_at,
 			"last_opened_at": last_opened_at,
+			"modified_at": modified_at,
 			"pinned": pinned
 		})
 
 	if meta_dirty:
 		_save_meta()
 
-	var sm := get_sort_mode()
-	res.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
-		var pa := bool(a["pinned"])
-		var pb := bool(b["pinned"])
-		if pa != pb:
-			return pa
-		if sm == SORT_LAST_OPENED:
-			var la := float(a["last_opened_at"])
-			var lb := float(b["last_opened_at"])
-			if not is_equal_approx(la, lb):
-				return la > lb
-		var ca := float(a["created_at"])
-		var cb := float(b["created_at"])
-		if not is_equal_approx(ca, cb):
-			return ca > cb
-		return str(a["title"]).naturalnocasecmp_to(str(b["title"])) < 0
-	)
+	_sort_notes(res, sort_mode, true)
 	return res
 
 
@@ -838,16 +938,6 @@ func _copy_folder_tree(src_dir: String, dst_dir: String) -> bool:
 		if not _copy_folder_tree(src_dir + "/" + d, dst_dir + "/" + d):
 			return false
 	return true
-
-
-func show_status_message(msg: String, is_error: bool = false) -> void:
-	if _lbl_browser_status == null:
-		return
-	_lbl_browser_status.text = msg
-	_lbl_browser_status.modulate = Color(1.0, 0.58, 0.52, 0.98) if is_error else Color(0.75, 0.90, 1.0, 0.95)
-	_lbl_browser_status.visible = true
-	if _status_timer != null:
-		_status_timer.start(5.0)
 
 
 func _collect_backup_files(abs_dir: String, rel_prefix: String, out: Array[Dictionary]) -> void:
@@ -965,10 +1055,13 @@ static func get_note_backup_path(note_path: String) -> String:
 
 
 static func atomic_write_text(path: String, content: String, backup_path: String = "") -> bool:
+	return atomic_write_bytes(path, content.to_utf8_buffer(), backup_path)
+
+
+static func atomic_write_bytes(path: String, bytes: PackedByteArray, backup_path: String = "") -> bool:
 	var dir_p := path.get_base_dir()
 	if not dir_p.is_empty() and not DirAccess.dir_exists_absolute(dir_p):
 		DirAccess.make_dir_recursive_absolute(dir_p)
-	var bytes := content.to_utf8_buffer()
 	var tmp_p := "%s.%d.%d.tmp" % [path, OS.get_thread_caller_id(), Time.get_ticks_usec()]
 	var f := FileAccess.open(tmp_p, FileAccess.WRITE)
 	if f == null:
@@ -980,6 +1073,7 @@ static func atomic_write_text(path: String, content: String, backup_path: String
 		DirAccess.remove_absolute(tmp_p)
 		return false
 	if backup_path != "" and FileAccess.file_exists(path) and _get_file_length(path) > 0:
+		Versions.keep(path)
 		var bak_dir := backup_path.get_base_dir()
 		if not DirAccess.dir_exists_absolute(bak_dir):
 			DirAccess.make_dir_recursive_absolute(bak_dir)
@@ -1049,6 +1143,10 @@ func _move_to_trash(abs_path: String, label: String, is_dir: bool) -> bool:
 		suffix += 1
 		bucket = "%s/%d_%s_%d" % [tr, int(Time.get_unix_time_from_system()), clean_lbl, suffix]
 	DirAccess.make_dir_recursive_absolute(bucket)
+	var of := FileAccess.open(bucket + "/origin.txt", FileAccess.WRITE)
+	if of != null:
+		of.store_string(abs_path.trim_prefix(notebooks_root + "/"))
+		of.close()
 	var dst := bucket + "/" + abs_path.get_file()
 	var ok := false
 	if is_dir:
@@ -1060,7 +1158,7 @@ func _move_to_trash(abs_path: String, label: String, is_dir: bool) -> bool:
 			DirAccess.remove_absolute(abs_path)
 			ok = true
 	if ok:
-		_prune_trash(30)
+		_prune_trash(int(Tuning.trash_keep))
 	return ok
 
 
@@ -1318,6 +1416,7 @@ func _migrate_folder_meta_and_previews(old_prefix: String, new_prefix: String) -
 	for nk in moved_cf.keys():
 		cf[nk] = moved_cf[nk]
 
+	_move_folder_colors(old_prefix, new_prefix)
 	_save_meta()
 
 
@@ -1336,6 +1435,9 @@ func create_folder(parent_folder: String, raw_name: String) -> String:
 	var abs_dir := get_folder_dir(clean_path)
 	if not DirAccess.dir_exists_absolute(abs_dir):
 		DirAccess.make_dir_recursive_absolute(abs_dir)
+		if get_own_folder_color(clean_path) != "":
+			# Left over from a deleted folder of the same name.
+			_folder_colors()[clean_path] = {"c": "", "t": Time.get_unix_time_from_system()}
 	if p_clean != "":
 		set_folder_collapsed(p_clean, false)
 	_set_selected_folder(clean_path, true)
@@ -1697,6 +1799,7 @@ func duplicate_folder_to(src_folder_path: String, dst_parent_path: String, do_re
 	if not _copy_folder_tree(src_abs, dst_abs):
 		return ""
 	_postprocess_duplicated_folder(src_clean, new_clean, dst_abs, "")
+	_move_folder_colors(src_clean, new_clean, true)
 	_save_meta()
 	if dst_parent != "":
 		set_folder_collapsed(dst_parent, false)
@@ -1844,7 +1947,7 @@ func paste_clipboard(dst_folder: String) -> Dictionary:
 			msg += " (%d skipped: cannot paste into itself)" % skipped.size()
 		show_status_message(msg)
 	elif not skipped.is_empty():
-		show_status_message("Cannot paste a folder inside itself.", true)
+		show_status_message("Can't paste into itself", true)
 
 	return {"folders": pasted_folders, "notes": pasted_notes, "skipped": skipped}
 
@@ -1973,6 +2076,7 @@ func _has_pending_write(note_path: String) -> bool:
 
 
 func _reap_completed_write_tasks() -> void:
+	_reap_helper_tasks()
 	var to_reap: Array[int] = []
 	_write_mutex.lock()
 	for i in range(_active_write_entries.size() - 1, -1, -1):
@@ -2015,34 +2119,97 @@ func schedule_note_write(note_path: String, payload: Dictionary, folder: String,
 	_write_mutex.unlock()
 
 
-static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
+static var _helper_tids: Array[int] = []
+static var _helper_mutex := Mutex.new()
+
+
+# Runs job(0..n-1) on the calling thread while idle pool threads help out. Unlike waiting
+# on a group task this can never deadlock when called from a pool thread itself: the
+# caller only ever waits for chunks another thread is already working on.
+static func _run_chunks_with_helpers(n: int, job: Callable) -> void:
+	var st := {"next": 0, "done": 0}
+	var mtx := Mutex.new()
+	var sem := Semaphore.new()
+	var work := func():
+		while true:
+			mtx.lock()
+			var i: int = st["next"]
+			st["next"] = i + 1
+			mtx.unlock()
+			if i >= n:
+				return
+			job.call(i)
+			mtx.lock()
+			st["done"] = int(st["done"]) + 1
+			var fin: bool = st["done"] == n
+			mtx.unlock()
+			if fin:
+				sem.post()
+	if n <= 0:
+		return
+	var cores := OS.get_processor_count()
+	var helpers := mini(clampi(cores - 2, 1 if cores >= 2 else 0, 3), n - 1) if n >= 3 else 0
+	for _h in helpers:
+		var tid := WorkerThreadPool.add_task(work, false, "note_helper")
+		_helper_mutex.lock()
+		_helper_tids.append(tid)
+		_helper_mutex.unlock()
+	work.call()
+	sem.wait()
+
+
+static func _reap_helper_tasks() -> void:
+	_helper_mutex.lock()
+	for i in range(_helper_tids.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_helper_tids[i]):
+			WorkerThreadPool.wait_for_task_completion(_helper_tids[i])
+			_helper_tids.remove_at(i)
+	_helper_mutex.unlock()
+
+
+# DVBIN2 caches lacked groups, closed curves and grid dimensions, so they are ignored
+# and the note is read from its JSON instead.
+const NOTE_CACHE_MAGIC := "DVBIN4"
+const JSON_ITEMS_PER_CHUNK := 256
+
+
+# Serializes a snapshot to the note's JSON. Items are converted and stringified in
+# chunks across worker threads, so big notes neither take one long single-threaded
+# pass nor hold the whole note as temporary dictionaries at once.
+static func snapshot_to_json_bytes(snap: Dictionary) -> PackedByteArray:
 	var items_in: Array = snap.get("items", [])
 	var n_items := items_in.size()
-	var items_out := []
-	items_out.resize(n_items)
-	if n_items >= 1024:
-		var chunk := 512
-		var nchunks := (n_items + chunk - 1) / chunk
-		var gid := WorkerThreadPool.add_group_task(func(ci: int):
-			var a := ci * chunk
-			var b := mini(n_items, a + chunk)
-			for i in range(a, b):
-				var entry: Dictionary = items_in[i]
-				var t: String = str(entry.get("t", ""))
-				if t == "s":
-					items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
-				else:
-					items_out[i] = {"t": t, "d": entry["d"]}
-		, nchunks, -1, true)
-		WorkerThreadPool.wait_for_group_task_completion(gid)
-	else:
-		for i in range(n_items):
+	var nchunks := ceili(float(n_items) / float(JSON_ITEMS_PER_CHUNK))
+	var parts: Array = []
+	parts.resize(nchunks)
+	var job := func(ci: int):
+		var strs := PackedStringArray()
+		for i in range(ci * JSON_ITEMS_PER_CHUNK, mini(n_items, (ci + 1) * JSON_ITEMS_PER_CHUNK)):
 			var entry: Dictionary = items_in[i]
-			var t: String = str(entry.get("t", ""))
-			if t == "s":
-				items_out[i] = {"t": "s", "d": Stroke.fast_dict_to_json_dict(entry["d"])}
-			else:
-				items_out[i] = {"t": t, "d": entry["d"]}
+			var t: String = entry.get("t", "")
+			strs.append(JSON.stringify({"t": t, "d": Stroke.fast_dict_to_json_dict(entry["d"]) if t == "s" else entry["d"]}))
+		parts[ci] = ",".join(strs).to_utf8_buffer()
+	_run_chunks_with_helpers(nchunks, job)
+	var head := JSON.stringify(_json_header_from_fast_snapshot(snap))
+	var out := (head.substr(0, head.length() - 1) + ",\"items\":[").to_utf8_buffer()
+	var comma := ",".to_utf8_buffer()
+	for ci in nchunks:
+		if ci > 0:
+			out.append_array(comma)
+		out.append_array(parts[ci])
+		parts[ci] = null
+	out.append_array("]}".to_utf8_buffer())
+	return out
+
+
+static func _json_header_from_fast_snapshot(snap: Dictionary) -> Dictionary:
+	var head := _json_header_plain(snap)
+	if not (snap.get("textures", {}) as Dictionary).is_empty():
+		head["textures"] = snap["textures"]
+	return head
+
+
+static func _json_header_plain(snap: Dictionary) -> Dictionary:
 	var v_origin: Vector2 = snap.get("view_origin", Vector2.ZERO)
 	var v_size: Vector2 = snap.get("view_size", Vector2(1280.0, 800.0))
 	var gcol: Color = snap.get("grid_color", Color(0.62, 0.62, 0.66, 0.45))
@@ -2058,7 +2225,6 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 			"w": v_size.x,
 			"h": v_size.y
 		},
-		"items": items_out,
 		"grid_type": int(snap.get("grid_type", 0)),
 		"grid_spacing": float(snap.get("grid_spacing", 32.0)),
 		"grid_opacity": gcol.a,
@@ -2067,10 +2233,16 @@ static func build_json_dict_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		"paper_color": pcol.to_html(false),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_margin_left": float(snap.get("pdf_margin_left", 0.0)),
+		"pdf_margin_right": float(snap.get("pdf_margin_right", 0.0)),
+		"pdf_margin_bottom": float(snap.get("pdf_margin_bottom", 0.0)),
+		"pdf_look": snap.get("pdf_look", {}),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
-		"custom_outline": snap.get("custom_outline", [])
+		"custom_outline": snap.get("custom_outline", []),
+		"layers": snap.get("layers", []),
+		"active_layer_id": str(snap.get("active_layer_id", ""))
 	}
 
 
@@ -2138,7 +2310,9 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			var st := str(fd.get("st", ""))
 			var is_da := bool(fd.get("da", false))
 			var fa := float(fd.get("fa", 0.0))
-			var has_ex := (st != "") or is_da or (fa > 0.001)
+			var gid_s := str(fd.get("gid", ""))
+			var ly_s := str(fd.get("ly", ""))
+			var has_ex := (st != "") or is_da or (fa > 0.001) or (gid_s != "") or (ly_s != "") or fd.has("tn") or fd.has("lk")
 			var flg := (1 if bool(fd.get("hl", false)) else 0) \
 				| (2 if bool(fd.get("hu", false)) else 0) \
 				| (4 if is_da else 0) \
@@ -2155,6 +2329,21 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 						ex["gs"] = fd["gs"]
 				if fa > 0.001:
 					ex["fa"] = fa
+				if gid_s != "":
+					ex["gid"] = gid_s
+				if ly_s != "":
+					ex["ly"] = ly_s
+				if fd.has("lk"):
+					ex["lk"] = fd["lk"]
+					ex["lp"] = fd["lp"]
+					for lk in ["ls", "lx"]:
+						if fd.has(lk):
+							ex[lk] = fd[lk]
+					ex["c2"] = fd["c2"]
+				if fd.has("tn"):
+					ex["tn"] = fd["tn"]
+					ex["tk"] = fd["tk"]
+					ex["c2"] = fd["c2"]
 				if st != "":
 					ex["st"] = st
 					ex["sc"] = fd.get("sc", Vector2.ZERO)
@@ -2169,6 +2358,9 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 						ex["ahy"] = fd["ahy"]
 					if fd.has("scp"):
 						ex["scp"] = fd["scp"]
+					for k in ["cc", "ccf", "gr", "gc", "grf", "gcf", "gls"]:
+						if fd.has(k):
+							ex[k] = fd[k]
 					if str(fd.get("st", "")) == "coords":
 						ex["cam"] = fd.get("cam", 0)
 						ex["car"] = fd.get("car", 1)
@@ -2186,7 +2378,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 			txts.append(it["d"])
 
 	return {
-		"magic": "DVBIN2",
+		"magic": NOTE_CACHE_MAGIC,
 		"json_mtime": json_mtime,
 		"json_size": json_size,
 		"view_origin": snap.get("view_origin", Vector2.ZERO),
@@ -2199,10 +2391,16 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"paper_color": snap.get("paper_color", Color(0.985, 0.985, 0.975, 1.0)),
 		"pdf_dual_page": bool(snap.get("pdf_dual_page", false)),
 		"pdf_cover_alone": bool(snap.get("pdf_cover_alone", true)),
+		"pdf_margin_left": float(snap.get("pdf_margin_left", 0.0)),
+		"pdf_margin_right": float(snap.get("pdf_margin_right", 0.0)),
+		"pdf_margin_bottom": float(snap.get("pdf_margin_bottom", 0.0)),
+		"pdf_look": snap.get("pdf_look", {}),
 		"pdf_locked": bool(snap.get("pdf_locked", false)),
 		"images_locked": bool(snap.get("images_locked", false)),
 		"pen_preset_size": float(snap.get("pen_preset_size", -1.0)),
 		"custom_outline": snap.get("custom_outline", []),
+		"layers": snap.get("layers", []),
+		"active_layer_id": str(snap.get("active_layer_id", "")),
 		"s_pts": s_pts,
 		"s_ws": s_ws,
 		"s_offs": s_offs,
@@ -2218,12 +2416,10 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 	}
 
 
-static func write_note_files_from_snapshot(note_path: String, cache_path: String, snap: Dictionary) -> void:
-	var jdict := build_json_dict_from_fast_snapshot(snap)
-	var json_str := JSON.stringify(jdict)
-	if not atomic_write_text(note_path, json_str, get_note_backup_path(note_path)):
+static func write_note_files_from_snapshot(note_path: String, cache_path: String, snap: Dictionary) -> bool:
+	if not atomic_write_bytes(note_path, snapshot_to_json_bytes(snap), get_note_backup_path(note_path)):
 		push_error("Failed to atomically write note: %s" % note_path)
-		return
+		return false
 	var mtime := int(FileAccess.get_modified_time(note_path))
 	var flen := _get_file_length(note_path)
 	if cache_path != "" and flen >= 0:
@@ -2236,9 +2432,14 @@ static func write_note_files_from_snapshot(note_path: String, cache_path: String
 			if FileAccess.file_exists(cache_path):
 				DirAccess.remove_absolute(cache_path)
 			DirAccess.rename_absolute(tmp_p, cache_path)
+	return true
 
 
-func schedule_note_write_from_snapshot(note_path: String, snap: Dictionary, folder: String, title: String) -> void:
+# Duration of the most recent background note write; autosave paces itself by it.
+var last_note_write_msec := 0
+
+
+func schedule_note_write_from_snapshot(note_path: String, snap: Dictionary, folder: String, title: String, quiet: bool = false) -> void:
 	wait_pending_writes(note_path)
 	_reap_completed_write_tasks()
 	var ncdir := _note_cache_dir()
@@ -2251,11 +2452,15 @@ func schedule_note_write_from_snapshot(note_path: String, snap: Dictionary, fold
 	_active_write_entries.append(state)
 	_write_mutex.unlock()
 	var tid := WorkerThreadPool.add_task(func():
-		NotesManager.write_note_files_from_snapshot(note_path, cache_path, snap)
+		var t0 := Time.get_ticks_msec()
+		var ok := NotesManager.write_note_files_from_snapshot(note_path, cache_path, snap)
 		_write_mutex.lock()
+		last_note_write_msec = Time.get_ticks_msec() - t0
 		state["done"] = true
 		_write_mutex.unlock()
-		call_deferred("_on_async_note_write_done", note_path, folder, title)
+		if not ok:
+			call_deferred("emit_signal", "note_write_failed", note_path)
+		call_deferred("_on_async_note_write_done", note_path, folder, title, quiet)
 	)
 	_write_mutex.lock()
 	state["tid"] = tid
@@ -2321,9 +2526,10 @@ func wait_pending_writes(path_prefix: String = "") -> void:
 		WorkerThreadPool.wait_for_task_completion(tid)
 
 
-func _on_async_note_write_done(note_path: String, _folder: String, _title: String) -> void:
+func _on_async_note_write_done(note_path: String, _folder: String, _title: String, quiet: bool = false) -> void:
 	_reap_completed_write_tasks()
-	local_files_changed.emit()
+	if not quiet:
+		local_files_changed.emit()
 	if not visible:
 		return
 	if _preview_card_map.has(note_path) and is_instance_valid(_preview_card_map[note_path]):
@@ -2351,7 +2557,7 @@ func _update_preview_process_state() -> void:
 	var busy := (not _preview_results.is_empty()) or (_preview_active_workers > 0)
 	_preview_mutex.unlock()
 	var prompt_vis := (prompt_popup != null and prompt_popup.visible)
-	set_process(visible and (busy or not _preview_job_queue.is_empty() or not _pending_card_infos.is_empty() or prompt_vis))
+	set_process(visible and (busy or not _preview_job_queue.is_empty() or _needs_more_cards() or prompt_vis))
 
 
 func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_process_update: bool = false) -> void:
@@ -2361,6 +2567,10 @@ func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_pr
 		var pdir := _previews_dir()
 		if not DirAccess.dir_exists_absolute(pdir):
 			DirAccess.make_dir_recursive_absolute(pdir)
+			var old := notebooks_root + "/.previews"
+			for f in DirAccess.get_files_at(old):
+				DirAccess.remove_absolute(old.path_join(f))
+			DirAccess.remove_absolute(old)
 		_previews_dir_ready = true
 	if _preview_queued_set.has(note_p):
 		if force_rerender:
@@ -2387,18 +2597,11 @@ func _process(_delta: float) -> void:
 	_reap_completed_preview_tasks()
 	_reap_completed_write_tasks()
 
-	# Append deferred _NoteCard batches so huge folders open instantly
-	if visible and not _pending_card_infos.is_empty() and notes_grid != null:
-		var batch_n := mini(FRAME_CARD_BATCH, _pending_card_infos.size())
-		for _bi in range(batch_n):
-			var info: Dictionary = _pending_card_infos.pop_front()
-			var t := str(info["title"])
-			var card := _NoteCard.new(self, selected_manager_notebook, info, true)
-			card.apply_card_width(_current_card_w)
-			_card_by_title[t] = card
-			if _selected_notes.has(t):
-				card.set_selected(true)
-			notes_grid.add_child(card)
+	# Long lists grow while they are scrolled, so a folder of any size opens at once.
+	if visible and _needs_more_cards():
+		for _bi in mini(FRAME_CARD_BATCH, _pending_card_infos.size()):
+			_add_note_card(_pending_card_infos.pop_front())
+		_on_grid_scrolled()
 
 	var completed: Array[Dictionary] = []
 	_preview_mutex.lock()
@@ -2414,7 +2617,7 @@ func _process(_delta: float) -> void:
 		_preview_inflight.erase(note_p)
 		var res_img = res.get("img", null)
 		if res_img is Image and not (res_img as Image).is_empty():
-			var tex := ImageTexture.create_from_image(res_img as Image)
+			var tex := _mipmapped(res_img as Image)
 			_preview_cache[note_p] = {
 				"mtime": int(res.get("mtime", 0)),
 				"tex": tex,
@@ -2518,6 +2721,9 @@ func _relocate_note_cache(old_note_p: String, new_note_p: String) -> void:
 
 
 func _relocate_preview(old_note_p: String, new_note_p: String) -> void:
+	Versions.moved(old_note_p, new_note_p)
+	var StudyLog := preload("res://study_log.gd")
+	StudyLog.moved(old_note_p.trim_prefix(notebooks_root + "/").get_basename(), new_note_p.trim_prefix(notebooks_root + "/").get_basename())
 	if old_note_p == new_note_p:
 		return
 	_relocate_note_cache(old_note_p, new_note_p)
@@ -2605,7 +2811,7 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 		if cache_mtime >= eff_mtime:
 			var loaded := Image.load_from_file(ProjectSettings.globalize_path(disk_cache))
 			if loaded != null and not loaded.is_empty() and loaded.get_width() == PREVIEW_W and loaded.get_height() == PREVIEW_H:
-				var ctex := ImageTexture.create_from_image(loaded)
+				var ctex := _mipmapped(loaded)
 				_preview_cache[note_p] = {"mtime": eff_mtime, "tex": ctex, "stale": false, "last_used": Time.get_ticks_msec()}
 				_evict_preview_cache_if_needed()
 				return ctex
@@ -2615,10 +2821,17 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 		DirAccess.make_dir_recursive_absolute(pdir)
 	img.save_png(ProjectSettings.globalize_path(disk_cache))
 
-	var tex := ImageTexture.create_from_image(img)
+	var tex := _mipmapped(img)
 	_preview_cache[note_p] = {"mtime": eff_mtime, "tex": tex, "stale": false, "last_used": Time.get_ticks_msec()}
 	_evict_preview_cache_if_needed()
 	return tex
+
+
+# Cards are mostly smaller than the picture; without mipmaps thin lines would flicker and break.
+func _mipmapped(img: Image) -> ImageTexture:
+	if not img.has_mipmaps():
+		img.generate_mipmaps()
+	return ImageTexture.create_from_image(img)
 
 
 func _evict_preview_cache_if_needed() -> void:
@@ -2641,7 +2854,7 @@ func _evict_preview_cache_if_needed() -> void:
 		ci += 1
 
 
-func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}) -> Image:
+func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}, files_at := "") -> Image:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var paper := Color(0.985, 0.985, 0.975, 1.0)
 	if not FileAccess.file_exists(note_path):
@@ -2658,7 +2871,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		if cf != null:
 			var raw_v = cf.get_var(false)
 			cf.close()
-			if typeof(raw_v) == TYPE_DICTIONARY and str((raw_v as Dictionary).get("magic", "")) == "DVBIN2":
+			if typeof(raw_v) == TYPE_DICTIONARY and str((raw_v as Dictionary).get("magic", "")) == NOTE_CACHE_MAGIC:
 				var bd: Dictionary = raw_v
 				if int(bd.get("json_mtime", -1)) == json_mtime and int(bd.get("json_size", -1)) == json_size:
 					bin_d = bd
@@ -2690,19 +2903,31 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		if grid_type == 1: # DOTS
 			for gy in range(g_step, h, g_step):
 				for gx in range(g_step, w, g_step):
-					img.set_pixel(gx, gy, gcol)
+					img.fill_rect(Rect2i(gx, gy, 1, 1), gcol)
 		elif grid_type == 2: # LINED
+			var lcol := paper.lerp(gcol, 0.45)
 			for gy in range(g_step, h, g_step):
-				for gx in range(0, w):
-					img.set_pixel(gx, gy, paper.lerp(gcol, 0.45))
+				img.fill_rect(Rect2i(0, gy, w, 1), lcol)
 		elif grid_type == 3: # GRID
-			for gy in range(0, h):
-				var is_y := (gy % g_step) == 0 and gy > 0
-				for gx in range(0, w):
-					if is_y or ((gx % g_step) == 0 and gx > 0):
-						img.set_pixel(gx, gy, paper.lerp(gcol, 0.4))
+			var gline := paper.lerp(gcol, 0.4)
+			for gy in range(0, h, g_step):
+				if gy > 0:
+					img.fill_rect(Rect2i(0, gy, w, 1), gline)
+			for gx in range(0, w, g_step):
+				if gx > 0:
+					img.fill_rect(Rect2i(gx, 0, 1, h), gline)
+		else:
+			var soft := paper.lerp(gcol, 0.4)
+			for e: Array in InkCanvas.Papers.lines(grid_type, Rect2(0, 0, w, h), float(g_step)):
+				var g: PackedVector2Array = e[0]
+				for i in range(0, g.size() - 1, 2):
+					var n := maxi(1, ceili(maxf(absf(g[i + 1].x - g[i].x), absf(g[i + 1].y - g[i].y))))
+					for k in n + 1:
+						var q := Vector2i(g[i].lerp(g[i + 1], float(k) / n))
+						if q.x >= 0 and q.y >= 0 and q.x < w and q.y < h:
+							img.set_pixelv(q, soft)
 
-	var base_dir := note_path.get_base_dir()
+	var base_dir := note_path.get_base_dir() if files_at == "" else files_at
 	var img_dicts: Array[Dictionary] = []
 	var hl_dicts: Array[Dictionary] = []
 	var ink_dicts: Array[Dictionary] = []
@@ -2710,6 +2935,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 
 	var has_bounds := false
 	var bbox := Rect2()
+	var legacy_hl_bounds: Array[Rect2] = []
+	var legacy_ink_bounds: Array[Rect2] = []
 
 	if has_bin:
 		for idata in bin_d.get("imgs", []):
@@ -2774,11 +3001,16 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			bbox = r if not has_bounds else bbox.merge(r)
 			has_bounds = true
 
-		for s_arr in [hl_dicts, ink_dicts]:
+		for arr_i in range(2):
+			var s_arr: Array = hl_dicts if arr_i == 0 else ink_dicts
+			var bounds_out: Array[Rect2] = legacy_hl_bounds if arr_i == 0 else legacy_ink_bounds
 			for sdata in s_arr:
 				var pts: Array = sdata.get("pts", [])
 				if pts.is_empty():
+					bounds_out.append(Rect2())
 					continue
+				if pts.has(null):
+					pts = pts.map(func(x: Variant) -> Variant: return 2.0 if x == null else x)
 				var min_p := Vector2(INF, INF)
 				var max_p := Vector2(-INF, -INF)
 				var max_w := 3.0
@@ -2814,6 +3046,9 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					var sb := Rect2(min_p - Vector2(pad, pad), (max_p - min_p) + Vector2(pad * 2.0, pad * 2.0))
 					bbox = sb if not has_bounds else bbox.merge(sb)
 					has_bounds = true
+					bounds_out.append(sb)
+				else:
+					bounds_out.append(Rect2())
 
 	for tdata in txt_dicts:
 		var txt_s := str(tdata.get("text", ""))
@@ -2822,7 +3057,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		var px := float(tdata.get("x", 0.0))
 		var py := float(tdata.get("y", 0.0))
 		var fsz := maxf(10.0, float(tdata.get("size", tdata.get("font_size", 22.0))))
-		var lines := txt_s.split("\n")
+		var lines := _wrapped(txt_s, tdata, fsz)
 		var max_len := 1
 		for ln in lines:
 			max_len = maxi(max_len, ln.length())
@@ -2880,8 +3115,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			has_view = true
 		elif d.has("view") and typeof(d["view"]) == TYPE_DICTIONARY:
 			var vd: Dictionary = d["view"]
-			v_origin = Vector2(float(vd.get("origin_x", 0.0)), float(vd.get("origin_y", 0.0)))
-			v_zoom = float(vd.get("zoom", 1.0))
+			v_origin = Vector2(num(vd.get("origin_x"), 0.0), num(vd.get("origin_y"), 0.0))
+			v_zoom = num(vd.get("zoom"), 1.0)
 			v_size = Vector2(float(vd.get("w", 1280.0)), float(vd.get("h", 800.0)))
 			has_view = true
 
@@ -2894,7 +3129,16 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			var vh := maxf(100.0, v_size.y) / vz
 			var view_r := Rect2(v_origin, Vector2(vw, vh))
 			scale = minf(float(w) / view_r.size.x, float(h) / view_r.size.y)
+			# Move in on what is written there and start near the top, instead of showing a wide
+			# strip in the middle of an empty page.
+			var seen := view_r.intersection(bbox) if has_bounds else Rect2()
 			var vc := view_r.get_center()
+			if seen.size.x > 1.0 and seen.size.y > 1.0:
+				var pad := 0.05 * float(w)
+				scale = clampf(minf((float(w) - pad * 2.0) / seen.size.x, (float(h) - pad * 2.0) / minf(seen.size.y, seen.size.x * 1.2)), scale, scale * 2.6)
+				vc = Vector2(seen.get_center().x, seen.position.y + (float(h) * 0.5 - pad) / scale)
+				if seen.size.x * scale > float(w) - pad:
+					vc.x = seen.position.x + (float(w) * 0.5 - pad) / scale
 			off_x = float(w) * 0.5 - vc.x * scale
 			off_y = float(h) * 0.5 - vc.y * scale
 			var vis_w := float(w) / maxf(0.0001, scale)
@@ -2922,13 +3166,19 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		)
 		if has_clip and not ir.intersects(clip_rect):
 			continue
+		var p_dst_x := ir.position.x * scale + off_x
+		var p_dst_y := ir.position.y * scale + off_y
+		var p_dst_w := ir.size.x * scale
+		var p_dst_h := ir.size.y * scale
+		if p_dst_x + p_dst_w < 0.0 or p_dst_y + p_dst_h < 0.0 or p_dst_x > float(w) or p_dst_y > float(h):
+			continue
 		if drawn_imgs >= 8:
 			break
 		drawn_imgs += 1
-		var dst_x := roundi(ir.position.x * scale + off_x)
-		var dst_y := roundi(ir.position.y * scale + off_y)
-		var dst_w := maxi(2, roundi(ir.size.x * scale))
-		var dst_h := maxi(2, roundi(ir.size.y * scale))
+		var dst_x := roundi(p_dst_x)
+		var dst_y := roundi(p_dst_y)
+		var dst_w := maxi(2, roundi(p_dst_w))
+		var dst_h := maxi(2, roundi(p_dst_h))
 		var rel_p := str(idata.get("rel_path", ""))
 		var loaded_img: Image = null
 		if rel_p != "":
@@ -2938,10 +3188,16 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					loaded_img = PDFImporter.load_or_render_thumb_image(gp, int(idata.get("page", idata.get("pdf_page", 0))))
 			elif FileAccess.file_exists(gp):
 				loaded_img = Image.load_from_file(gp)
+				var part := NoteImage.new()
+				part.crop = NoteImage.read_crop(idata)
+				loaded_img = part.cropped(loaded_img)
 		if loaded_img != null and not loaded_img.is_empty():
 			var scaled := loaded_img.duplicate() as Image
 			if scaled.is_compressed():
 				scaled.decompress()
+			scaled.clear_mipmaps()
+			while scaled.get_width() >= dst_w * 2 and scaled.get_height() >= dst_h * 2:
+				scaled.shrink_x2()
 			scaled.resize(dst_w, dst_h, Image.INTERPOLATE_BILINEAR)
 			if scaled.get_format() != Image.FORMAT_RGBA8:
 				scaled.convert(Image.FORMAT_RGBA8)
@@ -2959,599 +3215,250 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					var is_b := (px == x0 or px == x1 - 1 or py == y0 or py == y1 - 1)
 					img.set_pixel(px, py, page_border if is_b else page_fill)
 
-	# 2. Draw highlighters (uniform per-color masks, no self-overlap, filled hulls) & solid ink strokes (with Xournal++ fill)
-	var hl_masks_mid := {}
-	var hl_masks_top := {}
-	if has_bin:
-		var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
-		var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
-		var s_offs: PackedInt32Array = bin_d.get("s_offs", PackedInt32Array())
-		var s_cnts: PackedInt32Array = bin_d.get("s_cnts", PackedInt32Array())
-		var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
-		var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
-		var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
-		var s_extras: Dictionary = bin_d.get("s_extras", {})
-		for si in range(s_offs.size()):
-			var flg := s_flags[si]
-			if (flg & 1) == 0:
-				continue
-			var is_hull := (flg & 2) != 0
-			var hl_lyr := ((flg >> 4) & 3) - 1
-			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
-			_preview_raster_packed_hl(target_masks, w, h, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], s_ops[si], is_hull, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_mid)
-		for si in range(s_offs.size()):
-			var flg := s_flags[si]
-			if (flg & 1) != 0:
-				continue
-			var fa := 0.0
-			if (flg & 8) != 0:
-				var ex: Dictionary = s_extras.get(si, {})
-				fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
-			_preview_draw_packed_stroke(img, s_pts, s_ws, s_offs[si], s_cnts[si], s_cols[si], fa, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_top)
-	else:
-		for sdata in hl_dicts:
-			var hl_lyr := int(sdata.get("hl_layer", 0))
-			var target_masks := hl_masks_top if hl_lyr > 0 else hl_masks_mid
-			_preview_raster_dict_hl(target_masks, w, h, sdata, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_mid)
-		for sdata in ink_dicts:
-			_preview_draw_stroke(img, sdata, scale, off_x, off_y)
-		_preview_composite_hl_masks(img, hl_masks_top)
+	# 2. Highlighters, then ink, then highlighters on top. One color is mixed in once, so nothing
+	# gets darker where a stroke crosses itself.
+	var ink := PreviewInk.new()
+	ink.begin(img)
+	var off := Vector2(off_x, off_y)
+	var frame := Rect2(0, 0, w, h)
+	var n_ink := (bin_d.get("s_offs", PackedInt32Array()) as PackedInt32Array).size() if has_bin else 0
+	var s_pts: PackedVector2Array = bin_d.get("s_pts", PackedVector2Array())
+	var s_ws: PackedFloat32Array = bin_d.get("s_ws", PackedFloat32Array())
+	var s_offs: PackedInt32Array = bin_d.get("s_offs", PackedInt32Array())
+	var s_cnts: PackedInt32Array = bin_d.get("s_cnts", PackedInt32Array())
+	var s_cols: PackedColorArray = bin_d.get("s_cols", PackedColorArray())
+	var s_flags: PackedInt32Array = bin_d.get("s_flags", PackedInt32Array())
+	var s_ops: PackedFloat32Array = bin_d.get("s_ops", PackedFloat32Array())
+	var s_extras: Dictionary = bin_d.get("s_extras", {})
+	var s_bnds: PackedFloat32Array = bin_d.get("s_bnds", PackedFloat32Array())
+	var hidden_layers := {}
+	var raw_layers: Variant = bin_d.get("layers", d.get("layers", [])) if has_bin else d.get("layers", [])
+	if raw_layers is Array and not (raw_layers as Array).is_empty():
+		var first_lid := str(((raw_layers as Array)[0] as Dictionary).get("id", "")) if (raw_layers as Array)[0] is Dictionary else ""
+		if (raw_layers as Array).any(func(l: Variant) -> bool: return l is Dictionary and str(l.get("id", "")) == "layer_1"):
+			first_lid = "layer_1"
+		for ly_v in raw_layers:
+			if ly_v is Dictionary and not bool((ly_v as Dictionary).get("visible", true)):
+				hidden_layers[str((ly_v as Dictionary).get("id", ""))] = true
+		if hidden_layers.size() > 0 and not first_lid.is_empty():
+			hidden_layers["_default"] = first_lid
+	for pass_i in 3:
+		if has_bin:
+			var todo: Array = []
+			for si in n_ink:
+				var flg := s_flags[si]
+				var hl := (flg & 1) != 0
+				if hl != (pass_i != 1) or (hl and ((((flg >> 4) & 3) - 1 > 0) != (pass_i == 2))):
+					continue
+				if not hidden_layers.is_empty():
+					var ex_h: Dictionary = s_extras.get(si, {}) if (flg & 8) != 0 else {}
+					var sly := str(ex_h.get("ly", hidden_layers.get("_default", "")))
+					if hidden_layers.has(sly):
+						continue
+				if s_bnds.size() >= n_ink * 4:
+					var sb := Rect2(s_bnds[si * 4], s_bnds[si * 4 + 1], s_bnds[si * 4 + 2], s_bnds[si * 4 + 3])
+					if has_clip and not sb.intersects(clip_rect):
+						continue
+					if not Rect2(sb.position * scale + off, sb.size * scale).intersects(frame):
+						continue
+				todo.append(si)
+			if pass_i != 1:
+				todo.sort_custom(func(x: int, y: int) -> bool: return s_cols[x].to_rgba32() < s_cols[y].to_rgba32())
+			for si: int in todo:
+				var o := s_offs[si]
+				var cnt := s_cnts[si]
+				if cnt <= 0 or o + cnt > s_pts.size() or o + cnt > s_ws.size():
+					continue
+				var pts := Transform2D(0.0, Vector2(scale, scale), 0.0, off) * s_pts.slice(o, o + cnt)
+				var rad := PackedFloat32Array()
+				rad.resize(cnt)
+				for k in cnt:
+					rad[k] = s_ws[o + k] * scale * 0.5
+				var flg := s_flags[si]
+				if (flg & 1) != 0:
+					_preview_highlight(ink, pts, rad, s_cols[si], s_ops[si], (flg & 2) != 0)
+					continue
+				var fa := 0.0
+				var tcol := s_cols[si]
+				if (flg & 8) != 0:
+					var ex: Dictionary = s_extras.get(si, {})
+					if ex.has("tn"):
+						var ts := Stroke.new()
+						ts.color = tcol
+						ts.read_tones(ex)
+						tcol = ts.mean_color()
+					fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
+				_preview_ink(ink, pts, rad, tcol, fa)
+		else:
+			var src := ink_dicts if pass_i == 1 else hl_dicts
+			var src_b := legacy_ink_bounds if pass_i == 1 else legacy_hl_bounds
+			for di in src.size():
+				var sdata: Dictionary = src[di]
+				if has_clip and di < src_b.size() and not src_b[di].intersects(clip_rect):
+					continue
+				if pass_i != 1 and (int(sdata.get("hl_layer", 0)) > 0) != (pass_i == 2):
+					continue
+				var pr := PreviewInk.from_dict(sdata, scale, off)
+				if (pr[0] as PackedVector2Array).is_empty():
+					continue
+				if pass_i == 1:
+					var fa := 0.0 if str(sdata.get("shape", "")) == "coords" else float(sdata.get("fa", 0.0))
+					_preview_ink(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#111111")))), fa)
+				else:
+					_preview_highlight(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#facc15")))), float(sdata.get("op", 0.48)), bool(sdata.get("hull", false)))
+	ink.flush()
 
-	# 4. Draw text representations
+	# 3. Typed text, one soft bar per word.
 	for tdata in txt_dicts:
 		var txt_s := str(tdata.get("text", ""))
 		if txt_s.is_empty():
 			continue
-		var tcol := Color.html(str(tdata.get("color", "#1a1a1a")))
-		tcol.a = 0.9
-		var px := float(tdata.get("x", 0.0))
-		var py := float(tdata.get("y", 0.0))
+		var tpos := Vector2(float(tdata.get("x", 0.0)), float(tdata.get("y", 0.0)))
 		var fsz := maxf(10.0, float(tdata.get("size", tdata.get("font_size", 22.0))))
-		var lines := txt_s.split("\n")
-		var line_h_world := fsz * 1.25
-		var thick := maxi(0, mini(2, roundi(fsz * scale * 0.28)))
-		for li in range(mini(12, lines.size())):
-			var ln := lines[li].strip_edges()
-			if ln.is_empty():
-				continue
-			var lx0 := roundi(px * scale + off_x)
-			var ly0 := roundi((py + float(li) * line_h_world + fsz * 0.5) * scale + off_y)
-			var lw := maxi(3, roundi(float(mini(48, ln.length())) * fsz * 0.55 * scale))
-			_preview_draw_segment(img, Vector2i(lx0, ly0), Vector2i(lx0 + lw, ly0), tcol, thick, false)
-
+		var lines := _wrapped(txt_s, tdata, fsz)
+		var line_h := fsz * 1.35
+		var tr := Rect2(tpos, Vector2(80.0 * fsz, lines.size() * line_h))
+		if has_clip and not tr.intersects(clip_rect):
+			continue
+		ink.set_ink(Color(Color.html(str(tdata.get("color", "#1a1a1a"))), 1.0), 0.62)
+		var thick := maxf(0.6, fsz * scale * 0.17)
+		for li in mini(40, lines.size()):
+			var x := tpos.x
+			var y := (tpos.y + li * line_h + fsz * 0.68) * scale + off_y
+			for word in lines[li].substr(0, 90).split(" "):
+				var ww := word.length() * fsz * 0.5
+				if ww > 0.0:
+					var x0 := x * scale + off_x + thick
+					ink.line(PackedVector2Array([Vector2(x0, y), Vector2(maxf(x0, (x + ww) * scale + off_x - thick), y)]), PackedFloat32Array([thick, thick]))
+				x += ww + fsz * 0.3
+	ink.finish(img)
 	return img
 
 
-func _preview_get_hl_mask(hl_masks: Dictionary, w: int, h: int, col: Color) -> PackedByteArray:
-	var key := col.to_html(false)
-	if not hl_masks.has(key):
-		var m := PackedByteArray()
-		m.resize(w * h)
-		m.fill(0)
-		hl_masks[key] = {"color": col, "mask": m}
-	return hl_masks[key]["mask"]
+func _preview_ink(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, fill: float) -> void:
+	if fill > 0.001 and pts.size() >= 3:
+		ink.set_ink(Color(col, 1.0), clampf(fill, 0.0, 1.0))
+		ink.polygon(pts)
+	ink.set_ink(Color(col, 1.0))
+	ink.line(pts, rad)
 
 
-func _preview_composite_hl_masks(img: Image, hl_masks: Dictionary) -> void:
-	if hl_masks.is_empty():
-		return
-	var w := img.get_width()
-	var h := img.get_height()
-	for entry_var in hl_masks.values():
-		var entry: Dictionary = entry_var
-		var col: Color = entry["color"]
-		var mask: PackedByteArray = entry["mask"]
-		for py in range(h):
-			var row_off := py * w
-			for px in range(w):
-				var mv := mask[row_off + px]
-				if mv == 0:
-					continue
-				var a := float(mv) / 255.0
-				var bg := img.get_pixel(px, py)
-				var target := Color(bg.r * col.r, bg.g * col.g, bg.b * col.b, 1.0)
-				img.set_pixel(px, py, bg.lerp(target, a))
-
-
-func _preview_mask_disc(mask: PackedByteArray, w: int, h: int, cx: int, cy: int, r: int, op_byte: int) -> void:
-	if r <= 0:
-		if cx >= 0 and cx < w and cy >= 0 and cy < h:
-			var idx := cy * w + cx
-			if op_byte > mask[idx]:
-				mask[idx] = op_byte
-		return
-	var r2 := r * r
-	var y0 := maxi(0, cy - r)
-	var y1 := mini(h - 1, cy + r)
-	for py in range(y0, y1 + 1):
-		var dy := py - cy
-		var row_off := py * w
-		var x0 := maxi(0, cx - r)
-		var x1 := mini(w - 1, cx + r)
-		for px in range(x0, x1 + 1):
-			var dx := px - cx
-			if dx * dx + dy * dy <= r2:
-				var idx := row_off + px
-				if op_byte > mask[idx]:
-					mask[idx] = op_byte
-
-
-func _preview_mask_segment(mask: PackedByteArray, w: int, h: int, p0: Vector2i, p1: Vector2i, r: int, op_byte: int) -> void:
-	var dx := absi(p1.x - p0.x)
-	var dy := absi(p1.y - p0.y)
-	var sx := 1 if p0.x < p1.x else -1
-	var sy := 1 if p0.y < p1.y else -1
-	var err := dx - dy
-	var x := p0.x
-	var y := p0.y
-	var guard := 0
-	while guard < 1024:
-		guard += 1
-		_preview_mask_disc(mask, w, h, x, y, r, op_byte)
-		if x == p1.x and y == p1.y:
-			break
-		var e2 := 2 * err
-		if e2 > -dy:
-			err -= dy
-			x += sx
-		if e2 < dx:
-			err += dx
-			y += sy
-
-
-func _preview_fill_polygon_mask(mask: PackedByteArray, w: int, h: int, poly: PackedVector2Array, op_byte: int) -> void:
-	var n := poly.size()
-	if n < 3:
-		return
-	var min_y := poly[0].y
-	var max_y := poly[0].y
-	for p in poly:
-		min_y = minf(min_y, p.y)
-		max_y = maxf(max_y, p.y)
-	var y0 := clampi(floori(min_y), 0, h - 1)
-	var y1 := clampi(ceili(max_y), 0, h - 1)
-	var xs: Array[float] = []
-	for py in range(y0, y1 + 1):
-		var scan_y := float(py) + 0.5
-		xs.clear()
-		var j := n - 1
-		for i in range(n):
-			var pi := poly[i]
-			var pj := poly[j]
-			if (pi.y > scan_y) != (pj.y > scan_y):
-				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
-				xs.append(ix)
-			j = i
-		if xs.size() < 2:
-			continue
-		xs.sort()
-		var row_off := py * w
-		var k := 0
-		while k + 1 < xs.size():
-			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
-			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
-			if x_start <= x_end:
-				for px in range(x_start, x_end + 1):
-					var idx := row_off + px
-					if op_byte > mask[idx]:
-						mask[idx] = op_byte
-			k += 2
-
-
-func _preview_fill_polygon_alpha(img: Image, poly: PackedVector2Array, col: Color, alpha: float) -> void:
-	var n := poly.size()
-	if n < 3 or alpha <= 0.001:
-		return
-	var w := img.get_width()
-	var h := img.get_height()
-	var min_y := poly[0].y
-	var max_y := poly[0].y
-	for p in poly:
-		min_y = minf(min_y, p.y)
-		max_y = maxf(max_y, p.y)
-	var y0 := clampi(floori(min_y), 0, h - 1)
-	var y1 := clampi(ceili(max_y), 0, h - 1)
-	var xs: Array[float] = []
-	var fill_c := Color(col.r, col.g, col.b, 1.0)
-	for py in range(y0, y1 + 1):
-		var scan_y := float(py) + 0.5
-		xs.clear()
-		var j := n - 1
-		for i in range(n):
-			var pi := poly[i]
-			var pj := poly[j]
-			if (pi.y > scan_y) != (pj.y > scan_y):
-				var ix := pi.x + (scan_y - pi.y) * (pj.x - pi.x) / (pj.y - pi.y)
-				xs.append(ix)
-			j = i
-		if xs.size() < 2:
-			continue
-		xs.sort()
-		var k := 0
-		while k + 1 < xs.size():
-			var x_start := clampi(ceili(xs[k] - 0.5), 0, w - 1)
-			var x_end := clampi(floori(xs[k + 1] - 0.5), 0, w - 1)
-			if x_start <= x_end:
-				for px in range(x_start, x_end + 1):
-					var bg := img.get_pixel(px, py)
-					img.set_pixel(px, py, bg.lerp(fill_c, alpha))
-			k += 2
-
-
-func _preview_raster_packed_hl(hl_masks: Dictionary, w: int, h: int, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, op: float, is_hull: bool, scale: float, off_x: float, off_y: float) -> void:
-	if cnt <= 0 or off + cnt > pts.size():
-		return
-	var mask := _preview_get_hl_mask(hl_masks, w, h, base_col)
-	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
-	if is_hull and cnt >= 3:
-		var poly := PackedVector2Array()
-		var step := maxi(1, cnt / 96)
-		var idx := 0
-		while idx < cnt:
-			var p := pts[off + idx]
-			poly.append(Vector2(p.x * scale + off_x, p.y * scale + off_y))
-			if idx == cnt - 1:
-				break
-			idx = mini(cnt - 1, idx + step)
-		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
-		return
-	var step := maxi(1, cnt / 64)
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	var idx := 0
-	while idx < cnt:
-		var p := pts[off + idx]
-		var w_val := ws[off + idx] if (off + idx < ws.size()) else 12.0
-		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
-		var radius := maxi(1, roundi(w_val * scale * 0.45))
-		if prev_set:
-			_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-		else:
-			_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-			prev_set = true
-		prev_pt = sp
-		if idx == cnt - 1:
-			break
-		idx = mini(cnt - 1, idx + step)
-
-
-func _preview_raster_dict_hl(hl_masks: Dictionary, w: int, h: int, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
-	var pts: Array = sdata.get("pts", [])
-	if pts.is_empty():
-		return
-	var col := Color.html(str(sdata.get("color", sdata.get("col", "#facc15"))))
-	var op := float(sdata.get("op", 0.48))
-	var is_hull := bool(sdata.get("hull", false))
-	var mask := _preview_get_hl_mask(hl_masks, w, h, col)
-	var op_byte := clampi(roundi(clampf(op, 0.08, 0.92) * 255.0), 1, 255)
-	if is_hull:
-		var poly := PackedVector2Array()
-		if pts[0] is Array:
-			var n := pts.size()
-			var step := maxi(1, n / 96)
-			var idx := 0
-			while idx < n:
-				var p = pts[idx]
-				if p is Array and p.size() >= 2:
-					poly.append(Vector2(float(p[0]) * scale + off_x, float(p[1]) * scale + off_y))
-				if idx == n - 1:
-					break
-				idx = mini(n - 1, idx + step)
-		else:
-			var pt_count := int(pts.size() / 3)
-			var step := maxi(1, pt_count / 96)
-			var idx := 0
-			while idx < pt_count:
-				var base := idx * 3
-				poly.append(Vector2(float(pts[base]) * scale + off_x, float(pts[base + 1]) * scale + off_y))
-				if idx == pt_count - 1:
-					break
-				idx = mini(pt_count - 1, idx + step)
-		_preview_fill_polygon_mask(mask, w, h, poly, op_byte)
-		return
-	var max_samples := 64
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	if pts[0] is Array:
-		var base_w := float(sdata.get("base_w", 12.0))
-		var radius := maxi(1, roundi(base_w * scale * 0.45))
-		var n := pts.size()
-		var step := maxi(1, n / max_samples)
-		var idx := 0
-		while idx < n:
-			var p = pts[idx]
-			if p is Array and p.size() >= 2:
-				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
-				if prev_set:
-					_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-				else:
-					_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-					prev_set = true
-				prev_pt = sp
-			if idx == n - 1:
-				break
-			idx = mini(n - 1, idx + step)
+func _preview_highlight(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, op: float, hull: bool) -> void:
+	ink.set_ink(Color(col, 1.0), clampf(op, 0.08, 0.95), true)
+	if hull:
+		ink.polygon(pts)
 	else:
-		var pt_count := int(pts.size() / 3)
-		var step := maxi(1, pt_count / max_samples)
-		var idx := 0
-		while idx < pt_count:
-			var base := idx * 3
-			var sp := Vector2i(roundi(float(pts[base]) * scale + off_x), roundi(float(pts[base + 1]) * scale + off_y))
-			var radius := maxi(1, roundi(float(pts[base + 2]) * scale * 0.45))
-			if prev_set:
-				_preview_mask_segment(mask, w, h, prev_pt, sp, radius, op_byte)
-			else:
-				_preview_mask_disc(mask, w, h, sp.x, sp.y, radius, op_byte)
-				prev_set = true
-			prev_pt = sp
-			if idx == pt_count - 1:
-				break
-			idx = mini(pt_count - 1, idx + step)
-
-
-func _preview_draw_packed_stroke(img: Image, pts: PackedVector2Array, ws: PackedFloat32Array, off: int, cnt: int, base_col: Color, fill_alpha: float, scale: float, off_x: float, off_y: float) -> void:
-	if cnt <= 0 or off + cnt > pts.size():
-		return
-	var col := Color(base_col.r, base_col.g, base_col.b, 1.0)
-	if fill_alpha > 0.001 and cnt >= 3:
-		var poly := PackedVector2Array()
-		var fstep := maxi(1, cnt / 96)
-		var fidx := 0
-		while fidx < cnt:
-			var fp := pts[off + fidx]
-			poly.append(Vector2(fp.x * scale + off_x, fp.y * scale + off_y))
-			if fidx == cnt - 1:
-				break
-			fidx = mini(cnt - 1, fidx + fstep)
-		_preview_fill_polygon_alpha(img, poly, col, clampf(fill_alpha, 0.0, 1.0))
-	var step := maxi(1, cnt / 64)
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	var idx := 0
-	while idx < cnt:
-		var p := pts[off + idx]
-		var w_val := ws[off + idx] if (off + idx < ws.size()) else 3.0
-		var sp := Vector2i(roundi(p.x * scale + off_x), roundi(p.y * scale + off_y))
-		var radius := maxi(0, roundi(w_val * scale * 0.45))
-		if prev_set:
-			_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-		else:
-			_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-			prev_set = true
-		prev_pt = sp
-		if idx == cnt - 1:
-			break
-		idx = mini(cnt - 1, idx + step)
-
-
-func _preview_draw_stroke(img: Image, sdata: Dictionary, scale: float, off_x: float, off_y: float) -> void:
-	var pts: Array = sdata.get("pts", [])
-	if pts.is_empty():
-		return
-	var col := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
-	col.a = 1.0
-	var fill_alpha := 0.0 if str(sdata.get("shape", "")) == "coords" else clampf(float(sdata.get("fa", 0.0)), 0.0, 1.0)
-
-	var max_samples := 64
-	var prev_set := false
-	var prev_pt := Vector2i.ZERO
-	if pts[0] is Array:
-		if fill_alpha > 0.001 and pts.size() >= 3:
-			var poly := PackedVector2Array()
-			var fn := pts.size()
-			var fstep := maxi(1, fn / 96)
-			var fidx := 0
-			while fidx < fn:
-				var fp = pts[fidx]
-				if fp is Array and fp.size() >= 2:
-					poly.append(Vector2(float(fp[0]) * scale + off_x, float(fp[1]) * scale + off_y))
-				if fidx == fn - 1:
-					break
-				fidx = mini(fn - 1, fidx + fstep)
-			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
-		var base_w := float(sdata.get("base_w", 3.0))
-		var radius := maxi(0, roundi(base_w * scale * 0.45))
-		var step := maxi(1, pts.size() / max_samples)
-		var n := pts.size()
-		var idx := 0
-		while idx < n:
-			var p = pts[idx]
-			if p is Array and p.size() >= 2:
-				var sp := Vector2i(roundi(float(p[0]) * scale + off_x), roundi(float(p[1]) * scale + off_y))
-				if prev_set:
-					_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-				else:
-					_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-					prev_set = true
-				prev_pt = sp
-			if idx == n - 1:
-				break
-			idx = mini(n - 1, idx + step)
-	else:
-		var pt_count := int(pts.size() / 3)
-		if fill_alpha > 0.001 and pt_count >= 3:
-			var poly := PackedVector2Array()
-			var fstep := maxi(1, pt_count / 96)
-			var fidx := 0
-			while fidx < pt_count:
-				var fb := fidx * 3
-				poly.append(Vector2(float(pts[fb]) * scale + off_x, float(pts[fb + 1]) * scale + off_y))
-				if fidx == pt_count - 1:
-					break
-				fidx = mini(pt_count - 1, fidx + fstep)
-			_preview_fill_polygon_alpha(img, poly, col, fill_alpha)
-		var step := maxi(1, pt_count / max_samples)
-		var idx := 0
-		while idx < pt_count:
-			var base := idx * 3
-			var sp := Vector2i(
-				roundi(float(pts[base]) * scale + off_x),
-				roundi(float(pts[base + 1]) * scale + off_y)
-			)
-			var radius := maxi(0, roundi(float(pts[base + 2]) * scale * 0.45))
-			if prev_set:
-				_preview_draw_segment(img, prev_pt, sp, col, radius, false)
-			else:
-				_preview_draw_disc(img, sp.x, sp.y, radius, col, false)
-				prev_set = true
-			prev_pt = sp
-			if idx == pt_count - 1:
-				break
-			idx = mini(pt_count - 1, idx + step)
-
-
-func _preview_draw_disc(img: Image, cx: int, cy: int, r: int, col: Color, multiply: bool) -> void:
-	var w := img.get_width()
-	var h := img.get_height()
-	if r <= 0:
-		if cx >= 0 and cx < w and cy >= 0 and cy < h:
-			_preview_blend_pixel(img, cx, cy, col, multiply)
-		return
-	var r2 := r * r
-	for dy in range(-r, r + 1):
-		var py := cy + dy
-		if py < 0 or py >= h:
-			continue
-		for dx in range(-r, r + 1):
-			if dx * dx + dy * dy <= r2:
-				var px := cx + dx
-				if px >= 0 and px < w:
-					_preview_blend_pixel(img, px, py, col, multiply)
-
-
-func _preview_draw_segment(img: Image, p0: Vector2i, p1: Vector2i, col: Color, r: int, multiply: bool) -> void:
-	var dx := absi(p1.x - p0.x)
-	var dy := absi(p1.y - p0.y)
-	var sx := 1 if p0.x < p1.x else -1
-	var sy := 1 if p0.y < p1.y else -1
-	var err := dx - dy
-	var x := p0.x
-	var y := p0.y
-	var guard := 0
-	while guard < 1024:
-		guard += 1
-		_preview_draw_disc(img, x, y, r, col, multiply)
-		if x == p1.x and y == p1.y:
-			break
-		var e2 := 2 * err
-		if e2 > -dy:
-			err -= dy
-			x += sx
-		if e2 < dx:
-			err += dx
-			y += sy
-
-
-func _preview_blend_pixel(img: Image, x: int, y: int, col: Color, multiply: bool) -> void:
-	if not multiply:
-		img.set_pixel(x, y, col)
-		return
-	var bg := img.get_pixel(x, y)
-	var target := Color(bg.r * col.r, bg.g * col.g, bg.b * col.b, 1.0)
-	img.set_pixel(x, y, bg.lerp(target, col.a))
+		ink.line(pts, rad)
 
 
 # ---------------------------------------------------------------- UI Construction
+
+# ================================================================ Browser UI
+#
+# Left: library (all / recent / pinned / deleted) and the folder tree.
+# Right: subfolders as tiles, notes as cards or as a list. One search field for everything.
+
+const VIEW_ALL := "view:all"
+const VIEW_RECENT := "view:recent"
+const VIEW_PINNED := "view:pinned"
+const VIEW_TRASH := "view:trash"
+const TOUCH := 40.0                 # smallest comfortable target for a finger
+const LAYOUTS := ["large", "small", "list"]
+const SORTS := [[SORT_MODIFIED, "Last edited"], [SORT_LAST_OPENED, "Last opened"], [SORT_CREATED, "Date created"], [SORT_NAME, "Name"]]
+
+var _view := ""                     # one of VIEW_*, or "" for the selected folder
+var _search := ""
+var _all_notes_cache: Array[Dictionary] = []
+var _all_notes_valid := false
+var _pal: Dictionary = {}
+var _assist: WorkspaceAssist
+var _search_edit: LineEdit
+var _search_box: PanelContainer
+var _search_style: StyleBoxFlat
+var _header_row: HBoxContainer
+var _header_second: HBoxContainer
+var _lbl_title: Label
+var _title_glyph: _FolderGlyph
+var _lbl_count: Label
+var _crumbs: HBoxContainer
+var _btn_sort: Button
+var _btn_more: Button
+var _btn_new: Button
+var _choice_style: StyleBoxFlat
+var _btn_layout: Array[Button] = []
+var _btn_empty_trash: Button
+var _smart_box: VBoxContainer
+var _smart_rows: Array = []
+var _folders_grid: GridContainer
+var _trash_box: VBoxContainer
+var _empty_box: VBoxContainer
+var _empty_icon: TextureRect
+var _empty_title: Label
+var _empty_text: Label
+var _empty_btn: Button
+var _primary_style: StyleBoxFlat
+var _primary_hover: StyleBoxFlat
+var _grid_scroller: Node
+var _tree_scroller: Node
+var _tree_scroll: ScrollContainer
+var _split: HSplitContainer
+var _prompt_dim: ColorRect
+var _prompt_text: Label
+var _prompt_ok: Button
+var _search_timer: Timer
+var _preview_scroll := -1
+var _thumb_mat: ShaderMaterial
+var _all_menus: Array[PopupMenu] = []
+
+
+func _flat_btn(icon: String, tip: String, cb: Callable, icon_px := 19.0, text := "") -> Button:
+	var b := Button.new()
+	UiIcons.apply_button_icon(b, icon, icon_px, text)
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	b.custom_minimum_size = Vector2(TOUCH if text == "" else 40.0 + 9.0 * text.length(), TOUCH)
+	b.pressed.connect(cb)
+	return b
+
 
 func _build_ui() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	z_index = 40
 
-	# Fullscreen Backdrop
 	modal_backdrop = ColorRect.new()
-	modal_backdrop.color = Color(0.06, 0.07, 0.09, 0.96)
+	modal_backdrop.color = Color(0.06, 0.07, 0.09, 1.0)
 	modal_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(modal_backdrop)
 
-	# Fullscreen Panel Card
 	modal_card = PanelContainer.new()
 	modal_card.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-
-	var c_style := StyleBoxFlat.new()
-	c_style.bg_color = Color(0.095, 0.105, 0.13, 1.0)
-	c_style.content_margin_left = 18
-	c_style.content_margin_right = 18
-	c_style.content_margin_top = 14
-	c_style.content_margin_bottom = 14
-	_modal_card_style = c_style
-	modal_card.add_theme_stylebox_override("panel", c_style)
+	_modal_card_style = StyleBoxFlat.new()
+	_modal_card_style.bg_color = Color(0.095, 0.105, 0.13, 1.0)
+	modal_card.add_theme_stylebox_override("panel", _modal_card_style)
 	add_child(modal_card)
 
 	_forest_moss_bg = TextureRect.new()
-	_forest_moss_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_forest_moss_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_forest_moss_bg.stretch_mode = TextureRect.STRETCH_TILE
 	_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_forest_moss_bg.texture = UiIcons.make_pixel_moss_texture()
 	_forest_moss_bg.visible = false
-	modal_card.add_child(_forest_moss_bg)
+	add_child(_forest_moss_bg)
+	move_child(_forest_moss_bg, modal_card.get_index())
+	_forest_moss_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	resized.connect(_update_responsive_layout)
 
+	_thumb_mat = ShaderMaterial.new()
+	var sh := Shader.new()
+	# Rounded corners without a clipping layer per card.
+	sh.code = "shader_type canvas_item;\nuniform vec2 sz = vec2(180.0, 240.0);\nuniform float rad = 8.0;\nuniform float part = 1.0;\nvarying vec4 tone;\nvoid vertex() {\n\ttone = COLOR;\n}\nvoid fragment() {\n\tvec2 q = abs(UV * sz - sz * 0.5) - sz * 0.5 + rad;\n\tfloat d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n\tCOLOR = texture(TEXTURE, UV * vec2(1.0, part)) * tone;\n\tCOLOR.a *= 1.0 - smoothstep(-0.8, 0.4, d);\n}\n"
+	_thumb_mat.shader = sh
+
 	var vbox := VBoxContainer.new()
-	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vbox.add_theme_constant_override("separation", 10)
+	vbox.add_theme_constant_override("separation", 12)
 	modal_card.add_child(vbox)
-
-	# --- Top Header Bar (Title Row + Wrapping Action Row for Portrait/Narrow Screens) ---
-	var header_top := HBoxContainer.new()
-	header_top.add_theme_constant_override("separation", 8)
-	vbox.add_child(header_top)
-
-	_btn_toggle_folders = Button.new()
-	UiIcons.apply_button_icon(_btn_toggle_folders, "folder", 16.0, "Folders")
-	_btn_toggle_folders.focus_mode = Control.FOCUS_NONE
-	_btn_toggle_folders.visible = false
-	_btn_toggle_folders.pressed.connect(func():
-		_portrait_folders_open = not _portrait_folders_open
-		_update_responsive_layout()
-	)
-	header_top.add_child(_btn_toggle_folders)
-
-	header_top.add_child(UiIcons.make_icon_rect("library", 20.0))
-
-	_header_title_lbl = Label.new()
-	_header_title_lbl.text = "Notes Browser"
-	_header_title_lbl.add_theme_font_size_override("font_size", 18)
-	header_top.add_child(_header_title_lbl)
-
-	_theme_charm_box = HBoxContainer.new()
-	_theme_charm_box.add_theme_constant_override("separation", 4)
-	_theme_charm_box.visible = false
-	header_top.add_child(_theme_charm_box)
-
-	lbl_breadcrumb = Label.new()
-	lbl_breadcrumb.text = ""
-	lbl_breadcrumb.modulate = Color(1.0, 1.0, 1.0, 0.72)
-	lbl_breadcrumb.add_theme_font_size_override("font_size", 13)
-	lbl_breadcrumb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl_breadcrumb.clip_text = true
-	lbl_breadcrumb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	header_top.add_child(lbl_breadcrumb)
-
-	var b_sync := Button.new()
-	UiIcons.apply_button_icon(b_sync, "cloud_sync", 18.0)
-	b_sync.focus_mode = Control.FOCUS_NONE
-	b_sync.tooltip_text = "Sync with Nextcloud / WebDAV"
-	b_sync.custom_minimum_size = Vector2(36, 32)
-	b_sync.visible = false
-	b_sync.pressed.connect(func(): sync_requested.emit())
-	header_top.add_child(b_sync)
-	_btn_sync_manager = b_sync
-
-	var b_close := Button.new()
-	UiIcons.apply_button_icon(b_close, "close", 18.0)
-	b_close.focus_mode = Control.FOCUS_NONE
-	b_close.tooltip_text = "Close Notes Browser (Esc)"
-	b_close.custom_minimum_size = Vector2(36, 32)
-	b_close.pressed.connect(close_manager)
-	header_top.add_child(b_close)
-	_btn_close_manager = b_close
+	_build_header(vbox)
 
 	_theme_accent_bar = TextureRect.new()
 	_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
@@ -3561,313 +3468,16 @@ func _build_ui() -> void:
 	_theme_accent_bar.visible = false
 	vbox.add_child(_theme_accent_bar)
 
-	var header_actions := HFlowContainer.new()
-	header_actions.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	header_actions.add_theme_constant_override("h_separation", 8)
-	header_actions.add_theme_constant_override("v_separation", 6)
-	vbox.add_child(header_actions)
+	_build_bulk_bar(vbox)
 
-	sort_option = OptionButton.new()
-	sort_option.focus_mode = Control.FOCUS_NONE
-	sort_option.add_item("Sort: Created", 0)
-	sort_option.add_item("Sort: Last Opened", 1)
-	sort_option.select(1 if get_sort_mode() == SORT_LAST_OPENED else 0)
-	sort_option.item_selected.connect(func(idx: int):
-		set_sort_mode(SORT_LAST_OPENED if idx == 1 else SORT_CREATED)
-	)
-	header_actions.add_child(sort_option)
+	_split = HSplitContainer.new()
+	_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_split.split_offset = 250
+	vbox.add_child(_split)
+	_build_sidebar(_split)
+	_build_content(_split)
 
-	btn_paste_note = Button.new()
-	UiIcons.apply_button_icon(btn_paste_note, "paste", 16.0, "Paste")
-	btn_paste_note.focus_mode = Control.FOCUS_NONE
-	btn_paste_note.tooltip_text = "Paste copied note or folder into current folder (Ctrl+V)"
-	btn_paste_note.pressed.connect(func():
-		paste_clipboard(selected_manager_notebook)
-	)
-	header_actions.add_child(btn_paste_note)
-
-	var b_import_pdf := Button.new()
-	UiIcons.apply_button_icon(b_import_pdf, "import_pdf", 16.0, "PDF / .np")
-	b_import_pdf.focus_mode = Control.FOCUS_NONE
-	b_import_pdf.tooltip_text = "Import a PDF or .np file as a new note"
-	b_import_pdf.pressed.connect(_on_import_pdf_as_note_pressed)
-	header_actions.add_child(b_import_pdf)
-
-	var b_new_note := Button.new()
-	UiIcons.apply_button_icon(b_new_note, "plus", 16.0, "New Note")
-	b_new_note.focus_mode = Control.FOCUS_NONE
-	b_new_note.pressed.connect(func():
-		prompt_user("New Note Name:", "Untitled Note", func(nname: String):
-			var clean := sanitize_name(nname)
-			var dst_nb := selected_manager_notebook
-			ensure_note_created(dst_nb, clean)
-			close_manager(true)
-			new_note_created.emit(dst_nb, clean)
-			local_files_changed.emit()
-		)
-	)
-	header_actions.add_child(b_new_note)
-
-	btn_select_mode = Button.new()
-	btn_select_mode.text = "Select"
-	btn_select_mode.toggle_mode = true
-	btn_select_mode.focus_mode = Control.FOCUS_NONE
-	btn_select_mode.tooltip_text = "Select multiple folders or notes for copy, duplicate, move, or delete (or Ctrl+Click)"
-	btn_select_mode.toggled.connect(func(pressed: bool):
-		if pressed != _multi_select_mode:
-			_toggle_multi_select_mode(pressed)
-	)
-	header_actions.add_child(btn_select_mode)
-
-	btn_backup_all = Button.new()
-	UiIcons.apply_button_icon(btn_backup_all, "backup", 16.0, "Backup All")
-	btn_backup_all.focus_mode = Control.FOCUS_NONE
-	btn_backup_all.tooltip_text = "Export all notebooks and notes as a single .zip backup"
-	btn_backup_all.pressed.connect(func():
-		backup_requested.emit()
-	)
-	header_actions.add_child(btn_backup_all)
-
-	vbox.add_child(HSeparator.new())
-
-	_lbl_browser_status = Label.new()
-	_lbl_browser_status.visible = false
-	_lbl_browser_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_lbl_browser_status.add_theme_font_size_override("font_size", 12)
-	vbox.add_child(_lbl_browser_status)
-
-	_status_timer = Timer.new()
-	_status_timer.one_shot = true
-	_status_timer.timeout.connect(func():
-		if _lbl_browser_status != null:
-			_lbl_browser_status.visible = false
-	)
-	add_child(_status_timer)
-
-	# Contextual Bulk Action Bar (works for folders and notes across both panes)
-	bulk_action_bar = PanelContainer.new()
-	bulk_action_bar.visible = false
-	var ba_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	ba_style.bg_color = Color(0.16, 0.21, 0.30, 0.96)
-	ba_style.border_color = Color(0.35, 0.56, 0.88, 0.85)
-	ba_style.border_width_left = 1
-	ba_style.border_width_right = 1
-	ba_style.border_width_top = 1
-	ba_style.border_width_bottom = 1
-	ba_style.corner_radius_top_left = 7
-	ba_style.corner_radius_top_right = 7
-	ba_style.corner_radius_bottom_left = 7
-	ba_style.corner_radius_bottom_right = 7
-	ba_style.content_margin_left = 10
-	ba_style.content_margin_right = 10
-	ba_style.content_margin_top = 6
-	ba_style.content_margin_bottom = 6
-	bulk_action_bar.add_theme_stylebox_override("panel", ba_style)
-	vbox.add_child(bulk_action_bar)
-
-	var ba_row := HFlowContainer.new()
-	ba_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ba_row.add_theme_constant_override("h_separation", 8)
-	ba_row.add_theme_constant_override("v_separation", 6)
-	bulk_action_bar.add_child(ba_row)
-
-	lbl_bulk_count = Label.new()
-	lbl_bulk_count.text = "Tap folders or notes to select"
-	lbl_bulk_count.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	ba_row.add_child(lbl_bulk_count)
-
-	btn_bulk_all = Button.new()
-	btn_bulk_all.text = "Select All"
-	btn_bulk_all.focus_mode = Control.FOCUS_NONE
-	btn_bulk_all.pressed.connect(_on_bulk_select_all_pressed)
-	ba_row.add_child(btn_bulk_all)
-
-	btn_bulk_copy = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_copy, "copy", 14.0, "Copy")
-	btn_bulk_copy.focus_mode = Control.FOCUS_NONE
-	btn_bulk_copy.pressed.connect(_on_bulk_copy_pressed)
-	ba_row.add_child(btn_bulk_copy)
-
-	btn_bulk_duplicate = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_duplicate, "drag_duplicate", 14.0, "Duplicate")
-	btn_bulk_duplicate.focus_mode = Control.FOCUS_NONE
-	btn_bulk_duplicate.pressed.connect(_on_bulk_duplicate_pressed)
-	ba_row.add_child(btn_bulk_duplicate)
-
-	btn_bulk_move = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_move, "folder", 14.0, "Move to...")
-	btn_bulk_move.focus_mode = Control.FOCUS_NONE
-	btn_bulk_move.pressed.connect(_open_bulk_move_menu)
-	ba_row.add_child(btn_bulk_move)
-
-	btn_bulk_delete = Button.new()
-	UiIcons.apply_button_icon(btn_bulk_delete, "trash", 14.0, "Delete")
-	btn_bulk_delete.focus_mode = Control.FOCUS_NONE
-	btn_bulk_delete.pressed.connect(_on_bulk_delete_pressed)
-	ba_row.add_child(btn_bulk_delete)
-
-	var b_bulk_done := Button.new()
-	b_bulk_done.text = "Done"
-	b_bulk_done.focus_mode = Control.FOCUS_NONE
-	b_bulk_done.pressed.connect(func():
-		_clear_multi_selection(true)
-	)
-	ba_row.add_child(b_bulk_done)
-
-	bulk_move_menu = PopupMenu.new()
-	bulk_move_menu.id_pressed.connect(_on_bulk_move_folder_id)
-	add_child(bulk_move_menu)
-
-	# --- Main Split Pane (Left Folder Tree + Right Note Grid) ---
-	var split := HSplitContainer.new()
-	split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.split_offset = 270
-	vbox.add_child(split)
-
-	# Left Sidepane: Collapsible Folder Tree
-	var left_panel := PanelContainer.new()
-	_left_panel = left_panel
-	left_panel.custom_minimum_size = Vector2(210, 0)
-	var lp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	_left_panel_style = lp_style
-	lp_style.bg_color = Color(0.125, 0.135, 0.165, 1.0)
-	lp_style.corner_radius_top_left = 8
-	lp_style.corner_radius_top_right = 8
-	lp_style.corner_radius_bottom_left = 8
-	lp_style.corner_radius_bottom_right = 8
-	lp_style.content_margin_left = 10
-	lp_style.content_margin_right = 10
-	lp_style.content_margin_top = 10
-	lp_style.content_margin_bottom = 10
-	left_panel.add_theme_stylebox_override("panel", lp_style)
-	split.add_child(left_panel)
-
-	var left_col := VBoxContainer.new()
-	left_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	left_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_col.add_theme_constant_override("separation", 8)
-	left_panel.add_child(left_col)
-
-	var nb_header := HBoxContainer.new()
-	nb_header.add_theme_constant_override("separation", 4)
-	left_col.add_child(nb_header)
-
-	var lbl_nb := Label.new()
-	lbl_nb.text = "Folders"
-	lbl_nb.add_theme_font_size_override("font_size", 15)
-	lbl_nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	nb_header.add_child(lbl_nb)
-
-	var b_new_nb := Button.new()
-	b_new_nb.text = "+ Folder"
-	b_new_nb.focus_mode = Control.FOCUS_NONE
-	b_new_nb.tooltip_text = "Create top-level folder"
-	b_new_nb.pressed.connect(func():
-		prompt_user("New Top-Level Folder:", "School", func(nname: String):
-			create_folder("", nname)
-		)
-	)
-	nb_header.add_child(b_new_nb)
-
-	var b_new_sub := Button.new()
-	b_new_sub.text = "+ Sub"
-	b_new_sub.focus_mode = Control.FOCUS_NONE
-	b_new_sub.tooltip_text = "Create subfolder inside selected folder"
-	b_new_sub.pressed.connect(func():
-		prompt_user("New Subfolder in \"%s\":" % selected_manager_notebook, "Topic", func(nname: String):
-			create_folder(selected_manager_notebook, nname)
-		)
-	)
-	nb_header.add_child(b_new_sub)
-
-	root_drop_zone = _RootDropZone.new(self)
-	left_col.add_child(root_drop_zone)
-
-	var nb_scroll := ScrollContainer.new()
-	nb_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	nb_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left_col.add_child(nb_scroll)
-
-	folder_tree_box = VBoxContainer.new()
-	folder_tree_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	folder_tree_box.add_theme_constant_override("separation", 3)
-	nb_scroll.add_child(folder_tree_box)
-
-	# Right Sidepane: Notes Grid
-	var right_panel := PanelContainer.new()
-	_right_panel = right_panel
-	right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var rp_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	_right_panel_style = rp_style
-	rp_style.bg_color = Color(0.11, 0.12, 0.145, 1.0)
-	rp_style.corner_radius_top_left = 8
-	rp_style.corner_radius_top_right = 8
-	rp_style.corner_radius_bottom_left = 8
-	rp_style.corner_radius_bottom_right = 8
-	rp_style.content_margin_left = 14
-	rp_style.content_margin_right = 14
-	rp_style.content_margin_top = 12
-	rp_style.content_margin_bottom = 12
-	right_panel.add_theme_stylebox_override("panel", rp_style)
-	split.add_child(right_panel)
-
-	var right_col := VBoxContainer.new()
-	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_col.add_theme_constant_override("separation", 10)
-	right_panel.add_child(right_col)
-
-	var notes_header := HBoxContainer.new()
-	notes_header.add_theme_constant_override("separation", 8)
-	right_col.add_child(notes_header)
-
-	lbl_notes_section_title = Label.new()
-	lbl_notes_section_title.text = "Notes in General"
-	lbl_notes_section_title.add_theme_font_size_override("font_size", 16)
-	lbl_notes_section_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	lbl_notes_section_title.clip_text = true
-	lbl_notes_section_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	notes_header.add_child(lbl_notes_section_title)
-
-	var hint_lbl := Label.new()
-	_hint_lbl = hint_lbl
-	hint_lbl.text = "Hold & drag items onto folders to organize"
-	hint_lbl.modulate = Color(1, 1, 1, 0.45)
-	hint_lbl.add_theme_font_size_override("font_size", 12)
-	notes_header.add_child(hint_lbl)
-
-	notes_scroll = ScrollContainer.new()
-	notes_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	notes_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	notes_scroll.resized.connect(_update_grid_columns)
-	notes_scroll.gui_input.connect(func(ev: InputEvent):
-		if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_RIGHT and ev.pressed:
-			_open_grid_context_menu()
-	)
-	right_col.add_child(notes_scroll)
-
-	var grid_vbox := VBoxContainer.new()
-	grid_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	grid_vbox.add_theme_constant_override("separation", 10)
-	notes_scroll.add_child(grid_vbox)
-
-	lbl_empty_state = Label.new()
-	lbl_empty_state.text = "No notes in this folder yet.\nClick \"➕ New Note\" or paste a copied note."
-	lbl_empty_state.modulate = Color(1, 1, 1, 0.55)
-	lbl_empty_state.visible = false
-	grid_vbox.add_child(lbl_empty_state)
-
-	notes_grid = GridContainer.new()
-	notes_grid.columns = 4
-	notes_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	notes_grid.add_theme_constant_override("h_separation", 14)
-	notes_grid.add_theme_constant_override("v_separation", 14)
-	grid_vbox.add_child(notes_grid)
-
-	_build_context_menus()
-	_build_prompt_popup()
 	_build_drag_ghost()
 	_drag_hold_timer = Timer.new()
 	_drag_hold_timer.one_shot = true
@@ -3875,354 +3485,931 @@ func _build_ui() -> void:
 	_drag_hold_timer.timeout.connect(_on_drag_hold_timeout)
 	add_child(_drag_hold_timer)
 
-
-func _build_drag_ghost() -> void:
-	_drag_ghost = PanelContainer.new()
-	_drag_ghost.z_index = 120
-	_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_drag_ghost.visible = false
-
-	var gs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	gs.bg_color = Color(0.18, 0.24, 0.34, 0.94)
-	gs.border_color = Color(0.5, 0.78, 1.0, 0.95)
-	gs.border_width_left = 1
-	gs.border_width_right = 1
-	gs.border_width_top = 1
-	gs.border_width_bottom = 1
-	gs.corner_radius_top_left = 8
-	gs.corner_radius_top_right = 8
-	gs.corner_radius_bottom_left = 8
-	gs.corner_radius_bottom_right = 8
-	gs.content_margin_left = 8
-	gs.content_margin_right = 10
-	gs.content_margin_top = 6
-	gs.content_margin_bottom = 6
-	_drag_ghost.add_theme_stylebox_override("panel", gs)
-
-	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 6)
-	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_drag_ghost.add_child(h)
-
-	_drag_ghost_thumb = TextureRect.new()
-	_drag_ghost_thumb.custom_minimum_size = Vector2(27, 36)
-	_drag_ghost_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_drag_ghost_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_drag_ghost_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(_drag_ghost_thumb)
-
-	_drag_ghost_icon = UiIcons.make_icon_rect("file_text", 16.0)
-	h.add_child(_drag_ghost_icon)
-
-	_drag_ghost_label = Label.new()
-	_drag_ghost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	h.add_child(_drag_ghost_label)
-	add_child(_drag_ghost)
+	_assist = WorkspaceAssist.new()
+	_assist.panel_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_assist.z_index = 60
+	add_child(_assist)
+	_build_prompt_popup()
 
 
-func _clear_browser_drag() -> void:
-	if _drag_hold_timer != null:
-		_drag_hold_timer.stop()
-	_drag_candidate.clear()
-	_drag_active = false
-	_drag_hold_ready = false
-	_drag_scrolling = false
-	if _drag_ghost != null:
-		_drag_ghost.visible = false
-	_set_drag_hover_target(null)
+func _build_header(vbox: VBoxContainer) -> void:
+	_header_row = HBoxContainer.new()
+	_header_row.add_theme_constant_override("separation", 8)
+	vbox.add_child(_header_row)
 
-
-func _set_drag_hover_target(target: Control) -> void:
-	if _drag_hover_target == target:
-		return
-	if _drag_hover_target != null and is_instance_valid(_drag_hover_target):
-		if _drag_hover_target.has_method("set_drop_highlight"):
-			_drag_hover_target.set_drop_highlight(false)
-	_drag_hover_target = target
-	if _drag_hover_target != null and is_instance_valid(_drag_hover_target):
-		if _drag_hover_target.has_method("set_drop_highlight"):
-			_drag_hover_target.set_drop_highlight(true)
-
-
-func _begin_drag_candidate(payload: Dictionary, global_pos: Vector2, touch_idx: int) -> void:
-	_clear_browser_drag()
-	_drag_candidate = payload.duplicate()
-	_drag_candidate["start_pos"] = global_pos
-	_drag_candidate["cur_pos"] = global_pos
-	_drag_candidate["touch_idx"] = touch_idx
-	var dtype := str(_drag_candidate.get("type", ""))
-	var needs_hold := (dtype == "note") or bool(_drag_candidate.get("from_grid", false))
-	_drag_candidate["needs_hold"] = needs_hold
-	_drag_hold_ready = not needs_hold
-	_drag_scrolling = false
-	_drag_scroll_start_val = notes_scroll.scroll_vertical if notes_scroll != null else 0
-	if needs_hold and _drag_hold_timer != null:
-		_drag_hold_timer.start(NOTE_DRAG_HOLD_SEC)
-
-
-func _activate_browser_drag(global_pos: Vector2) -> void:
-	if _drag_active or _drag_candidate.is_empty():
-		return
-	if str(_drag_candidate.get("type", "")) == "folder" and str(_drag_candidate.get("path", "")) == DEFAULT_FOLDER:
-		return
-	_drag_active = true
-	var dtype := str(_drag_candidate.get("type", ""))
-	if dtype == "note":
-		var dragged_t := str(_drag_candidate.get("title", ""))
-		if _selected_notes.has(dragged_t) and (_selected_notes.size() + _selected_folders.size()) > 1:
-			if _selected_folders.is_empty():
-				dtype = "notes_bulk"
-				_drag_candidate["type"] = "notes_bulk"
-				_drag_candidate["titles"] = _selected_notes.keys()
-			else:
-				dtype = "mixed_bulk"
-				_drag_candidate["type"] = "mixed_bulk"
-				_drag_candidate["folders"] = _selected_folders.keys()
-				_drag_candidate["notes"] = _selected_notes.keys()
-				_drag_candidate["note_folder"] = str(_drag_candidate.get("folder", selected_manager_notebook))
-	elif dtype == "folder":
-		var dragged_p := str(_drag_candidate.get("path", ""))
-		if _selected_folders.has(dragged_p) and (_selected_notes.size() + _selected_folders.size()) > 1:
-			dtype = "mixed_bulk"
-			_drag_candidate["type"] = "mixed_bulk"
-			_drag_candidate["folders"] = _selected_folders.keys()
-			_drag_candidate["notes"] = _selected_notes.keys()
-			_drag_candidate["note_folder"] = selected_manager_notebook
-	if _drag_ghost != null:
-		if dtype == "mixed_bulk":
-			var tot := (_drag_candidate.get("folders", []) as Array).size() + (_drag_candidate.get("notes", []) as Array).size()
-			_drag_ghost_thumb.visible = false
-			_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
-			_drag_ghost_label.text = "Move %d items" % tot
-		elif dtype == "notes_bulk":
-			var thumb_t: Variant = _drag_candidate.get("thumb", null)
-			_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
-			_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
-			_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
-			_drag_ghost_label.text = "Move %d notes" % (_drag_candidate.get("titles", []) as Array).size()
-		elif dtype == "note":
-			var thumb_t: Variant = _drag_candidate.get("thumb", null)
-			_drag_ghost_thumb.texture = thumb_t if thumb_t is Texture2D else null
-			_drag_ghost_thumb.visible = (_drag_ghost_thumb.texture != null)
-			_drag_ghost_icon.texture = UiIcons.get_icon("file_text", 16.0)
-			_drag_ghost_label.text = str(_drag_candidate.get("title", ""))
+	_btn_toggle_folders = _flat_btn("panel_left", "Show or hide the sidebar", func():
+		if _is_compact_layout:
+			_portrait_folders_open = not _portrait_folders_open
 		else:
-			_drag_ghost_thumb.visible = false
-			_drag_ghost_icon.texture = UiIcons.get_icon("folder", 16.0)
-			_drag_ghost_label.text = str(_drag_candidate.get("path", "")).get_file()
-		_drag_ghost.reset_size()
-		_drag_ghost.position = global_pos + Vector2(14, 14)
-		_drag_ghost.visible = true
+			_meta["sidebar_hidden"] = not bool(_meta.get("sidebar_hidden", false))
+			_save_meta()
+		_update_responsive_layout()
+	)
+	_header_row.add_child(_btn_toggle_folders)
+
+	_header_title_lbl = Label.new()
+	_header_title_lbl.text = "Notes"
+	_header_title_lbl.add_theme_font_size_override("font_size", 22)
+	_header_row.add_child(_header_title_lbl)
+
+	_theme_charm_box = HBoxContainer.new()
+	_theme_charm_box.add_theme_constant_override("separation", 4)
+	_theme_charm_box.visible = false
+	_header_row.add_child(_theme_charm_box)
+
+	var gap := Control.new()
+	gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_header_row.add_child(gap)
+
+	_search_box = PanelContainer.new()
+	_search_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_search_style.set_corner_radius_all(UiIcons.soft(10))
+	_search_style.content_margin_left = 12
+	_search_style.content_margin_right = 4
+	_search_box.add_theme_stylebox_override("panel", _search_style)
+	_search_box.custom_minimum_size = Vector2(320, TOUCH)
+	_header_row.add_child(_search_box)
+	var sr := HBoxContainer.new()
+	sr.add_theme_constant_override("separation", 6)
+	_search_box.add_child(sr)
+	sr.add_child(UiIcons.make_icon_rect("search", 16.0, Color(1, 1, 1, 0.65)))
+	_search_edit = LineEdit.new()
+	_search_edit.placeholder_text = "Search all notes"
+	_search_edit.clear_button_enabled = true
+	_search_edit.flat = true
+	_search_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for st in ["normal", "focus", "read_only"]:
+		_search_edit.add_theme_stylebox_override(st, StyleBoxEmpty.new())
+	_search_edit.focus_entered.connect(_index_missing_note_texts)
+	sr.add_child(_search_edit)
+	_search_timer = Timer.new()
+	_search_timer.one_shot = true
+	_search_timer.wait_time = 0.12
+	_search_timer.timeout.connect(func(): _set_search(_search_edit.text))
+	add_child(_search_timer)
+	_search_edit.text_changed.connect(func(t: String):
+		if t.strip_edges() == "":
+			_search_timer.stop()
+			_set_search("")
+		else:
+			_search_timer.start()
+	)
+	_search_edit.text_submitted.connect(func(t: String):
+		_search_timer.stop()
+		_set_search(t)
+		_search_edit.release_focus()
+	)
+
+	_btn_sync_manager = _flat_btn("cloud_sync", "Sync with Nextcloud / WebDAV", func(): sync_requested.emit())
+	_btn_sync_manager.visible = false
+	_header_row.add_child(_btn_sync_manager)
+	btn_select_mode = _flat_btn("check", "Select several notes or folders", func(): pass, 19.0, "Select")
+	btn_select_mode.toggle_mode = true
+	btn_select_mode.toggled.connect(func(on: bool):
+		if on != _multi_select_mode:
+			_toggle_multi_select_mode(on)
+	)
+	_header_row.add_child(btn_select_mode)
+	_btn_more = _flat_btn("more_horizontal", "Import, paste, back up...", _open_more_menu)
+	_header_row.add_child(_btn_more)
+	_btn_new = _flat_btn("plus", "Create a note in this folder (Ctrl+N)", _create_note_now, 18.0, "New Note")
+	_header_row.add_child(_btn_new)
+	_btn_close_manager = _flat_btn("close", "Back to the open note (Esc)", close_manager)
+	_header_row.add_child(_btn_close_manager)
+
+	_header_second = HBoxContainer.new()
+	_header_second.visible = false
+	vbox.add_child(_header_second)
 
 
-func _on_drag_hold_timeout() -> void:
-	if _drag_candidate.is_empty() or _drag_scrolling or _drag_active:
+func _build_bulk_bar(vbox: VBoxContainer) -> void:
+	bulk_action_bar = PanelContainer.new()
+	bulk_action_bar.visible = false
+	var st := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	st.set_corner_radius_all(UiIcons.soft(10))
+	st.content_margin_left = 14
+	st.content_margin_right = 6
+	st.content_margin_top = 5
+	st.content_margin_bottom = 5
+	bulk_action_bar.add_theme_stylebox_override("panel", st)
+	vbox.add_child(bulk_action_bar)
+	var row := HFlowContainer.new()
+	row.add_theme_constant_override("h_separation", 6)
+	row.add_theme_constant_override("v_separation", 6)
+	bulk_action_bar.add_child(row)
+	lbl_bulk_count = Label.new()
+	lbl_bulk_count.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl_bulk_count.custom_minimum_size = Vector2(150, TOUCH)
+	lbl_bulk_count.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	row.add_child(lbl_bulk_count)
+	btn_bulk_all = Button.new()
+	btn_bulk_all.text = "Select All"
+	btn_bulk_all.focus_mode = Control.FOCUS_NONE
+	btn_bulk_all.custom_minimum_size = Vector2(0, TOUCH)
+	btn_bulk_all.pressed.connect(_on_bulk_select_all_pressed)
+	row.add_child(btn_bulk_all)
+	btn_bulk_move = _flat_btn("folder", "Move to another folder", _open_bulk_move_menu, 16.0, "Move")
+	row.add_child(btn_bulk_move)
+	btn_bulk_copy = _flat_btn("copy", "Copy", _on_bulk_copy_pressed, 16.0, "Copy")
+	row.add_child(btn_bulk_copy)
+	btn_bulk_duplicate = _flat_btn("drag_duplicate", "Duplicate", _on_bulk_duplicate_pressed, 16.0, "Duplicate")
+	row.add_child(btn_bulk_duplicate)
+	btn_bulk_export = _flat_btn("export_pdf", "Export as ZIP, PDF or images", func(): export_requested.emit(_selected_folders.keys(), _selected_notes.keys()), 16.0, "Export")
+	row.add_child(btn_bulk_export)
+	btn_bulk_delete = _flat_btn("trash", "Move to Recently Deleted", func(): pass, 16.0, "Delete")
+	Sure.guard(btn_bulk_delete, _on_bulk_delete_pressed, true)
+	row.add_child(btn_bulk_delete)
+	var done := Button.new()
+	done.text = "Done"
+	done.focus_mode = Control.FOCUS_NONE
+	done.custom_minimum_size = Vector2(64, TOUCH)
+	done.pressed.connect(func(): _clear_multi_selection(true))
+	row.add_child(done)
+	bulk_move_menu = _make_menu(_on_bulk_move_folder_id)
+
+
+func _build_sidebar(parent: Control) -> void:
+	_left_panel = PanelContainer.new()
+	_left_panel.custom_minimum_size = Vector2(220, 0)
+	_left_panel_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_left_panel_style.set_content_margin_all(8)
+	_left_panel_style.set_corner_radius_all(UiIcons.soft(12))
+	_left_panel.add_theme_stylebox_override("panel", _left_panel_style)
+	parent.add_child(_left_panel)
+	_tree_scroll = ScrollContainer.new()
+	_tree_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_left_panel.add_child(_tree_scroll)
+	_tree_scroller = TouchScroll.attach(_tree_scroll, true)
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 2)
+	_tree_scroll.add_child(col)
+
+	_smart_box = VBoxContainer.new()
+	_smart_box.add_theme_constant_override("separation", 2)
+	col.add_child(_smart_box)
+	for d in [[VIEW_ALL, "library", "All Notes"], [VIEW_RECENT, "clock", "Recent"], [VIEW_PINNED, "pin", "Pinned"], [VIEW_TRASH, "trash", "Recently Deleted"]]:
+		var r := _SmartRow.new(self, d[0], d[1], d[2])
+		_smart_rows.append(r)
+		_smart_box.add_child(r)
+
+	var head := HBoxContainer.new()
+	head.custom_minimum_size = Vector2(0, 44)
+	col.add_child(head)
+	var pad := Control.new()
+	pad.custom_minimum_size = Vector2(6, 0)
+	head.add_child(pad)
+	var l := Label.new()
+	l.text = "Folders"
+	l.modulate.a = 0.62
+	l.add_theme_font_size_override("font_size", 13)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.size_flags_vertical = Control.SIZE_SHRINK_END
+	head.add_child(l)
+	var add := _flat_btn("plus", "New folder", func(): _prompt_new_folder(""), 17.0)
+	add.flat = true
+	l.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(add)
+
+	root_drop_zone = _RootDropZone.new(self)
+	root_drop_zone.visible = false
+	col.add_child(root_drop_zone)
+	folder_tree_box = VBoxContainer.new()
+	folder_tree_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	folder_tree_box.add_theme_constant_override("separation", 2)
+	col.add_child(folder_tree_box)
+
+
+func _build_content(parent: Control) -> void:
+	_right_panel = PanelContainer.new()
+	_right_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_right_panel_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_right_panel_style.set_corner_radius_all(UiIcons.soft(12))
+	_right_panel.add_theme_stylebox_override("panel", _right_panel_style)
+	parent.add_child(_right_panel)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 10)
+	_right_panel.add_child(col)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
+	col.add_child(head)
+	var tcol := VBoxContainer.new()
+	tcol.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tcol.add_theme_constant_override("separation", 0)
+	head.add_child(tcol)
+	_crumbs = HBoxContainer.new()
+	_crumbs.add_theme_constant_override("separation", 0)
+	_crumbs.visible = false
+	tcol.add_child(_crumbs)
+	_lbl_title = Label.new()
+	_lbl_title.add_theme_font_size_override("font_size", 20)
+	_lbl_title.clip_text = true
+	_lbl_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var trow := HBoxContainer.new()
+	trow.add_theme_constant_override("separation", 10)
+	tcol.add_child(trow)
+	_title_glyph = _FolderGlyph.new(24.0)
+	trow.add_child(_title_glyph)
+	_lbl_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	trow.add_child(_lbl_title)
+	_lbl_count = Label.new()
+	_lbl_count.add_theme_font_size_override("font_size", 13)
+	_lbl_count.modulate.a = 0.6
+	_lbl_count.clip_text = true
+	tcol.add_child(_lbl_count)
+
+	_btn_empty_trash = _flat_btn("trash", "Delete everything here for good", _confirm_empty_trash, 16.0, "Empty")
+	Sure.red(_btn_empty_trash)
+	_btn_empty_trash.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(_btn_empty_trash)
+	_btn_sort = _flat_btn("chevron_down", "Sort by", _open_sort_menu, 14.0, "Last edited")
+	_btn_sort.icon_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_btn_sort.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	head.add_child(_btn_sort)
+	var grp := ButtonGroup.new()
+	var tips := ["Large previews", "Small previews", "List"]
+	var icons := ["grid_large", "layout_grid", "list"]
+	for i in 3:
+		var b := _flat_btn(icons[i], tips[i], _set_layout.bind(LAYOUTS[i]), 17.0)
+		b.toggle_mode = true
+		b.button_group = grp
+		b.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		head.add_child(b)
+		_btn_layout.append(b)
+
+	notes_scroll = ScrollContainer.new()
+	notes_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	# Not DISABLED: that would keep the area as wide as its cards, and the sidebar could only be
+	# pulled wider a few pixels at a time.
+	notes_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	notes_scroll.resized.connect(_update_grid_columns)
+	notes_scroll.gui_input.connect(_on_grid_background_input)
+	col.add_child(notes_scroll)
+	_grid_scroller = TouchScroll.attach(notes_scroll, true)
+	notes_scroll.get_v_scroll_bar().value_changed.connect(func(_v: float): _on_grid_scrolled())
+
+	var g := VBoxContainer.new()
+	g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	g.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	g.add_theme_constant_override("separation", 14)
+	g.mouse_filter = Control.MOUSE_FILTER_PASS
+	notes_scroll.add_child(g)
+	_folders_grid = GridContainer.new()
+	_folders_grid.mouse_filter = Control.MOUSE_FILTER_PASS
+	g.add_child(_folders_grid)
+	notes_grid = GridContainer.new()
+	notes_grid.mouse_filter = Control.MOUSE_FILTER_PASS
+	g.add_child(notes_grid)
+	_parts_box = VBoxContainer.new()
+	_parts_box.add_theme_constant_override("separation", 10)
+	_parts_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	g.add_child(_parts_box)
+	_trash_box = VBoxContainer.new()
+	_trash_box.add_theme_constant_override("separation", 6)
+	_trash_box.visible = false
+	g.add_child(_trash_box)
+
+	_empty_box = VBoxContainer.new()
+	_empty_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_empty_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_empty_box.add_theme_constant_override("separation", 10)
+	_empty_box.visible = false
+	_empty_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	g.add_child(_empty_box)
+	_empty_icon = UiIcons.make_icon_rect("file_text", 52.0, Color(1, 1, 1, 0.35))
+	_empty_icon.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_empty_box.add_child(_empty_icon)
+	_empty_title = Label.new()
+	_empty_title.add_theme_font_size_override("font_size", 18)
+	_empty_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_box.add_child(_empty_title)
+	_empty_text = Label.new()
+	_empty_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_text.modulate.a = 0.6
+	_empty_text.add_theme_font_size_override("font_size", 14)
+	_empty_box.add_child(_empty_text)
+	_empty_btn = _flat_btn("plus", "", _on_empty_button, 17.0, "New Note")
+	_empty_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	_empty_box.add_child(_empty_btn)
+
+
+func _on_grid_background_input(ev: InputEvent) -> void:
+	if ev is InputEventMouseButton and ev.device != InputEvent.DEVICE_ID_EMULATION and ev.pressed:
+		if ev.button_index == MOUSE_BUTTON_RIGHT:
+			_open_grid_context_menu()
+		elif ev.button_index == MOUSE_BUTTON_LEFT:
+			_begin_drag_candidate({"type": "background", "from_grid": true}, notes_scroll.get_global_transform() * ev.position, -1)
+	elif ev is InputEventScreenTouch and ev.pressed:
+		_begin_drag_candidate({"type": "background", "from_grid": true}, notes_scroll.get_global_transform() * ev.position, ev.index)
+
+
+# ---------------------------------------------------------------- Views, search, sorting
+
+func _view_id() -> String:
+	if _search != "":
+		return "search:" + _search
+	return _view if _view != "" else selected_manager_notebook
+
+
+func _is_folder_view() -> bool:
+	return _view == "" and _search == ""
+
+
+func _set_view(v: String) -> void:
+	if _view == v and _search == "":
 		return
-	var cur_pos: Vector2 = _drag_candidate.get("cur_pos", _drag_candidate.get("start_pos", Vector2.ZERO))
-	var start_pos: Vector2 = _drag_candidate.get("start_pos", cur_pos)
-	if cur_pos.distance_to(start_pos) > DRAG_THRESHOLD_PX:
+	_view = v
+	_reset_search_field()
+	_clear_multi_selection(true)
+	_close_portrait_sidebar()
+	refresh_dialog(false)
+	_animate_content()
+
+
+func _reset_search_field() -> void:
+	_search = ""
+	_search_timer.stop()
+	if _search_edit.text != "":
+		_search_edit.text = ""
+	_search_edit.release_focus()
+
+
+func _set_search(q: String) -> void:
+	var clean := q.strip_edges().to_lower()
+	if clean == _search:
 		return
-	_drag_hold_ready = true
-	_activate_browser_drag(cur_pos)
+	_search = clean
+	_clear_multi_selection(true)
+	_close_portrait_sidebar()
+	refresh_dialog(false)
 
 
-func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
-	if target == null or not is_instance_valid(target) or payload.is_empty():
-		return false
-	var dtype := str(payload.get("type", ""))
-	if target == root_drop_zone:
-		if dtype == "folder":
-			return str(payload.get("path", "")).contains("/")
-		elif dtype == "mixed_bulk":
-			var ns: Array = payload.get("notes", [])
-			if not ns.is_empty():
-				return false
-			for fp in payload.get("folders", []):
-				if str(fp).contains("/"):
-					return true
-		return false
-	if target is _FolderRow or target is _FolderCard:
-		var dst_path: String = target.folder_path
-		if dtype == "note" or dtype == "notes_bulk":
-			return str(payload.get("folder", "")) != dst_path
-		elif dtype == "mixed_bulk":
-			for fp in payload.get("folders", []):
-				var sp := str(fp)
-				if sp != "" and (sp == dst_path or dst_path.begins_with(sp + "/")):
-					return false
-			return true
-		elif dtype == "folder":
-			var src_p := str(payload.get("path", ""))
-			if src_p == "" or src_p == dst_path or dst_path.begins_with(src_p + "/"):
-				return false
-			var sp_idx := src_p.rfind("/")
-			var cur_parent := "" if sp_idx == -1 else src_p.substr(0, sp_idx)
-			return cur_parent != dst_path
-	return false
-
-
-func _find_browser_drop_target(global_pos: Vector2, payload: Dictionary) -> Control:
-	if root_drop_zone != null and root_drop_zone.get_global_rect().has_point(global_pos):
-		if _can_accept_browser_drop(root_drop_zone, payload):
-			return root_drop_zone
-	for row in _folder_rows:
-		if is_instance_valid(row) and (row as Control).get_global_rect().has_point(global_pos):
-			if _can_accept_browser_drop(row, payload):
-				return row
-	for fc in _folder_cards:
-		if is_instance_valid(fc) and (fc as Control).get_global_rect().has_point(global_pos):
-			if _can_accept_browser_drop(fc, payload):
-				return fc
-	return null
-
-
-func _update_browser_drag(global_pos: Vector2) -> void:
-	_drag_candidate["cur_pos"] = global_pos
-	var start_pos: Vector2 = _drag_candidate.get("start_pos", global_pos)
-	if not _drag_active:
-		if bool(_drag_candidate.get("needs_hold", false)) and not _drag_hold_ready:
-			if not _drag_scrolling and global_pos.distance_to(start_pos) >= DRAG_THRESHOLD_PX:
-				if _drag_hold_timer != null:
-					_drag_hold_timer.stop()
-				_drag_scrolling = true
-			if _drag_scrolling and notes_scroll != null:
-				notes_scroll.scroll_vertical = maxi(0, _drag_scroll_start_val - roundi(global_pos.y - start_pos.y))
-				if get_viewport() != null:
-					get_viewport().set_input_as_handled()
-			return
-		if global_pos.distance_to(start_pos) < DRAG_THRESHOLD_PX:
-			return
-		_activate_browser_drag(global_pos)
-		if not _drag_active:
-			return
-
-	if _drag_ghost != null:
-		_drag_ghost.position = global_pos + Vector2(14, 14)
-
-	var target := _find_browser_drop_target(global_pos, _drag_candidate)
-	_set_drag_hover_target(target)
-	if get_viewport() != null:
-		get_viewport().set_input_as_handled()
-
-
-func _finish_browser_drag(global_pos: Vector2) -> void:
-	var payload := _drag_candidate.duplicate()
-	var was_active := _drag_active
-	var was_scrolling := _drag_scrolling
-	_clear_browser_drag()
-	if payload.is_empty():
+func _open_folder(path: String) -> void:
+	if path == selected_manager_notebook and _is_folder_view():
 		return
-	if was_scrolling:
-		if get_viewport() != null:
-			get_viewport().set_input_as_handled()
-		return
+	_view = ""
+	_reset_search_field()
+	_clear_multi_selection(true)
+	_set_selected_folder(path, true)
+	refresh_dialog(false)
+	_animate_content()
 
-	var dtype := str(payload.get("type", ""))
-	if was_active:
-		if get_viewport() != null:
-			get_viewport().set_input_as_handled()
-		var target := _find_browser_drop_target(global_pos, payload)
-		if target == root_drop_zone and (dtype == "folder" or dtype == "mixed_bulk"):
-			if dtype == "folder":
-				move_folder(str(payload.get("path", "")), "")
+
+func _close_portrait_sidebar() -> void:
+	if _is_compact_layout and _portrait_folders_open:
+		_portrait_folders_open = false
+		_update_responsive_layout()
+
+
+func _animate_content() -> void:
+	notes_scroll.scroll_vertical = 0
+	Motion.fade_in(notes_scroll, Motion.NORMAL, 0.25)
+
+
+func get_all_notes() -> Array[Dictionary]:
+	if not _all_notes_valid:
+		_all_notes_cache.clear()
+		for f in get_all_folders():
+			_all_notes_cache.append_array(get_notes_in_notebook(f))
+		_all_notes_valid = true
+	return _all_notes_cache
+
+
+func _sort_notes(list: Array[Dictionary], mode: String, pins_first: bool) -> void:
+	var rev := is_sort_reversed() and _view != VIEW_RECENT
+	var key := "created_at"
+	if mode == SORT_LAST_OPENED:
+		key = "last_opened_at"
+	elif mode == SORT_MODIFIED:
+		key = "modified_at"
+	list.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		if pins_first and a["pinned"] != b["pinned"]:
+			return a["pinned"]
+		if mode != SORT_NAME:
+			var va: float = a[key]
+			var vb: float = b[key]
+			if va != vb:
+				return (va > vb) != rev
+		var cmp := str(a["title"]).naturalnocasecmp_to(str(b["title"]))
+		return cmp > 0 if rev and mode == SORT_NAME else cmp < 0
+	)
+
+
+func _current_notes() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if _search != "":
+		var words := _search.split(" ", false)
+		for n in get_all_notes():
+			var title := str(n["title"]).to_lower()
+			var folder := str(n["folder"]).to_lower()
+			var body: String = _text_index.get(n["path"], "")
+			var rank := 0
+			var ok := true
+			var where := -1
+			for w in words:
+				if title.contains(w):
+					rank += 4 if title.begins_with(w) else 3
+				elif folder.contains(w):
+					rank += 1
+				else:
+					var at := body.find(w)
+					if at == -1:
+						ok = false
+						break
+					where = at
+			if not ok:
+				continue
+			var e := n.duplicate()
+			e["rank"] = rank
+			if where != -1:
+				e["snippet"] = _snippet(body, where)
+			out.append(e)
+		_sort_notes(out, get_sort_mode(), false)
+		var ranked: Array[Dictionary] = []
+		for r in range(4 * words.size(), -1, -1):
+			for e in out:
+				if e["rank"] == r:
+					ranked.append(e)
+		return ranked
+	match _view:
+		VIEW_ALL:
+			out = get_all_notes().duplicate()
+			_sort_notes(out, get_sort_mode(), Tuning.nb_pins > 0.5)
+		VIEW_RECENT:
+			out = get_all_notes().duplicate()
+			_sort_notes(out, SORT_LAST_OPENED, false)
+			if out.size() > int(Tuning.nb_recent):
+				out.resize(int(Tuning.nb_recent))
+		VIEW_PINNED:
+			for n in get_all_notes():
+				if n["pinned"]:
+					out.append(n)
+			_sort_notes(out, get_sort_mode(), false)
+		VIEW_TRASH:
+			pass
+		_:
+			if Tuning.nb_inside > 0.5:
+				for n in get_all_notes():
+					if n["folder"] == selected_manager_notebook or str(n["folder"]).begins_with(selected_manager_notebook + "/"):
+						out.append(n)
+				_sort_notes(out, get_sort_mode(), Tuning.nb_pins > 0.5)
 			else:
-				_move_mixed_selection_to("", payload.get("folders", []), str(payload.get("note_folder", "")), payload.get("notes", []))
-		elif target is _FolderRow or target is _FolderCard:
-			var dst_path: String = target.folder_path
-			if dtype == "mixed_bulk":
-				_move_mixed_selection_to(dst_path, payload.get("folders", []), str(payload.get("note_folder", "")), payload.get("notes", []))
-			elif dtype == "notes_bulk":
-				move_notes_bulk(str(payload.get("folder", "")), payload.get("titles", []), dst_path)
-			elif dtype == "note":
-				move_note(str(payload.get("folder", "")), str(payload.get("title", "")), dst_path)
-			elif dtype == "folder":
-				move_folder(str(payload.get("path", "")), dst_path)
-	else:
-		if dtype == "note":
-			var f := str(payload.get("folder", ""))
-			var t := str(payload.get("title", ""))
-			var mod_ctrl := Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)
-			var mod_shift := Input.is_key_pressed(KEY_SHIFT)
-			if _multi_select_mode or mod_ctrl or mod_shift:
-				_handle_note_multi_select_click(t, mod_shift)
-				return
-			if not _selected_notes.is_empty() or not _selected_folders.is_empty():
-				_clear_multi_selection(true)
-			close_manager(true)
-			mark_note_opened(f, t)
-			note_opened.emit(f, t)
-		elif dtype == "folder":
-			var next_folder := str(payload.get("path", DEFAULT_FOLDER))
-			var mod_ctrl_f := Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)
-			if _multi_select_mode or mod_ctrl_f:
-				_handle_folder_multi_select_click(next_folder)
-				return
-			if next_folder != selected_manager_notebook:
-				_clear_multi_selection(true)
-				_set_selected_folder(next_folder, true)
-				refresh_dialog(false)
-			if _is_compact_layout and _portrait_folders_open:
-				_portrait_folders_open = false
-				_update_responsive_layout()
+				out = get_notes_in_notebook(selected_manager_notebook)
+	return out
 
 
-func _build_context_menus() -> void:
-	note_context_menu = PopupMenu.new()
-	note_context_menu.add_icon_item(UiIcons.get_icon("book_open", 16.0), "Open", 0)
-	note_context_menu.add_icon_item(UiIcons.get_icon("pin", 16.0), "Pin", 1)
-	note_context_menu.add_separator()
-	note_context_menu.add_icon_item(UiIcons.get_icon("pen", 16.0), "Rename", 2)
-	note_context_menu.add_icon_item(UiIcons.get_icon("copy", 16.0), "Copy", 3)
-	note_context_menu.add_icon_item(UiIcons.get_icon("drag_duplicate", 16.0), "Duplicate", 4)
-	note_context_menu.add_separator()
-	note_context_menu.add_icon_item(UiIcons.get_icon("trash", 16.0), "Delete", 5)
-	note_context_menu.id_pressed.connect(_on_note_context_id)
-	add_child(note_context_menu)
-
-	folder_context_menu = PopupMenu.new()
-	folder_context_menu.add_icon_item(UiIcons.get_icon("folder_open", 16.0), "Open", 0)
-	folder_context_menu.add_icon_item(UiIcons.get_icon("plus", 16.0), "New Subfolder", 1)
-	folder_context_menu.add_icon_item(UiIcons.get_icon("check", 16.0), "Select", 2)
-	folder_context_menu.add_separator()
-	folder_context_menu.add_icon_item(UiIcons.get_icon("pen", 16.0), "Rename", 3)
-	folder_context_menu.add_icon_item(UiIcons.get_icon("copy", 16.0), "Copy", 4)
-	folder_context_menu.add_icon_item(UiIcons.get_icon("drag_duplicate", 16.0), "Duplicate", 5)
-	folder_context_menu.add_icon_item(UiIcons.get_icon("paste", 16.0), "Paste Here", 6)
-	folder_context_menu.add_separator()
-	folder_context_menu.add_icon_item(UiIcons.get_icon("trash", 16.0), "Delete", 7)
-	folder_context_menu.id_pressed.connect(_on_folder_context_id)
-	add_child(folder_context_menu)
-
-	grid_context_menu = PopupMenu.new()
-	grid_context_menu.add_icon_item(UiIcons.get_icon("plus", 16.0), "New Note", 0)
-	grid_context_menu.add_icon_item(UiIcons.get_icon("paste", 16.0), "Paste", 1)
-	grid_context_menu.add_icon_item(UiIcons.get_icon("import_pdf", 16.0), "Import PDF / .np", 2)
-	grid_context_menu.id_pressed.connect(_on_grid_context_id)
-	add_child(grid_context_menu)
+static func _snippet(body: String, at: int) -> String:
+	var a := maxi(0, at - 18)
+	return ("..." if a > 0 else "") + body.substr(a, 60).replace("\n", " ").strip_edges()
 
 
-func refresh_context_menu_icons() -> void:
-	if not _ui_built:
+# "Today 14:05", "Yesterday 9:30", "Mon 14:05", "12 Dec", "12 Dec 2025" - in local time.
+static func format_when(ts: float) -> String:
+	if ts <= 0.0:
+		return ""
+	var bias := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var local := int(ts) + bias
+	var now := int(Time.get_unix_time_from_system()) + bias
+	var d := Time.get_datetime_dict_from_unix_time(local)
+	var clock := "%d:%02d" % [d["hour"], d["minute"]]
+	var days := floori(now / 86400.0) - floori(local / 86400.0)
+	if now - local < 60 and now >= local:
+		return "Just now"
+	if days <= 0:
+		return "Today " + clock
+	if days == 1:
+		return "Yesterday " + clock
+	if days < 7:
+		return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][d["weekday"]] + " " + clock
+	var mon: String = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][d["month"] - 1]
+	var this_year: int = Time.get_datetime_dict_from_unix_time(now)["year"]
+	return "%d %s" % [d["day"], mon] if d["year"] == this_year else "%d %s %d" % [d["day"], mon, d["year"]]
+
+
+func _open_sort_menu() -> void:
+	var items: Array = []
+	for i in SORTS.size():
+		items.append([str(i), "check" if SORTS[i][0] == get_sort_mode() else "blank", SORTS[i][1]])
+	var by_name := get_sort_mode() == SORT_NAME
+	var rev := is_sort_reversed()
+	items.append_array([[], ["rev", "arrow_up" if rev else "arrow_down", ("Z to A" if rev else "A to Z") if by_name else ("Oldest first" if rev else "Newest first")]])
+	_sheet(_btn_sort.get_global_rect(), items, func(id: String):
+		if id == "rev":
+			_meta["sort_reverse"] = not is_sort_reversed()
+			_save_meta()
+			refresh_dialog(false)
+		else:
+			set_sort_mode(SORTS[int(id)][0])
+	)
+
+
+func is_sort_reversed() -> bool:
+	_load_meta()
+	return bool(_meta.get("sort_reverse", false))
+
+
+func _get_layout() -> String:
+	var l := str(_meta.get("layout", "large"))
+	return l if l in LAYOUTS else "large"
+
+
+func _set_layout(l: String) -> void:
+	if _get_layout() == l:
 		return
-	if note_context_menu != null:
-		var note_icons := {0: "book_open", 1: "pin", 2: "pen", 3: "copy", 4: "drag_duplicate", 5: "trash"}
-		for id_k in note_icons.keys():
-			var idx := note_context_menu.get_item_index(int(id_k))
-			if idx != -1:
-				note_context_menu.set_item_icon(idx, UiIcons.get_icon(str(note_icons[id_k]), 16.0))
-	if folder_context_menu != null:
-		var folder_icons := {0: "folder_open", 1: "plus", 2: "check", 3: "pen", 4: "copy", 5: "drag_duplicate", 6: "paste", 7: "trash"}
-		for id_k in folder_icons.keys():
-			var idx := folder_context_menu.get_item_index(int(id_k))
-			if idx != -1:
-				folder_context_menu.set_item_icon(idx, UiIcons.get_icon(str(folder_icons[id_k]), 16.0))
-	if grid_context_menu != null:
-		var grid_icons := {0: "plus", 1: "paste", 2: "import_pdf"}
-		for id_k in grid_icons.keys():
-			var idx := grid_context_menu.get_item_index(int(id_k))
-			if idx != -1:
-				grid_context_menu.set_item_icon(idx, UiIcons.get_icon(str(grid_icons[id_k]), 16.0))
+	_meta["layout"] = l
+	_save_meta()
+	_rendered_folder = ""
+	_rebuild_notes_grid()
+	_animate_content()
 
+
+# ---------------------------------------------------------------- Typed text of notes, for search
+
+const PDFText := preload("res://pdf_text.gd")
+## What was searched for when a note was opened, so that it can be shown there
+var opened_with := ""
+const TEXT_INDEX_PATH := "user://.note_text_index_2.json"
+var _text_index: Dictionary = {}        # note path -> lower-case typed text
+var _text_index_times: Dictionary = {}  # note path -> file time the text was read at
+var _text_index_loaded := false
+var _text_index_busy := false
+
+
+func _load_text_index() -> void:
+	if _text_index_loaded:
+		return
+	_text_index_loaded = true
+	if not FileAccess.file_exists(TEXT_INDEX_PATH):
+		return
+	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(TEXT_INDEX_PATH))
+	if d is Dictionary:
+		for k in d:
+			if d[k] is Array and d[k].size() == 2:
+				_text_index_times[k] = int(d[k][0])
+				_text_index[k] = str(d[k][1])
+
+
+# Reads the typed text of notes that changed since the last time, away from the main thread.
+# Roughly where the lines of a text box with a fixed width break
+static func _wrapped(t: String, d: Dictionary, size: float) -> PackedStringArray:
+	var wide := float(d.get("max_w", 0.0))
+	if wide <= 0.0:
+		return t.split("\n")
+	var n := maxi(4, int(wide / (size * 0.5)))
+	var out := PackedStringArray()
+	for l in t.split("\n"):
+		while l.length() > n and out.size() < 200:
+			var cut := l.rfind(" ", n)
+			if cut <= 0:
+				cut = n
+			out.append(l.left(cut))
+			l = l.substr(cut).strip_edges(true, false)
+		out.append(l)
+	return out
+
+
+func _index_missing_note_texts() -> void:
+	_load_text_index()
+	if _text_index_busy:
+		return
+	var todo: Array = []
+	var seen := {}
+	for n in get_all_notes():
+		seen[n["path"]] = true
+		if int(_text_index_times.get(n["path"], -1)) != int(n["modified_at"]):
+			todo.append([n["path"], int(n["modified_at"])])
+	for k in _text_index_times.keys():
+		if not seen.has(k):
+			_text_index_times.erase(k)
+			_text_index.erase(k)
+	if todo.is_empty():
+		return
+	_text_index_busy = true
+	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+		var rx := RegEx.create_from_string("\"text\":(\"(?:[^\"\\\\]|\\\\.)*\")")
+		var pdf_rx := RegEx.create_from_string("\"rel_path\":(\"(?:[^\"\\\\]|\\\\.)*\\.pdf\")")
+		var found := {}
+		for e in todo:
+			var parts := PackedStringArray()
+			var raw := FileAccess.get_file_as_string(e[0])
+			for m in rx.search_all(raw):
+				var t: Variant = JSON.parse_string(m.get_string(1))
+				if t is String:
+					parts.append(t)
+			var body := " ".join(parts).to_lower().left(20000)
+			# The text of its PDFs
+			var pdfs := {}
+			for m in pdf_rx.search_all(raw):
+				var rel: Variant = JSON.parse_string(m.get_string(1))
+				if rel is String:
+					pdfs[rel] = true
+			for rel: String in pdfs:
+				body += "\n" + PDFText.whole(str(e[0]).get_base_dir().path_join(rel))
+			found[e[0]] = [e[1], body.left(260000)]
+		_on_texts_indexed.call_deferred(found)
+	))
+
+
+func _on_texts_indexed(found: Dictionary) -> void:
+	_text_index_busy = false
+	for k in found:
+		_text_index_times[k] = found[k][0]
+		_text_index[k] = found[k][1]
+	var out := {}
+	for k in _text_index_times:
+		out[k] = [_text_index_times[k], _text_index.get(k, "")]
+	atomic_write_text(TEXT_INDEX_PATH, JSON.stringify(out))
+	if visible and _search != "":
+		_rebuild_notes_grid()
+
+
+# ---------------------------------------------------------------- Creating things
+
+signal many_requested(paths: PackedStringArray, parent: String)
+signal settings_requested
+var on_escape := Callable()              # true: something above the browser was closed
+const NoteGroups := preload("res://note_groups.gd")
+
+
+## Something in the settings of the browser changed.
+func look_changed() -> void:
+	if notes_grid == null:
+		return
+	_rendered_folder = ""
+	_current_card_w = 0.0
+	_smart_box.visible = Tuning.nb_side > 0.5
+	if visible:
+		refresh_dialog(false)
+
+
+# ---- Notes that belong together
+
+func groups_in(folder: String) -> Dictionary:
+	return NoteGroups.find(get_notes_in_notebook(folder).filter(func(n: Dictionary) -> bool: return n["folder"] == folder).map(func(n: Dictionary) -> String: return n["title"]))
+
+
+## After an import: notes named in rows can go into folders of their own.
+func offer_folders(folder: String) -> void:
+	if Tuning.nb_group < 0.5 or _assist == null:
+		return
+	var g := groups_in(folder)
+	if not g.is_empty():
+		_assist.notify_user("Some names look like groups: %s" % _groups_text(g, 3), "Sort Into Folders", func(): sort_into_folders(folder), false, 14.0)
+
+
+static func _groups_text(g: Dictionary, most: int) -> String:
+	var t := PackedStringArray()
+	for k: String in g:
+		if t.size() == most:
+			t.append("...")
+			break
+		t.append("%s (%d)" % [k, g[k].size()])
+	return ", ".join(t)
+
+
+func ask_to_sort(folder: String) -> void:
+	var g := groups_in(folder)
+	confirm_user("Sort Into Folders", _groups_text(g, 12), "Sort", func(): sort_into_folders(folder))
+
+
+func sort_into_folders(folder: String) -> void:
+	var g := groups_in(folder)
+	var back: Array = []                 # [folder, [title there]], and whether the folder is new
+	for k: String in g:
+		var to := sanitize_folder_path((folder + "/" if folder != "" else "") + sanitize_name(k))
+		var is_new := not DirAccess.dir_exists_absolute(get_folder_dir(to))
+		var moved := move_notes_bulk(folder, g[k], to)
+		back.append([to, moved.map(func(e: Dictionary) -> String: return e["new_title"]), is_new])
+	if back.is_empty():
+		return
+	set_folder_collapsed(folder, false)
+	refresh_dialog(true)
+	_assist.notify_user("Sorted into %d folder%s" % [back.size(), "" if back.size() == 1 else "s"], "Undo", func():
+		for e: Array in back:
+			move_notes_bulk(e[0], e[1], folder)
+			var dir := get_folder_dir(e[0])
+			if e[2] and DirAccess.get_files_at(dir).is_empty() and DirAccess.get_directories_at(dir).is_empty():
+				DirAccess.remove_absolute(dir)
+		refresh_dialog(true)
+	, false, 10.0)
+
+
+func _create_note_now() -> void:
+	var dst := selected_manager_notebook
+	var by_day: String = load("res://note_workspace.gd").name_for_new_note()
+	var title := _unique_note_title(dst, by_day if by_day != "" else "New Note")
+	ensure_note_created(dst, title)
+	close_manager(true)
+	new_note_created.emit(dst, title)
+	local_files_changed.emit()
+
+
+func _prompt_new_folder(parent: String) -> void:
+	prompt_user("New Folder" if parent == "" else "New Folder in \"%s\"" % parent.get_file(), "", func(nname: String):
+		_view = ""
+		create_folder(parent, nname)
+	, "Create", "Folder name")
+
+
+func _on_empty_button() -> void:
+	if _search != "":
+		_reset_search_field()
+		refresh_dialog(false)
+	else:
+		_create_note_now()
+
+
+# ---------------------------------------------------------------- Menus
+
+func _make_menu(cb: Callable) -> PopupMenu:
+	var m := PopupMenu.new()
+	m.add_theme_constant_override("v_separation", 14)
+	m.add_theme_constant_override("item_start_padding", 12)
+	m.add_theme_constant_override("item_end_padding", 16)
+	m.id_pressed.connect(cb)
+	add_child(m)
+	_all_menus.append(m)
+	return m
+
+
+func _popup_menu_at(m: PopupMenu, screen_pos: Vector2) -> void:
+	m.reset_size()
+	var win := get_window()
+	var limit := Vector2(win.size) if win != null else Vector2(4096, 4096)
+	var origin := Vector2(win.position) if win != null and not win.gui_embed_subwindows else Vector2.ZERO
+	var sz := Vector2(m.get_contents_minimum_size())
+	if win != null and win.gui_embed_subwindows:
+		limit = get_viewport_rect().size
+	var p := screen_pos.clamp(origin + Vector2(8, 8), (origin + limit - sz - Vector2(8, 8)).max(origin + Vector2(8, 8)))
+	m.position = Vector2i(p)
+	m.popup()
+
+
+func _popup_menu_below(m: PopupMenu, b: Control) -> void:
+	m.reset_size()
+	var x := b.size.x - float(m.get_contents_minimum_size().x)
+	_popup_menu_at(m, b.get_screen_position() + Vector2(minf(0.0, x), b.size.y + 4.0))
+
+
+func _open_more_menu() -> void:
+	var items: Array = [["name", "file_text", "New Note"], ["folder", "folder", "New Folder"], [], ["pdf", "import_pdf", "Import"]]
+	if has_clipboard_items():
+		items.append(["paste", "paste", "Paste"])
+	if not OS.has_feature("mobile"):
+		items.append(["dir", "folder_open", "Import a Folder"])
+	if _is_folder_view() and not groups_in(selected_manager_notebook).is_empty():
+		items.append_array([[], ["sort", "folder", "Sort Into Folders"]])
+	items.append_array([[], ["zip", "backup", "Back Up All Notes"], ["set", "settings", "Browser Settings"]])
+	_sheet(_btn_more.get_global_rect(), items, func(id: String):
+		match id:
+			"name": _prompt_named_note()
+			"folder": _prompt_new_folder(selected_manager_notebook if _is_folder_view() else "")
+			"pdf": _on_import_pdf_as_note_pressed()
+			"paste": paste_clipboard(selected_manager_notebook)
+			"zip": backup_requested.emit()
+			"dir": _pick_folder()
+			"sort": ask_to_sort(selected_manager_notebook)
+			"set": settings_requested.emit()
+	)
+
+
+func _sheet(anchor: Rect2, items: Array, cb: Callable, title := "", colors: Array = [], current := "") -> PanelContainer:
+	if is_instance_valid(open_sheet):
+		open_sheet.close()
+	open_sheet = PopupSheet.open(self, anchor, _cached_theme_pal, items, colors, current, title)
+	open_sheet.asks = true
+	open_sheet.chosen.connect(cb)
+	return open_sheet
+
+
+func _prompt_named_note() -> void:
+	prompt_user("New Note", "", func(nname: String):
+		var dst := selected_manager_notebook
+		var clean := _unique_note_title(dst, nname)
+		ensure_note_created(dst, clean)
+		close_manager(true)
+		new_note_created.emit(dst, clean)
+		local_files_changed.emit()
+	, "Create", "Note name")
+
+
+func _open_note_context_menu(folder: String, title: String, anchor: Rect2) -> void:
+	var items := [["open", "book_open", "Open"], ["beside", "split_v", "Open Beside"], ["pin", "pin", "Unpin" if is_note_pinned(folder, title) else "Pin"], [],
+		["rename", "pen", "Rename"], ["move", "folder", "Move"], ["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"],
+		["export", "export_pdf", "Export"], ["versions", "history", "Older Versions"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
+	_sheet(anchor, items, _on_note_action.bind(folder, title), title)
+
+
+func _open_folder_context_menu(folder_path: String, anchor: Rect2) -> void:
+	var fp := sanitize_folder_path(folder_path)
+	if fp == "":
+		return
+	var fixed := fp == DEFAULT_FOLDER
+	var items: Array = [["open", "folder_open", "Open"], ["new", "plus", "New Folder"], []]
+	if not fixed:
+		items.append(["rename", "pen", "Rename"])
+	items.append_array([["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"]])
+	if has_clipboard_items():
+		items.append(["paste", "paste", "Paste Here"])
+	items.append(["export", "export_pdf", "Export"])
+	items.append(["select", "check", "Deselect" if _selected_folders.has(fp) else "Select"])
+	if not fixed:
+		items.append_array([[], ["!del", "trash", "Delete"]])
+	var s := _sheet(anchor, items, _on_folder_action.bind(fp), fp.get_file(), FOLDER_COLORS, get_own_folder_color(fp))
+	s.color_chosen.connect(func(hex: String):
+		# With several folders selected they all get the color.
+		set_folder_colors(_selected_folders.keys() if _selected_folders.has(fp) else [fp], hex)
+	)
+
+
+func _on_folder_action(id: String, fp: String) -> void:
+	match id:
+		"export":
+			export_requested.emit([fp], [])
+		"open":
+			_open_folder(fp)
+			_close_portrait_sidebar()
+		"new":
+			_prompt_new_folder(fp)
+		"select":
+			if not _multi_select_mode:
+				_toggle_multi_select_mode(true)
+			_handle_folder_multi_select_click(fp)
+		"rename":
+			prompt_user("Rename Folder", fp.get_file(), func(new_name: String): rename_folder(fp, new_name), "Rename")
+		"copy":
+			copy_folder(fp)
+		"dup":
+			var dup := duplicate_folder(fp)
+			if dup != "":
+				show_status_message("Duplicated as \"%s\"" % dup.get_file())
+		"paste":
+			paste_clipboard(fp)
+		"del":
+			_delete_with_undo([fp], [])
+
+
+func _open_grid_context_menu(at: Variant = null) -> void:
+	if _view == VIEW_TRASH:
+		return
+	var items: Array = [["note", "plus", "New Note"], ["folder", "folder", "New Folder"]]
+	if has_clipboard_items():
+		items.append(["paste", "paste", "Paste"])
+	items.append(["pdf", "import_pdf", "Import"])
+	_sheet(Rect2(at if at is Vector2 else get_global_mouse_position(), Vector2.ZERO), items, func(id: String):
+		match id:
+			"note": _create_note_now()
+			"folder": _prompt_new_folder(selected_manager_notebook if _is_folder_view() else "")
+			"paste": paste_clipboard(selected_manager_notebook)
+			"pdf": _on_import_pdf_as_note_pressed()
+	)
+
+
+func _open_note(folder: String, title: String) -> void:
+	opened_with = _search if _search != "" and not title.to_lower().contains(_search) else ""
+	close_manager(true)
+	mark_note_opened(folder, title)
+	note_opened.emit(folder, title)
+
+
+func _on_note_action(id: String, f: String, t: String) -> void:
+	match id:
+		"export":
+			export_requested.emit([], [_note_key(f, t)])
+		"beside":
+			beside_requested.emit(f, t)
+		"versions":
+			versions_requested.emit(f, t)
+		"open":
+			_open_note(f, t)
+		"pin":
+			toggle_note_pin(f, t)
+		"rename":
+			prompt_user("Rename Note", t, func(new_name: String):
+				if new_name != t and rename_note(f, t, new_name) == "":
+					show_status_message("Name already used", true)
+			, "Rename")
+		"copy":
+			copy_note(f, t)
+		"dup":
+			duplicate_note(f, t)
+		"del":
+			_delete_with_undo([], [_note_key(f, t)])
+		"move", "select":
+			if not _multi_select_mode:
+				_clear_multi_selection(false)
+				if id == "select":
+					_toggle_multi_select_mode(true)
+			if not _selected_notes.has(_note_key(f, t)):
+				_handle_note_multi_select_click(_note_key(f, t), false)
+			if id == "move":
+				_open_bulk_move_menu()
+
+
+# ---------------------------------------------------------------- Theme
 
 func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply: bool = false) -> void:
 	_cached_theme_pal = pal
@@ -4231,145 +4418,141 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 		_theme_dirty = true
 		return
 	_theme_dirty = false
-	if _modal_card_style != null and pal.has("browser_bg"):
-		_modal_card_style.bg_color = pal["browser_bg"]
-	if _left_panel_style != null and pal.has("sidebar_bg"):
-		_left_panel_style.bg_color = pal["sidebar_bg"]
-		_left_panel_style.set_corner_radius_all(int(pal.get("hud_radius", 8)))
-	if _right_panel_style != null and pal.has("panel_bg"):
-		_right_panel_style.bg_color = pal["panel_bg"]
-		_right_panel_style.set_corner_radius_all(int(pal.get("hud_radius", 8)))
+	_pal = pal
+	var bg: Color = pal.get("browser_bg", Color(0.095, 0.105, 0.13))
 	var card_bg: Color = pal.get("card_bg", Color(0.15, 0.165, 0.20, 0.95))
-	var card_active_bg: Color = pal.get("tab_active_bg", Color(0.18, 0.22, 0.29, 0.96))
-	var border_col: Color = pal.get("border", Color(0.24, 0.27, 0.33, 0.85))
-	var accent_col: Color = pal.get("accent", Color(0.45, 0.68, 1.0, 0.9))
-	var rad: int = int(pal.get("hud_radius", 10))
-	var bw: int = int(pal.get("border_w", 1))
-	var sh_sz: int = int(pal.get("shadow_size", 0))
-	var sh_off: Vector2 = pal.get("shadow_offset", Vector2.ZERO)
-	var sh_col: Color = pal.get("shadow_color", Color(0, 0, 0, 0))
-	_NoteCard._ensure_shared_styles()
-	for sb in [_NoteCard._sb_normal, _NoteCard._sb_active, _NoteCard._sb_selected, _NoteCard._sb_pinned, _NoteCard._sb_active_pinned]:
-		if sb != null:
-			sb.set_corner_radius_all(rad)
-			sb.shadow_size = sh_sz
-			sb.shadow_offset = sh_off
-			sb.shadow_color = sh_col
-	if _NoteCard._sb_normal != null:
-		_NoteCard._sb_normal.bg_color = card_bg
-		_NoteCard._sb_normal.border_color = border_col
-		_NoteCard._sb_normal.set_border_width_all(bw)
-	if _NoteCard._sb_active != null:
-		_NoteCard._sb_active.bg_color = card_active_bg
-		_NoteCard._sb_active.border_color = accent_col
-		_NoteCard._sb_active.set_border_width_all(maxi(2, bw))
-	if _NoteCard._sb_active_pinned != null:
-		_NoteCard._sb_active_pinned.bg_color = card_active_bg
-	if _NoteCard._sb_selected != null:
-		_NoteCard._sb_selected.bg_color = card_active_bg
-		_NoteCard._sb_selected.border_color = accent_col
-	if _NoteCard._sb_pinned != null:
-		_NoteCard._sb_pinned.bg_color = card_bg
-	if _NoteCard._sb_preview_frame != null:
-		_NoteCard._sb_preview_frame.set_corner_radius_all(maxi(0, rad - 4) if rad > 0 else 0)
-	_FolderCard._ensure_shared_styles()
-	if _FolderCard._sb_normal != null:
-		_FolderCard._sb_normal.bg_color = card_bg
-		_FolderCard._sb_normal.border_color = border_col
-		_FolderCard._sb_normal.set_border_width_all(bw)
-		_FolderCard._sb_normal.set_corner_radius_all(rad)
-		_FolderCard._sb_normal.shadow_size = sh_sz
-		_FolderCard._sb_normal.shadow_offset = sh_off
-		_FolderCard._sb_normal.shadow_color = sh_col
-	if _FolderCard._sb_selected != null:
-		_FolderCard._sb_selected.bg_color = card_active_bg
-		_FolderCard._sb_selected.border_color = accent_col
-		_FolderCard._sb_selected.set_border_width_all(maxi(2, bw))
-		_FolderCard._sb_selected.set_corner_radius_all(rad)
-		_FolderCard._sb_selected.shadow_size = sh_sz
-		_FolderCard._sb_selected.shadow_offset = sh_off
-		_FolderCard._sb_selected.shadow_color = sh_col
-	if _FolderCard._sb_drop != null:
-		_FolderCard._sb_drop.bg_color = card_active_bg
-		_FolderCard._sb_drop.border_color = accent_col
-		_FolderCard._sb_drop.set_corner_radius_all(rad)
-	if _FolderCard._sb_icon_frame != null:
-		_FolderCard._sb_icon_frame.bg_color = pal.get("tab_inactive_bg", Color(0.19, 0.22, 0.28, 0.95))
-		_FolderCard._sb_icon_frame.set_corner_radius_all(maxi(0, rad - 3) if rad > 0 else 0)
-	var btn_rad: int = int(pal.get("btn_radius", 6))
-	var row_bg: Color = pal.get("btn_bg", Color(0.15, 0.165, 0.20, 0.55))
-	var row_hover: Color = pal.get("btn_hover", Color(0.26, 0.42, 0.62, 0.95))
-	var row_sel: Color = pal.get("tab_active_bg", Color(0.22, 0.29, 0.42, 0.95))
-	_RootDropZone._ensure_shared_styles()
-	if _RootDropZone._sb_normal != null:
-		_RootDropZone._sb_normal.bg_color = row_bg
-		_RootDropZone._sb_normal.border_color = border_col
-		_RootDropZone._sb_normal.set_border_width_all(bw if (bw > 1 or btn_rad == 0) else 0)
-		_RootDropZone._sb_normal.set_corner_radius_all(btn_rad)
-	if _RootDropZone._sb_hover != null:
-		_RootDropZone._sb_hover.bg_color = row_hover
-		_RootDropZone._sb_hover.border_color = accent_col
-		_RootDropZone._sb_hover.set_border_width_all(maxi(1, bw))
-		_RootDropZone._sb_hover.set_corner_radius_all(btn_rad)
+	var sel_bg: Color = pal.get("tab_active_bg", Color(0.18, 0.22, 0.29, 0.96))
+	var border: Color = pal.get("border", Color(0.24, 0.27, 0.33, 0.85))
+	var accent: Color = pal.get("accent", Color(0.45, 0.68, 1.0, 0.9))
+	var hover: Color = pal.get("btn_hover", Color(0.26, 0.42, 0.62, 0.95))
+	var btn_bg: Color = pal.get("btn_bg", Color(0.15, 0.165, 0.20, 0.55))
+	var text: Color = pal.get("text", Color(0.95, 0.96, 0.98))
+	var rad := int(pal.get("hud_radius", 10))
+	var btn_rad := int(pal.get("btn_radius", 6))
+	var bw := int(pal.get("border_w", 1))
+	var is_light := bool(pal.get("is_light", false))
+	modal_backdrop.color = Color(bg, 1.0)
+	_modal_card_style.bg_color = Color(bg, 0.0)      # the backdrop is this color, and its pattern shows through
+	_left_panel_style.bg_color = pal.get("sidebar_bg", bg)
+	_right_panel_style.bg_color = pal.get("panel_bg", bg)
+	var built := str(pal.get("btn_style", ""))
+	for s in [_left_panel_style, _right_panel_style]:
+		s.set_corner_radius_all(0 if built == "gallery" else rad)
+		s.border_color = Color(accent, 0.5) if built == "gilded" else border
+		s.set_border_width_all(bw if bw > 1 or built in ["outline", "sketch_ink", "riveted"] else 0)
+		if built == "gilded":
+			s.border_width_top = 1
+			s.border_width_bottom = 1
+			s.border_color = Color(accent, 0.45)
+		elif built == "gallery":
+			s.border_width_right = 1 if s == _left_panel_style else 0
+			s.border_color = Color(border, 0.42)
+		elif built == "arch":
+			s.border_width_top = 1
+			s.border_width_bottom = 1
+			s.border_color = Color(border, 0.36)
+	_search_style.bg_color = btn_bg
+	_search_style.border_color = Color(accent, 0.45) if built == "gilded" else border
+	_search_style.set_border_width_all(0 if built == "gallery" else maxi(1, bw))
+	if built == "gallery":
+		_search_style.border_width_bottom = 1
+		_search_style.border_color = Color(border, 0.65)
+	_search_style.set_corner_radius_all(0 if built == "gallery" else btn_rad)
+
+	# The one button that matters most is filled with the theme's accent color.
+	_primary_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	_primary_style.bg_color = Color(accent, 1.0)
+	_primary_style.set_corner_radius_all(int(pal.get("pill_radius", 40)) if built in ["pill", "glass_orb"] else (0 if built == "gallery" else btn_rad))
+	_primary_style.border_color = border
+	_primary_style.set_border_width_all(bw if bw > 1 else 0)
+	_primary_style.content_margin_left = 14
+	_primary_style.content_margin_right = 16
+	if built in ["pop", "chunky", "raised", "gilded", "arch", "sketch_ink", "riveted", "glass_orb"]:
+		UiThemes.shape_button(_primary_style, "normal", pal, bw, btn_rad)
+		_primary_style.bg_color = Color(accent, 1.0)
+	_primary_hover = _primary_style.duplicate()
+	_primary_hover.bg_color = Color(accent.lightened(0.12), 1.0)
+	var on_accent := Color(0.07, 0.09, 0.12) if accent.get_luminance() > 0.5 else Color.WHITE
+	for b: Button in [_btn_new, _empty_btn, _prompt_ok]:
+		b.add_theme_stylebox_override("normal", _primary_style)
+		b.add_theme_stylebox_override("hover", _primary_hover)
+		b.add_theme_stylebox_override("pressed", _primary_hover)
+		for cn in ["font_color", "font_hover_color", "font_pressed_color"]:
+			b.add_theme_color_override(cn, on_accent)
+		for cn in ["icon_normal_color", "icon_hover_color", "icon_pressed_color"]:
+			# Icons are drawn white on dark themes and dark on light ones; tint to match the text.
+			b.add_theme_color_override(cn, on_accent if not is_light else (Color.WHITE if on_accent != Color.WHITE else Color(1, 1, 1) / clampf(Color.html(str(pal.get("icon_hex", "#333333"))).get_luminance(), 0.05, 1.0)))
+
+	for cls in [_NoteCard, _FolderCard]:
+		cls._ensure_shared_styles()
+	var frame := func(sb: StyleBoxFlat, bgc: Color, bc: Color, w: int, r: int):
+		sb.bg_color = bgc
+		sb.border_color = bc
+		sb.set_border_width_all(w)
+		sb.set_corner_radius_all(r)
+	frame.call(_NoteCard._sb_normal, Color(card_bg, 0.0), border, 0, rad)
+	frame.call(_NoteCard._sb_active, Color(accent, 0.14), accent, 0, rad)
+	frame.call(_NoteCard._sb_selected, Color(accent, 0.24), accent, 2, rad)
+	frame.call(_NoteCard._sb_check, Color(accent, 1.0), Color.WHITE, 2, 13)
+	frame.call(_NoteCard._sb_uncheck, Color(0, 0, 0, 0.28), Color(1, 1, 1, 0.9), 2, 13)
+	_NoteCard._sb_shadow.border_color = Color(accent, 0.0)
+	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))))
+	# Outlined themes draw their outline around the pages too, with the same hard shadow.
+	var hard := bw > 1 and int(pal.get("shadow_size", 0)) > 0
+	var edge := bw if bw > 1 or built == "outline" else 0
+	_NoteCard._sb_shadow.set_border_width_all(edge)
+	_NoteCard._sb_shadow.set_expand_margin_all(edge)
+	_NoteCard._sb_shadow.border_color = Color(border, 1.0 if edge > 0 else 0.0)
+	_NoteCard._sb_shadow.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))) + edge if rad > 0 else 0)
+	_NoteCard._sb_shadow.shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, (0.16 if is_light else 0.34) if rad > 0 or edge == 0 else 0.0)
+	_NoteCard._sb_shadow.shadow_size = int(pal["shadow_size"]) if hard else 7
+	_NoteCard._sb_shadow.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 3)
+	_NoteCard._sb_open_ring.border_color = accent
+	_NoteCard._sb_open_ring.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))) + 2)
+	_thumb_mat.set_shader_parameter("rad", float(mini(rad, maxi(10, int(pal.get("card_radius", 10))))))
+	frame.call(_FolderCard._sb_normal, card_bg, border, bw, rad)
+	frame.call(_FolderCard._sb_selected, sel_bg, accent, maxi(2, bw), rad)
+	frame.call(_FolderCard._sb_drop, hover, accent, 2, rad)
 	_FolderRow._ensure_shared_styles()
-	if _FolderRow._sb_normal != null:
-		_FolderRow._sb_normal.bg_color = row_bg
-		_FolderRow._sb_normal.border_color = border_col
-		_FolderRow._sb_normal.set_border_width_all(bw if (bw > 1 or btn_rad == 0) else 0)
-		_FolderRow._sb_normal.set_corner_radius_all(btn_rad)
-	if _FolderRow._sb_selected != null:
-		_FolderRow._sb_selected.bg_color = row_sel
-		_FolderRow._sb_selected.border_color = accent_col
-		_FolderRow._sb_selected.set_border_width_all(maxi(2, bw))
-		_FolderRow._sb_selected.set_corner_radius_all(btn_rad)
-	if _FolderRow._sb_multi_selected != null:
-		_FolderRow._sb_multi_selected.bg_color = row_sel
-		_FolderRow._sb_multi_selected.border_color = accent_col
-		_FolderRow._sb_multi_selected.set_border_width_all(maxi(2, bw))
-		_FolderRow._sb_multi_selected.set_corner_radius_all(btn_rad)
-	if _FolderRow._sb_hover != null:
-		_FolderRow._sb_hover.bg_color = row_hover
-		_FolderRow._sb_hover.border_color = accent_col
-		_FolderRow._sb_hover.set_border_width_all(maxi(1, bw))
-		_FolderRow._sb_hover.set_corner_radius_all(btn_rad)
-	if prompt_popup != null:
-		var psb: StyleBox = prompt_popup.get_theme_stylebox("panel")
-		if psb is StyleBoxFlat:
-			var pf := psb as StyleBoxFlat
-			pf.bg_color = pal.get("hud_bg", card_bg)
-			pf.border_color = border_col
-			pf.set_border_width_all(bw)
-			pf.set_corner_radius_all(rad)
-			pf.shadow_size = sh_sz
-			pf.shadow_offset = sh_off
-			pf.shadow_color = sh_col
-	if _drag_ghost != null:
-		var gsb: StyleBox = _drag_ghost.get_theme_stylebox("panel")
-		if gsb is StyleBoxFlat:
-			var gf := gsb as StyleBoxFlat
-			gf.bg_color = pal.get("hud_bg", card_active_bg)
-			gf.border_color = accent_col
-			gf.set_border_width_all(maxi(2, bw))
-			gf.set_corner_radius_all(rad)
-			gf.shadow_size = sh_sz
-			gf.shadow_offset = sh_off
-			gf.shadow_color = sh_col
-	if bulk_action_bar != null:
-		var bsb: StyleBox = bulk_action_bar.get_theme_stylebox("panel")
-		if bsb is StyleBoxFlat:
-			var bf := bsb as StyleBoxFlat
-			bf.bg_color = card_active_bg
-			bf.border_color = accent_col
-			bf.set_border_width_all(bw)
-			bf.set_corner_radius_all(btn_rad)
+	frame.call(_FolderRow._sb_normal, Color(btn_bg, 0.0), border, 0, btn_rad)
+	UiThemes.shape_bare_choice(_FolderRow._sb_selected, pal, false)
+	if _choice_style == null:
+		_choice_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	UiThemes.shape_choice(_choice_style, pal)
+	for b in _btn_layout + [btn_select_mode]:
+		b.add_theme_stylebox_override("pressed", _choice_style)
+		b.add_theme_stylebox_override("hover_pressed", _choice_style)
+	if edge > 1 or built != "":
+		# The panels have edges of their own; the bar between them is just space.
+		_split.add_theme_stylebox_override("split_bar_background", StyleBoxEmpty.new())
+	else:
+		_split.remove_theme_stylebox_override("split_bar_background")
+	frame.call(_FolderRow._sb_multi_selected, sel_bg, accent, 2, btn_rad)
+	frame.call(_FolderRow._sb_hover, hover, accent, 2, btn_rad)
+	for st in [prompt_popup.get_theme_stylebox("panel"), _drag_ghost.get_theme_stylebox("panel"), _assist.panel_style]:
+		frame.call(st, pal.get("hud_bg", card_bg), border, maxi(1, bw), rad)
+		(st as StyleBoxFlat).shadow_size = int(pal["shadow_size"]) if hard else 12
+		(st as StyleBoxFlat).shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 4)
+		(st as StyleBoxFlat).shadow_color = pal["shadow_color"] if hard else Color(0, 0, 0, 0.18 if is_light else 0.4)
+	(_drag_ghost.get_theme_stylebox("panel") as StyleBoxFlat).border_color = accent
+	_assist.panel_style.content_margin_left = 16
+	_assist.panel_style.content_margin_right = 10
+	_assist.panel_style.content_margin_top = 8
+	_assist.panel_style.content_margin_bottom = 8
+	frame.call(bulk_action_bar.get_theme_stylebox("panel"), sel_bg, accent, bw, btn_rad)
+	_search_edit.add_theme_color_override("font_color", text)
 	apply_decorations_only(pal, show_decorations)
-	refresh_context_menu_icons()
 
 
 func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> void:
 	var whimsy := str(pal.get("whimsy", "")) if show_decorations else ""
 	if _forest_moss_bg != null:
-		_forest_moss_bg.visible = (whimsy == "pixel_forest")
+		var pat := UiThemes.pattern(pal) if show_decorations else null
+		_forest_moss_bg.visible = whimsy == "pixel_forest" or pat != null
+		_forest_moss_bg.texture = pat if pat != null else UiIcons.make_pixel_moss_texture()
+		_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if pat != null and not pal.get("pixel", false) else CanvasItem.TEXTURE_FILTER_NEAREST
+		_forest_moss_bg.stretch_mode = TextureRect.STRETCH_SCALE if UiThemes.pattern_fills(pal) else TextureRect.STRETCH_TILE
+		_forest_moss_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	if _theme_accent_bar != null:
 		if whimsy == "cassette":
 			_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
@@ -4401,6 +4584,52 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
 			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("aurora_bar", 120.0)
 			_theme_accent_bar.visible = true
+		elif show_decorations and str(pal.get("surface", "")) in ["secession", "mucha_vine", "destijl_rule", "bokashi", "sunbeam", "sacred_arc", "aqua_sheen", "clock_plate", "reed_pen", "infinity_net"]:
+			var surf := str(pal.get("surface", ""))
+			var acc_hx := "#" + Color(pal.get("accent", Color.GOLD), 1.0).to_html(false)
+			var brd_hx := "#" + Color(pal.get("border", Color.GRAY), 1.0).to_html(false)
+			var svg_bar := ""
+			var bar_h := 3
+			match surf:
+				"secession":
+					bar_h = 4
+					svg_bar = "<rect width=\"400\" height=\"4\" fill=\"%s\" fill-opacity=\".22\"/><rect x=\"0\" y=\"1\" width=\"400\" height=\"1.5\" fill=\"%s\" fill-opacity=\".75\"/><rect x=\"12\" y=\"0\" width=\"4\" height=\"4\" fill=\"%s\"/><rect x=\"384\" y=\"0\" width=\"4\" height=\"4\" fill=\"%s\"/>" % [brd_hx, acc_hx, acc_hx, acc_hx]
+				"mucha_vine":
+					bar_h = 3
+					svg_bar = "<line x1=\"0\" y1=\"1.5\" x2=\"400\" y2=\"1.5\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1\"/><circle cx=\"200\" cy=\"1.5\" r=\"1.5\" fill=\"%s\" fill-opacity=\".85\"/>" % [acc_hx, acc_hx]
+				"destijl_rule":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\"/><rect x=\"0\" width=\"72\" height=\"3\" fill=\"#d42020\"/><rect x=\"210\" width=\"24\" height=\"3\" fill=\"#f5cf1e\"/><rect x=\"340\" width=\"60\" height=\"3\" fill=\"#1c48b8\"/>" % brd_hx
+				"bokashi":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\" fill-opacity=\".45\"/><rect x=\"0\" width=\"12\" height=\"3\" fill=\"#b83226\"/>" % acc_hx
+				"sunbeam":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"2\" fill=\"%s\" fill-opacity=\".28\"/><rect x=\"140\" width=\"120\" height=\"2\" fill=\"#e8b858\" fill-opacity=\".85\"/>" % brd_hx
+				"sacred_arc":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"2\" fill=\"#3e76b8\" fill-opacity=\".42\"/><rect x=\"133\" width=\"134\" height=\"2\" fill=\"#e8926a\" fill-opacity=\".52\"/><rect x=\"267\" width=\"133\" height=\"2\" fill=\"#f2d878\" fill-opacity=\".55\"/>"
+				"aqua_sheen":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\" fill-opacity=\".35\"/><rect width=\"400\" height=\"1\" fill=\"#ffffff\" fill-opacity=\".5\"/>" % acc_hx
+				"clock_plate":
+					bar_h = 4
+					svg_bar = "<rect width=\"400\" height=\"1\" fill=\"%s\" fill-opacity=\".65\"/><rect y=\"3\" width=\"400\" height=\"1\" fill=\"%s\" fill-opacity=\".45\"/>" % [acc_hx, brd_hx]
+				"reed_pen":
+					bar_h = 3
+					svg_bar = "<path d=\"M0 2 Q50 0.5 100 2 T200 2 T300 2 T400 2\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1.4\"/>" % acc_hx
+				"infinity_net":
+					bar_h = 3
+					svg_bar = "<circle cx=\"20\" cy=\"1.5\" r=\"1.2\" fill=\"%s\"/><circle cx=\"60\" cy=\"1.5\" r=\"1.5\" fill=\"%s\"/><circle cx=\"110\" cy=\"1.5\" r=\"1\" fill=\"%s\"/><circle cx=\"170\" cy=\"1.5\" r=\"1.4\" fill=\"%s\"/><circle cx=\"240\" cy=\"1.5\" r=\"1.2\" fill=\"%s\"/><circle cx=\"310\" cy=\"1.5\" r=\"1.5\" fill=\"%s\"/><circle cx=\"370\" cy=\"1.5\" r=\"1\" fill=\"%s\"/>" % [acc_hx, acc_hx, acc_hx, acc_hx, acc_hx, acc_hx, acc_hx]
+			var bar_img := Image.new()
+			if bar_img.load_svg_from_string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"%d\" viewBox=\"0 0 400 %d\">%s</svg>" % [bar_h, bar_h, svg_bar], 1.0) == OK:
+				_theme_accent_bar.custom_minimum_size = Vector2(0, bar_h)
+				_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+				_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+				_theme_accent_bar.texture = ImageTexture.create_from_image(bar_img)
+				_theme_accent_bar.visible = true
+			else:
+				_theme_accent_bar.visible = false
 		else:
 			_theme_accent_bar.visible = false
 	if _theme_charm_box != null:
@@ -4476,127 +4705,277 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 			_theme_charm_box.visible = false
 
 
-func _open_note_context_menu(folder: String, title: String, global_pos: Vector2) -> void:
-	_ctx_folder = folder
-	_ctx_title = title
-	var pin_idx := note_context_menu.get_item_index(1)
-	if pin_idx != -1:
-		note_context_menu.set_item_text(pin_idx, "Unpin" if is_note_pinned(folder, title) else "Pin")
-	note_context_menu.position = Vector2i(global_pos)
-	note_context_menu.reset_size()
-	note_context_menu.popup()
+# ---------------------------------------------------------------- Drag & drop, taps, scrolling
+
+func _build_drag_ghost() -> void:
+	_drag_ghost = PanelContainer.new()
+	_drag_ghost.z_index = 120
+	_drag_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_ghost.visible = false
+	var gs := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	gs.content_margin_left = 10
+	gs.content_margin_right = 14
+	gs.content_margin_top = 8
+	gs.content_margin_bottom = 8
+	_drag_ghost.add_theme_stylebox_override("panel", gs)
+	var h := HBoxContainer.new()
+	h.add_theme_constant_override("separation", 8)
+	h.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_drag_ghost.add_child(h)
+	_drag_ghost_thumb = TextureRect.new()
+	_drag_ghost_thumb.custom_minimum_size = Vector2(42, 56)
+	_drag_ghost_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_drag_ghost_thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_drag_ghost_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(_drag_ghost_thumb)
+	_drag_ghost_icon = UiIcons.make_icon_rect("file_text", 18.0)
+	h.add_child(_drag_ghost_icon)
+	_drag_ghost_label = Label.new()
+	_drag_ghost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(_drag_ghost_label)
+	add_child(_drag_ghost)
 
 
-func _open_folder_context_menu(folder_path: String, global_pos: Vector2) -> void:
-	var clean := sanitize_folder_path(folder_path)
-	if clean == "" or folder_context_menu == null:
+func _press_visual(down: bool) -> void:
+	var c: Variant = _drag_candidate.get("node", null)
+	if c is Control and is_instance_valid(c) and (c is _NoteCard or c is _FolderCard):
+		Motion.press(c, down)
+
+
+func _clear_browser_drag() -> void:
+	if _drag_hold_timer != null:
+		_drag_hold_timer.stop()
+	_press_visual(false)
+	_drag_candidate.clear()
+	_drag_active = false
+	_drag_hold_ready = false
+	_drag_scrolling = false
+	if _drag_ghost != null:
+		_drag_ghost.visible = false
+	if root_drop_zone != null:
+		root_drop_zone.visible = false
+	_set_drag_hover_target(null)
+
+
+func _set_drag_hover_target(target: Control) -> void:
+	if _drag_hover_target == target:
 		return
-	_ctx_target_folder = clean
-	var is_default := (clean == DEFAULT_FOLDER)
-	var sel_idx := folder_context_menu.get_item_index(2)
-	if sel_idx != -1:
-		folder_context_menu.set_item_text(sel_idx, "Deselect" if _selected_folders.has(clean) else "Select")
-	var ren_idx := folder_context_menu.get_item_index(3)
-	if ren_idx != -1:
-		folder_context_menu.set_item_disabled(ren_idx, is_default)
-	var paste_idx := folder_context_menu.get_item_index(6)
-	if paste_idx != -1:
-		folder_context_menu.set_item_disabled(paste_idx, not has_clipboard_items())
-	var del_idx := folder_context_menu.get_item_index(7)
-	if del_idx != -1:
-		folder_context_menu.set_item_disabled(del_idx, is_default)
-	folder_context_menu.position = Vector2i(global_pos)
-	folder_context_menu.reset_size()
-	folder_context_menu.popup()
+	if _drag_hover_target != null and is_instance_valid(_drag_hover_target):
+		if _drag_hover_target.has_method("set_drop_highlight"):
+			_drag_hover_target.set_drop_highlight(false)
+	_drag_hover_target = target
+	if _drag_hover_target != null and is_instance_valid(_drag_hover_target):
+		if _drag_hover_target.has_method("set_drop_highlight"):
+			_drag_hover_target.set_drop_highlight(true)
 
 
-func _on_folder_context_id(id: int) -> void:
-	var fp := _ctx_target_folder
-	if fp == "":
+# A touch on a card or row can still become a tap, a scroll, a drag (after a short hold)
+# or, when held and released in place, its context menu.
+func _begin_drag_candidate(payload: Dictionary, global_pos: Vector2, touch_idx: int) -> void:
+	if not _drag_candidate.is_empty() and touch_idx != -1 and int(_drag_candidate.get("touch_idx", -1)) != touch_idx:
 		return
-	match id:
-		0:
-			_clear_multi_selection(true)
-			_set_selected_folder(fp, true)
-			refresh_dialog(false)
-			if _is_compact_layout and _portrait_folders_open:
-				_portrait_folders_open = false
-				_update_responsive_layout()
-		1:
-			prompt_user("New Subfolder in \"%s\":" % fp, "Subfolder", func(nname: String):
-				create_folder(fp, nname)
-			)
-		2:
-			if not _multi_select_mode:
-				_toggle_multi_select_mode(true)
-			_handle_folder_multi_select_click(fp)
-		3:
-			if fp != DEFAULT_FOLDER:
-				prompt_user("Rename Folder:", fp.get_file(), func(new_name: String):
-					rename_folder(fp, new_name)
-				)
-		4:
-			copy_folder(fp)
-		5:
-			var dup := duplicate_folder(fp)
-			if dup != "":
-				show_status_message("Duplicated folder as \"%s\"" % dup.get_file())
-		6:
-			paste_clipboard(fp)
-		7:
-			if fp != DEFAULT_FOLDER:
-				delete_folder(fp)
+	_clear_browser_drag()
+	_drag_candidate = payload.duplicate()
+	_drag_candidate["start_pos"] = global_pos
+	_drag_candidate["cur_pos"] = global_pos
+	_drag_candidate["touch_idx"] = touch_idx
+	var in_tree: bool = payload.get("type", "") == "smart" or (payload.get("type", "") == "folder" and not payload.get("from_grid", false))
+	var sc: Node = _tree_scroller if in_tree else _grid_scroller
+	_drag_candidate["scroller"] = sc
+	_drag_candidate["stops_fling"] = sc.is_flinging()
+	sc.track_begin(global_pos)
+	# With a mouse a row can be dragged at once; a finger needs to be able to scroll first.
+	var needs_hold: bool = touch_idx != -1 or not in_tree
+	_drag_candidate["needs_hold"] = needs_hold
+	_drag_hold_ready = not needs_hold
+	if not _drag_candidate["stops_fling"]:
+		_press_visual(true)
+	if needs_hold and payload.get("type", "") != "smart":
+		_drag_hold_timer.start(NOTE_DRAG_HOLD_SEC)
 
 
-func _open_grid_context_menu() -> void:
-	var paste_idx := grid_context_menu.get_item_index(1)
-	if paste_idx != -1:
-		grid_context_menu.set_item_disabled(paste_idx, not has_clipboard_items())
-	grid_context_menu.position = Vector2i(get_global_mouse_position())
-	grid_context_menu.reset_size()
-	grid_context_menu.popup()
-
-
-func _on_note_context_id(id: int) -> void:
-	var f := _ctx_folder
-	var t := _ctx_title
-	if f == "" or t == "":
+func _activate_browser_drag(global_pos: Vector2) -> void:
+	if _drag_active or _drag_candidate.is_empty():
 		return
-	match id:
-		0:
-			close_manager(true)
-			mark_note_opened(f, t)
-			note_opened.emit(f, t)
-		1:
-			toggle_note_pin(f, t)
-		2:
-			prompt_user("Rename Note:", t, func(new_name: String):
-				rename_note(f, t, new_name)
-			)
-		3:
-			copy_note(f, t)
-		4:
-			duplicate_note(f, t)
-		5:
-			delete_note(f, t)
+	var dtype := str(_drag_candidate.get("type", ""))
+	if dtype in ["background", "smart"] or (dtype == "folder" and str(_drag_candidate.get("path", "")) == DEFAULT_FOLDER):
+		return
+	_drag_active = true
+	var total := _selected_notes.size() + _selected_folders.size()
+	var grabbed_selected := false
+	if dtype == "note":
+		grabbed_selected = _selected_notes.has(_note_key(_drag_candidate["folder"], _drag_candidate["title"]))
+	else:
+		grabbed_selected = _selected_folders.has(_drag_candidate["path"])
+	if grabbed_selected and total > 1:
+		dtype = "bulk"
+		_drag_candidate["type"] = "bulk"
+		_drag_candidate["folders"] = _selected_folders.keys()
+		_drag_candidate["notes"] = _selected_notes.keys()
+	var thumb: Variant = _drag_candidate.get("thumb", null)
+	_drag_ghost_thumb.texture = thumb if thumb is Texture2D else null
+	_drag_ghost_thumb.visible = _drag_ghost_thumb.texture != null
+	_drag_ghost_icon.visible = not _drag_ghost_thumb.visible
+	_drag_ghost_icon.texture = UiIcons.get_icon("file_text" if dtype == "note" else "folder", 18.0)
+	match dtype:
+		"bulk":
+			_drag_ghost_label.text = "%d items" % total
+		"note":
+			_drag_ghost_label.text = str(_drag_candidate.get("title", ""))
+		_:
+			_drag_ghost_label.text = str(_drag_candidate.get("path", "")).get_file()
+	_press_visual(false)
+	_drag_ghost.reset_size()
+	_drag_ghost.position = global_pos + Vector2(14, -30)
+	_drag_ghost.visible = true
+	Motion.pop_in(_drag_ghost)
+	if _is_compact_layout and not _portrait_folders_open:
+		_portrait_folders_open = true
+		_update_responsive_layout()
+	root_drop_zone.visible = _can_accept_browser_drop(root_drop_zone, _drag_candidate)
 
 
-func _on_grid_context_id(id: int) -> void:
-	match id:
-		0:
-			prompt_user("New Note Name:", "Untitled Note", func(nname: String):
-				var clean := sanitize_name(nname)
-				var dst_nb := selected_manager_notebook
-				ensure_note_created(dst_nb, clean)
-				close_manager(true)
-				new_note_created.emit(dst_nb, clean)
-				local_files_changed.emit()
-			)
-		1:
-			paste_clipboard(selected_manager_notebook)
-		2:
-			_on_import_pdf_as_note_pressed()
+func _on_drag_hold_timeout() -> void:
+	if _drag_candidate.is_empty() or _drag_scrolling or _drag_active:
+		return
+	var cur_pos: Vector2 = _drag_candidate.get("cur_pos", Vector2.ZERO)
+	var start_pos: Vector2 = _drag_candidate.get("start_pos", cur_pos)
+	if cur_pos.distance_to(start_pos) > DRAG_THRESHOLD_PX:
+		return
+	_drag_hold_ready = true
+	Motion.buzz(12)
 
+
+func _can_accept_browser_drop(target: Control, payload: Dictionary) -> bool:
+	if target == null or not is_instance_valid(target) or payload.is_empty():
+		return false
+	var dtype := str(payload.get("type", ""))
+	var folders: Array = [payload["path"]] if dtype == "folder" else payload.get("folders", [])
+	var notes: Array = [_note_key(payload["folder"], payload["title"])] if dtype == "note" else payload.get("notes", [])
+	if target == root_drop_zone:
+		return notes.is_empty() and folders.any(func(f): return str(f).contains("/"))
+	if not (target is _FolderRow or target is _FolderCard):
+		return false
+	var dst: String = target.folder_path
+	for f in folders:
+		if dst == f or dst.begins_with(str(f) + "/"):
+			return false
+	if dtype == "folder":
+		return str(payload["path"]).get_base_dir() != dst
+	return not folders.is_empty() or notes.any(func(k): return str(k).get_base_dir() != dst)
+
+
+func _find_browser_drop_target(global_pos: Vector2, payload: Dictionary) -> Control:
+	var cands: Array = [root_drop_zone] if root_drop_zone.visible else []
+	if _left_panel.visible:
+		cands.append_array(_folder_rows)
+	cands.append_array(_folder_cards)
+	for c in cands:
+		if is_instance_valid(c) and (c as Control).is_visible_in_tree() and (c as Control).get_global_rect().has_point(global_pos):
+			if _can_accept_browser_drop(c, payload):
+				return c
+	return null
+
+
+func _update_browser_drag(global_pos: Vector2) -> void:
+	_drag_candidate["cur_pos"] = global_pos
+	var start_pos: Vector2 = _drag_candidate.get("start_pos", global_pos)
+	if not _drag_active:
+		if not _drag_hold_ready:
+			if not _drag_scrolling and global_pos.distance_to(start_pos) >= DRAG_THRESHOLD_PX:
+				_drag_hold_timer.stop()
+				_drag_scrolling = true
+				_press_visual(false)
+			if _drag_scrolling:
+				_drag_candidate["scroller"].track(global_pos)
+				get_viewport().set_input_as_handled()
+			return
+		if global_pos.distance_to(start_pos) < DRAG_THRESHOLD_PX:
+			return
+		_activate_browser_drag(global_pos)
+		if not _drag_active:
+			return
+	_drag_ghost.position = global_pos + Vector2(14, -30)
+	_set_drag_hover_target(_find_browser_drop_target(global_pos, _drag_candidate))
+	# Near the top or bottom edge the list under the finger scrolls along.
+	for sc: ScrollContainer in [_tree_scroll, notes_scroll]:
+		var r := sc.get_global_rect()
+		if sc.is_visible_in_tree() and r.has_point(global_pos):
+			if global_pos.y < r.position.y + 44.0:
+				sc.scroll_vertical -= 9
+			elif global_pos.y > r.end.y - 44.0:
+				sc.scroll_vertical += 9
+	get_viewport().set_input_as_handled()
+
+
+func _finish_browser_drag(global_pos: Vector2) -> void:
+	var payload := _drag_candidate.duplicate()
+	var was_active := _drag_active
+	var was_scrolling := _drag_scrolling
+	var was_held := _drag_hold_ready and bool(payload.get("needs_hold", false))
+	var target := _find_browser_drop_target(global_pos, payload) if was_active else null
+	_clear_browser_drag()
+	if payload.is_empty():
+		return
+	if was_scrolling:
+		payload["scroller"].release()
+		get_viewport().set_input_as_handled()
+		return
+	if bool(payload.get("stops_fling", false)) and not was_active:
+		return
+	var dtype := str(payload.get("type", ""))
+	if was_active:
+		get_viewport().set_input_as_handled()
+		_close_portrait_sidebar()
+		if target == null:
+			return
+		var dst: String = "" if target == root_drop_zone else target.folder_path
+		if dtype == "folder":
+			move_folder(str(payload["path"]), dst)
+		elif dtype == "note":
+			_move_mixed_selection_to(dst, [], [_note_key(payload["folder"], payload["title"])])
+		else:
+			_move_mixed_selection_to(dst, payload["folders"], payload["notes"])
+		return
+	if was_held:
+		match dtype:
+			"note":
+				_open_note_context_menu(payload["folder"], payload["title"], Rect2(global_pos, Vector2.ZERO))
+			"folder":
+				_open_folder_context_menu(payload["path"], Rect2(global_pos, Vector2.ZERO))
+			"background":
+				_open_grid_context_menu(global_pos)
+		return
+
+	var ctrl := Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)
+	var shift := Input.is_key_pressed(KEY_SHIFT)
+	match dtype:
+		"note":
+			if _multi_select_mode or ctrl or shift:
+				_handle_note_multi_select_click(_note_key(payload["folder"], payload["title"]), shift)
+			else:
+				_clear_multi_selection(true)
+				_open_note(payload["folder"], payload["title"])
+		"folder":
+			if _multi_select_mode or ctrl:
+				_handle_folder_multi_select_click(payload["path"])
+			else:
+				_open_folder(payload["path"])
+				_close_portrait_sidebar()
+		"smart":
+			_set_view(payload["view"])
+			_close_portrait_sidebar()
+		"background":
+			if _search_edit.has_focus():
+				_search_edit.release_focus()
+
+
+func _to_screen(p: Vector2) -> Vector2:
+	var w := get_window()
+	return p if w == null or w.gui_embed_subwindows else get_viewport().get_screen_transform() * p
+
+
+# ---------------------------------------------------------------- Layout
 
 func _update_responsive_layout() -> void:
 	if _left_panel == null or _right_panel == null:
@@ -4609,52 +4988,45 @@ func _update_responsive_layout() -> void:
 	if not compact:
 		_portrait_folders_open = false
 
-	if _btn_toggle_folders != null:
-		_btn_toggle_folders.visible = compact
-		UiIcons.apply_button_icon(_btn_toggle_folders, "arrow_left" if _portrait_folders_open else "folder", 15.0, "Notes" if _portrait_folders_open else "Folders")
+	var top_pad := 8.0 if compact else 14.0
+	if OS.get_name() in ["iOS", "Android"]:
+		var win := get_window()
+		var sf := win.content_scale_factor if win != null else 1.0
+		top_pad += maxf(0.0, float(DisplayServer.get_display_safe_area().position.y) / maxf(1.0, sf))
+	var h_pad := 8.0 if compact else 16.0
+	_modal_card_style.content_margin_left = h_pad
+	_modal_card_style.content_margin_right = h_pad
+	_modal_card_style.content_margin_top = top_pad
+	_modal_card_style.content_margin_bottom = h_pad
+	var rp := 10.0 if compact else 16.0
+	_right_panel_style.set_content_margin_all(rp)
 
-	if _modal_card_style != null:
-		var top_pad := 8.0 if compact else 14.0
-		if OS.get_name() in ["iOS", "Android"]:
-			var win := get_window()
-			var sf := win.content_scale_factor if win != null else 1.0
-			var safe := DisplayServer.get_display_safe_area()
-			var inset := float(safe.position.y) / maxf(1.0, sf)
-			if inset > 0.0:
-				top_pad += inset
-		var h_pad := 8.0 if compact else 18.0
-		_modal_card_style.content_margin_left = h_pad
-		_modal_card_style.content_margin_right = h_pad
-		_modal_card_style.content_margin_top = top_pad
-		_modal_card_style.content_margin_bottom = 8.0 if compact else 14.0
-
-	if _right_panel_style != null:
-		var rp_h := 8.0 if compact else 14.0
-		var rp_v := 8.0 if compact else 12.0
-		_right_panel_style.content_margin_left = rp_h
-		_right_panel_style.content_margin_right = rp_h
-		_right_panel_style.content_margin_top = rp_v
-		_right_panel_style.content_margin_bottom = rp_v
+	# Narrow windows and split screen: search gets its own row, buttons keep only the icon.
+	var narrow := sz.x < 900.0
+	var want_parent := _header_second if narrow else _header_row
+	if _search_box.get_parent() != want_parent:
+		_search_box.get_parent().remove_child(_search_box)
+		want_parent.add_child(_search_box)
+		if want_parent == _header_row:
+			_header_row.move_child(_search_box, _btn_sync_manager.get_index())
+	_header_second.visible = narrow
+	_search_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL if narrow else Control.SIZE_SHRINK_END
+	_search_box.custom_minimum_size.x = 0.0 if narrow else clampf(sz.x * 0.27, 240.0, 420.0)
+	btn_select_mode.text = "" if narrow else "Select"
+	btn_select_mode.custom_minimum_size.x = TOUCH if narrow else 94.0
+	_btn_new.text = "" if sz.x < 560.0 else "New Note"
+	_btn_new.custom_minimum_size.x = TOUCH if sz.x < 560.0 else 124.0
 
 	if compact:
 		_left_panel.custom_minimum_size.x = 0.0
 		_left_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_left_panel.visible = _portrait_folders_open
 		_right_panel.visible = not _portrait_folders_open
-		if _hint_lbl != null:
-			_hint_lbl.visible = false
-		if _header_title_lbl != null:
-			_header_title_lbl.text = "Notes"
 	else:
-		_left_panel.custom_minimum_size.x = 210.0
+		_left_panel.custom_minimum_size.x = 220.0
 		_left_panel.size_flags_horizontal = Control.SIZE_FILL
-		_left_panel.visible = true
+		_left_panel.visible = not bool(_meta.get("sidebar_hidden", false))
 		_right_panel.visible = true
-		if _hint_lbl != null:
-			_hint_lbl.visible = true
-		if _header_title_lbl != null:
-			_header_title_lbl.text = "Notes Browser"
-
 	_update_grid_columns()
 
 
@@ -4663,135 +5035,161 @@ func _update_grid_columns() -> void:
 		return
 	var avail := notes_scroll.size.x
 	if avail <= 10.0:
-		avail = (size.x - 32.0) if (size.x > 10.0 and _is_compact_layout) else 900.0
-	var cols := 2
-	var card_w := 210.0
-	if avail < 480.0:
-		cols = 2
-		notes_grid.add_theme_constant_override("h_separation", 8)
-		notes_grid.add_theme_constant_override("v_separation", 8)
-		card_w = clampf(floor((avail - 20.0) / 2.0), 120.0, 210.0)
-	else:
-		notes_grid.add_theme_constant_override("h_separation", 14)
-		notes_grid.add_theme_constant_override("v_separation", 14)
-		cols = maxi(2, int(floor((avail - 16.0) / 224.0)))
-		card_w = 210.0
+		avail = maxf(300.0, size.x - (32.0 if _is_compact_layout else 320.0))
+	avail -= 14.0       # scroll bar
+	var layout := _get_layout()
+	var gap := 10.0 if avail < 480.0 else 18.0
+	var want := (214.0 if layout == "large" else 146.0) * Tuning.nb_size
+	var cols := maxi(1 if Tuning.nb_size > 1.25 else (2 if layout == "large" else 3), int(floor((avail + gap) / (want + gap))))
+	if layout == "list":
+		cols = 1
+		gap = 4.0
+	# Cards share the whole width, so there is never a ragged gap on the right.
+	var card_w := floorf((avail - gap * float(cols - 1)) / float(cols))
+	if layout != "list":
+		card_w = minf(card_w, want * 1.35)
 	notes_grid.columns = cols
+	notes_grid.add_theme_constant_override("h_separation", int(gap))
+	notes_grid.add_theme_constant_override("v_separation", int(gap))
+	for pg: GridContainer in _part_grids:
+		pg.columns = cols
+		pg.add_theme_constant_override("h_separation", int(gap))
+		pg.add_theme_constant_override("v_separation", int(gap))
+	var fcols := maxi(2, int(floor((avail + 10.0) / 232.0)))
+	_folders_grid.columns = fcols
+	_folders_grid.add_theme_constant_override("h_separation", 10)
+	_folders_grid.add_theme_constant_override("v_separation", 10)
+	var fw := floorf((avail - 10.0 * float(fcols - 1)) / float(fcols))
+	for fc in _folder_cards:
+		if is_instance_valid(fc):
+			fc.custom_minimum_size.x = minf(fw, 320.0)
 	if not is_equal_approx(_current_card_w, card_w):
 		_current_card_w = card_w
-		for fc in _folder_cards:
-			if is_instance_valid(fc):
-				(fc as _FolderCard).apply_card_width(card_w)
-		for nc in _card_by_title.values():
+		for nc in _card_by_key.values():
 			if is_instance_valid(nc):
-				(nc as _NoteCard).apply_card_width(card_w)
+				nc.apply_card_width(card_w)
+	var ts := _NoteCard.thumb_size(card_w, layout)
+	_thumb_mat.set_shader_parameter("sz", ts)
+	# Lower ones show only the top of the page.
+	_thumb_mat.set_shader_parameter("part", clampf(ts.y / ts.x * float(PREVIEW_W) / float(PREVIEW_H), 0.1, 1.0))
+	_on_grid_scrolled()
+
+
+# Only cards near the visible part hold a preview; the rest give theirs back. Memory use then
+# depends on the size of the screen and not on the number of notes.
+func _on_grid_scrolled() -> void:
+	if not visible or notes_grid == null:
+		return
+	if _preview_scroll == -1:
+		_preview_scroll = 1
+		_update_visible_previews.call_deferred()
+
+
+func _update_visible_previews() -> void:
+	_preview_scroll = -1
+	if not visible:
+		return
+	var h := maxf(200.0, notes_scroll.size.y)
+	var top := float(notes_scroll.scroll_vertical) - (0.0 if _parts_on else notes_grid.position.y)
+	for card: _NoteCard in _card_by_key.values():
+		if not is_instance_valid(card):
+			continue
+		var y := card.position.y
+		if _parts_on:
+			y += (card.get_parent() as Control).position.y + _parts_box.position.y
+		var near := y + card.size.y > top - h * 0.6 and y < top + h * 1.6
+		if near and not card.wants_preview:
+			card.wants_preview = true
+			card.set_preview_texture(request_card_preview(card.folder_path, card.note_title, card, true))
+		elif card.wants_preview and (y + card.size.y < top - h * 2.0 or y > top + h * 3.0):
+			card.wants_preview = false
+			card.set_preview_texture(_get_preview_placeholder())
+			_preview_card_map.erase(get_note_path(card.folder_path, card.note_title))
+	_update_preview_process_state()
+
+
+func _needs_more_cards() -> bool:
+	if _pending_card_infos.is_empty():
+		return false
+	var box: Control = _parts_box if _parts_on else notes_grid
+	return box.position.y + box.size.y < float(notes_scroll.scroll_vertical) + notes_scroll.size.y * 3.0
 
 
 func _sync_paste_button() -> void:
-	var can_paste := has_clipboard_items()
-	if root_drop_zone != null and root_drop_zone.has_method("set_paste_available"):
-		root_drop_zone.set_paste_available(has_copied_folder())
-	if btn_paste_note == null:
-		return
-	btn_paste_note.disabled = not can_paste
-	if can_paste:
-		var fc := 0
-		var nc := 0
-		var single_name := ""
-		for item in _clipboard_items:
-			var t := str(item.get("type", ""))
-			if t == "folder":
-				var p := str(item.get("path", ""))
-				if p != "" and DirAccess.dir_exists_absolute(get_folder_dir(p)):
-					fc += 1
-					single_name = p.get_file()
-			elif t == "note":
-				var nf := str(item.get("folder", ""))
-				var nt := str(item.get("title", ""))
-				if nf != "" and nt != "" and FileAccess.file_exists(get_note_path(nf, nt)):
-					nc += 1
-					single_name = nt
-		if fc == 0 and nc == 0 and not _clipboard_note.is_empty():
-			nc = 1
-			single_name = str(_clipboard_note.get("title", ""))
-		if fc + nc == 1:
-			var kind := "folder" if fc == 1 else "note"
-			btn_paste_note.tooltip_text = "Paste %s \"%s\" into %s (Ctrl+V)" % [kind, single_name, selected_manager_notebook]
-		elif fc > 0 and nc > 0:
-			btn_paste_note.tooltip_text = "Paste %d folder(s) & %d note(s) into %s (Ctrl+V)" % [fc, nc, selected_manager_notebook]
-		elif fc > 0:
-			btn_paste_note.tooltip_text = "Paste %d folder(s) into %s (Ctrl+V)" % [fc, selected_manager_notebook]
-		else:
-			btn_paste_note.tooltip_text = "Paste %d note(s) into %s (Ctrl+V)" % [nc, selected_manager_notebook]
-	else:
-		btn_paste_note.tooltip_text = "Copy a note or folder first to paste it"
+	pass   # The menus look at the clipboard when they open.
 
+
+# ---------------------------------------------------------------- Dialog
 
 func _build_prompt_popup() -> void:
+	_prompt_dim = ColorRect.new()
+	_prompt_dim.color = Color(0, 0, 0, 0.38)
+	_prompt_dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_prompt_dim.visible = false
+	_prompt_dim.z_index = 70
+	_prompt_dim.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed:
+			_hide_prompt_popup()
+	)
+	add_child(_prompt_dim)
 	prompt_popup = PanelContainer.new()
-	prompt_popup.custom_minimum_size = Vector2(340, 120)
-	prompt_popup.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	prompt_popup.custom_minimum_size = Vector2(380, 0)
 	prompt_popup.visible = false
-
-	var p_style := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	p_style.bg_color = Color(0.18, 0.20, 0.25, 0.99)
-	p_style.border_color = Color(0.35, 0.45, 0.65, 0.9)
-	p_style.border_width_left = 1
-	p_style.border_width_right = 1
-	p_style.border_width_top = 1
-	p_style.border_width_bottom = 1
-	p_style.corner_radius_top_left = 10
-	p_style.corner_radius_top_right = 10
-	p_style.corner_radius_bottom_left = 10
-	p_style.corner_radius_bottom_right = 10
-	p_style.content_margin_left = 14
-	p_style.content_margin_right = 14
-	p_style.content_margin_top = 12
-	p_style.content_margin_bottom = 12
-	prompt_popup.add_theme_stylebox_override("panel", p_style)
+	prompt_popup.z_index = 71
+	var st := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+	st.set_content_margin_all(18)
+	prompt_popup.add_theme_stylebox_override("panel", st)
 	add_child(prompt_popup)
+	Motion.attach_popup(prompt_popup)
 
 	var pv := VBoxContainer.new()
-	pv.add_theme_constant_override("separation", 8)
+	pv.add_theme_constant_override("separation", 12)
 	prompt_popup.add_child(pv)
-
 	lbl_prompt_title = Label.new()
-	lbl_prompt_title.text = "Enter Name:"
+	lbl_prompt_title.add_theme_font_size_override("font_size", 18)
 	pv.add_child(lbl_prompt_title)
-
+	_prompt_text = Label.new()
+	_prompt_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_prompt_text.modulate.a = 0.75
+	_prompt_text.add_theme_font_size_override("font_size", 14)
+	pv.add_child(_prompt_text)
 	prompt_line_edit = LineEdit.new()
+	prompt_line_edit.custom_minimum_size = Vector2(0, 44)
+	prompt_line_edit.clear_button_enabled = true
+	prompt_line_edit.text_submitted.connect(func(_t: String): _confirm_prompt())
+	prompt_line_edit.text_changed.connect(func(t: String): _prompt_ok.disabled = t.strip_edges() == "")
 	pv.add_child(prompt_line_edit)
-
-	prompt_line_edit.text_submitted.connect(func(text: String):
-		var val := text.strip_edges()
-		_hide_prompt_popup()
-		if val != "" and prompt_action_callable.is_valid():
-			prompt_action_callable.call(val)
-	)
-
 	var btns := HBoxContainer.new()
 	btns.alignment = BoxContainer.ALIGNMENT_END
+	btns.add_theme_constant_override("separation", 8)
 	pv.add_child(btns)
-
 	var b_cancel := Button.new()
 	b_cancel.text = "Cancel"
-	b_cancel.pressed.connect(func(): _hide_prompt_popup())
+	b_cancel.custom_minimum_size = Vector2(92, 44)
+	b_cancel.focus_mode = Control.FOCUS_NONE
+	b_cancel.pressed.connect(_hide_prompt_popup)
 	btns.add_child(b_cancel)
+	_prompt_ok = Button.new()
+	_prompt_ok.custom_minimum_size = Vector2(108, 44)
+	_prompt_ok.focus_mode = Control.FOCUS_NONE
+	_prompt_ok.pressed.connect(_confirm_prompt)
+	btns.add_child(_prompt_ok)
 
-	var b_ok := Button.new()
-	b_ok.text = "OK"
-	b_ok.pressed.connect(func():
-		var val := prompt_line_edit.text.strip_edges()
-		_hide_prompt_popup()
-		if val != "" and prompt_action_callable.is_valid():
-			prompt_action_callable.call(val)
-	)
-	btns.add_child(b_ok)
+
+func _confirm_prompt() -> void:
+	var val := prompt_line_edit.text.strip_edges()
+	if prompt_line_edit.visible and val == "":
+		return
+	var cb := prompt_action_callable
+	_hide_prompt_popup()
+	if cb.is_valid():
+		cb.call(val)
 
 
 func _hide_prompt_popup() -> void:
 	if prompt_popup != null:
 		prompt_popup.visible = false
+		_prompt_dim.visible = false
 	if prompt_line_edit != null and prompt_line_edit.has_focus():
 		prompt_line_edit.release_focus()
 	_update_preview_process_state()
@@ -4827,83 +5225,109 @@ func _update_prompt_popup_position() -> void:
 	prompt_popup.position = Vector2(target_x, target_y)
 
 
-func prompt_user(dialog_title: String, default_text: String, on_confirm: Callable) -> void:
+func prompt_user(dialog_title: String, default_text: String, on_confirm: Callable, ok_text := "OK", placeholder := "") -> void:
 	_ensure_ui_built()
-	if lbl_prompt_title != null:
-		lbl_prompt_title.text = dialog_title
-	if prompt_line_edit != null:
-		prompt_line_edit.text = default_text
+	lbl_prompt_title.text = dialog_title.trim_suffix(":")
+	_prompt_text.visible = false
+	prompt_line_edit.visible = true
+	prompt_line_edit.text = default_text
+	prompt_line_edit.placeholder_text = placeholder
+	_prompt_ok.text = ok_text
+	_prompt_ok.disabled = default_text.strip_edges() == ""
 	prompt_action_callable = on_confirm
+	_show_prompt()
+	prompt_line_edit.grab_focus()
+	prompt_line_edit.select_all()
+
+
+func confirm_user(dialog_title: String, text: String, ok_text: String, on_confirm: Callable) -> void:
+	_ensure_ui_built()
+	lbl_prompt_title.text = dialog_title
+	_prompt_text.text = text
+	_prompt_text.visible = true
+	prompt_line_edit.visible = false
+	_prompt_ok.text = ok_text
+	_prompt_ok.disabled = false
+	prompt_action_callable = func(_v: String): on_confirm.call()
+	_show_prompt()
+
+
+func _show_prompt() -> void:
+	_prompt_dim.visible = true
+	Motion.fade_in(_prompt_dim, Motion.QUICK)
 	prompt_popup.visible = true
 	prompt_popup.reset_size()
 	_update_prompt_popup_position()
 	call_deferred("_update_prompt_popup_position")
 	_update_preview_process_state()
-	prompt_line_edit.grab_focus()
-	prompt_line_edit.select_all()
 
 
-# ---------------------------------------------------------------- Multi-Select Helpers
+# ---------------------------------------------------------------- Selecting several items
+# Selected notes are stored by key ("folder/title"), so a selection also works in views
+# that show notes from several folders.
+
+func _key_folder(key: String) -> String:
+	return key.get_base_dir()
+
+
+func _notes_by_folder(keys: Array) -> Dictionary:
+	var out := {}
+	for k in keys:
+		var f := _key_folder(str(k))
+		if not out.has(f):
+			out[f] = []
+		out[f].append(str(k).get_file())
+	return out
+
 
 func _toggle_multi_select_mode(enabled: bool) -> void:
 	_multi_select_mode = enabled
-	if btn_select_mode != null and btn_select_mode.button_pressed != enabled:
+	if btn_select_mode != null:
 		btn_select_mode.set_pressed_no_signal(enabled)
 	if not enabled:
 		_clear_multi_selection(false)
+	_sync_select_marks()
 	_update_bulk_action_bar()
+
+
+func _sync_select_marks() -> void:
+	for k in _card_by_key:
+		if is_instance_valid(_card_by_key[k]):
+			_card_by_key[k].set_select_state(_multi_select_mode, _selected_notes.has(k))
+	for f in _folder_card_by_path:
+		if is_instance_valid(_folder_card_by_path[f]):
+			_folder_card_by_path[f].set_select_state(_multi_select_mode, _selected_folders.has(f))
+	for f in _folder_row_by_path:
+		if is_instance_valid(_folder_row_by_path[f]):
+			_folder_row_by_path[f].set_multi_selected(_selected_folders.has(f))
 
 
 func _clear_multi_selection(exit_mode: bool = false) -> void:
 	if exit_mode:
 		_multi_select_mode = false
-		if btn_select_mode != null and btn_select_mode.button_pressed:
+		if btn_select_mode != null:
 			btn_select_mode.set_pressed_no_signal(false)
-	_last_selected_note_title = ""
-	if not _selected_notes.is_empty():
-		var prev_keys := _selected_notes.keys()
-		_selected_notes.clear()
-		for t in prev_keys:
-			var c = _card_by_title.get(t, null)
-			if is_instance_valid(c):
-				c.set_selected(false)
-	if not _selected_folders.is_empty():
-		var prev_f := _selected_folders.keys()
-		_selected_folders.clear()
-		for fp in prev_f:
-			var fc = _folder_card_by_path.get(fp, null)
-			if is_instance_valid(fc):
-				fc.set_selected(false)
-			var fr = _folder_row_by_path.get(fp, null)
-			if is_instance_valid(fr):
-				fr.set_multi_selected(false)
+	_last_selected_note_key = ""
+	_selected_notes.clear()
+	_selected_folders.clear()
+	_sync_select_marks()
 	_update_bulk_action_bar()
 
 
-func _handle_note_multi_select_click(title: String, shift_range: bool) -> void:
-	if shift_range and _last_selected_note_title != "" and _displayed_note_titles.has(_last_selected_note_title) and _displayed_note_titles.has(title):
-		var i0 := _displayed_note_titles.find(_last_selected_note_title)
-		var i1 := _displayed_note_titles.find(title)
-		var a := mini(i0, i1)
-		var b := maxi(i0, i1)
-		for idx in range(a, b + 1):
-			var rt := _displayed_note_titles[idx]
-			_selected_notes[rt] = true
-			var c = _card_by_title.get(rt, null)
-			if is_instance_valid(c):
-				c.set_selected(true)
+func _handle_note_multi_select_click(key: String, shift_range: bool) -> void:
+	_multi_select_mode = true
+	btn_select_mode.set_pressed_no_signal(true)
+	var i0 := _displayed_note_keys.find(_last_selected_note_key)
+	var i1 := _displayed_note_keys.find(key)
+	if shift_range and i0 != -1 and i1 != -1:
+		for idx in range(mini(i0, i1), maxi(i0, i1) + 1):
+			_selected_notes[_displayed_note_keys[idx]] = true
+	elif _selected_notes.has(key):
+		_selected_notes.erase(key)
 	else:
-		if _selected_notes.has(title):
-			_selected_notes.erase(title)
-			var c = _card_by_title.get(title, null)
-			if is_instance_valid(c):
-				c.set_selected(false)
-		else:
-			_selected_notes[title] = true
-			var c = _card_by_title.get(title, null)
-			if is_instance_valid(c):
-				c.set_selected(true)
-		_last_selected_note_title = title
+		_selected_notes[key] = true
+	_last_selected_note_key = key
+	_sync_select_marks()
 	_update_bulk_action_bar()
 
 
@@ -4911,260 +5335,332 @@ func _handle_folder_multi_select_click(folder_path: String) -> void:
 	var clean := sanitize_folder_path(folder_path)
 	if clean == "":
 		return
+	_multi_select_mode = true
+	btn_select_mode.set_pressed_no_signal(true)
 	if _selected_folders.has(clean):
 		_selected_folders.erase(clean)
-		var fc = _folder_card_by_path.get(clean, null)
-		if is_instance_valid(fc):
-			fc.set_selected(false)
-		var fr = _folder_row_by_path.get(clean, null)
-		if is_instance_valid(fr):
-			fr.set_multi_selected(false)
 	else:
 		_selected_folders[clean] = true
-		var fc = _folder_card_by_path.get(clean, null)
-		if is_instance_valid(fc):
-			fc.set_selected(true)
-		var fr = _folder_row_by_path.get(clean, null)
-		if is_instance_valid(fr):
-			fr.set_multi_selected(true)
+	_sync_select_marks()
 	_update_bulk_action_bar()
 
 
+func _all_selected() -> bool:
+	if _displayed_note_keys.is_empty() and _displayed_subfolders.is_empty():
+		return false
+	return _displayed_note_keys.all(func(k): return _selected_notes.has(k)) and _displayed_subfolders.all(func(f): return _selected_folders.has(f))
+
+
 func _on_bulk_select_all_pressed() -> void:
-	if _displayed_note_titles.is_empty() and _displayed_subfolders.is_empty():
-		return
-	var all_notes := true
-	for t in _displayed_note_titles:
-		if not _selected_notes.has(t):
-			all_notes = false
-			break
-	var all_folders := true
-	for fp in _displayed_subfolders:
-		if not _selected_folders.has(fp):
-			all_folders = false
-			break
-	if all_notes and all_folders:
+	if _all_selected():
 		_clear_multi_selection(false)
 		return
 	for fp in _displayed_subfolders:
 		_selected_folders[fp] = true
-		var fc = _folder_card_by_path.get(fp, null)
-		if is_instance_valid(fc):
-			fc.set_selected(true)
-		var fr = _folder_row_by_path.get(fp, null)
-		if is_instance_valid(fr):
-			fr.set_multi_selected(true)
-	for t in _displayed_note_titles:
-		_selected_notes[t] = true
-		var c = _card_by_title.get(t, null)
-		if is_instance_valid(c):
-			c.set_selected(true)
+	for k in _displayed_note_keys:
+		_selected_notes[k] = true
+	_sync_select_marks()
 	_update_bulk_action_bar()
+
+
+static func _count_text(folders: int, notes: int) -> String:
+	var parts := PackedStringArray()
+	if folders > 0:
+		parts.append("%d folder%s" % [folders, "" if folders == 1 else "s"])
+	if notes > 0:
+		parts.append("%d note%s" % [notes, "" if notes == 1 else "s"])
+	return " and ".join(parts)
 
 
 func _update_bulk_action_bar() -> void:
 	if bulk_action_bar == null:
 		return
-	var f_cnt := _selected_folders.size()
-	var n_cnt := _selected_notes.size()
-	var total := f_cnt + n_cnt
-	var show_bar := _multi_select_mode or total > 0
-	bulk_action_bar.visible = show_bar
-	if not show_bar:
+	var n := _selected_notes.size()
+	var f := _selected_folders.size()
+	var was := bulk_action_bar.visible
+	bulk_action_bar.visible = _multi_select_mode or n + f > 0
+	if not bulk_action_bar.visible:
 		return
-	if total == 0:
-		lbl_bulk_count.text = "Tap folders or notes to select"
-	elif f_cnt > 0 and n_cnt > 0:
-		lbl_bulk_count.text = "%d folder(s), %d note(s) selected" % [f_cnt, n_cnt]
-	elif f_cnt > 0:
-		lbl_bulk_count.text = "%d folder(s) selected" % f_cnt
-	else:
-		lbl_bulk_count.text = "%d note(s) selected" % n_cnt
-	var deletable_f := 0
-	for fp in _selected_folders.keys():
-		if str(fp) != DEFAULT_FOLDER:
-			deletable_f += 1
-	if btn_bulk_all != null:
-		var has_items := (not _displayed_note_titles.is_empty() or not _displayed_subfolders.is_empty())
-		var all_sel := has_items
-		for t in _displayed_note_titles:
-			if not _selected_notes.has(t):
-				all_sel = false
-				break
-		if all_sel:
-			for fp in _displayed_subfolders:
-				if not _selected_folders.has(fp):
-					all_sel = false
-					break
-		btn_bulk_all.text = "Clear" if all_sel else "Select All"
-	if btn_bulk_copy != null:
-		btn_bulk_copy.disabled = (total == 0)
-	if btn_bulk_duplicate != null:
-		btn_bulk_duplicate.disabled = (total == 0)
-	if btn_bulk_move != null:
-		btn_bulk_move.disabled = (n_cnt == 0 and deletable_f == 0)
-	if btn_bulk_delete != null:
-		btn_bulk_delete.disabled = (n_cnt == 0 and deletable_f == 0)
+	if not was:
+		Motion.fade_in(bulk_action_bar, Motion.QUICK)
+	lbl_bulk_count.text = "Tap what you want to select" if n + f == 0 else _count_text(f, n) + " selected"
+	btn_bulk_all.text = "Select None" if _all_selected() else "Select All"
+	var movable: bool = n > 0 or _selected_folders.keys().any(func(p): return p != DEFAULT_FOLDER)
+	btn_bulk_copy.disabled = n + f == 0
+	btn_bulk_duplicate.disabled = n + f == 0
+	btn_bulk_export.disabled = n + f == 0
+	btn_bulk_move.disabled = not movable
+	btn_bulk_delete.disabled = not movable
 
 
 func _on_bulk_copy_pressed() -> void:
 	if _selected_folders.is_empty() and _selected_notes.is_empty():
 		return
-	copy_selection(_selected_folders.keys(), selected_manager_notebook, _selected_notes.keys())
+	var items: Array[Dictionary] = []
+	for f in _dedupe_nested_folders(_selected_folders.keys()):
+		items.append({"type": "folder", "path": f})
+	for k in _selected_notes:
+		items.append({"type": "note", "folder": _key_folder(k), "title": str(k).get_file()})
+	_clipboard_items = items
+	_clipboard_note.clear()
+	show_status_message("Copied " + _count_text(items.size() - _selected_notes.size(), _selected_notes.size()))
 
 
 func _on_bulk_duplicate_pressed() -> void:
-	if _selected_folders.is_empty() and _selected_notes.is_empty():
+	var nf := 0
+	var nn := 0
+	for fp in _dedupe_nested_folders(_selected_folders.keys()):
+		if duplicate_folder_to(fp, fp.get_base_dir(), false) != "":
+			nf += 1
+	for k in _selected_notes.keys():
+		if duplicate_note_to(_key_folder(k), str(k).get_file(), _key_folder(k), false) != "":
+			nn += 1
+	if nf + nn == 0:
 		return
-	var dedup_f := _dedupe_nested_folders(_selected_folders.keys())
-	var dup_folders: Array[String] = []
-	for fp in dedup_f:
-		var slash := fp.rfind("/")
-		var parent_p := "" if slash == -1 else fp.substr(0, slash)
-		var res_f := duplicate_folder_to(fp, parent_p, false)
-		if res_f != "":
-			dup_folders.append(res_f)
-	var dup_notes: Array[String] = []
-	for t in _selected_notes.keys():
-		var res_n := duplicate_note_to(selected_manager_notebook, str(t), selected_manager_notebook, false)
-		if res_n != "":
-			dup_notes.append(res_n)
-	if not dup_folders.is_empty() or not dup_notes.is_empty():
-		local_files_changed.emit()
-		_clear_multi_selection(true)
-		refresh_dialog(not dup_folders.is_empty())
-		var parts: Array[String] = []
-		if not dup_folders.is_empty():
-			parts.append("%d folder(s)" % dup_folders.size())
-		if not dup_notes.is_empty():
-			parts.append("%d note(s)" % dup_notes.size())
-		show_status_message("Duplicated %s" % " & ".join(parts))
+	local_files_changed.emit()
+	_clear_multi_selection(true)
+	refresh_dialog(true)
+	show_status_message("Duplicated " + _count_text(nf, nn))
 
 
-func _move_mixed_selection_to(dst_folder: String, folders: Array, note_folder: String, note_titles: Array) -> void:
-	var dst_clean := "" if dst_folder.strip_edges() == "" else sanitize_folder_path(dst_folder)
-	var moved_notes := 0
-	if dst_clean != "" and note_folder != "" and note_folder != dst_clean and not note_titles.is_empty():
-		moved_notes = move_notes_bulk(note_folder, note_titles, dst_clean).size()
-	var dedup_f := _dedupe_nested_folders(folders)
+func _move_mixed_selection_to(dst_folder: String, folders: Array, note_keys: Array) -> void:
+	var dst := "" if dst_folder.strip_edges() == "" else sanitize_folder_path(dst_folder)
+	var moved: Array = []        # for "Undo": [from folder, new title]
+	if dst != "":
+		var groups := _notes_by_folder(note_keys)
+		for f in groups:
+			if f != dst:
+				for m in move_notes_bulk(f, groups[f], dst):
+					moved.append([f, m["new_title"]])
 	var moved_folders := 0
-	for fp in dedup_f:
-		if fp == DEFAULT_FOLDER:
-			continue
-		if dst_clean == fp or dst_clean.begins_with(fp + "/"):
-			continue
-		var res := move_folder(fp, dst_clean)
-		if res != "":
+	for fp in _dedupe_nested_folders(folders):
+		if fp != DEFAULT_FOLDER and dst != fp and not dst.begins_with(fp + "/") and move_folder(fp, dst) != "":
 			moved_folders += 1
 	_clear_multi_selection(true)
-	refresh_dialog(moved_folders > 0)
-	if moved_folders > 0 or moved_notes > 0:
-		var parts: Array[String] = []
-		if moved_folders > 0:
-			parts.append("%d folder(s)" % moved_folders)
-		if moved_notes > 0:
-			parts.append("%d note(s)" % moved_notes)
-		var target_lbl := "Top Level" if dst_clean == "" else dst_clean.replace("/", " / ")
-		show_status_message("Moved %s to %s" % [" & ".join(parts), target_lbl])
+	refresh_dialog(true)
+	if moved_folders + moved.size() == 0:
+		return
+	var msg := "Moved"
+	if moved_folders == 0:
+		_assist.notify_user(msg, "Undo", func():
+			for m in moved:
+				move_note(dst, m[1], m[0])
+			refresh_dialog(true)
+		)
 
 
 func _on_bulk_delete_pressed() -> void:
-	if not _selected_notes.is_empty():
-		delete_notes_bulk(selected_manager_notebook, _selected_notes.keys())
-	var dedup_f := _dedupe_nested_folders(_selected_folders.keys())
-	var deleted_f := 0
-	for fp in dedup_f:
-		if fp == DEFAULT_FOLDER:
-			continue
-		if delete_folder(fp):
-			deleted_f += 1
-	_clear_multi_selection(true)
-	if deleted_f > 0:
-		show_status_message("Moved %d folder(s) to Trash" % deleted_f)
+	_delete_with_undo(_selected_folders.keys(), _selected_notes.keys())
 
 
 func _open_bulk_move_menu() -> void:
-	if bulk_move_menu == null or (_selected_notes.is_empty() and _selected_folders.is_empty()):
+	if _selected_notes.is_empty() and _selected_folders.is_empty():
 		return
 	bulk_move_menu.clear()
 	var sel_folders := _dedupe_nested_folders(_selected_folders.keys())
-	var has_nested_sel := false
-	for sf in sel_folders:
-		if sf != DEFAULT_FOLDER and sf.contains("/"):
-			has_nested_sel = true
-			break
-	var idx := 0
-	if _selected_notes.is_empty() and has_nested_sel:
-		bulk_move_menu.add_item("Top Level", idx)
-		bulk_move_menu.set_item_metadata(bulk_move_menu.get_item_count() - 1, "")
-		idx += 1
-	var folders := get_all_folders()
-	for f in folders:
-		if sel_folders.is_empty() and f == selected_manager_notebook:
+	if _selected_notes.is_empty() and sel_folders.any(func(f): return f.contains("/")):
+		bulk_move_menu.add_item("Top level", 0)
+		bulk_move_menu.set_item_metadata(0, "")
+	var from := _notes_by_folder(_selected_notes.keys())
+	for f in get_all_folders():
+		if sel_folders.any(func(s): return f == s or f.begins_with(s + "/")):
 			continue
-		var blocked := false
-		for sf in sel_folders:
-			if f == sf or f.begins_with(sf + "/"):
-				blocked = true
-				break
-		if blocked:
+		if sel_folders.is_empty() and from.size() == 1 and from.has(f):
 			continue
-		bulk_move_menu.add_item(f.replace("/", " / "), idx)
-		bulk_move_menu.set_item_metadata(bulk_move_menu.get_item_count() - 1, f)
-		idx += 1
-	if bulk_move_menu.get_item_count() == 0:
-		bulk_move_menu.add_item("(No valid destination)", -1)
+		var i := bulk_move_menu.item_count
+		bulk_move_menu.add_icon_item(UiIcons.get_icon("folder", 16.0), f.get_file(), i)
+		bulk_move_menu.set_item_indent(i, f.count("/"))
+		bulk_move_menu.set_item_metadata(i, f)
+	if bulk_move_menu.item_count == 0:
+		bulk_move_menu.add_item("There is no other folder yet", 0)
 		bulk_move_menu.set_item_disabled(0, true)
-	if btn_bulk_move != null:
-		bulk_move_menu.position = Vector2i(btn_bulk_move.get_screen_position() + Vector2(0, btn_bulk_move.size.y))
-	else:
-		bulk_move_menu.position = Vector2i(get_global_mouse_position())
-	bulk_move_menu.reset_size()
-	bulk_move_menu.popup()
+	bulk_move_menu.max_size = Vector2i(420, int(get_viewport_rect().size.y * 0.7))
+	_popup_menu_below(bulk_move_menu, btn_bulk_move)
 
 
 func _on_bulk_move_folder_id(id: int) -> void:
-	if bulk_move_menu == null or id < 0:
-		return
-	var item_idx := bulk_move_menu.get_item_index(id)
-	if item_idx == -1:
-		return
-	var dst_folder := str(bulk_move_menu.get_item_metadata(item_idx))
-	if _selected_folders.is_empty():
-		if dst_folder == "" or dst_folder == selected_manager_notebook or _selected_notes.is_empty():
-			return
-		move_notes_bulk(selected_manager_notebook, _selected_notes.keys(), dst_folder)
-	else:
-		_move_mixed_selection_to(dst_folder, _selected_folders.keys(), selected_manager_notebook, _selected_notes.keys())
+	var idx := bulk_move_menu.get_item_index(id)
+	if idx != -1:
+		_move_mixed_selection_to(str(bulk_move_menu.get_item_metadata(idx)), _selected_folders.keys(), _selected_notes.keys())
 
 
-# ---------------------------------------------------------------- Refresh UI
+# ---------------------------------------------------------------- Deleting, and getting it back
+
+func show_status_message(msg: String, is_error: bool = false) -> void:
+	# What worked can be seen in the list.
+	if is_error and _assist != null and visible:
+		_assist.notify_user(msg)
+
+
+func _delete_with_undo(folders: Array, note_keys: Array) -> void:
+	var before := _trash_buckets()
+	var nn := 0
+	var groups := _notes_by_folder(note_keys)
+	for f in groups:
+		nn += delete_notes_bulk(f, groups[f])
+	var nf := 0
+	for fp in _dedupe_nested_folders(folders):
+		if fp != DEFAULT_FOLDER and delete_folder(fp):
+			nf += 1
+	_clear_multi_selection(true)
+	refresh_dialog(true)
+	if nn + nf == 0:
+		return
+	var added: Array = []
+	for b in _trash_buckets():
+		if not before.has(b):
+			added.append(b)
+	_assist.notify_user("Deleted", "Undo", func():
+		for b in added:
+			_restore_bucket(b)
+		_after_restore()
+	)
+
+
+func _trash_buckets() -> Array:
+	var d := DirAccess.open(_trash_root())
+	return Array(d.get_directories()) if d != null else []
+
+
+# Every deleted thing sits in its own folder "<time>_<name>" together with a note of where
+# it came from.
+func _read_bucket(bucket: String) -> Dictionary:
+	var dir := _trash_root() + "/" + bucket
+	var d := DirAccess.open(dir)
+	if d == null:
+		return {}
+	var item := ""
+	var is_dir := false
+	for f in d.get_files():
+		if f != "origin.txt" and not f.begins_with("."):
+			item = f
+	for s in d.get_directories():
+		item = s
+		is_dir = true
+	if item == "":
+		return {}
+	var origin := FileAccess.get_file_as_string(dir + "/origin.txt").strip_edges() if FileAccess.file_exists(dir + "/origin.txt") else ""
+	return {"bucket": bucket, "item": item, "is_dir": is_dir, "origin": origin, "time": float(bucket.get_slice("_", 0))}
+
+
+func _restore_bucket(bucket: String) -> String:
+	var b := _read_bucket(bucket)
+	if b.is_empty():
+		return ""
+	var item: String = b["item"]
+	var parent: String = str(b["origin"]).get_base_dir() if b["origin"] != "" else ("" if b["is_dir"] and not item.ends_with("_assets") else DEFAULT_FOLDER)
+	var dst_dir := notebooks_root if parent == "" else get_folder_dir(parent)
+	DirAccess.make_dir_recursive_absolute(dst_dir)
+	var src := _trash_root() + "/" + bucket + "/" + item
+	var dst := dst_dir + "/" + item
+	if not b["is_dir"]:
+		var title := item.trim_suffix(".json")
+		var final := _unique_note_title(parent, title)
+		# Attachments were deleted a moment later into their own bucket; bring them along.
+		for other in _trash_buckets():
+			var o := _read_bucket(other)
+			if not o.is_empty() and o["item"] == title.validate_filename() + "_assets" and str(o["origin"]).get_base_dir() == str(b["origin"]).get_base_dir() and absf(o["time"] - b["time"]) <= 5.0:
+				_move_dir(_trash_root() + "/" + other + "/" + o["item"], get_note_assets_dir(parent, final))
+				_remove_dir_recursive(_trash_root() + "/" + other)
+				break
+		dst = get_note_path(parent, final)
+		if DirAccess.rename_absolute(src, dst) != OK:
+			return ""
+		if final != title:
+			_rewrite_note_json_metadata(dst, parent, title, final)
+		invalidate_preview(parent, final)
+		ensure_note_created(parent, final)
+		_remove_dir_recursive(_trash_root() + "/" + bucket)
+		return final
+	if DirAccess.dir_exists_absolute(dst):
+		if item.ends_with("_assets"):
+			return ""
+		dst = dst_dir + "/" + _unique_paste_folder_name(parent, item).get_file()
+	if not _move_dir(src, dst):
+		return ""
+	_remove_dir_recursive(_trash_root() + "/" + bucket)
+	return dst.get_file()
+
+
+func _after_restore() -> void:
+	_all_notes_valid = false
+	refresh_dialog(true)
+	local_files_changed.emit()
+
+
+func _trash_entries() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for b in _trash_buckets():
+		var e := _read_bucket(b)
+		if not e.is_empty() and not (e["is_dir"] and str(e["item"]).ends_with("_assets")):
+			out.append(e)
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["time"] > b["time"])
+	return out
+
+
+func _confirm_empty_trash() -> void:
+	confirm_user("Empty Recently Deleted?", "Everything in it is deleted for good. This cannot be undone.", "Delete All", func():
+		for b in _trash_buckets():
+			_remove_dir_recursive(_trash_root() + "/" + b)
+		refresh_dialog(false)
+	)
+
+
+func _rebuild_trash_list() -> void:
+	for c in _trash_box.get_children():
+		_trash_box.remove_child(c)
+		c.queue_free()
+	for e in _trash_entries():
+		var row := PanelContainer.new()
+		row.add_theme_stylebox_override("panel", _FolderCard._sb_normal)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.mouse_filter = Control.MOUSE_FILTER_PASS
+		var h := HBoxContainer.new()
+		h.add_theme_constant_override("separation", 10)
+		row.add_child(h)
+		h.add_child(_FolderGlyph.new(22.0) if e["is_dir"] else UiIcons.make_icon_rect("file_text", 20.0))
+		var v := VBoxContainer.new()
+		v.add_theme_constant_override("separation", 0)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		h.add_child(v)
+		var t := Label.new()
+		t.text = str(e["item"]).trim_suffix(".json")
+		t.clip_text = true
+		t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		v.add_child(t)
+		var s := Label.new()
+		var from: String = str(e["origin"]).get_base_dir()
+		s.text = "Deleted " + format_when(e["time"]) + ("" if from == "" else "  ·  from " + from.replace("/", " / "))
+		s.modulate.a = 0.6
+		s.add_theme_font_size_override("font_size", 12)
+		v.add_child(s)
+		var b := _flat_btn("undo", "Put it back where it was", func():
+			var res := _restore_bucket(e["bucket"])
+			_after_restore()
+			show_status_message("Restored \"%s\"" % res if res != "" else "Can't restore", res == "")
+		, 16.0, "Restore")
+		h.add_child(b)
+		_trash_box.add_child(row)
+
+
+# ---------------------------------------------------------------- Refresh
 
 func refresh_dialog(rebuild_tree: bool = true) -> void:
 	if folder_tree_box == null or notes_grid == null:
 		return
-
 	_clear_browser_drag()
 	_load_meta()
 	ensure_notebooks_structure()
-
+	_load_text_index()
+	_all_notes_valid = false
 	if not DirAccess.dir_exists_absolute(get_folder_dir(selected_manager_notebook)):
 		var all_f := get_all_folders()
 		_set_selected_folder(all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER, true)
-
-	if lbl_breadcrumb != null:
-		lbl_breadcrumb.text = " / " + selected_manager_notebook.replace("/", " / ")
-	if sort_option != null:
-		sort_option.select(1 if get_sort_mode() == SORT_LAST_OPENED else 0)
-	_sync_paste_button()
-
-	# 1. Folder tree: rebuild only on structural changes; otherwise update highlight in place
 	if rebuild_tree or _folder_rows.is_empty():
 		_rebuild_folder_tree()
 	else:
 		_update_folder_tree_selection()
-
-	# 2. Rebuild note cards grid with async preview loading
 	_rebuild_notes_grid()
 
 
@@ -5176,67 +5672,154 @@ func _rebuild_folder_tree() -> void:
 	for c in folder_tree_box.get_children():
 		folder_tree_box.remove_child(c)
 		c.queue_free()
-
-	var top_folders := get_direct_subfolders("")
-	for tf in top_folders:
+	for tf in get_direct_subfolders(""):
 		_add_folder_tree_rows(tf, 0)
+	_update_folder_tree_selection()
+
+
+func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
+	var children := get_direct_subfolders(folder_path)
+	var collapsed := is_folder_collapsed(folder_path)
+	var row := _FolderRow.new(self, folder_path, depth, not children.is_empty(), collapsed)
+	folder_tree_box.add_child(row)
+	_folder_rows.append(row)
+	_folder_row_by_path[folder_path] = row
+	if not collapsed:
+		for ch in children:
+			_add_folder_tree_rows(ch, depth + 1)
 
 
 func _update_folder_tree_selection() -> void:
+	var counts := {}
+	var pinned := 0
+	for n in get_all_notes():
+		counts[n["folder"]] = int(counts.get(n["folder"], 0)) + 1
+		if n["pinned"]:
+			pinned += 1
 	for row in _folder_rows:
 		if is_instance_valid(row):
-			row.set_selected(row.folder_path == selected_manager_notebook)
+			row.set_selected(_is_folder_view() and row.folder_path == selected_manager_notebook)
 			row.set_multi_selected(_selected_folders.has(row.folder_path))
+			row.set_count(int(counts.get(row.folder_path, 0)))
+	var smart := {VIEW_ALL: get_all_notes().size(), VIEW_RECENT: 0, VIEW_PINNED: pinned, VIEW_TRASH: _trash_entries().size()}
+	for r in _smart_rows:
+		r.set_selected(_search == "" and _view == r.view)
+		r.set_count(smart[r.view])
+
+
+func _update_header(notes: int, subs: int) -> void:
+	for c in _crumbs.get_children():
+		_crumbs.remove_child(c)
+		c.queue_free()
+	var title := selected_manager_notebook.get_file()
+	if _search != "":
+		title = "Results for \"%s\"" % _search_edit.text.strip_edges()
+	elif _view != "":
+		title = {VIEW_ALL: "All Notes", VIEW_RECENT: "Recent", VIEW_PINNED: "Pinned", VIEW_TRASH: "Recently Deleted"}[_view]
+	_lbl_title.text = title
+	_title_glyph.visible = _is_folder_view()
+	_title_glyph.set_color(get_folder_color(selected_manager_notebook))
+	var nested := _is_folder_view() and selected_manager_notebook.contains("/")
+	_crumbs.visible = nested
+	if nested:
+		var path := ""
+		var parts := selected_manager_notebook.split("/")
+		for i in parts.size() - 1:
+			path = parts[i] if path == "" else path + "/" + parts[i]
+			var b := Button.new()
+			b.flat = true
+			b.text = parts[i]
+			b.focus_mode = Control.FOCUS_NONE
+			b.add_theme_font_size_override("font_size", 14)
+			b.modulate.a = 0.75
+			b.custom_minimum_size = Vector2(0, 32)
+			b.pressed.connect(_open_folder.bind(path))
+			_crumbs.add_child(b)
+			_crumbs.add_child(UiIcons.make_icon_rect("chevron_right", 12.0, Color(1, 1, 1, 0.5)))
+	var trash := _view == VIEW_TRASH and _search == ""
+	if trash:
+		var t := _trash_box.get_child_count()
+		_lbl_count.text = "%d item%s. The oldest are removed once there are more than %d." % [t, "" if t == 1 else "s", int(Tuning.trash_keep)]
+	else:
+		var cnt := _count_text(subs, notes)
+		_lbl_count.text = cnt if cnt != "" else "Empty"
+	_btn_empty_trash.visible = trash and _trash_box.get_child_count() > 0
+	_btn_sort.visible = not trash and _view != VIEW_RECENT
+	for s in SORTS:
+		if s[0] == get_sort_mode():
+			_btn_sort.text = s[1]
+	for i in 3:
+		_btn_layout[i].visible = not trash
+		_btn_layout[i].set_pressed_no_signal(LAYOUTS[i] == _get_layout())
+
+
+func _show_empty_state(show: bool) -> void:
+	_empty_box.visible = show
+	if not show:
+		return
+	var icon := "file_text"
+	var btn := "New Note"
+	if _search != "":
+		icon = "search"
+		_empty_title.text = "Nothing found"
+		_empty_text.text = "Search looks at names, folders and typed text."
+		btn = "Clear Search"
+	elif _view == VIEW_PINNED:
+		icon = "pin"
+		_empty_title.text = "No pinned notes"
+		_empty_text.text = "Hold a note and choose Pin to keep it here."
+		btn = ""
+	elif _view == VIEW_TRASH:
+		icon = "trash"
+		_empty_title.text = "Nothing deleted"
+		_empty_text.text = "Deleted notes and folders wait here in case you need them back."
+		btn = ""
+	else:
+		_empty_title.text = "No notes here yet"
+		_empty_text.text = "Start one, or import a PDF from the menu at the top."
+	_empty_icon.set_meta("_ui_icon_name", icon)
+	_empty_icon.texture = UiIcons.get_icon(icon, 52.0)
+	_empty_btn.visible = btn != ""
+	_empty_btn.text = btn
 
 
 func _rebuild_notes_grid() -> void:
 	if notes_grid == null:
 		return
-	var subfolders := get_direct_subfolders(selected_manager_notebook)
-	var cur_subs := PackedStringArray(subfolders)
-	var notes := get_notes_in_notebook(selected_manager_notebook)
-	var sort_mode := get_sort_mode()
-	var folder_lbl := selected_manager_notebook.replace("/", " / ")
-	lbl_notes_section_title.text = "%s (%d)" % [folder_lbl, notes.size()] if subfolders.is_empty() else "%s (%d folders, %d)" % [folder_lbl, subfolders.size(), notes.size()]
+	var trash := _view == VIEW_TRASH and _search == ""
+	var subs := get_direct_subfolders(selected_manager_notebook) if _is_folder_view() and Tuning.nb_folders > 0.5 else ([] as Array[String])
+	var notes := _current_notes()
+	_trash_box.visible = trash
+	if trash:
+		_rebuild_trash_list()
+	_update_header(notes.size(), subs.size())
 	_update_grid_columns()
 
-	var cur_titles := PackedStringArray()
-	cur_titles.resize(notes.size())
-	var valid_sel: Dictionary = {}
-	for i in range(notes.size()):
-		var t := str(notes[i]["title"])
-		cur_titles[i] = t
-		if _selected_notes.has(t):
-			valid_sel[t] = true
-
-	# Prune only non-existent selected folders so sidebar selections stay intact across grid refreshes
+	# Anything that changes how a card looks is part of the signature.
+	var sig := PackedStringArray([_view_id(), _get_layout(), get_sort_mode(), str(is_sort_reversed())])
+	var keys: Array[String] = []
+	var valid := {}
+	for n in notes:
+		var k := _note_key(n["folder"], n["title"])
+		keys.append(k)
+		if _selected_notes.has(k):
+			valid[k] = true
+		sig.append(k + ("*" if n["pinned"] else "") + str(n.get("snippet", "")))
+	sig.append_array(PackedStringArray(subs))
+	_selected_notes = valid
 	for fp in _selected_folders.keys():
 		if not DirAccess.dir_exists_absolute(get_folder_dir(str(fp))):
 			_selected_folders.erase(fp)
+	_show_empty_state(notes.is_empty() and subs.is_empty() and not (trash and _trash_box.get_child_count() > 0))
 
-	# Fast path: reuse existing _NoteCard children when folder, sort mode, subfolders, and note list are unchanged
-	if (
-		(not notes.is_empty() or not subfolders.is_empty())
-		and _pending_card_infos.is_empty()
-		and _rendered_folder == selected_manager_notebook
-		and _rendered_sort_mode == sort_mode
-		and _rendered_subfolders == cur_subs
-		and _rendered_titles == cur_titles
-		and _card_by_title.size() == notes.size()
-	):
-		lbl_empty_state.visible = false
-		_selected_notes = valid_sel
-		for sf in cur_subs:
-			var fc = _folder_card_by_path.get(sf, null)
-			if is_instance_valid(fc):
-				fc.set_selected(_selected_folders.has(sf))
-		for t in cur_titles:
-			var card: _NoteCard = _card_by_title[t]
+	if sig == _rendered_sig and _rendered_folder != "":
+		for i in notes.size():
+			var card: _NoteCard = _card_by_key.get(keys[i], null)
 			if is_instance_valid(card):
-				card.set_active(card.folder_path == current_notebook and card.note_title == current_note)
-				card.set_selected(valid_sel.has(t))
-				var tex := request_card_preview(selected_manager_notebook, t, card, true)
-				card.set_preview_texture(tex)
+				card.update_info(notes[i])
+				if card.wants_preview:
+					card.set_preview_texture(request_card_preview(card.folder_path, card.note_title, card, true))
+		_sync_select_marks()
 		_update_bulk_action_bar()
 		_update_preview_process_state()
 		return
@@ -5248,68 +5831,118 @@ func _rebuild_notes_grid() -> void:
 	_preview_card_map.clear()
 	_folder_cards.clear()
 	_folder_card_by_path.clear()
-	_displayed_subfolders.clear()
-	_card_by_title.clear()
-	_displayed_note_titles.clear()
-	_rendered_folder = selected_manager_notebook
-	_rendered_subfolders = cur_subs
-	_rendered_titles = cur_titles
-	_rendered_sort_mode = sort_mode
+	_card_by_key.clear()
+	_displayed_subfolders = subs
+	_displayed_note_keys = keys
+	_rendered_folder = _view_id()
+	_rendered_sig = sig
+	_parts_on = Tuning.nb_months > 0.5 and _search == "" and not trash and (get_sort_mode() != SORT_NAME or _view == VIEW_RECENT)
+	_part_now = ""
+	_grid_now = null
+	_part_grids.clear()
+	for g: Container in [notes_grid, _folders_grid, _parts_box]:
+		for c in g.get_children():
+			g.remove_child(c)
+			c.queue_free()
+	_folders_grid.visible = not subs.is_empty()
+	notes_grid.visible = not notes.is_empty() and not _parts_on
+	_parts_box.visible = _parts_on and not notes.is_empty()
+	if _parts_on and not notes.is_empty():
+		var same := _part_of(notes[0])
+		if notes.all(func(n: Dictionary) -> bool: return _part_of(n) == same):
+			_parts_on = false
+			notes_grid.visible = true
+			_parts_box.visible = false
 
-	for c in notes_grid.get_children():
-		notes_grid.remove_child(c)
-		c.queue_free()
-
-	if notes.is_empty() and subfolders.is_empty():
-		lbl_empty_state.visible = true
-		_selected_notes.clear()
-		_update_bulk_action_bar()
-		_update_preview_process_state()
-		return
-	lbl_empty_state.visible = false
-
-	for sf in subfolders:
-		_displayed_subfolders.append(sf)
-		var fc := _FolderCard.new(self, sf)
-		fc.apply_card_width(_current_card_w)
-		fc.set_selected(_selected_folders.has(sf))
+	var counts := {}
+	if not subs.is_empty():
+		for n in get_all_notes():
+			var f: String = n["folder"]
+			for s in subs:
+				if f == s or f.begins_with(s + "/"):
+					counts[s] = int(counts.get(s, 0)) + 1
+	for sf in subs:
+		var fc := _FolderCard.new(self, sf, int(counts.get(sf, 0)))
 		_folder_cards.append(fc)
 		_folder_card_by_path[sf] = fc
-		notes_grid.add_child(fc)
-
-	for n in notes:
-		_displayed_note_titles.append(str(n["title"]))
-	_selected_notes = valid_sel
-
-	var init_cnt := mini(INITIAL_CARD_BATCH, notes.size())
-	for i in range(init_cnt):
-		var n: Dictionary = notes[i]
-		var t := str(n["title"])
-		var card := _NoteCard.new(self, selected_manager_notebook, n, true)
-		card.apply_card_width(_current_card_w)
-		_card_by_title[t] = card
-		if valid_sel.has(t):
-			card.set_selected(true)
-		notes_grid.add_child(card)
-	for i in range(init_cnt, notes.size()):
+		_folders_grid.add_child(fc)
+	_current_card_w = 0.0
+	_update_grid_columns()
+	for i in mini(INITIAL_CARD_BATCH, notes.size()):
+		_add_note_card(notes[i])
+	for i in range(INITIAL_CARD_BATCH, notes.size()):
 		_pending_card_infos.append(notes[i])
-
+	_sync_select_marks()
 	_update_bulk_action_bar()
-	_update_preview_process_state()
+	_on_grid_scrolled()
+	# Once more when the container has placed the cards.
+	if not get_tree().process_frame.is_connected(_on_grid_scrolled):
+		get_tree().process_frame.connect(_on_grid_scrolled, CONNECT_ONE_SHOT)
 
 
-func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
-	var children := get_direct_subfolders(folder_path)
-	var has_children := not children.is_empty()
-	var collapsed := is_folder_collapsed(folder_path)
-	var row := _FolderRow.new(self, folder_path, depth, has_children, collapsed)
-	row.set_multi_selected(_selected_folders.has(folder_path))
-	folder_tree_box.add_child(row)
-	_folder_rows.append(row)
-	_folder_row_by_path[folder_path] = row
-	if has_children and not collapsed:
-		for ch in children:
-			_add_folder_tree_rows(ch, depth + 1)
+# ---- Headings by date
+
+# "" when there are none, else the part a note belongs to.
+func _part_of(n: Dictionary) -> String:
+	if not _parts_on:
+		return ""
+	if Tuning.nb_pins > 0.5 and _view != VIEW_RECENT and n["pinned"] and _search == "":
+		return "Pinned"
+	var ts := float(n["last_opened_at"] if _view == VIEW_RECENT or get_sort_mode() == SORT_LAST_OPENED else (n["modified_at"] if get_sort_mode() == SORT_MODIFIED else n["created_at"]))
+	if ts <= 0.0:
+		return "Earlier"
+	var bias := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var today := floori((Time.get_unix_time_from_system() + bias) / 86400.0)
+	var day := floori((ts + bias) / 86400.0)
+	if day >= today:
+		return "Today"
+	if day == today - 1:
+		return "Yesterday"
+	if today - day < 7:
+		return "Last 7 Days"
+	if today - day < 30:
+		return "Last 30 Days"
+	var d := Time.get_date_dict_from_unix_time(int(ts + bias))
+	return "%s %d" % [["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d["month"] - 1], d["year"]]
+
+
+var _parts_on := false
+var _parts_box: VBoxContainer
+var _part_now := ""
+var _grid_now: GridContainer             # where the next card goes
+var _part_grids: Array = []
+
+
+func _next_part(name: String) -> void:
+	_part_now = name
+	var l := Label.new()
+	l.text = name
+	l.add_theme_font_size_override("font_size", 13)
+	l.modulate.a = 0.62
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_parts_box.add_child(l)
+	_grid_now = GridContainer.new()
+	_grid_now.mouse_filter = Control.MOUSE_FILTER_PASS
+	_grid_now.columns = notes_grid.columns
+	for k: String in ["h_separation", "v_separation"]:
+		_grid_now.add_theme_constant_override(k, notes_grid.get_theme_constant(k))
+	_parts_box.add_child(_grid_now)
+	_part_grids.append(_grid_now)
+
+
+func _add_note_card(info: Dictionary) -> void:
+	var k := _note_key(info["folder"], info["title"])
+	var card := _NoteCard.new(self, info, _get_layout())
+	card.apply_card_width(_current_card_w)
+	_card_by_key[k] = card
+	card.set_select_state(_multi_select_mode, _selected_notes.has(k))
+	if _parts_on:
+		var part := _part_of(info)
+		if part != _part_now or _grid_now == null:
+			_next_part(part)
+		_grid_now.add_child(card)
+	else:
+		notes_grid.add_child(card)
 
 
 func _on_import_pdf_as_note_pressed() -> void:
@@ -5318,17 +5951,38 @@ func _on_import_pdf_as_note_pressed() -> void:
 		return
 	if pdf_file_dialog == null:
 		pdf_file_dialog = FileDialog.new()
-		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 		pdf_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		pdf_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		pdf_file_dialog.filters = PackedStringArray([
-			"*.pdf, *.np ; PDF Documents & Notein Notes (*.pdf, *.np)",
+			"*.pdf, *.np, *.zip ; PDF, Notein Notes and Exported Notes (*.pdf, *.np, *.zip)",
 			"*.pdf ; PDF Document",
-			"*.np ; Notein Note Archive (*.np)"
+			"*.np ; Notein Note Archive (*.np)",
+			"*.zip ; Exported Notes (*.zip)"
 		])
 		pdf_file_dialog.file_selected.connect(_on_pdf_file_selected)
+		pdf_file_dialog.files_selected.connect(func(all: PackedStringArray):
+			if all.size() == 1:
+				_on_pdf_file_selected(all[0])
+			elif all.size() > 1:
+				many_requested.emit(all, selected_manager_notebook)
+		)
 		add_child(pdf_file_dialog)
-	pdf_file_dialog.popup_file_dialog()
+	FileBox.open(pdf_file_dialog, _cached_theme_pal)
+
+
+var _dir_dialog: FileDialog
+
+
+func _pick_folder() -> void:
+	if _dir_dialog == null:
+		_dir_dialog = FileDialog.new()
+		_dir_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_dir_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_dir_dialog.title = "Import all notes and PDFs of a folder"
+		_dir_dialog.dir_selected.connect(func(d: String): many_requested.emit(PackedStringArray([d]), selected_manager_notebook))
+		add_child(_dir_dialog)
+	FileBox.open(_dir_dialog, _cached_theme_pal)
 
 
 func import_picked_pdf_as_note(path: String) -> void:
@@ -5396,7 +6050,8 @@ static func _peek_opaque_import_filename(path: String) -> String:
 					return pt + ".pdf"
 				return "Imported PDF.pdf"
 			elif head.begins_with("PK"):
-				var nt := NPImporter.peek_note_title(open_p)
+				var np_imp_static = load("res://np_importer.gd")
+				var nt: String = str(np_imp_static.peek_note_title(open_p))
 				if not nt.is_empty():
 					return nt + ".np"
 				return "Imported Note.np"
@@ -5455,12 +6110,16 @@ func _on_pdf_file_selected(path: String) -> void:
 	var resolved_file := resolve_import_filename(path)
 	var is_np := (resolved_file.get_extension().to_lower() == "np" or path.get_extension().to_lower() == "np")
 	var raw_name := resolve_import_note_title(path)
+	if resolved_file.get_extension().to_lower() == "zip" or path.get_extension().to_lower() == "zip":
+		zip_import_requested.emit(path, selected_manager_notebook, sanitize_name(raw_name))
+		return
 	if is_np:
-		if NPImporter.is_bulk_np(path):
+		var np_imp = _get_np_importer_script()
+		if bool(np_imp.is_bulk_np(path)):
 			pdf_note_imported.emit(selected_manager_notebook, sanitize_name(raw_name), path)
 			local_files_changed.emit()
 			return
-		var peeked := NPImporter.peek_note_title(path)
+		var peeked: String = str(np_imp.peek_note_title(path))
 		if peeked != "":
 			raw_name = peeked
 	var note_title := sanitize_name(raw_name)
@@ -5471,632 +6130,568 @@ func _on_pdf_file_selected(path: String) -> void:
 	local_files_changed.emit()
 
 
-# ---------------------------------------------------------------- Tree Row, Root Drop Zone & Note Card Inner Classes
+# ---------------------------------------------------------------- Rows, tiles and cards
+
+class _BrowserItem:
+	extends PanelContainer
+	var manager: NotesManager
+
+	func _payload() -> Dictionary:
+		return {}
+
+	func _context(_at: Vector2) -> void:
+		pass
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed:
+			if event.device == InputEvent.DEVICE_ID_EMULATION:
+				return
+			if event.button_index == MOUSE_BUTTON_LEFT:
+				manager._begin_drag_candidate(_payload(), get_global_transform() * event.position, -1)
+			elif event.button_index == MOUSE_BUTTON_RIGHT:
+				_context(get_global_mouse_position())
+		elif event is InputEventScreenTouch and event.pressed:
+			manager._begin_drag_candidate(_payload(), get_global_transform() * event.position, event.index)
+
+	func _small_button(icon: String, px: float, tip: String, cb: Callable) -> Button:
+		var b := Button.new()
+		UiIcons.apply_button_icon(b, icon, px)
+		b.flat = true
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = tip
+		b.pressed.connect(cb)
+		return b
+
+
+## A folder drawn in any color; without one it takes the color of the text, dimmed.
+class _FolderGlyph:
+	extends Control
+	var hex := ""
+	var open := false
+
+	func _init(w: float) -> void:
+		custom_minimum_size = Vector2(w, roundf(w * 0.8))
+		size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func set_color(p_hex: String) -> void:
+		if p_hex != hex:
+			hex = p_hex
+			queue_redraw()
+
+	func set_open(on: bool) -> void:
+		if on != open:
+			open = on
+			queue_redraw()
+
+	func _draw() -> void:
+		var dark := UiIcons.light_ui_mode
+		var c := Color.html(hex) if hex != "" else (Color(0.46, 0.53, 0.64) if dark else Color(0.58, 0.65, 0.76))
+		var w := size.x
+		var h := size.y
+		var r := maxf(1.5, w * 0.1)
+		var back := c.darkened(0.26)
+		if UiIcons.pixels():
+			_blocks(c, back)
+			return
+		_round(Rect2(0, 0, w * 0.46, h * 0.5), r, back)
+		_round(Rect2(0, h * 0.13, w, h * 0.87), r, back)
+		if w > 30.0:
+			_round(Rect2(w * 0.09, h * 0.2, w * 0.82, h * 0.5), r * 0.5, Color(1, 1, 1, 0.85))
+		_round(Rect2(0, h * (0.44 if open else 0.29), w, h * (0.56 if open else 0.71)), r, c)
+
+	# The folder of the pixel icons, filled
+	func _blocks(c: Color, edge: Color) -> void:
+		var on := maxf(0.1, get_viewport().get_final_transform().get_scale().x)
+		var px := maxf(1.0, roundf(minf(size.x * on / 10.0, size.y * on * 1.15 / 7.0))) / on
+		var g := get_global_transform().origin
+		var at := ((g + (size - Vector2(10, 7) * px) * 0.5) * on).round() / on - g
+		for b: Array in [[1, 0, 3, 1, 1], [0, 1, 1, 5, 1], [4, 1, 5, 1, 1], [9, 2, 1, 4, 1], [1, 6, 8, 1, 1], [1, 1, 3, 1, 0], [1, 2, 8, 4, 0]]:
+			draw_rect(Rect2(at + Vector2(b[0], b[1]) * px, Vector2(b[2], b[3]) * px), edge if b[4] == 1 else c)
+		if open:
+			draw_rect(Rect2(at + Vector2(1, 3) * px, Vector2(8, 1) * px), edge)
+
+	func _round(rc: Rect2, r: float, c: Color) -> void:
+		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 5, 0.7)
+		sb.bg_color = c
+		sb.set_corner_radius_all(roundi(r))
+		draw_style_box(sb, rc)
+
 
 class _RootDropZone:
 	extends PanelContainer
-	static var _shared_ready := false
-	static var _sb_normal: StyleBoxFlat
-	static var _sb_hover: StyleBoxFlat
 	var manager: NotesManager
-	var _lbl: Label
-	var _btn_paste_root: Button
-
-	static func _ensure_shared_styles() -> void:
-		if _shared_ready:
-			return
-		_shared_ready = true
-		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_normal.bg_color = Color(0.16, 0.175, 0.215, 0.7)
-		_sb_normal.set_corner_radius_all(5)
-		_sb_normal.content_margin_left = 8
-		_sb_normal.content_margin_right = 8
-		_sb_normal.content_margin_top = 4
-		_sb_normal.content_margin_bottom = 4
-
-		_sb_hover = _sb_normal.duplicate()
-		_sb_hover.bg_color = Color(0.24, 0.38, 0.56, 0.9)
-		_sb_hover.border_color = Color(0.45, 0.72, 1.0, 1.0)
-		_sb_hover.set_border_width_all(1)
 
 	func _init(p_mgr: NotesManager) -> void:
-		_ensure_shared_styles()
 		manager = p_mgr
-		add_theme_stylebox_override("panel", _sb_normal)
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 5)
-		add_child(row)
-		var ico := UiIcons.make_icon_rect("arrow_up", 13.0, Color(1, 1, 1, 0.65))
-		ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(ico)
-		_lbl = Label.new()
-		_lbl.text = "Top Level (Drop here)"
-		_lbl.modulate = Color(1, 1, 1, 0.65)
-		_lbl.add_theme_font_size_override("font_size", 11)
-		_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_lbl.clip_text = true
-		_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(_lbl)
-
-		_btn_paste_root = Button.new()
-		UiIcons.apply_button_icon(_btn_paste_root, "paste", 12.0, "Paste")
-		_btn_paste_root.focus_mode = Control.FOCUS_NONE
-		_btn_paste_root.tooltip_text = "Paste copied folder at top level"
-		_btn_paste_root.visible = false
-		_btn_paste_root.custom_minimum_size = Vector2(0, 20)
-		_btn_paste_root.pressed.connect(func():
-			manager.paste_clipboard("")
-		)
-		row.add_child(_btn_paste_root)
-
-	func set_paste_available(can_paste: bool) -> void:
-		if _btn_paste_root != null:
-			_btn_paste_root.visible = can_paste
+		_FolderRow._ensure_shared_styles()
+		add_theme_stylebox_override("panel", _FolderRow._sb_selected)
+		var l := Label.new()
+		l.text = "Move to the top level"
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.add_theme_font_size_override("font_size", 13)
+		l.custom_minimum_size = Vector2(0, 36)
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(l)
 
 	func set_drop_highlight(active: bool) -> void:
-		add_theme_stylebox_override("panel", _sb_hover if active else _sb_normal)
+		add_theme_stylebox_override("panel", _FolderRow._sb_hover if active else _FolderRow._sb_selected)
 
 
 class _FolderRow:
-	extends PanelContainer
+	extends _BrowserItem
 	static var _shared_ready := false
 	static var _sb_normal: StyleBoxFlat
 	static var _sb_selected: StyleBoxFlat
 	static var _sb_multi_selected: StyleBoxFlat
 	static var _sb_hover: StyleBoxFlat
-	var manager: NotesManager
 	var folder_path: String
-	var _is_selected: bool = false
-	var _is_multi_selected: bool = false
-	var _folder_icon: TextureRect
-	var _check_badge: Label
+	var _is_selected := false
+	var _is_multi := false
+	var _icon: TextureRect
+	var _glyph: _FolderGlyph
+	var _count: Label
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
 			return
 		_shared_ready = true
 		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.55)
-		_sb_normal.set_corner_radius_all(6)
-		_sb_normal.content_margin_left = 4
-		_sb_normal.content_margin_right = 4
-		_sb_normal.content_margin_top = 3
-		_sb_normal.content_margin_bottom = 3
-
+		_sb_normal.bg_color = Color(0, 0, 0, 0)
+		_sb_normal.set_corner_radius_all(UiIcons.soft(8))
+		_sb_normal.content_margin_left = 6
+		_sb_normal.content_margin_right = 2
 		_sb_selected = _sb_normal.duplicate()
-		_sb_selected.bg_color = Color(0.22, 0.29, 0.42, 0.95)
-
 		_sb_multi_selected = _sb_normal.duplicate()
-		_sb_multi_selected.bg_color = Color(0.20, 0.30, 0.44, 0.98)
-		_sb_multi_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
-		_sb_multi_selected.set_border_width_all(2)
-
 		_sb_hover = _sb_normal.duplicate()
-		_sb_hover.bg_color = Color(0.26, 0.42, 0.62, 0.95)
-		_sb_hover.border_color = Color(0.5, 0.78, 1.0, 1.0)
-		_sb_hover.set_border_width_all(1)
 
 	func _init(p_mgr: NotesManager, p_path: String, depth: int, has_children: bool, collapsed: bool) -> void:
 		_ensure_shared_styles()
 		manager = p_mgr
 		folder_path = p_path
-		size_flags_horizontal = Control.SIZE_EXPAND_FILL
-
-		_is_selected = (folder_path == manager.selected_manager_notebook)
-		_apply_row_style()
-
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 3)
-		add_child(row)
-
-		if depth > 0:
-			var indent := Control.new()
-			indent.custom_minimum_size = Vector2(depth * 16, 0)
-			indent.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(indent)
-
+		tooltip_text = p_path.replace("/", " / ")
+		var row := _build_row(depth)
 		if has_children:
-			var b_exp := Button.new()
-			UiIcons.apply_button_icon(b_exp, "chevron_right" if collapsed else "chevron_down", 13.0)
-			b_exp.flat = true
-			b_exp.focus_mode = Control.FOCUS_NONE
-			b_exp.custom_minimum_size = Vector2(22, 24)
-			b_exp.tooltip_text = "Expand / Collapse subfolders"
-			b_exp.pressed.connect(func():
+			var b := _small_button("chevron_right" if collapsed else "chevron_down", 14.0, "Show or hide the folders inside", func():
 				manager.toggle_folder_collapsed(folder_path)
 			)
-			row.add_child(b_exp)
+			b.custom_minimum_size = Vector2(26, 40)
+			row.add_child(b)
 		else:
 			var sp := Control.new()
-			sp.custom_minimum_size = Vector2(22, 24)
+			sp.custom_minimum_size = Vector2(26, 40)
 			sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			row.add_child(sp)
-
-		_check_badge = Label.new()
-		_check_badge.text = "✓"
-		_check_badge.add_theme_font_size_override("font_size", 12)
-		_check_badge.visible = false
-		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(_check_badge)
-
-		var leaf := folder_path.get_file()
-		_folder_icon = UiIcons.make_icon_rect("folder_open" if _is_selected else "folder", 15.0, Color.WHITE)
-		row.add_child(_folder_icon)
-		var lbl := Label.new()
-		lbl.text = leaf
-		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		lbl.clip_text = true
-		lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		lbl.tooltip_text = folder_path
-		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		row.add_child(lbl)
-
+		_glyph = _FolderGlyph.new(19.0)
+		row.add_child(_glyph)
+		refresh_color()
+		_fill_row(row, "", folder_path.get_file())
 		if manager.sync_badge_enabled and (folder_path == manager.synced_folder_path or (manager.synced_folder_path == "" and depth == 0)):
-			var sync_ico := UiIcons.make_icon_rect("cloud_sync", 13.0, Color(0.55, 0.85, 1.0, 0.9))
-			sync_ico.tooltip_text = "Synced with Nextcloud"
-			sync_ico.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			row.add_child(sync_ico)
+			row.add_child(UiIcons.make_icon_rect("cloud_sync", 13.0, Color(0.55, 0.85, 1.0, 0.9)))
+		_add_count(row)
+		var m := _small_button("more_horizontal", 15.0, "Folder actions", func(): pass)
+		m.custom_minimum_size = Vector2(34, 40)
+		m.modulate.a = 0.7
+		m.pressed.connect(func(): manager._open_folder_context_menu(folder_path, m.get_global_rect()))
+		row.add_child(m)
+		_apply()
 
-		var b_sub := Button.new()
-		UiIcons.apply_button_icon(b_sub, "plus", 13.0)
-		b_sub.flat = true
-		b_sub.focus_mode = Control.FOCUS_NONE
-		b_sub.custom_minimum_size = Vector2(22, 24)
-		b_sub.tooltip_text = "Create subfolder"
-		b_sub.pressed.connect(func():
-			manager.prompt_user("New Subfolder in \"%s\":" % folder_path, "Subfolder", func(nname: String):
-				manager.create_folder(folder_path, nname)
-			)
-		)
-		row.add_child(b_sub)
+	func _build_row(depth: int) -> HBoxContainer:
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(row)
+		if depth > 0:
+			var ind := Control.new()
+			ind.custom_minimum_size = Vector2(depth * 14 - 6, 0)
+			ind.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(ind)
+		return row
 
-		var b_menu := Button.new()
-		UiIcons.apply_button_icon(b_menu, "more_horizontal", 13.0)
-		b_menu.flat = true
-		b_menu.focus_mode = Control.FOCUS_NONE
-		b_menu.custom_minimum_size = Vector2(24, 24)
-		b_menu.tooltip_text = "Folder actions (Select, Copy, Duplicate, Rename, Delete...)"
-		b_menu.pressed.connect(func():
-			manager._open_folder_context_menu(folder_path, b_menu.get_screen_position() + Vector2(0, b_menu.size.y))
-		)
-		row.add_child(b_menu)
+	func _fill_row(row: HBoxContainer, icon: String, text: String) -> void:
+		if icon != "":
+			_icon = UiIcons.make_icon_rect(icon, 17.0)
+			row.add_child(_icon)
+		var l := Label.new()
+		l.text = text
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.clip_text = true
+		l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		l.add_theme_font_size_override("font_size", 15)
+		row.add_child(l)
 
-	func _apply_row_style() -> void:
-		if _is_multi_selected:
-			add_theme_stylebox_override("panel", _sb_multi_selected)
-		elif _is_selected:
-			add_theme_stylebox_override("panel", _sb_selected)
-		else:
-			add_theme_stylebox_override("panel", _sb_normal)
+	func _add_count(row: HBoxContainer) -> void:
+		_count = Label.new()
+		_count.modulate.a = 0.5
+		_count.add_theme_font_size_override("font_size", 13)
+		_count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(_count)
+
+	func refresh_color() -> void:
+		if _glyph != null:
+			_glyph.set_color(manager.get_folder_color(folder_path))
+
+	func set_count(n: int) -> void:
+		_count.text = str(n) if n > 0 else ""
+
+	func _apply() -> void:
+		add_theme_stylebox_override("panel", _sb_multi_selected if _is_multi else (_sb_selected if _is_selected else _sb_normal))
 
 	func set_selected(sel: bool) -> void:
 		if _is_selected == sel:
 			return
 		_is_selected = sel
-		_apply_row_style()
-		if _folder_icon != null:
-			_folder_icon.texture = UiIcons.get_icon("folder_open" if sel else "folder", 15.0)
-			_folder_icon.modulate = Color.WHITE
+		if _glyph != null:
+			_glyph.set_open(sel)
+		_apply()
 
 	func set_multi_selected(sel: bool) -> void:
-		if _is_multi_selected == sel:
-			return
-		_is_multi_selected = sel
-		if _check_badge != null:
-			_check_badge.visible = sel
-		_apply_row_style()
+		if _is_multi != sel:
+			_is_multi = sel
+			_apply()
 
 	func set_drop_highlight(active: bool) -> void:
 		if active:
 			add_theme_stylebox_override("panel", _sb_hover)
 		else:
-			_apply_row_style()
+			_apply()
 
-	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			if event.device == InputEvent.DEVICE_ID_EMULATION:
-				return
-			if event.button_index == MOUSE_BUTTON_LEFT:
-				manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, -1)
-			elif event.button_index == MOUSE_BUTTON_RIGHT:
-				manager._open_folder_context_menu(folder_path, get_global_mouse_position())
-		elif event is InputEventScreenTouch and event.pressed:
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path}, get_global_transform() * event.position, event.index)
+	func _payload() -> Dictionary:
+		return {"type": "folder", "path": folder_path, "node": self}
+
+	func _context(at: Vector2) -> void:
+		manager._open_folder_context_menu(folder_path, Rect2(at, Vector2.ZERO))
+
+
+class _SmartRow:
+	extends _FolderRow
+	var view: String
+
+	func _init(p_mgr: NotesManager, p_view: String, icon: String, text: String) -> void:
+		_FolderRow._ensure_shared_styles()
+		manager = p_mgr
+		view = p_view
+		custom_minimum_size = Vector2(0, 40)
+		var row := _build_row(0)
+		row.add_theme_constant_override("separation", 10)
+		var sp := Control.new()
+		sp.custom_minimum_size = Vector2(0, 0)
+		row.add_child(sp)
+		_fill_row(row, icon, text)
+		_add_count(row)
+		var e := Control.new()
+		e.custom_minimum_size = Vector2(2, 0)
+		row.add_child(e)
+		_apply()
+
+	func _payload() -> Dictionary:
+		return {"type": "smart", "view": view, "node": self}
+
+	func _context(_at: Vector2) -> void:
+		pass
 
 
 class _FolderCard:
-	extends PanelContainer
+	extends _BrowserItem
 	static var _shared_ready := false
 	static var _sb_normal: StyleBoxFlat
 	static var _sb_selected: StyleBoxFlat
 	static var _sb_drop: StyleBoxFlat
-	static var _sb_icon_frame: StyleBoxFlat
-	static var _sb_check_badge: StyleBoxFlat
+	var folder_path: String
+	var _check: PanelContainer
+	var _is_selected := false
+	var _glyph: _FolderGlyph
+
+	func refresh_color() -> void:
+		_glyph.set_color(manager.get_folder_color(folder_path))
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
 			return
 		_shared_ready = true
-
 		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.95)
-		_sb_normal.border_color = Color(0.24, 0.27, 0.33, 0.85)
-		_sb_normal.set_border_width_all(1)
-		_sb_normal.set_corner_radius_all(10)
-		_sb_normal.set_content_margin_all(8)
-
+		_sb_normal.content_margin_left = 14
+		_sb_normal.content_margin_right = 4
+		_sb_normal.content_margin_top = 6
+		_sb_normal.content_margin_bottom = 6
 		_sb_selected = _sb_normal.duplicate()
-		_sb_selected.bg_color = Color(0.20, 0.27, 0.38, 0.98)
-		_sb_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
-		_sb_selected.set_border_width_all(2)
-
 		_sb_drop = _sb_normal.duplicate()
-		_sb_drop.bg_color = Color(0.22, 0.29, 0.42, 0.98)
-		_sb_drop.border_color = Color(0.45, 0.72, 1.0, 0.95)
-		_sb_drop.set_border_width_all(2)
 
-		_sb_icon_frame = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_icon_frame.bg_color = Color(0.19, 0.22, 0.28, 0.95)
-		_sb_icon_frame.set_corner_radius_all(6)
-
-		_sb_check_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_check_badge.bg_color = Color(0.22, 0.56, 0.98, 0.95)
-		_sb_check_badge.set_corner_radius_all(10)
-		_sb_check_badge.set_content_margin_all(4)
-
-	var manager: NotesManager
-	var folder_path: String
-	var _icon_frame: PanelContainer
-	var _check_badge: PanelContainer
-	var _is_selected: bool = false
-
-	func _init(p_mgr: NotesManager, p_folder_path: String) -> void:
+	func _init(p_mgr: NotesManager, p_path: String, notes: int) -> void:
 		_ensure_shared_styles()
+		_NoteCard._ensure_shared_styles()
 		manager = p_mgr
-		folder_path = p_folder_path
-
-		custom_minimum_size = Vector2(210, 212)
+		folder_path = p_path
+		custom_minimum_size = Vector2(200, 60)
 		mouse_filter = Control.MOUSE_FILTER_STOP
-		tooltip_text = folder_path.replace("/", " / ")
-		_apply_card_style()
+		add_theme_stylebox_override("panel", _sb_normal)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 12)
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(row)
+		_glyph = _FolderGlyph.new(38.0)
+		row.add_child(_glyph)
+		refresh_color()
+		var v := VBoxContainer.new()
+		v.alignment = BoxContainer.ALIGNMENT_CENTER
+		v.add_theme_constant_override("separation", -2)
+		v.set_meta("lines", -2)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(v)
+		for t in [[p_path.get_file(), 15, 1.0], ["%d note%s" % [notes, "" if notes == 1 else "s"], 12, 0.6]]:
+			var l := Label.new()
+			l.text = t[0]
+			l.add_theme_font_size_override("font_size", t[1])
+			l.modulate.a = t[2]
+			l.clip_text = true
+			l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			v.add_child(l)
+		_check = _NoteCard.make_check()
+		row.add_child(_check)
+		var m := _small_button("more_horizontal", 17.0, "Folder actions", func(): pass)
+		m.custom_minimum_size = Vector2(40, 44)
+		m.modulate.a = 0.75
+		m.pressed.connect(func(): manager._open_folder_context_menu(folder_path, m.get_global_rect()))
+		row.add_child(m)
 
-		var vbox := VBoxContainer.new()
-		vbox.add_theme_constant_override("separation", 6)
-		vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(vbox)
-
-		_icon_frame = PanelContainer.new()
-		_icon_frame.custom_minimum_size = Vector2(180, 240)
-		_icon_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_icon_frame.add_theme_stylebox_override("panel", _sb_icon_frame)
-		vbox.add_child(_icon_frame)
-
-		var center := CenterContainer.new()
-		center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_icon_frame.add_child(center)
-
-		var f_icon := UiIcons.make_icon_rect("folder", 64.0, Color(0.75, 0.85, 1.0))
-		center.add_child(f_icon)
-
-		var overlay_bar := HBoxContainer.new()
-		overlay_bar.alignment = BoxContainer.ALIGNMENT_END
-		overlay_bar.add_theme_constant_override("separation", 3)
-		overlay_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_icon_frame.add_child(overlay_bar)
-
-		_check_badge = PanelContainer.new()
-		_check_badge.visible = false
-		_check_badge.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_check_badge.add_theme_stylebox_override("panel", _sb_check_badge)
-		var cb_lbl := Label.new()
-		cb_lbl.text = "✓"
-		cb_lbl.add_theme_font_size_override("font_size", 12)
-		cb_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_check_badge.add_child(cb_lbl)
-		overlay_bar.add_child(_check_badge)
-
-		var ov_spacer := Control.new()
-		ov_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ov_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		overlay_bar.add_child(ov_spacer)
-
-		var b_menu := Button.new()
-		UiIcons.apply_button_icon(b_menu, "more_horizontal", 15.0)
-		b_menu.focus_mode = Control.FOCUS_NONE
-		b_menu.custom_minimum_size = Vector2(26, 26)
-		b_menu.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		b_menu.tooltip_text = "Folder actions (Select, Copy, Duplicate, Rename, Delete...)"
-		b_menu.pressed.connect(func():
-			manager._open_folder_context_menu(folder_path, b_menu.get_screen_position() + Vector2(0, b_menu.size.y))
-		)
-		overlay_bar.add_child(b_menu)
-
-		var lbl_name := Label.new()
-		lbl_name.text = folder_path.get_file()
-		lbl_name.add_theme_font_size_override("font_size", 14)
-		lbl_name.clip_text = true
-		lbl_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		lbl_name.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vbox.add_child(lbl_name)
-
-		var lbl_sub := Label.new()
-		lbl_sub.text = "Folder"
-		lbl_sub.add_theme_font_size_override("font_size", 11)
-		lbl_sub.modulate = Color(0.7, 0.74, 0.82, 0.85)
-		lbl_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vbox.add_child(lbl_sub)
-
-	func _apply_card_style() -> void:
-		add_theme_stylebox_override("panel", _sb_selected if _is_selected else _sb_normal)
-
-	func set_selected(sel: bool) -> void:
-		if _is_selected == sel:
-			return
+	func set_select_state(mode: bool, sel: bool) -> void:
 		_is_selected = sel
-		if _check_badge != null:
-			_check_badge.visible = sel
-		_apply_card_style()
-
-	func apply_card_width(card_w: float) -> void:
-		var cw := maxf(120.0, card_w)
-		var fw := maxf(96.0, cw - 20.0)
-		var fh := roundf(fw * 1.25)
-		custom_minimum_size = Vector2(cw, fh + 52.0)
-		if _icon_frame != null:
-			_icon_frame.custom_minimum_size = Vector2(fw, fh)
+		_check.visible = mode or sel
+		_NoteCard.style_check(_check, sel)
+		set_drop_highlight(false)
 
 	func set_drop_highlight(active: bool) -> void:
 		add_theme_stylebox_override("panel", _sb_drop if active else (_sb_selected if _is_selected else _sb_normal))
 
-	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			if event.device == InputEvent.DEVICE_ID_EMULATION:
-				return
-			if event.button_index == MOUSE_BUTTON_LEFT:
-				manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, -1)
-			elif event.button_index == MOUSE_BUTTON_RIGHT:
-				manager._open_folder_context_menu(folder_path, get_global_mouse_position())
-		elif event is InputEventScreenTouch and event.pressed:
-			manager._begin_drag_candidate({"type": "folder", "path": folder_path, "from_grid": true}, get_global_transform() * event.position, event.index)
+	func _payload() -> Dictionary:
+		return {"type": "folder", "path": folder_path, "from_grid": true, "node": self}
+
+	func _context(at: Vector2) -> void:
+		manager._open_folder_context_menu(folder_path, Rect2(at, Vector2.ZERO))
 
 
 class _NoteCard:
-	extends PanelContainer
+	extends _BrowserItem
 	static var _shared_ready := false
 	static var _sb_normal: StyleBoxFlat
-	static var _sb_pinned: StyleBoxFlat
 	static var _sb_active: StyleBoxFlat
-	static var _sb_active_pinned: StyleBoxFlat
 	static var _sb_selected: StyleBoxFlat
-	static var _sb_preview_frame: StyleBoxFlat
-	static var _sb_check_badge: StyleBoxFlat
+	static var _sb_shadow: StyleBoxFlat
+	static var _sb_open_ring: StyleBoxFlat
+	static var _sb_check: StyleBoxFlat
+	static var _sb_uncheck: StyleBoxFlat
+	static var _sb_badge: StyleBoxFlat
 
 	static func _ensure_shared_styles() -> void:
 		if _shared_ready:
 			return
 		_shared_ready = true
-
 		_sb_normal = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_normal.bg_color = Color(0.15, 0.165, 0.20, 0.95)
-		_sb_normal.border_color = Color(0.24, 0.27, 0.33, 0.85)
-		_sb_normal.set_border_width_all(1)
-		_sb_normal.set_corner_radius_all(10)
 		_sb_normal.set_content_margin_all(8)
-
-		_sb_pinned = _sb_normal.duplicate()
-		_sb_pinned.border_color = Color(0.95, 0.78, 0.25, 0.95)
-		_sb_pinned.set_border_width_all(2)
-
 		_sb_active = _sb_normal.duplicate()
-		_sb_active.bg_color = Color(0.18, 0.22, 0.29, 0.96)
-		_sb_active.border_color = Color(0.45, 0.68, 1.0, 0.9)
-		_sb_active.set_border_width_all(2)
-
-		_sb_active_pinned = _sb_active.duplicate()
-		_sb_active_pinned.border_color = Color(0.95, 0.78, 0.25, 0.95)
-
 		_sb_selected = _sb_normal.duplicate()
-		_sb_selected.bg_color = Color(0.20, 0.27, 0.38, 0.98)
-		_sb_selected.border_color = Color(0.35, 0.72, 1.0, 1.0)
-		_sb_selected.set_border_width_all(2)
+		_sb_shadow = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_shadow.bg_color = Color(0.985, 0.985, 0.975)
+		_sb_shadow.shadow_size = 7
+		_sb_shadow.shadow_offset = Vector2(0, 3)
+		_sb_open_ring = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_open_ring.draw_center = false
+		_sb_open_ring.set_border_width_all(3)
+		_sb_open_ring.set_expand_margin_all(3)
+		_sb_check = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_uncheck = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		_sb_badge.bg_color = Color(0.96, 0.70, 0.16)
+		_sb_badge.set_corner_radius_all(UiIcons.soft(13))
 
-		_sb_preview_frame = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_preview_frame.bg_color = Color(0.96, 0.96, 0.95, 1.0)
-		_sb_preview_frame.set_corner_radius_all(6)
+	static func make_check() -> PanelContainer:
+		var p := PanelContainer.new()
+		p.custom_minimum_size = Vector2(26, 26)
+		p.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.visible = false
+		var l := Label.new()
+		l.text = "✓"
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		l.add_theme_font_size_override("font_size", 14)
+		l.add_theme_color_override("font_color", Color.WHITE)
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.add_child(l)
+		return p
 
-		_sb_check_badge = UiIcons.smooth_stylebox(StyleBoxFlat.new())
-		_sb_check_badge.bg_color = Color(0.22, 0.56, 0.98, 0.95)
-		_sb_check_badge.set_corner_radius_all(10)
-		_sb_check_badge.set_content_margin_all(4)
+	static func style_check(p: PanelContainer, on: bool) -> void:
+		p.add_theme_stylebox_override("panel", _sb_check if on else _sb_uncheck)
+		(p.get_child(0) as Label).modulate.a = 1.0 if on else 0.0
 
-	var manager: NotesManager
+	static func thumb_size(card_w: float, layout: String) -> Vector2:
+		if layout == "list":
+			return (Vector2(42, 56) * Tuning.nb_size).round()
+		var w := maxf(80.0, card_w - 16.0)
+		return Vector2(w, roundf(w * [float(PREVIEW_H) / float(PREVIEW_W), 1.0, 0.62][clampi(roundi(Tuning.nb_shape), 0, 2)]))
+
 	var folder_path: String
 	var note_title: String
-	var _thumb_tex: Texture2D
-	var _thumb_rect: TextureRect
-	var _preview_frame: PanelContainer
-	var _check_badge: PanelContainer
-	var _lbl_sub: Label
-	var _mod_str: String = ""
-	var _pinned: bool = false
-	var _is_active: bool = false
-	var _is_selected: bool = false
+	var wants_preview := false
+	var _layout := "large"
+	var _thumb: TextureRect
+	var _holder: Panel
+	var _check: PanelContainer
+	var _pin: PanelContainer
+	var _ring: Panel
+	var _sub: Label
+	var _glyph: _FolderGlyph
+	var _is_selected := false
+	var _is_active := false
 
-	func _init(p_mgr: NotesManager, p_folder: String, info: Dictionary, defer_preview_process: bool = false) -> void:
+	func refresh_color() -> void:
+		var hex := "" if manager._is_folder_view() else manager.get_folder_color(folder_path)
+		_glyph.visible = hex != ""
+		_glyph.set_color(hex)
+
+	func _init(p_mgr: NotesManager, info: Dictionary, layout: String) -> void:
 		_ensure_shared_styles()
 		manager = p_mgr
-		folder_path = p_folder
-		note_title = str(info.get("title", ""))
-		_pinned = bool(info.get("pinned", false))
-		_mod_str = str(info.get("modified", ""))
-		_is_active = (manager.current_notebook == folder_path and manager.current_note == note_title)
-
-		custom_minimum_size = Vector2(210, 212)
+		folder_path = info["folder"]
+		note_title = info["title"]
+		_layout = layout
 		mouse_filter = Control.MOUSE_FILTER_STOP
-		tooltip_text = "%s\n%s" % [note_title, _mod_str]
+		add_theme_stylebox_override("panel", _sb_normal)
 
-		_apply_card_style()
+		var box: BoxContainer = HBoxContainer.new() if layout == "list" else VBoxContainer.new()
+		box.add_theme_constant_override("separation", 14 if layout == "list" else 8)
+		box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(box)
 
-		var vbox := VBoxContainer.new()
-		vbox.add_theme_constant_override("separation", 6)
-		vbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(vbox)
+		_holder = Panel.new()
+		_holder.add_theme_stylebox_override("panel", _sb_shadow)
+		_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_holder.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		box.add_child(_holder)
+		_thumb = TextureRect.new()
+		_thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		_thumb.stretch_mode = TextureRect.STRETCH_SCALE
+		_thumb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_thumb.material = manager._thumb_mat
+		_thumb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		_thumb.texture = manager._get_preview_placeholder()
+		_holder.add_child(_thumb)
+		_ring = Panel.new()
+		_ring.add_theme_stylebox_override("panel", _sb_open_ring)
+		_ring.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_ring.visible = false
+		_holder.add_child(_ring)
+		_check = make_check()
 
-		# Preview area with overlaid check badge, pin & menu buttons
-		_preview_frame = PanelContainer.new()
-		_preview_frame.custom_minimum_size = Vector2(180, 240)
-		_preview_frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_preview_frame.add_theme_stylebox_override("panel", _sb_preview_frame)
-		vbox.add_child(_preview_frame)
+		_pin = PanelContainer.new()
+		_pin.custom_minimum_size = Vector2(26, 26)
+		_pin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_pin.add_theme_stylebox_override("panel", _sb_badge)
+		var pc := CenterContainer.new()
+		pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		pc.add_child(UiIcons.make_icon_rect("pin", 14.0, Color(0.15, 0.1, 0.0) if not UiIcons.light_ui_mode else Color.WHITE))
+		_pin.add_child(pc)
 
-		_thumb_rect = TextureRect.new()
-		_thumb_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		_thumb_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		_thumb_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		_thumb_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_thumb_tex = manager.request_card_preview(folder_path, note_title, self, defer_preview_process)
-		_thumb_rect.texture = _thumb_tex
-		_preview_frame.add_child(_thumb_rect)
-
-		var overlay_bar := HBoxContainer.new()
-		overlay_bar.alignment = BoxContainer.ALIGNMENT_END
-		overlay_bar.add_theme_constant_override("separation", 3)
-		overlay_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_preview_frame.add_child(overlay_bar)
-
-		_check_badge = PanelContainer.new()
-		_check_badge.visible = false
-		_check_badge.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		_check_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_check_badge.add_theme_stylebox_override("panel", _sb_check_badge)
-		var cb_lbl := Label.new()
-		cb_lbl.text = "✓"
-		cb_lbl.add_theme_font_size_override("font_size", 12)
-		cb_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_check_badge.add_child(cb_lbl)
-		overlay_bar.add_child(_check_badge)
-
-		var ov_spacer := Control.new()
-		ov_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		ov_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		overlay_bar.add_child(ov_spacer)
-
-		var b_pin := Button.new()
-		UiIcons.apply_button_icon(b_pin, "pin", 15.0)
-		b_pin.focus_mode = Control.FOCUS_NONE
-		b_pin.custom_minimum_size = Vector2(26, 26)
-		b_pin.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		b_pin.tooltip_text = "Unpin note" if _pinned else "Pin note to top of folder"
-		b_pin.modulate = Color(1.0, 0.85, 0.25, 1.0) if _pinned else Color(0.5, 0.5, 0.55, 0.55)
-		b_pin.pressed.connect(func():
-			manager.toggle_note_pin(folder_path, note_title)
-		)
-		overlay_bar.add_child(b_pin)
-
-		var b_menu := Button.new()
-		UiIcons.apply_button_icon(b_menu, "more_horizontal", 15.0)
-		b_menu.focus_mode = Control.FOCUS_NONE
-		b_menu.custom_minimum_size = Vector2(26, 26)
-		b_menu.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
-		b_menu.tooltip_text = "Note actions (Rename, Copy, Delete...)"
-		b_menu.pressed.connect(func():
-			manager._open_note_context_menu(folder_path, note_title, b_menu.get_screen_position() + Vector2(0, b_menu.size.y))
-		)
-		overlay_bar.add_child(b_menu)
-
-		# Title underneath preview
-		var lbl_title := Label.new()
-		lbl_title.text = note_title
-		lbl_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		lbl_title.clip_text = true
-		lbl_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-		lbl_title.add_theme_font_size_override("font_size", 14)
-		lbl_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if _pinned:
-			var title_row := HBoxContainer.new()
-			title_row.alignment = BoxContainer.ALIGNMENT_CENTER
-			title_row.add_theme_constant_override("separation", 4)
-			title_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			title_row.add_child(UiIcons.make_icon_rect("pin", 12.0, Color(1.0, 0.85, 0.25)))
-			lbl_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			title_row.add_child(lbl_title)
-			var bal := Control.new()
-			bal.custom_minimum_size = Vector2(12, 0)
-			bal.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			title_row.add_child(bal)
-			vbox.add_child(title_row)
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 6)
+		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		box.add_child(row)
+		var v := VBoxContainer.new()
+		v.alignment = BoxContainer.ALIGNMENT_CENTER
+		v.add_theme_constant_override("separation", -1)
+		v.set_meta("lines", -1)
+		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(v)
+		var t := Label.new()
+		t.text = note_title
+		t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		if Tuning.nb_lines > 1.5:
+			t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			t.max_lines_visible = int(Tuning.nb_lines)
 		else:
-			vbox.add_child(lbl_title)
-
-		_lbl_sub = Label.new()
-		_lbl_sub.text = ("Open - " + _mod_str) if _is_active else _mod_str
-		_lbl_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_lbl_sub.modulate = Color(0.55, 0.80, 1.0, 0.95) if _is_active else Color(1, 1, 1, 0.5)
-		_lbl_sub.add_theme_font_size_override("font_size", 11)
-		_lbl_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		vbox.add_child(_lbl_sub)
-
-	func _apply_card_style() -> void:
-		if _is_selected:
-			add_theme_stylebox_override("panel", _sb_selected)
-		elif _is_active and _pinned:
-			add_theme_stylebox_override("panel", _sb_active_pinned)
-		elif _pinned:
-			add_theme_stylebox_override("panel", _sb_pinned)
-		elif _is_active:
-			add_theme_stylebox_override("panel", _sb_active)
+			t.clip_text = true
+		t.add_theme_font_size_override("font_size", 13 if layout == "small" else 15)
+		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(t)
+		_sub = Label.new()
+		_sub.clip_text = true
+		_sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		_sub.modulate.a = 0.6
+		_sub.add_theme_font_size_override("font_size", 11 if layout == "small" else 12)
+		_sub.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_sub.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var sr := HBoxContainer.new()
+		sr.add_theme_constant_override("separation", 5)
+		sr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(sr)
+		_glyph = _FolderGlyph.new(13.0)
+		sr.add_child(_glyph)
+		sr.add_child(_sub)
+		if layout == "list":
+			row.add_child(_pin)
+			_pin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+			row.add_child(_check)
 		else:
-			add_theme_stylebox_override("panel", _sb_normal)
+			_holder.add_child(_pin)
+			_pin.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+			_pin.position = Vector2(-32, 6)
+			_holder.add_child(_check)
+			_check.position = Vector2(6, 6)
+		var m := _small_button("more_horizontal", 17.0, "Rename, pin, move, delete...", func(): pass)
+		m.custom_minimum_size = Vector2(32 if layout == "small" else 40, 40)
+		m.modulate.a = 0.75
+		m.pressed.connect(func(): manager._open_note_context_menu(folder_path, note_title, m.get_global_rect()))
+		row.add_child(m)
+		update_info(info)
+
+	func update_info(info: Dictionary) -> void:
+		_pin.visible = info["pinned"]
+		refresh_color()
+		set_active(manager.current_notebook == folder_path and manager.current_note == note_title)
+		var when := NotesManager.format_when(info["shown_at"])
+		if info.has("snippet"):
+			_sub.text = info["snippet"]
+		elif Tuning.nb_info < 0.5:
+			_sub.text = ""
+		elif Tuning.nb_info < 1.5 or info["folder"] == manager.selected_manager_notebook and manager._is_folder_view():
+			_sub.text = when
+		else:
+			_sub.text = (when + "  ·  " + folder_path.get_file()) if _layout != "small" else when
+		_sub.get_parent().visible = _sub.text != ""
+		tooltip_text = "%s\n%s  ·  %s" % [note_title, folder_path.replace("/", " / "), when]
 
 	func apply_card_width(card_w: float) -> void:
-		var cw := maxf(120.0, card_w)
-		var fw := maxf(96.0, cw - 20.0)
-		var fh := roundf(fw * 1.25)
-		custom_minimum_size = Vector2(cw, fh + 52.0)
-		if _preview_frame != null:
-			_preview_frame.custom_minimum_size = Vector2(fw, fh)
+		var ts := thumb_size(card_w, _layout)
+		custom_minimum_size = Vector2(card_w, 0)
+		_holder.custom_minimum_size = ts
 
 	func set_preview_texture(tex: Texture2D) -> void:
-		_thumb_tex = tex
-		if _thumb_rect != null:
-			_thumb_rect.texture = tex
+		var was := _thumb.texture
+		_thumb.texture = tex
+		if was == manager._get_preview_placeholder() and tex != was:
+			manager.Motion.fade_in(_thumb, manager.Motion.NORMAL, 0.0)
 
-	func set_selected(sel: bool) -> void:
-		if _is_selected == sel:
-			return
+	func set_select_state(mode: bool, sel: bool) -> void:
 		_is_selected = sel
-		if _check_badge != null:
-			_check_badge.visible = sel
-		_apply_card_style()
+		_check.visible = mode or sel
+		style_check(_check, sel)
+		add_theme_stylebox_override("panel", _sb_selected if sel else _sb_normal)
 
 	func set_active(active: bool) -> void:
-		if _is_active == active:
-			return
 		_is_active = active
-		_apply_card_style()
-		if _lbl_sub != null:
-			_lbl_sub.text = ("Open - " + _mod_str) if active else _mod_str
-			_lbl_sub.modulate = Color(0.55, 0.80, 1.0, 0.95) if active else Color(1, 1, 1, 0.5)
+		_ring.visible = active
 
-	func _gui_input(event: InputEvent) -> void:
-		if event is InputEventMouseButton and event.pressed:
-			if event.device == InputEvent.DEVICE_ID_EMULATION:
-				return
-			if event.button_index == MOUSE_BUTTON_LEFT:
-				manager._begin_drag_candidate({
-					"type": "note",
-					"folder": folder_path,
-					"title": note_title,
-					"thumb": _thumb_tex
-				}, get_global_transform() * event.position, -1)
-			elif event.button_index == MOUSE_BUTTON_RIGHT:
-				manager._open_note_context_menu(folder_path, note_title, get_global_mouse_position())
-		elif event is InputEventScreenTouch and event.pressed:
-			manager._begin_drag_candidate({
-				"type": "note",
-				"folder": folder_path,
-				"title": note_title,
-				"thumb": _thumb_tex
-			}, get_global_transform() * event.position, event.index)
+	func _payload() -> Dictionary:
+		return {"type": "note", "folder": folder_path, "title": note_title, "thumb": _thumb.texture, "from_grid": true, "node": self}
+
+	func _context(at: Vector2) -> void:
+		manager._open_note_context_menu(folder_path, note_title, Rect2(at, Vector2.ZERO))

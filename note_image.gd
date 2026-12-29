@@ -1,9 +1,11 @@
 class_name NoteImage
 extends RefCounted
 
-var texture: ImageTexture
+var texture: Texture2D
 var rect: Rect2                     # World coordinates
 var rotation: float = 0.0           # Angle in radians
+var snap := Rect2()                  # a snapshot of the page: the part that was selected, the rest is room for cropping
+var crop := Rect2(0, 0, 1, 1)       # the part of the picture file that is shown
 
 # Asset Reference Fields
 var rel_path: String = ""           # Relative path to asset file inside note assets folder
@@ -11,6 +13,11 @@ var is_pdf_page: bool = false
 var pdf_page_index: int = 0
 var pdf_doc_id: String = ""
 var group_id: String = ""
+var layer_id: String = ""
+# How a dark page shows it. Stickers keep their colors: a face turned inside out is no fun.
+# Bare lines and arrows are ink, and turn light like ink does.
+enum Look { AS_SET, KEEP, LIKE_INK }
+var dark_look := Look.AS_SET
 var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
 var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
@@ -58,6 +65,39 @@ static func create_from_image(img: Image, world_center: Vector2, max_world_size:
 	item.rect = Rect2(world_center - size * 0.5, size)
 	item.rotation = 0.0
 	return item
+
+
+## A part of a picture that stays whole on the graphics card, so cropping costs nothing.
+static func part_of(whole: Texture2D, part: Rect2) -> AtlasTexture:
+	var t := AtlasTexture.new()
+	var s := whole.get_size()
+	var a := (part.position * s).round()
+	t.atlas = whole
+	t.region = Rect2(a, ((part.end * s).round() - a).max(Vector2.ONE))
+	t.filter_clip = true
+	if whole.has_meta("parts"):
+		# A fresh snapshot, whose picture is still on its way. See _snap_arrived in ink_canvas.gd.
+		(whole.get_meta("parts") as Array).append(t)
+	return t
+
+
+func is_cropped() -> bool:
+	return crop != Rect2(0, 0, 1, 1)
+
+
+## The part of a loaded file that is shown. Works from any thread.
+func cropped(im: Image) -> Image:
+	if im == null or im.is_empty() or not is_cropped():
+		return im
+	var s := Vector2(im.get_size())
+	var a := Vector2i((crop.position * s).round())
+	var b := Vector2i((crop.end * s).round())
+	if im.is_compressed():
+		im.decompress()
+	var part := im.get_region(Rect2i(a, (b - a).max(Vector2i.ONE)))
+	part.clear_mipmaps()
+	part.generate_mipmaps()
+	return part
 
 
 func is_pdf_document_page() -> bool:
@@ -180,7 +220,28 @@ func to_dict() -> Dictionary:
 		d["page"] = pdf_page_index
 	if not group_id.is_empty():
 		d["gid"] = group_id
+	if not layer_id.is_empty():
+		d["ly"] = layer_id
+	if dark_look != Look.AS_SET:
+		d["look"] = dark_look
+	if is_cropped():
+		d["crop"] = [crop.position.x, crop.position.y, crop.size.x, crop.size.y]
+	if snap.has_area():
+		d["snap"] = [snap.position.x, snap.position.y, snap.size.x, snap.size.y]
 	return d
+
+
+static func read_snap(d: Dictionary) -> Rect2:
+	var k: Variant = d.get("snap")
+	return Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])) if k is Array and k.size() == 4 else Rect2()
+
+
+static func read_crop(d: Dictionary) -> Rect2:
+	var k: Variant = d.get("crop")
+	if not k is Array or k.size() != 4:
+		return Rect2(0, 0, 1, 1)
+	var r := Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])).intersection(Rect2(0, 0, 1, 1))
+	return r if r.size.x > 0.0005 and r.size.y > 0.0005 else Rect2(0, 0, 1, 1)
 
 
 static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bool = false) -> NoteImage:
@@ -192,6 +253,10 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.pdf_page_index = int(d.get("page", 0))
 	item.pdf_doc_id = str(d.get("pdf_doc", ""))
 	item.group_id = str(d.get("gid", ""))
+	item.layer_id = str(d.get("ly", ""))
+	item.crop = read_crop(d)
+	item.snap = read_snap(d)
+	item.dark_look = clampi(int(d.get("look", 0)), 0, 2) as Look
 
 	# 1. Load by file reference
 	if item.rel_path != "":
@@ -219,7 +284,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 					return item
 				var img := Image.load_from_file(full_path)
 				if img != null and not img.is_empty():
-					item.texture = make_mipmapped_texture(img)
+					item.texture = make_mipmapped_texture(item.cropped(img))
 
 	# 2. Backward compatibility: auto-migrate legacy Base64 notes to WebP
 	elif d.has("png"):

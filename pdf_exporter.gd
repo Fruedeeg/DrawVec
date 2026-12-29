@@ -5,6 +5,10 @@ extends RefCounted
 ## Usage:
 ##   PDFExporter.export_canvas_to_pdf(canvas, "/path/to/out.pdf", {"mode": "auto", "include_background": true})
 
+const PaintPictures := preload("res://paint_pictures.gd")
+const LayerStack := preload("res://layer_stack.gd")
+const Tuning := preload("res://tuning.gd")
+
 const A4_W_PT := 595.28
 const A4_H_PT := 841.89
 
@@ -35,6 +39,11 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 
 	var bounds := _compute_content_bounds(canvas)
 	var pages := _build_page_specs(canvas, bounds, mode, margin_pt, options)
+	if options.has("areas"):
+		# Exactly these parts of the note
+		pages.clear()
+		for r: Rect2 in options["areas"]:
+			pages.append({"world_rect": r, "page_w": r.size.x, "page_h": r.size.y, "scale": 1.0, "off_x": 0.0, "off_y": 0.0})
 	var page_range_str := str(options.get("page_range", "")).strip_edges()
 	if not page_range_str.is_empty():
 		var wanted := _parse_page_range(page_range_str, pages.size())
@@ -58,15 +67,26 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var fonts_dict_str := "<< /F1 %d 0 R /F2 %d 0 R /F3 %d 0 R /F4 %d 0 R >>" % [f_reg_id, f_bold_id, f_ital_id, f_bi_id]
 
 	# Shared caches across pages
+	var grain_pics := {}                   # paper grain: see _grain_pattern()
 	var image_xobj_cache: Dictionary = {}  # NoteImage -> {"name": String, "id": int}
 	var img_counter := 0
 	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
 	var gs_counter := 0
 	var hl_form_counter := 0
+	var painted := {}                      # Stroke -> {"name", "id", "area", "glaze"}, or empty if it is part of another picture
 
 	var page_ids: Array[int] = []
+	# Called every now and then with how far it is (0..1); returning false stops the export.
+	var tick: Callable = options.get("tick", Callable())
+	var last_tick := Time.get_ticks_msec()
+	const STOPPED := {"ok": false, "pages": 0, "bytes": 0, "error": "cancelled"}
 
-	for page_spec in pages:
+	for page_no in pages.size():
+		var page_spec: Dictionary = pages[page_no]
+		if tick.is_valid():
+			if not await tick.call(float(page_no) / pages.size()):
+				return STOPPED
+			last_tick = Time.get_ticks_msec()
 		var world_rect: Rect2 = page_spec["world_rect"]
 		var page_w: float = float(page_spec["page_w"])
 		var page_h: float = float(page_spec["page_h"])
@@ -78,7 +98,11 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var page_gs: Array[String] = []
 		var seen_xobj: Dictionary = {}
 		var seen_gs: Dictionary = {}
+		var grain := {"writer": writer, "pics": grain_pics, "names": {}, "res": [] as Array[String]}
 
+		var form_res := -1
+		var form_xobjs: Array[String] = []
+		var form_gs: Array[String] = []
 		var parts := PackedStringArray()
 		parts.append("q\n0 0 %.3f %.3f re W n\n" % [page_w, page_h])
 
@@ -87,78 +111,275 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var m_f := page_h - off_y + world_rect.position.y * scale
 		parts.append("%.5f 0 0 %.5f %.3f %.3f cm\n" % [scale, -scale, m_e, m_f])
 
+		grain["at"] = [scale, m_e, m_f]
+
 		if include_bg:
 			_emit_background(parts, canvas, world_rect, scale, force_light)
+			if canvas.margins.any():
+				_emit_margins(parts, canvas, world_rect, scale)
 
-		# 1. Background highlighters (hl_layer < 0)
+		# Brushes that are worked out by the graphics card become pictures.
+		var to_paint := {}
+		var inks: Array = []
 		for item in canvas.draw_order:
-			if item is Stroke:
-				var s: Stroke = item
-				if s.is_highlighter and s.hl_layer < 0 and s.bounds.intersects(world_rect):
-					hl_form_counter += 1
-					var form_name := "/HL%d" % hl_form_counter
-					var form_id := _build_highlighter_form_xobj(writer, s)
-					if form_id != -1:
-						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
-						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
-						gs_counter = int(gs_info["next_counter"])
-						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+			if not canvas.is_item_visible(item):
+				continue
+			if item is Stroke and not item.is_highlighter and item.bounds.intersects(world_rect):
+				inks.append(item)
+				if not painted.has(item) and item.is_rich():
+					item.ensure_tris()
+					if PaintPictures.is_painted(item):
+						to_paint[item] = true
+			elif item is NoteText and item.get_bounds().intersects(world_rect):
+				inks.append(item)
+		if not to_paint.is_empty():
+			var sets: Array = []
+			for ly: Dictionary in canvas.layers:
+				var mine := inks if canvas.layers.size() == 1 else inks.filter(func(it: Object) -> bool: return canvas.item_layer_id(it) == ly["id"])
+				sets.append_array(PaintPictures.groups(mine, func(s: Stroke) -> bool: return to_paint.has(s)))
+			await PaintPictures.take(canvas, sets, Tuning.pdf_paint, func(strokes: Array, area: Rect2, rgb: Image, alpha: Image) -> void:
+				# The whole group is drawn where its last stroke belongs.
+				for s: Stroke in strokes:
+					painted[s] = {}
+				painted[strokes[-1]] = {"name": "/Pt%d" % painted.size(), "id": _add_paint_picture(writer, rgb, alpha), "area": area, "glaze": alpha == null}
+			)
 
-		# 2. Images & imported PDF pages
-		for item in canvas.draw_order:
-			if item is NoteImage:
-				var img_item: NoteImage = item
-				if not img_item.get_bounds().intersects(world_rect):
-					continue
-				var xinfo: Dictionary
-				if image_xobj_cache.has(img_item):
-					xinfo = image_xobj_cache[img_item]
-				else:
-					img_counter += 1
-					var xid := _build_image_xobj(writer, img_item)
-					if xid == -1:
+		if canvas._uses_multi_layer_render():
+			# Imported PDF pages sit below all drawing layers.
+			for item in canvas.draw_order:
+				if item is NoteImage and (item as NoteImage).is_pdf_document_page():
+					var pdf_item: NoteImage = item
+					if not pdf_item.get_bounds().intersects(world_rect):
 						continue
-					xinfo = {"name": "/Im%d" % img_counter, "id": xid}
-					image_xobj_cache[img_item] = xinfo
-				var xname: String = xinfo["name"]
-				if not seen_xobj.has(xname):
-					seen_xobj[xname] = true
-					page_xobjs.append("%s %d 0 R" % [xname, int(xinfo["id"])])
-				_emit_image_draw(parts, img_item, xname)
+					var pxinfo: Dictionary
+					if image_xobj_cache.has(pdf_item):
+						pxinfo = image_xobj_cache[pdf_item]
+					else:
+						img_counter += 1
+						var pxid := _build_image_xobj(writer, pdf_item, canvas)
+						if pxid == -1:
+							continue
+						pxinfo = {"name": "/Im%d" % img_counter, "id": pxid}
+						image_xobj_cache[pdf_item] = pxinfo
+					var pxname: String = pxinfo["name"]
+					if not seen_xobj.has(pxname):
+						seen_xobj[pxname] = true
+						page_xobjs.append("%s %d 0 R" % [pxname, int(pxinfo["id"])])
+					_emit_image_draw(parts, pdf_item, pxname)
 
-		# 3. Middle highlighters (hl_layer == 0, Mixbox pigment mixing + Multiply blend)
-		var hl_res := _emit_middle_highlighters_mixbox(
-			writer, canvas, world_rect, parts, page_xobjs,
-			gs_cache, seen_gs, page_gs, hl_form_counter, img_counter, gs_counter
-		)
-		hl_form_counter = int(hl_res["hl_counter"])
-		img_counter = int(hl_res["img_counter"])
-		gs_counter = int(hl_res["gs_counter"])
+			const PDF_BM := ["/Normal", "/Multiply", "/Screen", "/Screen", "/Overlay", "/Darken", "/Lighten",
+				"/SoftLight", "/HardLight", "/ColorDodge", "/ColorBurn", "/Difference", "/Hue", "/Saturation", "/Color", "/Luminosity"]
+			var by_layer := {}
+			for item in canvas.draw_order:
+				if not (item is NoteImage and (item as NoteImage).is_pdf_document_page()):
+					var of_item := canvas.item_layer_id(item)
+					if not by_layer.has(of_item):
+						by_layer[of_item] = []
+					by_layer[of_item].append(item)
+			var page_parts := parts
+			var base_form := -1
+			for li in canvas.layers.size():
+				var ly_d: Dictionary = canvas.layers[li]
+				var lid := str(ly_d["id"])
+				var clips: bool = li > 0 and bool(ly_d["clip_below"])
+				if not clips:
+					base_form = -1
+				var lop := clampf(float(ly_d["opacity"]), 0.0, 1.0)
+				if not canvas.is_layer_visible(lid) or lop <= 0.002 or (clips and base_form < 0):
+					continue
+				var lbm_idx := clampi(int(ly_d["blend_mode"]), 0, PDF_BM.size() - 1)
+				var is_base: bool = li + 1 < canvas.layers.size() and bool(canvas.layers[li + 1]["clip_below"])
+				# Anything special about a layer counts for it as a whole, so it becomes a form first.
+				var whole := lop < 0.999 or lbm_idx != 0 or clips or is_base
+				parts = PackedStringArray() if whole else page_parts
+				var in_order: Array = []
+				for p: int in [LayerStack.BG, LayerStack.PICS, LayerStack.MID, LayerStack.INK, LayerStack.TOP]:
+					in_order.append_array((by_layer.get(lid, []) as Array).filter(func(it: Object) -> bool: return LayerStack.pass_of(it) == p))
+				for item in in_order:
+					if item is NoteImage:
+						var li_img: NoteImage = item
+						if not li_img.get_bounds().intersects(world_rect):
+							continue
+						var lxinfo: Dictionary
+						if image_xobj_cache.has(li_img):
+							lxinfo = image_xobj_cache[li_img]
+						else:
+							img_counter += 1
+							var lxid := _build_image_xobj(writer, li_img, canvas)
+							if lxid == -1:
+								continue
+							lxinfo = {"name": "/Im%d" % img_counter, "id": lxid}
+							image_xobj_cache[li_img] = lxinfo
+						var lxname: String = lxinfo["name"]
+						if not seen_xobj.has(lxname):
+							seen_xobj[lxname] = true
+							page_xobjs.append("%s %d 0 R" % [lxname, int(lxinfo["id"])])
+						_emit_image_draw(parts, li_img, lxname)
+					elif item is Stroke:
+						var ls: Stroke = item
+						if not ls.bounds.intersects(world_rect):
+							continue
+						if ls.is_highlighter:
+							hl_form_counter += 1
+							var lfn := "/HL%d" % hl_form_counter
+							var lfid := _build_highlighter_form_xobj(writer, ls)
+							if lfid != -1:
+								page_xobjs.append("%s %d 0 R" % [lfn, lfid])
+								var hgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, ls.opacity, not whole, gs_counter)
+								gs_counter = int(hgs["next_counter"])
+								parts.append("q %s gs %s Do Q\n" % [hgs["name"], lfn])
+						else:
+							var lftris := ls.ensure_fill_tris()
+							if not lftris.is_empty():
+								var lfgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, ls.fill_alpha, false, gs_counter)
+								gs_counter = int(lfgs["next_counter"])
+								parts.append("q %s gs %.3f %.3f %.3f rg\n" % [lfgs["name"], ls.color.r, ls.color.g, ls.color.b])
+								_emit_tris(parts, lftris)
+								parts.append("Q\n")
+							if painted.has(ls) and painted[ls].is_empty():
+								pass
+							elif painted.has(ls):
+								var lpic: Dictionary = painted[ls]
+								page_xobjs.append("%s %d 0 R" % [lpic["name"], lpic["id"]])
+								var lpgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, lpic["glaze"], gs_counter)
+								gs_counter = int(lpgs["next_counter"])
+								var la: Rect2 = lpic["area"]
+								parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [lpgs["name"], la.size.x, -la.size.y, la.position.x, la.end.y, lpic["name"]])
+							elif ls.is_rich():
+								ls.ensure_tris()
+								var lalphas := {}
+								for step in range(1, 49):
+									var lags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
+									gs_counter = int(lags["next_counter"])
+									lalphas[step] = lags["name"]
+								_emit_rich_stroke(parts, ls, lalphas, grain)
+							else:
+								_emit_solid_stroke(parts, ls)
+					elif item is NoteText:
+						var ltxt: NoteText = item
+						if not ltxt.text.is_empty() and ltxt.get_bounds().intersects(world_rect):
+							_emit_note_text(parts, ltxt)
+				if not whole:
+					page_parts = parts
+					continue
+				var form := "".join(parts).to_ascii_buffer().compress(FileAccess.COMPRESSION_DEFLATE)
+				if form_res < 0:
+					form_res = writer.reserve_obj()
+				var form_id := writer.add_stream_obj("<< /Type /XObject /Subtype /Form /BBox [%.2f %.2f %.2f %.2f] /Group << /Type /Group /S /Transparency /I true >> /Resources %d 0 R /Filter /FlateDecode /Length %d >>" % [
+					world_rect.position.x, world_rect.position.y, world_rect.end.x, world_rect.end.y, form_res, form.size()], form)
+				form_xobjs.append("/Ly%d %d 0 R" % [li, form_id])
+				if clips:
+					var mask_id := writer.add_dict_obj("<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G %d 0 R >> >>" % base_form)
+					form_gs.append("/Lm%d %d 0 R" % [li, mask_id])
+				else:
+					base_form = form_id
+				var ly_gs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, lop, false, gs_counter, PDF_BM[lbm_idx])
+				gs_counter = int(ly_gs["next_counter"])
+				page_parts.append("q %s%s gs /Ly%d Do Q\n" % ["/Lm%d gs " % li if clips else "", ly_gs["name"], li])
+			parts = page_parts
+		else:
+			# 1. Background highlighters (hl_layer < 0)
+			for item in canvas.draw_order:
+				if item is Stroke:
+					var s: Stroke = item
+					if s.is_highlighter and s.hl_layer < 0 and s.bounds.intersects(world_rect):
+						hl_form_counter += 1
+						var form_name := "/HL%d" % hl_form_counter
+						var form_id := _build_highlighter_form_xobj(writer, s)
+						if form_id != -1:
+							page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+							var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+							gs_counter = int(gs_info["next_counter"])
+							parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
 
-		# 4. Regular ink strokes & vector rich text (in draw_order)
-		for item in canvas.draw_order:
-			if item is Stroke:
-				var s: Stroke = item
-				if not s.is_highlighter and s.bounds.intersects(world_rect):
-					_emit_solid_stroke(parts, s)
-			elif item is NoteText:
-				var txt: NoteText = item
-				if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
-					_emit_note_text(parts, txt)
+			# 2. Images & imported PDF pages
+			for item in canvas.draw_order:
+				if item is NoteImage:
+					var img_item: NoteImage = item
+					if not img_item.get_bounds().intersects(world_rect):
+						continue
+					var xinfo: Dictionary
+					if image_xobj_cache.has(img_item):
+						xinfo = image_xobj_cache[img_item]
+					else:
+						img_counter += 1
+						var xid := _build_image_xobj(writer, img_item, canvas)
+						if xid == -1:
+							continue
+						xinfo = {"name": "/Im%d" % img_counter, "id": xid}
+						image_xobj_cache[img_item] = xinfo
+					var xname: String = xinfo["name"]
+					if not seen_xobj.has(xname):
+						seen_xobj[xname] = true
+						page_xobjs.append("%s %d 0 R" % [xname, int(xinfo["id"])])
+					_emit_image_draw(parts, img_item, xname)
 
-		# 5. Top highlighters (hl_layer > 0)
-		for item in canvas.draw_order:
-			if item is Stroke:
-				var s: Stroke = item
-				if s.is_highlighter and s.hl_layer > 0 and s.bounds.intersects(world_rect):
-					hl_form_counter += 1
-					var form_name := "/HL%d" % hl_form_counter
-					var form_id := _build_highlighter_form_xobj(writer, s)
-					if form_id != -1:
-						page_xobjs.append("%s %d 0 R" % [form_name, form_id])
-						var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
-						gs_counter = int(gs_info["next_counter"])
-						parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
+			# 3. Middle highlighters (hl_layer == 0, Mixbox pigment mixing + Multiply blend)
+			var hl_res := _emit_middle_highlighters_mixbox(
+				writer, canvas, world_rect, parts, page_xobjs,
+				gs_cache, seen_gs, page_gs, hl_form_counter, img_counter, gs_counter
+			)
+			hl_form_counter = int(hl_res["hl_counter"])
+			img_counter = int(hl_res["img_counter"])
+			gs_counter = int(hl_res["gs_counter"])
+
+			# 4. Regular ink strokes & vector rich text (in draw_order)
+			var item_no := 0
+			for item in canvas.draw_order:
+				item_no += 1
+				if tick.is_valid() and Time.get_ticks_msec() - last_tick > 60:
+					if not await tick.call((page_no + float(item_no) / canvas.draw_order.size()) / pages.size()):
+						return STOPPED
+					last_tick = Time.get_ticks_msec()
+				if item is Stroke:
+					var s: Stroke = item
+					if not s.is_highlighter and s.bounds.intersects(world_rect):
+						var ftris := s.ensure_fill_tris()
+						if not ftris.is_empty():
+							var fgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.fill_alpha, false, gs_counter)
+							gs_counter = int(fgs["next_counter"])
+							parts.append("q %s gs %.3f %.3f %.3f rg\n" % [fgs["name"], s.color.r, s.color.g, s.color.b])
+							_emit_tris(parts, ftris)
+							parts.append("Q\n")
+						if painted.has(s) and painted[s].is_empty():
+							pass
+						elif painted.has(s):
+							var pic: Dictionary = painted[s]
+							page_xobjs.append("%s %d 0 R" % [pic["name"], pic["id"]])
+							var pgs := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, 1.0, pic["glaze"], gs_counter)
+							gs_counter = int(pgs["next_counter"])
+							var a: Rect2 = pic["area"]
+							parts.append("q %s gs %.4f 0 0 %.4f %.3f %.3f cm %s Do Q\n" % [pgs["name"], a.size.x, -a.size.y, a.position.x, a.end.y, pic["name"]])
+						elif s.is_rich():
+							s.ensure_tris()
+							var alphas := {}
+							for step in range(1, 49):
+								alphas[step] = ""
+							for step: int in alphas:
+								var ags := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, step / 48.0, false, gs_counter)
+								gs_counter = int(ags["next_counter"])
+								alphas[step] = ags["name"]
+							_emit_rich_stroke(parts, s, alphas, grain)
+						else:
+							_emit_solid_stroke(parts, s)
+				elif item is NoteText:
+					var txt: NoteText = item
+					if not txt.text.is_empty() and txt.get_bounds().intersects(world_rect):
+						_emit_note_text(parts, txt)
+
+			# 5. Top highlighters (hl_layer > 0)
+			for item in canvas.draw_order:
+				if item is Stroke:
+					var s: Stroke = item
+					if s.is_highlighter and s.hl_layer > 0 and s.bounds.intersects(world_rect):
+						hl_form_counter += 1
+						var form_name := "/HL%d" % hl_form_counter
+						var form_id := _build_highlighter_form_xobj(writer, s)
+						if form_id != -1:
+							page_xobjs.append("%s %d 0 R" % [form_name, form_id])
+							var gs_info := _get_or_create_gs(writer, gs_cache, seen_gs, page_gs, s.opacity, false, gs_counter)
+							gs_counter = int(gs_info["next_counter"])
+							parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
 
 		parts.append("Q\n")
 		var raw_stream := "".join(parts).to_ascii_buffer()
@@ -166,10 +387,22 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 		var content_id := writer.add_stream_obj("<< /Filter /FlateDecode /Length %d >>" % comp_stream.size(), comp_stream)
 
 		var res_parts := PackedStringArray(["<< /Font ", fonts_dict_str])
+		if form_res >= 0:
+			# The same for the layers, only without the layers themselves.
+			var inner := res_parts.duplicate()
+			inner.append(" /XObject << " + " ".join(page_xobjs) + " >> /ExtGState << " + " ".join(page_gs) + " >>")
+			if not grain["res"].is_empty():
+				inner.append(" /ColorSpace << /CSp [/Pattern /DeviceRGB] >> /Pattern << " + " ".join(grain["res"]) + " >>")
+			inner.append(" >>")
+			writer.set_obj_dict(form_res, "".join(inner))
+			page_xobjs.append_array(form_xobjs)
+			page_gs.append_array(form_gs)
 		if not page_xobjs.is_empty():
 			res_parts.append(" /XObject << " + " ".join(page_xobjs) + " >>")
 		if not page_gs.is_empty():
 			res_parts.append(" /ExtGState << " + " ".join(page_gs) + " >>")
+		if not grain["res"].is_empty():
+			res_parts.append(" /ColorSpace << /CSp [/Pattern /DeviceRGB] >> /Pattern << " + " ".join(grain["res"]) + " >>")
 		res_parts.append(" >>")
 
 		var page_dict := "<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %.3f %.3f] /Resources %s /Contents %d 0 R >>" % [
@@ -183,6 +416,11 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	writer.set_obj_dict(pages_id, "<< /Type /Pages /Count %d /Kids [%s] >>" % [page_ids.size(), " ".join(kids_strs)])
 	writer.set_obj_dict(catalog_id, "<< /Type /Catalog /Pages %d 0 R >>" % pages_id)
 
+	if options.has("into"):
+		# The pages are wanted as they are, to make something else of them.
+		options["into"]["objs"] = writer._objs
+		options["into"]["pages"] = page_ids
+		return {"ok": true, "pages": page_ids.size(), "bytes": 0, "error": ""}
 	var pdf_bytes := writer.finalize(catalog_id)
 	var fa := FileAccess.open(gp, FileAccess.WRITE)
 	if fa == null:
@@ -196,6 +434,8 @@ static func _compute_content_bounds(canvas: InkCanvas) -> Rect2:
 	var has := false
 	var r := Rect2()
 	for item in canvas.draw_order:
+		if not canvas.is_item_visible(item):
+			continue
 		var ib := Rect2()
 		if item is Stroke:
 			var s: Stroke = item
@@ -262,19 +502,10 @@ static func _build_page_specs(canvas: InkCanvas, content_bounds: Rect2, mode: St
 						if not nt.text.is_empty():
 							item_boxes.append(nt.get_bounds())
 
-			var ml_f := clampf(canvas.pdf_margin_left, 0.0, 1.5)
-			var mr_f := clampf(canvas.pdf_margin_right, 0.0, 1.5)
-			var mb_f := clampf(canvas.pdf_margin_bottom, 0.0, 1.5)
-
 			var orig_pdf_rects: Array[Rect2] = []
 			for p_img in pdf_imgs:
 				var pr := p_img.rect
-				var w_rect := Rect2(
-					pr.position.x - pr.size.x * ml_f,
-					pr.position.y,
-					pr.size.x * (1.0 + ml_f + mr_f),
-					pr.size.y * (1.0 + mb_f)
-				)
+				var w_rect: Rect2 = canvas.margins.around(pr)
 				if annotated_only:
 					var has_ann := false
 					for ib in item_boxes:
@@ -422,27 +653,68 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 	parts.append("%.3f %.3f %.3f rg %.3f %.3f %.3f %.3f re f\n" % [
 		pc.r, pc.g, pc.b, view.position.x, view.position.y, view.size.x, view.size.y
 	])
-	if canvas.grid_type == InkCanvas.GridType.NONE:
-		return
-
-	var step := maxf(8.0, canvas.grid_spacing)
-	while (step * scale) < 8.0:
-		step *= 2.0
 	var gc := canvas.grid_color
 	if force_light and canvas.paper_color.get_luminance() < 0.35:
 		gc = Color(0.62, 0.62, 0.66, 0.45)
+	_emit_pattern(parts, view, scale, int(canvas.grid_type), canvas.grid_spacing, canvas.grid_line_scale, pc, gc)
+
+
+# The margins around the pages, each with a pattern that starts at the corner of its page
+static func _emit_margins(parts: PackedStringArray, canvas: InkCanvas, view: Rect2, scale: float) -> void:
+	var m := canvas.margins
+	var look := m.colors(false)
+	for img in canvas.images:
+		if not img.is_pdf_document_page() or not is_zero_approx(img.rotation) or not view.intersects(m.around(img.rect)):
+			continue
+		for r: Rect2 in m.parts(img.rect, 0.5):
+			var s := r.intersection(view)
+			if s.size.x <= 0.0 or s.size.y <= 0.0:
+				continue
+			parts.append("q %.2f %.2f %.2f %.2f re W n %.3f %.3f %.3f rg %.2f %.2f %.2f %.2f re f\n" % [s.position.x, s.position.y, s.size.x, s.size.y, look[0].r, look[0].g, look[0].b, s.position.x, s.position.y, s.size.x, s.size.y])
+			parts.append("1 0 0 1 %.3f %.3f cm\n" % [img.rect.position.x, img.rect.position.y])
+			_emit_pattern(parts, Rect2(s.position - img.rect.position, s.size), scale, m.kind(), m.gap_lines(), m.line_scale(), look[0], look[1])
+			parts.append("Q\n")
+		var p := img.rect
+		var o := m.around(p)
+		parts.append("%.3f %.3f %.3f RG 1 w\n" % [look[2].r, look[2].g, look[2].b])
+		for e: Array in [[m.left, Vector2(p.position.x - 0.5, p.position.y), Vector2(p.position.x - 0.5, p.end.y)], [m.right, Vector2(p.end.x + 0.5, p.position.y), Vector2(p.end.x + 0.5, p.end.y)],
+				[m.top, Vector2(o.position.x, p.position.y - 0.5), Vector2(o.end.x, p.position.y - 0.5)], [m.bottom, Vector2(o.position.x, p.end.y + 0.5), Vector2(o.end.x, p.end.y + 0.5)]]:
+			if e[0] > 0.001:
+				parts.append("%.2f %.2f m %.2f %.2f l S\n" % [e[1].x, e[1].y, e[2].x, e[2].y])
+
+
+static func _emit_pattern(parts: PackedStringArray, view: Rect2, scale: float, kind: int, spacing: float, thick: float, pc: Color, gc: Color) -> void:
+	if kind == InkCanvas.GridType.NONE:
+		return
+	var step := maxf(8.0, spacing)
+	var special := kind > InkCanvas.GridType.GRID
+	while (step * scale) < 8.0 and not special:
+		step *= 2.0
 	var blended := Color(
 		lerpf(pc.r, gc.r, gc.a),
 		lerpf(pc.g, gc.g, gc.a),
 		lerpf(pc.b, gc.b, gc.a)
 	)
+	if special:
+		for e: Array in InkCanvas.Papers.lines(kind, view, step):
+			var g: PackedVector2Array = e[0]
+			if g.is_empty():
+				continue
+			var wide := maxf(0.4, thick) * float(e[1])
+			parts.append("q 1 J %.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, wide])
+			for i in range(0, g.size() - 1, 2):
+				parts.append("%.2f %.2f m %.2f %.2f l\n" % [g[i].x, g[i].y, g[i + 1].x, g[i + 1].y])
+				if i % 400 == 398:
+					parts.append("S\n")
+			parts.append("S Q\n")
+		return
 	var start_x := ceilf(view.position.x / step) * step
 	var start_y := ceilf(view.position.y / step) * step
 	var end_x := view.position.x + view.size.x
 	var end_y := view.position.y + view.size.y
 
-	if canvas.grid_type == InkCanvas.GridType.DOTS:
-		var dr := clampf(1.8 * maxf(0.4, canvas.grid_line_scale), 0.5, step * 0.25)
+	if kind == InkCanvas.GridType.DOTS:
+		var dr := clampf(1.8 * maxf(0.4, thick), 0.5, step * 0.25)
 		parts.append("%.3f %.3f %.3f rg\n" % [blended.r, blended.g, blended.b])
 		var y := start_y
 		while y <= end_y:
@@ -452,13 +724,13 @@ static func _emit_background(parts: PackedStringArray, canvas: InkCanvas, view: 
 				x += step
 			y += step
 	else:
-		var lw := maxf(0.4, canvas.grid_line_scale)
+		var lw := maxf(0.4, thick)
 		parts.append("%.3f %.3f %.3f RG %.3f w\n" % [blended.r, blended.g, blended.b, lw])
 		var y := start_y
 		while y <= end_y:
 			parts.append("%.2f %.2f m %.2f %.2f l S\n" % [view.position.x, y, end_x, y])
 			y += step
-		if canvas.grid_type == InkCanvas.GridType.GRID:
+		if kind == InkCanvas.GridType.GRID:
 			var x := start_x
 			while x <= end_x:
 				parts.append("%.2f %.2f m %.2f %.2f l S\n" % [x, view.position.y, x, end_y])
@@ -478,14 +750,35 @@ static func _get_stroke_tris(s: Stroke) -> PackedVector2Array:
 
 
 static func _emit_tris(parts: PackedStringArray, tris: PackedVector2Array) -> void:
+	# One path for the whole stroke, all triangles turning the same way: filled one by one,
+	# viewers show faint seams between them.
 	var n := tris.size()
+	if n < 3:
+		return
 	var i := 0
 	while i + 2 < n:
 		var p0 := tris[i]
 		var p1 := tris[i + 1]
 		var p2 := tris[i + 2]
-		parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l f\n" % [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y])
+		if (p1 - p0).cross(p2 - p0) < 0.0:
+			parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l h\n" % [p0.x, p0.y, p2.x, p2.y, p1.x, p1.y])
+		else:
+			parts.append("%.2f %.2f m %.2f %.2f l %.2f %.2f l h\n" % [p0.x, p0.y, p1.x, p1.y, p2.x, p2.y])
 		i += 3
+	parts.append("f\n")
+
+
+static func _add_paint_picture(writer: _PDFWriter, rgb: Image, alpha: Image) -> int:
+	var dict := "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /%s /BitsPerComponent 8 /Filter /%s%s /Length %d >>"
+	if alpha == null and rgb.get_width() * rgb.get_height() > 250000:
+		var jpg := rgb.save_jpg_to_buffer(0.96)
+		return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "DCTDecode", "", jpg.size()], jpg)
+	var c := rgb.get_data().compress(FileAccess.COMPRESSION_DEFLATE)
+	if alpha == null:
+		return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "FlateDecode", "", c.size()], c)
+	var a := alpha.get_data().compress(FileAccess.COMPRESSION_DEFLATE)
+	var mask := writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceGray", "FlateDecode", "", a.size()], a)
+	return writer.add_stream_obj(dict % [rgb.get_width(), rgb.get_height(), "DeviceRGB", "FlateDecode", " /SMask %d 0 R" % mask, c.size()], c)
 
 
 static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
@@ -494,6 +787,167 @@ static func _emit_solid_stroke(parts: PackedStringArray, s: Stroke) -> void:
 		return
 	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
 	_emit_tris(parts, tris)
+	for e: Dictionary in s.cached_extra_color_tris:
+		var ec: Color = e["color"]
+		parts.append("%.3f %.3f %.3f rg\n" % [ec.r, ec.g, ec.b])
+		_emit_tris(parts, e["tris"])
+
+
+# Ink with a color and an opacity for every corner. PDFs only have even areas, so triangles that change
+# are cut into smaller ones. names: opacity in steps of 1/48 -> graphics state.
+static func _emit_rich_stroke(parts: PackedStringArray, s: Stroke, names: Dictionary, grain: Dictionary) -> void:
+	if PaintPictures.is_painted(s):
+		# There was no way to paint it. Better a plain line than none.
+		if s.points.size() > 1:
+			var c := s.far_color()
+			parts.append("q %.3f %.3f %.3f RG 1 J 1 j %.2f w %.2f %.2f m\n" % [c.r, c.g, c.b, s.full_width() * 0.7, s.points[0].x, s.points[0].y])
+			for i in range(1, s.points.size()):
+				parts.append("%.2f %.2f l\n" % [s.points[i].x, s.points[i].y])
+			parts.append("S Q\n")
+		return
+	var tris := s.cached_tris
+	parts.append("%.3f %.3f %.3f rg\n" % [s.color.r, s.color.g, s.color.b])
+	_emit_tris(parts, tris)
+	for e: Dictionary in s.cached_extra_color_tris:
+		if not e.has("cols"):
+			var ec: Color = e["color"]
+			parts.append("%.3f %.3f %.3f rg\n" % [ec.r, ec.g, ec.b])
+			_emit_tris(parts, e["tris"])
+			continue
+		var t: PackedVector2Array = e["tris"]
+		var c: PackedColorArray = e["cols"]
+		var groups := {}
+		var n := 0
+		for i in range(0, t.size() - 2, 3):
+			_cut_rich(groups, t[i], t[i + 1], t[i + 2], c[i], c[i + 1], c[i + 2], 5)
+			n += 1
+			# Not too many at once, or later ink would end up below earlier ink.
+			if n >= 400:
+				_emit_groups(parts, groups, names, e.get("grit", Vector2.ZERO), grain)
+				groups = {}
+				n = 0
+		_emit_groups(parts, groups, names, e.get("grit", Vector2.ZERO), grain)
+
+
+# How different two corners look. top: the most ink around, so that faint ink is judged as closely.
+static func _change(a: Color, b: Color, top: float) -> float:
+	return maxf(absf(a.a - b.a) / top, absf(a.r - b.r) + absf(a.g - b.g) + absf(a.b - b.b))
+
+
+static func _cut_rich(groups: Dictionary, a: Vector2, b: Vector2, d: Vector2, ca: Color, cb: Color, cd: Color, deep: int) -> void:
+	if ca.a <= 0.004 and cb.a <= 0.004 and cd.a <= 0.004:
+		return
+	# The side along which the ink changes most is cut in half.
+	var top := maxf(0.05, maxf(ca.a, maxf(cb.a, cd.a)))
+	var x := _change(ca, cb, top) if a.distance_squared_to(b) > 2.5 else 0.0
+	var y := _change(cb, cd, top) if b.distance_squared_to(d) > 2.5 else 0.0
+	var z := _change(cd, ca, top) if d.distance_squared_to(a) > 2.5 else 0.0
+	var off := maxf(x, maxf(y, z))
+	if off > 0.2 and deep > 0:
+		if off == x:
+			_cut_rich(groups, a, (a + b) * 0.5, d, ca, (ca + cb) * 0.5, cd, deep - 1)
+			_cut_rich(groups, (a + b) * 0.5, b, d, (ca + cb) * 0.5, cb, cd, deep - 1)
+		elif off == y:
+			_cut_rich(groups, a, b, (b + d) * 0.5, ca, cb, (cb + cd) * 0.5, deep - 1)
+			_cut_rich(groups, a, (b + d) * 0.5, d, ca, (cb + cd) * 0.5, cd, deep - 1)
+		else:
+			_cut_rich(groups, a, b, (d + a) * 0.5, ca, cb, (cd + ca) * 0.5, deep - 1)
+			_cut_rich(groups, (d + a) * 0.5, b, d, (cd + ca) * 0.5, cb, cd, deep - 1)
+		return
+	var m := (ca + cb + cd) / 3.0
+	var k := Vector4i(roundi(m.r * 40.0), roundi(m.g * 40.0), roundi(m.b * 40.0), roundi(m.a * 48.0))
+	if ca == cb and cb == cd:
+		k = Vector4i(roundi(m.r * 255.0) + 1000, roundi(m.g * 255.0), roundi(m.b * 255.0), roundi(m.a * 48.0))
+	if k.w == 0:
+		return
+	if not groups.has(k):
+		groups[k] = PackedVector2Array()
+	var g: PackedVector2Array = groups[k]
+	g.append(a)
+	g.append(b)
+	g.append(d)
+
+
+static func _emit_groups(parts: PackedStringArray, groups: Dictionary, names: Dictionary, grit := Vector2.ZERO, grain := {}) -> void:
+	for k: Vector4i in groups:
+		if grit != Vector2.ZERO:
+			_emit_grainy(parts, groups[k], k, names, Stroke.PaperGrain.unpack(grit), grain)
+			continue
+		var full: float = 255.0 if k.x >= 1000 else 40.0
+		parts.append("q %s gs %.3f %.3f %.3f rg\n" % [names.get(k.w, _nearest(names, k.w)), (k.x - (1000 if k.x >= 1000 else 0)) / full, k.y / full, k.z / full])
+		_emit_tris(parts, groups[k])
+		parts.append("Q\n")
+
+
+# Ink on rough paper. Like the shader does it, only in steps: areas are filled with a stencil of the
+# places the ink reaches, which stays where the paper is.
+static func _emit_grainy(parts: PackedStringArray, tris: PackedVector2Array, k: Vector4i, names: Dictionary, paper: Array, grain: Dictionary) -> void:
+	var full := 255.0 if k.x >= 1000 else 40.0
+	var rgb := "%.3f %.3f %.3f" % [(k.x - (1000 if k.x >= 1000 else 0)) / full, k.y / full, k.z / full]
+	var ink := k.w / 48.0
+	var tooth: float = paper[1]
+	var settle: float = paper[2]
+	var flat := ink * (1.0 - tooth) * (1.0 - 0.55 * settle)
+	if flat > 0.02:
+		parts.append("q %s gs %s rg\n" % [_nearest(names, maxi(1, roundi(flat * 48.0))), rgb])
+		_emit_tris(parts, tris)
+		parts.append("Q\n")
+	if tooth > 0.02:
+		var level := clampi(roundi((1.0 - ink * (1.0 - 0.3 * tooth)) * 20.0), 1, 19)
+		parts.append("q %s gs /CSp cs %s %s scn\n" % [_nearest(names, maxi(1, roundi(tooth * (0.5 + 0.5 * ink) * 48.0))), rgb, _grain_pattern(grain, paper[0], paper[3], level, false)])
+		_emit_tris(parts, tris)
+		parts.append("Q\n")
+	if settle > 0.02:
+		for level: int in [6, 12]:
+			parts.append("q %s gs /CSp cs %s %s scn\n" % [_nearest(names, maxi(1, roundi(ink * (1.0 - tooth) * settle * 0.6 * 48.0))), rgb, _grain_pattern(grain, paper[0], paper[3], level, true)])
+			_emit_tris(parts, tris)
+			parts.append("Q\n")
+
+
+# A stencil of the paper as a fill for this page. level: how high the paper has to be, in twentieths;
+# with pits: how low.
+static func _grain_pattern(grain: Dictionary, kind: int, size: float, level: int, pits: bool) -> String:
+	var key := "%d %.3f %d %s" % [kind, size, level, pits]
+	if grain["names"].has(key):
+		return grain["names"][key]
+	var writer: _PDFWriter = grain["writer"]
+	var pic := "%d %d %s" % [kind, level, pits]
+	if not grain["pics"].has(pic):
+		var side: int = Stroke.PaperGrain.SIDE
+		var own: Image = Stroke.PaperGrain.Own.picture(Stroke.PaperGrain.Own.id_of("paper", kind)) if kind > 7 else null
+		var data := own.get_data() if own != null else Stroke.PaperGrain.picture(kind > 3 and kind < 8).get_data()
+		var every := 1 if own != null else 4
+		var bits := PackedByteArray()
+		bits.resize(side * side / 8)
+		var line := level * 255 / 20
+		var i := kind % 4 if own == null else 0
+		for b in bits.size():
+			var x := 0
+			for n in 8:
+				# A zero is painted.
+				x = x << 1 | int((data[i] < line) != pits)
+				i += every
+			bits[b] = x
+		var packed := bits.compress(FileAccess.COMPRESSION_DEFLATE)
+		grain["pics"][pic] = writer.add_stream_obj("<< /Type /XObject /Subtype /Image /Width %d /Height %d /ImageMask true /BitsPerComponent 1 /Interpolate true /Filter /FlateDecode /Length %d >>" % [side, side, packed.size()], packed)
+	var at: Array = grain["at"]
+	var s: float = at[0] * Stroke.PaperGrain.SPAN * size
+	var body := "1 0 0 -1 0 1 cm /G Do".to_ascii_buffer()
+	var id := writer.add_stream_obj("<< /Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [%.4f 0 0 %.4f %.3f %.3f] /Resources << /XObject << /G %d 0 R >> >> /Length %d >>" % [s, -s, at[1], at[2], grain["pics"][pic], body.size()], body)
+	var name := "/Pg%d" % (grain["names"].size() + 1)
+	grain["names"][key] = name
+	grain["res"].append("%s %d 0 R" % [name, id])
+	return name
+
+
+static func _nearest(names: Dictionary, w: int) -> String:
+	var best := ""
+	var far := 99
+	for k: int in names:
+		if k > 0 and absi(k - w) < far:
+			far = absi(k - w)
+			best = names[k]
+	return best
 
 
 static func _emit_middle_highlighters_mixbox(
@@ -891,9 +1345,10 @@ static func _build_highlighter_form_xobj(writer: _PDFWriter, s: Stroke) -> int:
 	return writer.add_stream_obj(dict, comp)
 
 
-static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Dictionary, page_gs: Array[String], op: float, multiply: bool, counter: int) -> Dictionary:
+static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Dictionary, page_gs: Array[String], op: float, multiply: bool, counter: int, bm_override: String = "") -> Dictionary:
 	var qop := clampf(snappedf(op, 0.01), 0.05, 1.0)
-	var key := ("m_" if multiply else "n_") + ("%.2f" % qop)
+	var bm := bm_override if not bm_override.is_empty() else ("/Multiply" if multiply else "/Normal")
+	var key := bm + "_" + ("%.2f" % qop)
 	var next_c := counter
 	var info: Dictionary
 	if cache.has(key):
@@ -901,7 +1356,6 @@ static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Di
 	else:
 		next_c += 1
 		var gname := "/GS%d" % next_c
-		var bm := "/Multiply" if multiply else "/Normal"
 		var gid := writer.add_dict_obj("<< /Type /ExtGState /ca %.2f /CA %.2f /BM %s /AIS false >>" % [qop, qop, bm])
 		info = {"name": gname, "id": gid}
 		cache[key] = info
@@ -912,7 +1366,7 @@ static func _get_or_create_gs(writer: _PDFWriter, cache: Dictionary, seen_gs: Di
 	return {"name": name_s, "next_counter": next_c}
 
 
-static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
+static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage, canvas: InkCanvas) -> int:
 	var src_img: Image = null
 	if img_item.is_pdf_page and not img_item.pdf_global_path.is_empty() and PDFImporter.is_pdfium_available():
 		var base := img_item.pdf_base_size
@@ -920,6 +1374,11 @@ static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
 		if base.x > 0.0 and base.y > 0.0:
 			sc = minf(2.0, float(PDFImporter.MAX_TEX_SIDE) / maxf(base.x, base.y))
 		src_img = PDFImporter.render_page(img_item.pdf_global_path, img_item.pdf_page_index, sc)
+	if (src_img == null or src_img.is_empty()) and not img_item.is_pdf_page and img_item.texture == NoteImage.get_pdf_placeholder_texture():
+		# Not on screen yet, so only the placeholder is loaded.
+		var file := canvas._get_note_base_dir().path_join(img_item.rel_path)
+		if img_item.rel_path != "" and FileAccess.file_exists(file):
+			src_img = img_item.cropped(Image.load_from_file(file))
 	if (src_img == null or src_img.is_empty()) and img_item.texture != null:
 		src_img = img_item.texture.get_image()
 	if src_img == null or src_img.is_empty():
@@ -937,12 +1396,14 @@ static func _build_image_xobj(writer: _PDFWriter, img_item: NoteImage) -> int:
 	var pixel_count := w * h
 	var has_alpha := false
 	var alpha := PackedByteArray()
-	alpha.resize(pixel_count)
-	for i in range(pixel_count):
-		var a := raw_rgba[i * 4 + 3]
-		alpha[i] = a
-		if a < 254:
-			has_alpha = true
+	# Scans and PDF pages are opaque; going through millions of pixels is only for the rest.
+	if work.detect_alpha() != Image.ALPHA_NONE:
+		alpha.resize(pixel_count)
+		for i in range(pixel_count):
+			var a := raw_rgba[i * 4 + 3]
+			alpha[i] = a
+			if a < 254:
+				has_alpha = true
 
 	var rgb_img := work.duplicate() as Image
 	rgb_img.convert(Image.FORMAT_RGB8)
@@ -1000,54 +1461,204 @@ static func _encode_pdf_winansi_escaped(s: String) -> String:
 	return "".join(out)
 
 
+static var _outlines := {}                # font and letter: its outline as PDF commands, 64 units high
+
+
+# Letters as shapes: for formulas, own fonts and everything Helvetica doesn't have.
+# frame turns the text's own coordinates into those of the page.
+static func _emit_shapes(parts: PackedStringArray, frame: Transform2D, at: Vector2, t: String, f: Font, em: float, c: Color, lean := 0.0) -> void:
+	var ts := TextServerManager.get_primary_interface()
+	var line := TextLine.new()
+	line.add_string(t, f, 64)
+	var k := em / 64.0
+	parts.append("%.3f %.3f %.3f rg\n" % [c.r, c.g, c.b])
+	for g: Dictionary in ts.shaped_text_get_glyphs(line.get_rid()):
+		for _n in maxi(1, int(g["repeat"])):
+			var font: RID = g["font_rid"]
+			if font.is_valid() and int(g["index"]) > 0:
+				var key := [font, int(g["index"])]
+				if not _outlines.has(key):
+					_outlines[key] = _outline(ts, font, int(g["font_size"]), int(g["index"]))
+				var path: String = _outlines[key]
+				if path != "":
+					var m := frame * Transform2D(Vector2(k, 0.0), Vector2(-lean * k, k), at + (g["offset"] as Vector2) * k)
+					parts.append("q %.5f %.5f %.5f %.5f %.3f %.3f cm %sf Q\n" % [m.x.x, m.x.y, m.y.x, m.y.y, m.origin.x, m.origin.y, path])
+			at.x += float(g["advance"]) * k
+
+
+static func _outline(ts: TextServer, font: RID, size: int, index: int) -> String:
+	var d := ts.font_get_glyph_contours(font, size, index)
+	var pts: PackedVector3Array = d.get("points", PackedVector3Array())
+	var ends: PackedInt32Array = d.get("contours", PackedInt32Array())
+	var out := PackedStringArray()
+	var from := 0
+	for e in ends:
+		var n := e - from + 1
+		if n >= 3:
+			_contour(out, pts, from, n)
+		from = e + 1
+	return "".join(out)
+
+
+# Points on the line have z 1, those that pull it z 0 (quadratic) or 2 (cubic).
+static func _contour(out: PackedStringArray, pts: PackedVector3Array, from: int, n: int) -> void:
+	var p := func(i: int) -> Vector2: return Vector2(pts[from + i % n].x, pts[from + i % n].y)
+	var kind := func(i: int) -> int: return int(pts[from + i % n].z)
+	var s := 0
+	while s < n and kind.call(s) != 1:
+		s += 1
+	var cur: Vector2
+	if s == n:
+		s = 0
+		cur = (p.call(0) as Vector2).lerp(p.call(n - 1), 0.5)
+		s = n - 1
+	else:
+		cur = p.call(s)
+	out.append("%.2f %.2f m " % [cur.x, cur.y])
+	var i := s + 1
+	while i <= s + n:
+		var a: Vector2 = p.call(i)
+		match kind.call(i):
+			1:
+				out.append("%.2f %.2f l " % [a.x, a.y])
+				cur = a
+				i += 1
+			2:
+				var b: Vector2 = p.call(i + 1)
+				var c: Vector2 = p.call(i + 2)
+				out.append("%.2f %.2f %.2f %.2f %.2f %.2f c " % [a.x, a.y, b.x, b.y, c.x, c.y])
+				cur = c
+				i += 3
+			_:
+				var c: Vector2 = p.call(i + 1)
+				var step := 2
+				if kind.call(i + 1) != 1:
+					c = a.lerp(c, 0.5)
+					step = 1
+				var c1 := cur.lerp(a, 2.0 / 3.0)
+				var c2 := c.lerp(a, 2.0 / 3.0)
+				out.append("%.2f %.2f %.2f %.2f %.2f %.2f c " % [c1.x, c1.y, c2.x, c2.y, c.x, c.y])
+				cur = c
+				i += step
+	out.append("h ")
+
+
+static func _emit_box(parts: PackedStringArray, frame: Transform2D, r: Rect2, c: Color) -> void:
+	parts.append("%.3f %.3f %.3f rg\n" % [c.r, c.g, c.b])
+	for i in 4:
+		var q := frame * (r.position + r.size * Vector2(float(i == 1 or i == 2), float(i > 1)))
+		parts.append("%.2f %.2f %s " % [q.x, q.y, "m" if i == 0 else "l"])
+	parts.append("h f\n")
+
+
+static func _emit_line(parts: PackedStringArray, frame: Transform2D, pts: PackedVector2Array, w: float, c: Color) -> void:
+	parts.append("%.3f %.3f %.3f RG %.3f w\n" % [c.r, c.g, c.b, w])
+	for i in pts.size():
+		var q := frame * pts[i]
+		parts.append("%.2f %.2f %s " % [q.x, q.y, "m" if i == 0 else "l"])
+	parts.append("S\n")
+
+
+static func _pale(c: Color, much: float) -> Color:
+	return Color.WHITE.lerp(Color(c, 1.0), much)
+
+
+static func _emit_formula(parts: PackedStringArray, frame: Transform2D, at: Vector2, b: RefCounted, em: float, col: Color) -> void:
+	for i: Array in b.items:
+		var c: Color = col if i[-1] == null else i[-1]
+		match i[0]:
+			NoteText.Latex.LETTER:
+				var f: Font = NoteText.Latex.font(i[4]) if i[4] >= 0 else NoteText.get_styled_font(false, false, "lora")
+				_emit_shapes(parts, frame, at + Vector2(i[1], i[2]) * em, String.chr(i[5]), f, em * float(i[3]), c)
+			NoteText.Latex.BAR:
+				_emit_box(parts, frame, Rect2(at + Vector2(i[1], i[2]) * em, Vector2(i[3], i[4]) * em), c)
+			NoteText.Latex.LINE:
+				var pts := PackedVector2Array()
+				for q: Vector2 in i[1]:
+					pts.append(at + q * em)
+				_emit_line(parts, frame, pts, float(i[2]) * em, c)
+
+
+static func _emit_object(parts: PackedStringArray, frame: Transform2D, at: Vector2, seg: Dictionary) -> void:
+	var em := float(seg["size"])
+	var c: Color = seg["color"]
+	match str(seg["obj"]):
+		"math":
+			_emit_formula(parts, frame, at, seg["box"], float(seg["em"]), c)
+		"hr":
+			_emit_box(parts, frame, Rect2(at.x, at.y - em * 0.025, float(seg["width"]), em * 0.05), _pale(c, 0.4))
+		"check":
+			var b := Rect2(at.x + em * 0.02, at.y - em * 0.72, em * 0.78, em * 0.78)
+			if seg["src"] == "x":
+				_emit_box(parts, frame, b, _pale(c, 0.14))
+				_emit_line(parts, frame, PackedVector2Array([b.position + b.size * Vector2(0.2, 0.52), b.position + b.size * Vector2(0.42, 0.74), b.position + b.size * Vector2(0.82, 0.24)]), em * 0.1, c)
+			_emit_line(parts, frame, PackedVector2Array([b.position, b.position + Vector2(b.size.x, 0.0), b.end, b.position + Vector2(0.0, b.size.y), b.position]), em * 0.07, _pale(c, 0.7))
+		"table":
+			var t: Dictionary = seg["table"]
+			var o := at - Vector2(0.0, float(t["h"]))
+			var th := float(t["line"])
+			_emit_box(parts, frame, Rect2(o, Vector2(float(t["w"]), float(t["ys"][1]))), _pale(c, 0.07))
+			for y: float in t["ys"]:
+				_emit_box(parts, frame, Rect2(o.x, o.y + y - th * 0.5, float(t["w"]), th), _pale(c, 0.3))
+			for x: float in t["xs"]:
+				_emit_box(parts, frame, Rect2(o.x + x - th * 0.5, o.y, th, float(t["h"])), _pale(c, 0.3))
+			for cell: Array in t["cells"]:
+				_emit_text_lines(parts, cell[0], frame * Transform2D(0.0, o + (cell[1] as Vector2)))
+
+
+static func _in_helvetica(s: String) -> bool:
+	for i in s.length():
+		var cp := s.unicode_at(i)
+		if not (cp >= 0x20 and cp <= 0x7E or cp >= 0xA0 and cp <= 0xFF or cp == 9 or WINANSI_SPECIAL.has(cp)):
+			return false
+	return true
+
+
 static func _emit_note_text(parts: PackedStringArray, txt: NoteText) -> void:
 	if txt.layout_lines.is_empty() or txt.size.x <= 0.0:
 		txt.recalculate_size()
-	var tc := txt.get_center()
-	var hs := txt.size * 0.5
-	var cs := cos(txt.rotation)
-	var sn := sin(txt.rotation)
+	_emit_text_lines(parts, txt, Transform2D(txt.rotation, txt.get_center()) * Transform2D(0.0, -txt.size * 0.5))
 
+
+static func _emit_text_lines(parts: PackedStringArray, txt: NoteText, frame: Transform2D) -> void:
+	for d: Array in txt._decor:
+		_emit_box(parts, frame, d[1], _pale(d[2], 0.35 if d[0] == "quote" else 0.08))
 	for vline in txt.layout_lines:
-		var line_y := float(vline["y"])
-		var line_asc := float(vline["ascent"])
-		var seg_x := 0.0
+		var base := float(vline["y"]) + float(vline["ascent"])
 		var segs: Array = vline["segments"]
-		for seg in segs:
+		for seg: Dictionary in segs:
 			var s_txt := str(seg["text"])
-			var sw := float(seg["width"])
-			if s_txt.is_empty():
-				seg_x += sw
+			var at := Vector2(float(seg["x"]), base)
+			if seg.has("obj"):
+				_emit_object(parts, frame, at, seg)
 				continue
+			if s_txt.is_empty() or seg.has("tab"):
+				continue
+			var sw := float(seg["width"])
 			var sz := float(seg["size"])
-			var sc: Color = seg["color"]
+			var sc: Color = NoteText.LINK_COLOR if seg.has("link") else seg["color"]
 			var is_b := bool(seg["bold"])
 			var is_i := bool(seg["italic"])
 			var font_ref := "/F4" if (is_b and is_i) else ("/F2" if is_b else ("/F3" if is_i else "/F1"))
-
-			var rel_base := Vector2(seg_x, line_y + line_asc) - hs
-			var wb := tc + rel_base.rotated(txt.rotation)
-
-			var escaped := _encode_pdf_winansi_escaped(s_txt)
-			# Inner Y axis flipped (sn, -cs) so outer -scale flip keeps glyphs upright in PDF space
-			parts.append("BT %s %.2f Tf %.3f %.3f %.3f rg %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj ET\n" % [
-				font_ref, sz, sc.r, sc.g, sc.b, cs, sn, sn, -cs, wb.x, wb.y, escaped
+			var f_id := str(seg.get("font", ""))
+			# Next to formulas every letter has to be where it is on the page. The text itself is
+			# there too, unseen, so that it can still be searched and copied.
+			var shapes := txt.fine or f_id != "" or not _in_helvetica(s_txt)
+			if shapes:
+				_emit_shapes(parts, frame, at, s_txt.replace("\t", " "), NoteText.get_styled_font(is_b, is_i, f_id), sz, sc, 0.22 if is_i and NoteText.needs_italic_shear(is_b, true, f_id) else 0.0)
+			var wb := frame * at
+			# Inner Y axis flipped so outer -scale flip keeps glyphs upright in PDF space
+			parts.append("BT %s%s %.2f Tf %.3f %.3f %.3f rg %.5f %.5f %.5f %.5f %.3f %.3f Tm (%s) Tj%s ET\n" % [
+				"3 Tr " if shapes else "", font_ref, sz, sc.r, sc.g, sc.b, frame.x.x, frame.x.y, -frame.y.x, -frame.y.y, wb.x, wb.y, _encode_pdf_winansi_escaped(s_txt), " 0 Tr" if shapes else ""
 			])
-
 			if bool(seg["underline"]) or bool(seg["strike"]):
 				var lw := maxf(1.0, sz * 0.075)
-				parts.append("%.3f %.3f %.3f RG %.3f w\n" % [sc.r, sc.g, sc.b, lw])
 				if bool(seg["underline"]):
-					var uy := line_y + line_asc + maxf(1.5, sz * 0.1)
-					var u0 := tc + (Vector2(seg_x, uy) - hs).rotated(txt.rotation)
-					var u1 := tc + (Vector2(seg_x + sw, uy) - hs).rotated(txt.rotation)
-					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [u0.x, u0.y, u1.x, u1.y])
+					var uy := base + maxf(1.5, sz * 0.1)
+					_emit_line(parts, frame, PackedVector2Array([Vector2(at.x, uy), Vector2(at.x + sw, uy)]), lw, sc)
 				if bool(seg["strike"]):
-					var sy := line_y + line_asc - sz * 0.30
-					var s0 := tc + (Vector2(seg_x, sy) - hs).rotated(txt.rotation)
-					var s1 := tc + (Vector2(seg_x + sw, sy) - hs).rotated(txt.rotation)
-					parts.append("%.2f %.2f m %.2f %.2f l S\n" % [s0.x, s0.y, s1.x, s1.y])
-			seg_x += sw
+					var sy := base - sz * 0.30
+					_emit_line(parts, frame, PackedVector2Array([Vector2(at.x, sy), Vector2(at.x + sw, sy)]), lw, sc)
 
 
 class _PDFWriter:

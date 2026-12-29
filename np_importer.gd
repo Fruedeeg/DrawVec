@@ -5,7 +5,10 @@ extends RefCounted
 
 const PAGE_FOOTER_MAGIC := 0x1234
 const TAG_PEN := 0x0134647c
-const TAG_IMAGE := 0x0133f0e9
+const TAG_IMAGE := 0x0133f0e9          # shapes start with it as well
+const A4_WIDTH := 1489.2687            # the usual page there, 2105 high
+const LONG_SIDE := 2105.0
+const MARK := 40.0                     # how finely pages are kept from running into each other
 
 
 ## Inspects a .np archive and reports whether it contains multiple notes or nested folders.
@@ -52,6 +55,53 @@ static func inspect_np_archive(np_path: String) -> Dictionary:
 
 
 ## Returns true if the archive holds multiple notes, subfolders, or nested .np packages.
+## Whether a ZIP holds notes or PDFs to import
+static func holds_files(zip_path: String) -> bool:
+	var z := ZIPReader.new()
+	if z.open(ProjectSettings.globalize_path(zip_path)) != OK:
+		return false
+	for e in z.get_files():
+		if e.get_extension().to_lower() in ["np", "pdf", "ncc"] and not e.begins_with("__MACOSX/"):
+			return true
+	return false
+
+
+## Puts files and folders into one archive, with the folders they are in. Returns how many there were.
+static func pack(paths: PackedStringArray, to: String, tick := Callable()) -> int:
+	var all: Array = []                  # [file, name inside]
+	for p in paths:
+		if DirAccess.dir_exists_absolute(p):
+			var base := "" if paths.size() == 1 else p.trim_suffix("/").get_file() + "/"
+			_walk(p, base, all, 0)
+		elif p.get_extension().to_lower() in ["np", "pdf"]:
+			all.append([p, p.get_file()])
+	if all.is_empty():
+		return 0
+	var z := ZIPPacker.new()
+	if z.open(to) != OK:
+		return 0
+	z.compression_level = 0
+	for i in all.size():
+		if tick.is_valid() and not await tick.call(float(i) / all.size(), str(all[i][1]).get_file()):
+			break
+		z.start_file(all[i][1])
+		z.write_file(FileAccess.get_file_as_bytes(all[i][0]))
+		z.close_file()
+	z.close()
+	return all.size()
+
+
+static func _walk(dir: String, inside: String, out: Array, depth: int) -> void:
+	if depth > 12 or out.size() > 5000:
+		return
+	for f in DirAccess.get_files_at(dir):
+		if f.get_extension().to_lower() in ["np", "pdf"] and not f.begins_with("."):
+			out.append([dir.path_join(f), inside + f])
+	for d in DirAccess.get_directories_at(dir):
+		if not d.begins_with("."):
+			_walk(dir.path_join(d), inside + d + "/", out, depth + 1)
+
+
 static func is_bulk_np(np_path: String) -> bool:
 	var info := inspect_np_archive(np_path)
 	return bool(info.get("is_bulk", false))
@@ -192,9 +242,8 @@ static func import_np_note_from_zip(
 
 	var file_stamp := "%d_%d" % [Time.get_unix_time_from_system(), Time.get_ticks_usec() % 100000]
 
-	# 1. Import embedded PDF if present so docIndex pages align with rendered PDF pages
-	var pdf_pages_by_doc_idx := {}
-	var pdf_rects_by_doc_idx := {}
+	# 1. The PDF. Its pages get their place later, next to the pages in between that aren't from it.
+	var pdf_items := {}
 	var pdf_entry := _find_pdf_entry(note_entries, res_prefix, str(ncc_info.get("pdf", "")))
 	if pdf_entry != "":
 		var pdf_bytes := zip.read_file(pdf_entry)
@@ -206,118 +255,135 @@ static func import_np_note_from_zip(
 				f.store_buffer(pdf_bytes)
 				f.close()
 				var before_count := canvas.images.size()
+				var undo_count := canvas.undo_stack.size()
 				canvas.import_pdf_file(dest_pdf)
+				canvas.selected_images.clear()
+				canvas._recalculate_selection_bounds()
+				canvas.undo_stack.resize(undo_count)
 				for i in range(before_count, canvas.images.size()):
-					var item: NoteImage = canvas.images[i]
-					pdf_pages_by_doc_idx[item.pdf_page_index] = item
-					pdf_rects_by_doc_idx[item.pdf_page_index] = item.rect
-					res["pdf_pages"] = int(res["pdf_pages"]) + 1
+					pdf_items[canvas.images[i].pdf_page_index] = canvas.images[i]
+				canvas.images.resize(before_count)
+				for item: NoteImage in pdf_items.values():
+					canvas.draw_order.erase(item)
 
-	# 2. Gather ordered .p page entries scoped strictly to this note & decode in parallel
-	var page_entries := _collect_ordered_page_entries(note_entries, res_prefix, ncc_info.get("pageList", []))
-	var applied_paper_style := false
-	var standalone_y_cursor := 0.0
-	var standalone_pages_seen := 0
-	var content_bounds := Rect2()
-	var has_bounds := false
+	# 2. The pages in the order the note has them. Those never written on have no file of their own.
+	var pages := _collect_pages(zip, note_entries, entry_set, res_prefix, ncc_info.get("pageList", []), pdf_items)
+	var num_pages := pages.size()
+	var target_w := clampf(canvas.pdf_page_width, 300.0, 2000.0)
+	var usual_w := _usual_width(pages, not pdf_items.is_empty())
+	for p: Dictionary in pages:
+		# PDF pages are all equally wide here. Pages turned sideways between upright ones keep their size.
+		var w: float = p["w"]
+		p["k"] = target_w / (w if absf(w / usual_w - 1.0) < 0.25 else usual_w)
+		# Around the middle with a PDF, else from the corner, where the pattern of the paper starts.
+		p["at"] = Vector2(-w * p["k"] * 0.5 if not pdf_items.is_empty() else 0.0, 0.0)
+	_apply_background_of(canvas, pages)
+	# The room for notes beside the pages, as parts of their width
+	if not pdf_items.is_empty():
+		var left := clampf(float(ncc_info.get("extendLeft", 0.0)), 0.0, 4.0)
+		var right := clampf(float(ncc_info.get("extendRight", 0.0)), 0.0, 4.0)
+		if left > 0.005 or right > 0.005:
+			canvas.margins.left = left
+			canvas.margins.right = right
+			canvas.margins.color = canvas.paper_color
+			canvas.margins.pattern = canvas.margins.LIKE_PAGE
+			canvas.margins.laid = canvas.margins.now_laid()
+			res["margins"] = Vector2(left, right)
 
-	for pdf_item in pdf_pages_by_doc_idx.values():
-		var pb: Rect2 = pdf_item.get_bounds()
-		content_bounds = pb if not has_bounds else content_bounds.merge(pb)
-		has_bounds = true
-
-	var num_pages := page_entries.size()
-	var raw_pages: Array[PackedByteArray] = []
-	raw_pages.resize(num_pages)
-	var page_ids := PackedStringArray()
-	page_ids.resize(num_pages)
-	for pi in range(num_pages):
-		var pe: String = page_entries[pi]
-		raw_pages[pi] = zip.read_file(pe)
-		page_ids[pi] = pe.get_file().get_basename()
-
-	var decoded_pages: Array = []
-	decoded_pages.resize(num_pages)
-	if num_pages >= 2:
-		var gid := WorkerThreadPool.add_group_task(func(pi: int):
-			decoded_pages[pi] = _decode_np_page_worker(raw_pages[pi], page_ids[pi], pdf_rects_by_doc_idx)
-		, num_pages, -1, true)
-		WorkerThreadPool.wait_for_group_task_completion(gid)
-	elif num_pages == 1:
-		decoded_pages[0] = _decode_np_page_worker(raw_pages[0], page_ids[0], pdf_rects_by_doc_idx)
+	# 3. What is on them
+	_for_each_page(num_pages, func(pi: int) -> void:
+		var p: Dictionary = pages[pi]
+		if p["data"] != null:
+			p["got"] = _decode_np_page_worker(p["data"], p["id"], p["at"], p["k"])
+			p["data"] = null
+	)
 
 	var img_counter := 0
-	for pi in range(num_pages):
-		var dp_var = decoded_pages[pi]
-		if not (dp_var is Dictionary) or (dp_var as Dictionary).is_empty():
-			continue
-		var dp: Dictionary = dp_var
+	for p: Dictionary in pages:
+		var got: Dictionary = p.get("got", {})
+		for chunk: PackedByteArray in got.get("image_jobs", []):
+			img_counter += 1
+			var img_item := _decode_image_chunk(
+				chunk, zip, note_entries, entry_set, res_prefix, p["id"],
+				assets_dir, assets_rel, "%s_%d" % [file_stamp, img_counter],
+				p["at"], p["k"], p["k"]
+			)
+			got["images"].append(img_item)
+
+	# 4. From top to bottom. Notes can reach past the edge of their page: then there is more room, so
+	# that they don't end up in what belongs to the next one.
+	var gap := clampf(canvas.pdf_page_gap, 0.0, 200.0)
+	var step := canvas.grid_spacing if canvas.grid_type != InkCanvas.GridType.NONE else 0.0
+	var floor_at := {}
+	var y := 0.0
+	var first := true
+	for p: Dictionary in pages:
+		var rect := Rect2(p["at"], Vector2(p["w"], p["h"]) * float(p["k"]))
+		p["rect"] = rect
+		var edge := _edges(rect, p.get("got", {}))
+		if not first:
+			for col: int in edge:
+				if floor_at.has(col):
+					y = maxf(y, floor_at[col] - edge[col].x + 6.0)
+		if step > 0.0:
+			y = ceilf(y / step - 0.001) * step
+		p["y"] = y
+		for col: int in edge:
+			floor_at[col] = maxf(floor_at.get(col, -INF), y + edge[col].y)
+		y += rect.size.y + gap
+		first = false
+	_for_each_page(num_pages, func(pi: int) -> void:
+		var p: Dictionary = pages[pi]
+		var by := Vector2(0.0, p["y"])
+		if by.y != 0.0:
+			for st: Stroke in p.get("got", {}).get("strokes", []):
+				st.translate(by)
+	)
+
+	# 5. Into the note
+	var content_bounds := Rect2()
+	var used := {}
+	for p: Dictionary in pages:
+		p["rect"].position.y += p["y"]
+		var item: NoteImage = pdf_items.get(p["doc"])
+		if item != null:
+			if used.has(item):
+				item = _same_page(item)
+			used[item] = true
+			item.rect = p["rect"]
+			canvas.images.append(item)
+			canvas.draw_order.append(item)
+			res["pdf_pages"] = int(res["pdf_pages"]) + 1
+			content_bounds = item.rect if not content_bounds.has_area() else content_bounds.merge(item.rect)
+	for p: Dictionary in pages:
 		res["pages"] = int(res["pages"]) + 1
-
-		var meta: Dictionary = dp["meta"]
-		if not applied_paper_style:
-			_apply_page_background(canvas, meta)
-			applied_paper_style = true
-
-		var matched_pdf := bool(dp["matched_pdf"])
-		var tx_offset: Vector2 = dp["tx_offset"]
-		var sx: float = float(dp["sx"])
-		var sy: float = float(dp["sy"])
-		var pw: float = float(dp["pw"])
-		var ph: float = float(dp["ph"])
-		var page_max_y: float = float(dp["local_max_y"])
-
-		if not matched_pdf:
-			if standalone_pages_seen > 0:
-				standalone_y_cursor += ph + 80.0
-			tx_offset = Vector2(0.0, standalone_y_cursor)
-			standalone_pages_seen += 1
-			page_max_y = tx_offset.y + ph
-
-		var page_strokes: Array = dp["strokes"]
-		var image_jobs: Array = dp["image_jobs"]
-		var order: PackedByteArray = dp["order"]
-		var page_id := page_ids[pi]
-
-		if not matched_pdf and not is_zero_approx(tx_offset.y):
-			var delta := Vector2(0.0, tx_offset.y)
-			for st_var in page_strokes:
-				var st_obj: Stroke = st_var
-				st_obj.translate(delta)
-
+		var got: Dictionary = p.get("got", {})
+		if got.is_empty():
+			continue
 		var si_cur := 0
 		var ii_cur := 0
-		for ot in order:
+		for ot: int in got["order"]:
+			var ib: Rect2
 			if ot == 0:
-				var st_obj: Stroke = page_strokes[si_cur]
+				var st_obj: Stroke = got["strokes"][si_cur]
 				si_cur += 1
 				canvas.strokes.append(st_obj)
 				canvas.draw_order.append(st_obj)
 				res["strokes"] = int(res["strokes"]) + 1
-				content_bounds = st_obj.bounds if not has_bounds else content_bounds.merge(st_obj.bounds)
-				has_bounds = true
-				page_max_y = maxf(page_max_y, st_obj.bounds.position.y + st_obj.bounds.size.y)
-			elif ot == 1:
-				var job: Dictionary = image_jobs[ii_cur]
+				ib = st_obj.bounds
+			else:
+				var img_item: NoteImage = got["images"][ii_cur]
 				ii_cur += 1
-				img_counter += 1
-				var img_item := _decode_image_chunk(
-					job["chunk"], zip, note_entries, entry_set, res_prefix, page_id,
-					assets_dir, assets_rel, "%s_%d" % [file_stamp, img_counter],
-					tx_offset, sx, sy
-				)
-				if img_item != null:
-					canvas.images.append(img_item)
-					canvas.draw_order.append(img_item)
-					res["images"] = int(res["images"]) + 1
-					var ib := img_item.get_bounds()
-					content_bounds = ib if not has_bounds else content_bounds.merge(ib)
-					has_bounds = true
-					page_max_y = maxf(page_max_y, ib.position.y + ib.size.y)
+				if img_item == null:
+					continue
+				img_item.rect.position.y += p["y"]
+				canvas.images.append(img_item)
+				canvas.draw_order.append(img_item)
+				res["images"] = int(res["images"]) + 1
+				ib = img_item.get_bounds()
+			content_bounds = ib if not content_bounds.has_area() else content_bounds.merge(ib)
 
-		if not matched_pdf and num_pages > 1:
-			standalone_y_cursor = page_max_y
-
+	res["start"] = _where_to_start(canvas, pages)
 	res["content_bounds"] = content_bounds
 	res["ok"] = (int(res["pages"]) > 0 or int(res["pdf_pages"]) > 0)
 	if int(res["strokes"]) > 0 or int(res["images"]) > 0 or int(res["pdf_pages"]) > 0 or int(res["pages"]) > 0:
@@ -325,8 +391,146 @@ static func import_np_note_from_zip(
 	return res
 
 
+static func _for_each_page(n: int, what: Callable) -> void:
+	if n > 1:
+		WorkerThreadPool.wait_for_group_task_completion(WorkerThreadPool.add_group_task(what, n, -1, true))
+	elif n == 1:
+		what.call(0)
+
+
+# {id, w, h, doc (page of the PDF or -1), meta, data} for each page of the note.
+static func _collect_pages(zip: ZIPReader, entries: PackedStringArray, entry_set: Dictionary, res_prefix: String, page_list: Variant, pdf_items: Dictionary) -> Array[Dictionary]:
+	var ids := PackedStringArray()
+	var files := {}
+	for e in entries:
+		if e.ends_with(".p"):
+			files[e.get_file().get_basename()] = e
+	if page_list is Array:
+		for id: Variant in page_list:
+			ids.append(str(id))
+	var doc_of := {}
+	var usn: Variant = _read_json(zip, entry_set, res_prefix + "page_usn.json")
+	if usn is Dictionary and usn.get("infos") is Array:
+		for u: Variant in usn["infos"]:
+			if u is Dictionary and u.get("di") != null:
+				doc_of[str(u.get("id", ""))] = int(u["di"])
+	var size_of := {}
+	var sizes: Variant = _read_json(zip, entry_set, res_prefix + "doc")
+	if sizes is Dictionary and sizes.get("pages") is Array:
+		for u: Variant in sizes["pages"]:
+			if u is Dictionary and float(u.get("width", -1.0)) > 0.0 and float(u.get("height", -1.0)) > 0.0:
+				size_of[str(u.get("id", ""))] = Vector2(float(u["width"]), float(u["height"]))
+	if ids.is_empty():
+		# Without a list there is nothing to tell pages in use from deleted ones.
+		var names := files.keys()
+		names.sort()
+		ids = PackedStringArray(names)
+
+	var out: Array[Dictionary] = []
+	var docs := {}
+	for no in ids.size():
+		var id := ids[no]
+		var meta := {}
+		var data: Variant = null
+		if files.has(id):
+			data = zip.read_file(files[id])
+			meta = _parse_page_file(data, false).get("meta", {})
+			if meta.is_empty():
+				data = null
+		var doc: int = doc_of.get(id, -1)
+		if meta.get("docIndex") != null:
+			doc = int(meta["docIndex"])
+		elif not meta.is_empty():
+			doc = -1
+		elif not doc_of.has(id) and pdf_items.has(no):
+			doc = no
+		if not pdf_items.has(doc):
+			doc = -1
+		if doc < 0 and data == null and not files.has(id) and not doc_of.has(id):
+			continue
+		docs[doc] = true
+		var sz := Vector2(float(meta.get("width", 0.0)), float(meta.get("height", 0.0)))
+		if sz.x <= 0.0 or sz.y <= 0.0:
+			sz = size_of.get(id, Vector2.ZERO)
+		if (sz.x <= 0.0 or sz.y <= 0.0) and doc >= 0:
+			sz = pdf_items[doc].pdf_base_size
+			sz *= maxf(1.0, LONG_SIDE / maxf(1.0, maxf(sz.x, sz.y)))
+		if sz.x <= 0.0 or sz.y <= 0.0:
+			sz = Vector2(A4_WIDTH, LONG_SIDE)
+		out.append({"id": id, "w": sz.x, "h": sz.y, "doc": doc, "meta": meta, "data": data})
+	if out.is_empty() or (page_list as Array if page_list is Array else []).is_empty():
+		for doc: int in pdf_items:
+			if not docs.has(doc):
+				var sz: Vector2 = pdf_items[doc].pdf_base_size
+				sz *= maxf(1.0, LONG_SIDE / maxf(1.0, maxf(sz.x, sz.y)))
+				out.append({"id": "", "w": sz.x, "h": sz.y, "doc": doc, "meta": {}, "data": null})
+	return out
+
+
+static func _read_json(zip: ZIPReader, entry_set: Dictionary, entry: String) -> Variant:
+	return JSON.parse_string(zip.read_file(entry).get_string_from_utf8()) if entry_set.has(entry) else null
+
+
+static func _usual_width(pages: Array[Dictionary], with_pdf: bool) -> float:
+	var n := {}
+	for p: Dictionary in pages:
+		if not with_pdf or p["doc"] >= 0:
+			var w := roundf(p["w"] if with_pdf else minf(p["w"], p["h"]))
+			n[w] = n.get(w, 0) + 1
+	var best := 0.0
+	for w: float in n:
+		if best == 0.0 or n[w] > n[best]:
+			best = w
+	return best if best > 0.0 else A4_WIDTH
+
+
+# How far a page and what is on it reach up and down, in strips: {strip: Vector2(top, bottom)}
+static func _edges(rect: Rect2, got: Dictionary) -> Dictionary:
+	var out := {}
+	_reach(out, rect)
+	if not got.is_empty():
+		for st: Stroke in got["strokes"]:
+			if not rect.encloses(st.bounds):
+				_reach(out, st.bounds)
+		for img: NoteImage in got["images"]:
+			if img != null:
+				_reach(out, img.get_bounds())
+	return out
+
+
+static func _reach(out: Dictionary, b: Rect2) -> void:
+	for col in range(floori(b.position.x / MARK), floori(b.end.x / MARK) + 1):
+		var was: Vector2 = out.get(col, Vector2(INF, -INF))
+		out[col] = Vector2(minf(was.x, b.position.y), maxf(was.y, b.end.y))
+
+
+# A page of the PDF that is in the note more than once.
+static func _same_page(of: NoteImage) -> NoteImage:
+	var item := NoteImage.new()
+	for k: String in ["is_pdf_page", "pdf_page_index", "pdf_doc_id", "rel_path", "pdf_global_path", "pdf_base_size", "texture"]:
+		item.set(k, of.get(k))
+	return item
+
+
+# Where the note opens: at its first page, or at what is written topmost if that is somewhere else.
+static func _where_to_start(canvas: InkCanvas, pages: Array[Dictionary]) -> Vector2:
+	if pages.is_empty():
+		return Vector2.ZERO
+	var r: Rect2 = pages[0]["rect"]
+	if pages[0]["doc"] < 0:
+		var top := Rect2()
+		for st: Stroke in canvas.strokes:
+			if st.bounds.intersects(r):
+				return r.position
+			if not top.has_area() or st.bounds.position.y < top.position.y:
+				top = st.bounds
+		if top.has_area():
+			return top.position
+	return r.position
+
+
 ## Imports a bulk .np archive (multiple notes and optional nested subfolders / .np files) into NotesManager.
-static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true) -> Dictionary:
+static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true, tick := Callable(), title := "") -> Dictionary:
 	var out := {
 		"ok": false,
 		"root_folder": "",
@@ -352,7 +556,7 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		return out
 
 	var clean_parent := notes_manager.sanitize_folder_path(parent_folder) if parent_folder.strip_edges() != "" else NotesManager.DEFAULT_FOLDER
-	var archive_folder := notes_manager.sanitize_name(np_path.get_file().get_basename())
+	var archive_folder := notes_manager.sanitize_name(title if title != "" else np_path.get_file().get_basename())
 	var bulk_root := notes_manager.sanitize_folder_path(clean_parent + "/" + archive_folder) if _use_archive_subfolder else clean_parent
 	var bulk_root_dir := notes_manager.get_folder_dir(bulk_root)
 	if not DirAccess.dir_exists_absolute(bulk_root_dir):
@@ -370,10 +574,13 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		var lower := e.to_lower()
 		if lower.ends_with(".ncc"):
 			nccs.append(e)
-		elif lower.ends_with(".np") and not e.ends_with("/"):
+		elif (lower.ends_with(".np") or lower.ends_with(".pdf") and not lower.contains(".note") and not lower.contains("/res/")) and not e.ends_with("/"):
 			nested_nps.append(e)
 	nccs.sort()
 	nested_nps.sort()
+	if not nccs.is_empty():
+		# PDFs beside the notes of an archive belong to these.
+		nested_nps = nested_nps.filter(func(e: String) -> bool: return e.to_lower().ends_with(".np"))
 
 	var folders_seen := {}
 	folders_seen[bulk_root] = true
@@ -381,7 +588,11 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 	var tmp_canvas := InkCanvas.new()
 	tmp_canvas.notes_manager = notes_manager
 
+	var ncc_no := 0
 	for ncc_entry in nccs:
+		if tick.is_valid() and not await tick.call(float(ncc_no) / nccs.size(), "Note %d of %d" % [ncc_no + 1, nccs.size()]):
+			break
+		ncc_no += 1
 		var rel_dir := ncc_entry.get_base_dir()
 		var target_folder := bulk_root if rel_dir == "" else notes_manager.sanitize_folder_path(bulk_root + "/" + rel_dir)
 		var folder_abs := notes_manager.get_folder_dir(target_folder)
@@ -410,9 +621,8 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		if not bool(note_res.get("ok", false)):
 			continue
 
-		var cb: Rect2 = note_res.get("content_bounds", Rect2())
 		tmp_canvas.zoom = 0.8
-		tmp_canvas.origin = (cb.position - Vector2(40.0, 40.0)) if cb.has_area() else Vector2.ZERO
+		tmp_canvas.origin = note_res.get("start", Vector2.ZERO) - Vector2(40.0, 40.0)
 		tmp_canvas.save_notes()
 		notes_manager.ensure_note_created(target_folder, unique_title)
 		var created_at := float(note_res.get("created_at", 0.0))
@@ -429,7 +639,11 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		var tmp_dir := OS.get_cache_dir()
 		if tmp_dir.is_empty():
 			tmp_dir = ProjectSettings.globalize_path("user://")
+		var nested_no := 0
 		for nested_entry in nested_nps:
+			if tick.is_valid() and not await tick.call(float(nested_no) / nested_nps.size(), nested_entry.get_file().get_basename()):
+				break
+			nested_no += 1
 			var np_bytes := zip.read_file(nested_entry)
 			if np_bytes.is_empty():
 				continue
@@ -447,8 +661,22 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 			nf.store_buffer(np_bytes)
 			nf.close()
 
+			if nested_entry.to_lower().ends_with(".pdf"):
+				var pdf_title := _unique_note_title(notes_manager, target_parent, notes_manager.sanitize_name(nested_entry.get_file().get_basename()))
+				var named := tmp_dir.path_join(nested_entry.get_file())
+				DirAccess.rename_absolute(tmp_np, named)
+				_reset_canvas_for_np_import(tmp_canvas, target_parent, pdf_title)
+				tmp_canvas.import_pdf_file(named)
+				tmp_canvas.zoom = 0.8
+				if not tmp_canvas.images.is_empty():
+					tmp_canvas.save_notes()
+					notes_manager.ensure_note_created(target_parent, pdf_title)
+					out["notes_imported"] = int(out["notes_imported"]) + 1
+					out["pdf_pages"] = int(out["pdf_pages"]) + tmp_canvas.images.size()
+				DirAccess.remove_absolute(named)
+				continue
 			if is_bulk_np(tmp_np):
-				var sub_res := import_bulk_np(notes_manager, tmp_np, target_parent, true)
+				var sub_res: Dictionary = await import_bulk_np(notes_manager, tmp_np, target_parent, true, tick, nested_entry.get_file().get_basename())
 				if bool(sub_res.get("ok", false)):
 					out["notes_imported"] = int(out["notes_imported"]) + int(sub_res.get("notes_imported", 0))
 					out["strokes"] = int(out["strokes"]) + int(sub_res.get("strokes", 0))
@@ -462,9 +690,8 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 				_reset_canvas_for_np_import(tmp_canvas, target_parent, unique_sub)
 				var sub_note := import_np_into_canvas(tmp_canvas, tmp_np)
 				if bool(sub_note.get("ok", false)):
-					var scb: Rect2 = sub_note.get("content_bounds", Rect2())
 					tmp_canvas.zoom = 0.8
-					tmp_canvas.origin = (scb.position - Vector2(40.0, 40.0)) if scb.has_area() else Vector2.ZERO
+					tmp_canvas.origin = sub_note.get("start", Vector2.ZERO) - Vector2(40.0, 40.0)
 					tmp_canvas.save_notes()
 					notes_manager.ensure_note_created(target_parent, unique_sub)
 					var sub_ts := float(sub_note.get("created_at", 0.0))
@@ -504,6 +731,9 @@ static func _reset_canvas_for_np_import(canvas: InkCanvas, folder: String, title
 	canvas.images.clear()
 	canvas.texts.clear()
 	canvas.draw_order.clear()
+	canvas.undo_stack.clear()
+	canvas.redo_stack.clear()
+	canvas._reset_layers_default()
 	canvas.selected_strokes.clear()
 	canvas.selected_images.clear()
 	canvas.selected_texts.clear()
@@ -560,44 +790,29 @@ static func _find_pdf_entry(entries: PackedStringArray, res_prefix: String, ncc_
 	return ""
 
 
-static func _collect_ordered_page_entries(entries: PackedStringArray, res_prefix: String, page_list_var: Variant) -> PackedStringArray:
-	var ordered := PackedStringArray()
-	var seen := {}
-	var p_by_id := {}
-	var fallback_list: Array[String] = []
-	for e in entries:
-		if e.ends_with(".p"):
-			var pid := e.get_file().get_basename()
-			p_by_id[pid] = e
-			fallback_list.append(e)
-
-	if page_list_var is Array:
-		for raw_pid in (page_list_var as Array):
-			var pid := str(raw_pid)
-			var exact := res_prefix + pid + ".p"
-			var match_entry := ""
-			if exact in entries:
-				match_entry = exact
-			elif p_by_id.has(pid):
-				match_entry = str(p_by_id[pid])
-			if match_entry != "" and not seen.has(match_entry):
-				seen[match_entry] = true
-				ordered.append(match_entry)
-
-	fallback_list.sort()
-	for e in fallback_list:
-		if not seen.has(e):
-			seen[e] = true
-			ordered.append(e)
-	return ordered
-
-
+# The blocks in it are json, each with its length in front.
 static func _extract_ncc_info(ncc_bytes: PackedByteArray) -> Dictionary:
 	var out := {}
+	var n := ncc_bytes.size()
+	var at := 4
+	while at < n:
+		at = ncc_bytes.find(0x7B, at)
+		if at < 0:
+			break
+		var size := (ncc_bytes[at - 4] << 24) | (ncc_bytes[at - 3] << 16) | (ncc_bytes[at - 2] << 8) | ncc_bytes[at - 1]
+		if size > 1 and at + size <= n and ncc_bytes[at + size - 1] == 0x7D:
+			var d: Variant = JSON.parse_string(ncc_bytes.slice(at, at + size).get_string_from_utf8())
+			if d is Dictionary:
+				_take_info(out, d)
+				at += size
+				continue
+		at += 1
+	if out.has("pageList") or out.has("name"):
+		return out
+	# Without lengths: from brace to brace.
 	var text := ncc_bytes.get_string_from_utf8()
-	var n := text.length()
 	var i := 0
-	while i < n:
+	while i < text.length():
 		var start := text.find("{", i)
 		if start == -1:
 			break
@@ -605,20 +820,18 @@ static func _extract_ncc_info(ncc_bytes: PackedByteArray) -> Dictionary:
 		if end_idx == -1:
 			i = start + 1
 			continue
-		var candidate := text.substr(start, end_idx - start + 1)
-		var parsed = JSON.parse_string(candidate)
+		var parsed: Variant = JSON.parse_string(text.substr(start, end_idx - start + 1))
 		if parsed is Dictionary:
-			var d: Dictionary = parsed
-			if d.has("name") and not out.has("name"):
-				out["name"] = d["name"]
-			if d.has("pdf") and not out.has("pdf"):
-				out["pdf"] = d["pdf"]
-			if d.has("pageList") and not out.has("pageList"):
-				out["pageList"] = d["pageList"]
-			if d.has("date") and not out.has("date"):
-				out["date"] = d["date"]
+			_take_info(out, parsed)
 		i = end_idx + 1
 	return out
+
+
+# What comes later in the file is newer.
+static func _take_info(out: Dictionary, d: Dictionary) -> void:
+	for k: String in ["name", "pdf", "pageList", "date", "extendLeft", "extendRight"]:
+		if d.has(k):
+			out[k] = d[k]
 
 
 static func _find_matching_brace(text: String, open_pos: int) -> int:
@@ -648,7 +861,7 @@ static func _find_matching_brace(text: String, open_pos: int) -> int:
 	return -1
 
 
-static func _parse_page_file(data: PackedByteArray) -> Dictionary:
+static func _parse_page_file(data: PackedByteArray, with_items := true) -> Dictionary:
 	if data.size() < 20:
 		return {}
 	var sp := StreamPeerBuffer.new()
@@ -662,7 +875,7 @@ static func _parse_page_file(data: PackedByteArray) -> Dictionary:
 	if magic != PAGE_FOOTER_MAGIC:
 		return {}
 
-	var idx_var = _read_len_json(sp, idx_off, data.size())
+	var idx_var = _read_len_json(sp, idx_off, data.size()) if with_items else {}
 	var meta_var = _read_len_json(sp, meta_off, data.size())
 	if not (idx_var is Dictionary) or not (meta_var is Dictionary):
 		return {}
@@ -694,7 +907,24 @@ static func _argb_int_to_color(val: int) -> Color:
 	return Color.from_rgba8(r, g, b, a)
 
 
-static func _apply_page_background(canvas: InkCanvas, meta: Dictionary) -> void:
+# One look for the whole note: the one most of its own pages have.
+static func _apply_background_of(canvas: InkCanvas, pages: Array[Dictionary]) -> void:
+	var n := {}
+	var best := {}
+	for p: Dictionary in pages:
+		var meta: Dictionary = p["meta"]
+		if meta.is_empty():
+			continue
+		var key := [int(meta.get("backgroundMode", 3)), int(meta.get("backgroundColor", -1))]
+		# A pattern on inserted pages would also show around the pages of the PDF.
+		n[key] = n.get(key, 0) + 1
+		if best.is_empty() or n[key] > best["n"]:
+			best = {"n": n[key], "p": p}
+	if not best.is_empty():
+		_apply_page_background(canvas, best["p"]["meta"], best["p"]["k"])
+
+
+static func _apply_page_background(canvas: InkCanvas, meta: Dictionary, k: float) -> void:
 	if meta.has("backgroundColor"):
 		var bg := _argb_int_to_color(int(meta["backgroundColor"]))
 		if bg.a > 0.05:
@@ -704,19 +934,18 @@ static func _apply_page_background(canvas: InkCanvas, meta: Dictionary) -> void:
 		if gc.a <= 0.01:
 			gc.a = 0.42
 		canvas.grid_color = gc
-	var mode := int(meta.get("backgroundMode", 0))
-	match mode:
+	match int(meta.get("backgroundMode", 3)):
+		0:
+			canvas.grid_type = InkCanvas.GridType.GRID
 		1:
 			canvas.grid_type = InkCanvas.GridType.LINES
 		2:
-			canvas.grid_type = InkCanvas.GridType.GRID
-		3:
 			canvas.grid_type = InkCanvas.GridType.DOTS
 		_:
 			canvas.grid_type = InkCanvas.GridType.NONE
-	var interval := float(meta.get("backgroundGridInterval", 32.0))
-	if interval >= 8.0:
-		canvas.grid_spacing = clampf(interval, 12.0, 200.0)
+	var interval := float(meta.get("backgroundGridInterval", 35.0)) * k
+	if interval >= 4.0:
+		canvas.grid_spacing = clampf(interval, 8.0, 200.0)
 
 
 static func _build_hidden_index_set(layer_infos_var: Variant) -> Dictionary:
@@ -741,28 +970,15 @@ static func _build_hidden_index_set(layer_infos_var: Variant) -> Dictionary:
 	return hidden
 
 
-static func _decode_np_page_worker(p_bytes: PackedByteArray, page_id: String, pdf_rects_by_doc_idx: Dictionary) -> Dictionary:
+static func _decode_np_page_worker(p_bytes: PackedByteArray, page_id: String, tx_offset: Vector2, k: float) -> Dictionary:
 	var parsed := _parse_page_file(p_bytes)
 	if parsed.is_empty():
 		return {}
 	var meta: Dictionary = parsed["meta"]
 	var idx_dict: Dictionary = parsed["idx"]
-	var pw := maxf(1.0, float(meta.get("width", 1000.0)))
-	var ph := maxf(1.0, float(meta.get("height", 1000.0)))
-
-	var tx_offset := Vector2.ZERO
-	var sx := 1.0
-	var sy := 1.0
-	var matched_pdf := false
-	var doc_idx_val = meta.get("docIndex", null)
-	if doc_idx_val != null and pdf_rects_by_doc_idx.has(int(doc_idx_val)):
-		var pdf_rect: Rect2 = pdf_rects_by_doc_idx[int(doc_idx_val)]
-		tx_offset = pdf_rect.position
-		sx = pdf_rect.size.x / pw
-		sy = pdf_rect.size.y / ph
-		matched_pdf = true
-
-	var w_scale := (sx + sy) * 0.5
+	var sx := k
+	var sy := k
+	var w_scale := k
 	var hidden_indices := _build_hidden_index_set(meta.get("layerInfos", []))
 
 	var sp := StreamPeerBuffer.new()
@@ -773,7 +989,6 @@ static func _decode_np_page_worker(p_bytes: PackedByteArray, page_id: String, pd
 	var page_strokes: Array = []
 	var image_jobs: Array = []
 	var order := PackedByteArray()
-	var local_max_y := tx_offset.y + ph
 
 	var ms: Array = idx_dict.get("ms", [])
 	for obj_i in range(ms.size()):
@@ -791,30 +1006,114 @@ static func _decode_np_page_worker(p_bytes: PackedByteArray, page_id: String, pd
 			if st != null:
 				page_strokes.append(st)
 				order.append(0)
-				local_max_y = maxf(local_max_y, st.bounds.position.y + st.bounds.size.y)
 		elif kind == "FunPen":
 			var st := _decode_funpen_chunk_sp(sp, chunk_start, chunk_len, tx_offset, sx, sy, w_scale)
 			if st != null:
 				page_strokes.append(st)
 				order.append(0)
-				local_max_y = maxf(local_max_y, st.bounds.position.y + st.bounds.size.y)
 		elif kind == "Image":
-			image_jobs.append({"chunk": p_bytes.slice(chunk_start, chunk_start + chunk_len), "page_id": page_id})
+			image_jobs.append(p_bytes.slice(chunk_start, chunk_start + chunk_len))
 			order.append(1)
+		elif kind in ["ShapeTool", "CircleTool"]:
+			for st: Stroke in _decode_shape_chunk(p_bytes.slice(chunk_start, chunk_start + chunk_len), kind == "CircleTool", tx_offset, k):
+				page_strokes.append(st)
+				order.append(0)
 
-	return {
-		"meta": meta,
-		"pw": pw,
-		"ph": ph,
-		"matched_pdf": matched_pdf,
-		"tx_offset": tx_offset,
-		"sx": sx,
-		"sy": sy,
-		"local_max_y": local_max_y,
-		"strokes": page_strokes,
-		"image_jobs": image_jobs,
-		"order": order,
-	}
+	return {"strokes": page_strokes, "image_jobs": image_jobs, "images": [], "order": order}
+
+
+# A line, arrow, polygon or circle: what it looks like as json, then its points. A circle has its
+# middle and a point on it.
+static func _decode_shape_chunk(chunk: PackedByteArray, is_circle: bool, at: Vector2, k: float) -> Array[Stroke]:
+	var out: Array[Stroke] = []
+	if chunk.size() < 144:
+		return out
+	var sp := StreamPeerBuffer.new()
+	sp.big_endian = true
+	sp.data_array = chunk
+	sp.seek(136)
+	var jlen := sp.get_u32()
+	if sp.get_position() + jlen + 4 > chunk.size():
+		return out
+	var look: Variant = JSON.parse_string(chunk.slice(140, 140 + jlen).get_string_from_utf8())
+	if not (look is Dictionary):
+		return out
+	sp.seek(52)
+	var m := PackedFloat32Array()
+	for i in 6:
+		m.append(sp.get_float())
+	var turn := Transform2D(Vector2(m[0], m[3]), Vector2(m[1], m[4]), Vector2(m[2], m[5]))
+	if is_zero_approx(turn.determinant()):
+		turn = Transform2D.IDENTITY
+	sp.seek(140 + jlen)
+	var n := sp.get_u32()
+	if n < 1 or sp.get_position() + n * 8 > chunk.size():
+		return out
+	var pts := PackedVector2Array()
+	for i in n:
+		var x := sp.get_float()
+		pts.append(at + (turn * Vector2(x, sp.get_float())) * k)
+
+	var w := maxf(0.25, float(look.get("width", 2.0)) * k)
+	var alpha := clampf(float(look.get("alpha", 255)) / 255.0, 0.05, 1.0)
+	var line := _argb_int_to_color(int(look.get("color", -16777216)))
+	var fill := _argb_int_to_color(int(look.get("fillColor", 0)))
+	var closed := bool(look.get("closePath", false)) and n > 2
+	var st := Stroke.new()
+	st.color = Color(line, 1.0)
+	st.opacity = alpha
+	if is_circle and n >= 2:
+		st.shape_type = "circle"
+		st.shape_center = pts[0]
+		st.shape_half_size = Vector2.ONE * pts[0].distance_to(pts[1])
+		st.rebuild_shape_geometry(w, false)
+	elif n == 2 and int(look.get("arrow", 0)) != 0:
+		st.shape_type = "arrow"
+		st.shape_control_points = pts
+		st.rebuild_shape_geometry(w, false)
+	elif closed and n == 4 and _is_upright(pts):
+		st.shape_type = "rect"
+		st.shape_center = (pts[0] + pts[2]) * 0.5
+		st.shape_half_size = (pts[2] - pts[0]).abs() * 0.5
+		st.rebuild_shape_geometry(w, false)
+	else:
+		if closed:
+			pts.append(pts[0])
+		elif n == 1:
+			pts.append(pts[0])
+		elif n == 2:
+			st.shape_type = "line"
+		st.points = pts
+		st.widths.resize(pts.size())
+		st.widths.fill(w)
+	if fill.a > 0.01 and (closed or is_circle):
+		var f := Stroke.new()
+		f.is_hull = true
+		f.color = Color(fill, 1.0)
+		f.opacity = fill.a * alpha
+		f.points = st.points.duplicate()
+		f.widths.resize(f.points.size())
+		f.widths.fill(1.0)
+		if f.opacity < 0.98:
+			f.is_highlighter = true
+		out.append(_done(f))
+	if line.a > 0.01:
+		if alpha < 0.98:
+			st.is_highlighter = true
+		out.append(_done(st))
+	return out
+
+
+static func _is_upright(p: PackedVector2Array) -> bool:
+	return absf(p[0].y - p[1].y) + absf(p[1].x - p[2].x) + absf(p[2].y - p[3].y) + absf(p[3].x - p[0].x) < 0.5
+
+
+static func _done(st: Stroke) -> Stroke:
+	st.bounds = _compute_stroke_bounds(st.points, st.widths)
+	st._stale = true
+	st._dirty = false
+	st.mesh = null
+	return st
 
 
 static func _smooth_np_stroke(pts: PackedVector2Array, ws: PackedFloat32Array, stroke_w: float, is_variable_w: bool) -> Dictionary:
@@ -991,7 +1290,8 @@ static func _decode_pen_chunk_sp(
 	if bottom or alpha_i < 250:
 		st.is_highlighter = true
 		st.opacity = clampf(float(alpha_i) / 255.0, 0.08, 0.95)
-		st.hl_layer = -1 if bottom else 0
+		# Below the ink, but on the page: further down the PDF would cover it.
+		st.hl_layer = 0
 	else:
 		st.is_highlighter = false
 		st.opacity = clampf(float(alpha_i) / 255.0, 0.05, 1.0)
