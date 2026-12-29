@@ -38,7 +38,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	fileprivate static var statusBarHidden: Bool = UserDefaults.standard.object(forKey: "ink_bar_hidden") as? Bool ?? true
 	fileprivate static var statusBarLightContent: Bool = UserDefaults.standard.object(forKey: "ink_bar_light") as? Bool ?? true
 	private static var interfaceStyle: String = UserDefaults.standard.string(forKey: "ink_ui_style") ?? ""
-	private static var swizzledStatusBarClasses: Set<ObjectIdentifier> = []
+	// A window of our own above the app, only for deciding about the status bar. See checkStatusBar.
+	private var barWindow: InkBarWindow?
+	private var barSeen: [String: Any] = [:]
 	private static let hiddenBlockIMP: IMP = {
 		let block: @convention(block) (AnyObject) -> Bool = { _ in
 			return DrawVecIOSBridge.statusBarHidden
@@ -446,7 +448,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			setStatusBarHidden(hidden, lightContent: lightContent)
 			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
 		case "get_status_bar_hidden":
-			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
+			return statusBarReport()
 		case "pick_photo":
 			let tag = req["tag"] as? String ?? "insert_image"
 			DispatchQueue.main.async {
@@ -563,15 +565,15 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private func activeKeyWindow() -> UIWindow? {
 		let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
 		for scene in scenes where scene.activationState == .foregroundActive {
-			if let kw = scene.windows.first(where: { $0.isKeyWindow }) {
+			if let kw = scene.windows.first(where: { $0.isKeyWindow && $0 !== barWindow }) {
 				return kw
 			}
-			if let first = scene.windows.first {
+			if let first = scene.windows.first(where: { $0 !== barWindow }) {
 				return first
 			}
 		}
 		for scene in scenes {
-			if let first = scene.windows.first {
+			if let first = scene.windows.first(where: { $0 !== barWindow }) {
 				return first
 			}
 		}
@@ -686,23 +688,25 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				cur = class_getSuperclass(c)
 			}
 		}
-		lock.lock()
+		let wanted: [(Selector, IMP, UnsafePointer<CChar>?)] = [
+			(origHiddenSel, DrawVecIOSBridge.hiddenBlockIMP, hiddenEnc),
+			(origStyleSel, DrawVecIOSBridge.styleBlockIMP, styleEnc),
+			(origAnimSel, DrawVecIOSBridge.styleAnimBlockIMP, animEnc),
+			(origChildHiddenSel, DrawVecIOSBridge.nilChildBlockIMP, childHiddenEnc),
+			(origChildStyleSel, DrawVecIOSBridge.nilChildBlockIMP, childStyleEnc),
+			(origHomeIndSel, DrawVecIOSBridge.hiddenBlockIMP, homeIndEnc),
+			(origChildHomeIndSel, DrawVecIOSBridge.nilChildBlockIMP, childHomeIndEnc),
+			(origDeferEdgesSel, DrawVecIOSBridge.deferEdgesBlockIMP, deferEdgesEnc),
+			(origChildDeferEdgesSel, DrawVecIOSBridge.nilChildBlockIMP, childDeferEdgesEnc)
+		]
+		// Looked at every time: Godot puts its own answers on the root controller again whenever its view
+		// appears or the orientation is set (propagateUIPreferencesToRootViewController), and these only
+		// know the project setting.
 		for cls in classes {
-			let oid = ObjectIdentifier(cls)
-			if !DrawVecIOSBridge.swizzledStatusBarClasses.contains(oid) {
-				DrawVecIOSBridge.swizzledStatusBarClasses.insert(oid)
-				class_replaceMethod(cls, origHiddenSel, DrawVecIOSBridge.hiddenBlockIMP, hiddenEnc)
-				class_replaceMethod(cls, origStyleSel, DrawVecIOSBridge.styleBlockIMP, styleEnc)
-				class_replaceMethod(cls, origAnimSel, DrawVecIOSBridge.styleAnimBlockIMP, animEnc)
-				class_replaceMethod(cls, origChildHiddenSel, DrawVecIOSBridge.nilChildBlockIMP, childHiddenEnc)
-				class_replaceMethod(cls, origChildStyleSel, DrawVecIOSBridge.nilChildBlockIMP, childStyleEnc)
-				class_replaceMethod(cls, origHomeIndSel, DrawVecIOSBridge.hiddenBlockIMP, homeIndEnc)
-				class_replaceMethod(cls, origChildHomeIndSel, DrawVecIOSBridge.nilChildBlockIMP, childHomeIndEnc)
-				class_replaceMethod(cls, origDeferEdgesSel, DrawVecIOSBridge.deferEdgesBlockIMP, deferEdgesEnc)
-				class_replaceMethod(cls, origChildDeferEdgesSel, DrawVecIOSBridge.nilChildBlockIMP, childDeferEdgesEnc)
+			for (sel, imp, enc) in wanted where class_getMethodImplementation(cls, sel) != imp {
+				class_replaceMethod(cls, sel, imp, enc)
 			}
 		}
-		lock.unlock()
 	}
 
 	private func allAppWindows() -> [UIWindow] {
@@ -725,7 +729,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func applyStatusBarUpdateOnMain() {
 		let style: UIUserInterfaceStyle = DrawVecIOSBridge.interfaceStyle == "dark" ? .dark : (DrawVecIOSBridge.interfaceStyle == "light" ? .light : .unspecified)
-		for win in allAppWindows() {
+		for win in allAppWindows() where win !== barWindow {
 			// The title bar of a window on the iPad, the keyboard and the share sheet follow this.
 			if win.overrideUserInterfaceStyle != style {
 				win.overrideUserInterfaceStyle = style
@@ -746,6 +750,66 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 	}
 
+	// What the system did in the end. When it still doesn't follow, a clear window above the app asks for
+	// the same: the topmost window that fills the scene decides about the status bar, whatever the
+	// controllers of SwiftUI and Godot below it answer.
+	private func checkStatusBar() {
+		guard let scene = mainScene(), let bar = scene.statusBarManager else { return }
+		if barWindow == nil && bar.isStatusBarHidden != DrawVecIOSBridge.statusBarHidden {
+			let win = InkBarWindow(windowScene: scene)
+			win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
+			win.isUserInteractionEnabled = false
+			win.backgroundColor = .clear
+			win.isOpaque = false
+			win.rootViewController = InkBarController()
+			win.isHidden = false
+			barWindow = win
+		}
+		barWindow?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+		barWindow?.rootViewController?.setNeedsUpdateOfHomeIndicatorAutoHidden()
+	}
+
+	private func mainScene() -> UIWindowScene? {
+		let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+		return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+	}
+
+	// For the app to tell what is going on, and for the test in ios_native/bar_test. Godot's side waits for
+	// the answer on the main thread, so this must never wait for the main thread: it hands out what was
+	// seen last and looks again for the next time.
+	private func statusBarReport() -> [String: Any] {
+		DispatchQueue.main.async {
+			self.lookAtStatusBar()
+		}
+		lock.lock()
+		defer { lock.unlock() }
+		var out = barSeen
+		out["ok"] = true
+		out["hidden"] = DrawVecIOSBridge.statusBarHidden
+		return out
+	}
+
+	private func lookAtStatusBar() {
+		guard let scene = mainScene() else { return }
+		var seen: [String: Any] = [
+			"really": scene.statusBarManager?.isStatusBarHidden ?? false,
+			"extra_window": barWindow != nil,
+			"system": UIDevice.current.systemVersion
+		]
+		if let win = activeKeyWindow() {
+			let screen = scene.screen.bounds.size
+			seen["fills"] = abs(win.bounds.width - screen.width) < 1.0 && abs(win.bounds.height - screen.height) < 1.0
+			seen["top"] = Double(win.safeAreaInsets.top)
+			if let root = win.rootViewController {
+				seen["root"] = String(describing: type(of: root))
+				seen["root_says"] = root.prefersStatusBarHidden
+			}
+		}
+		lock.lock()
+		barSeen = seen
+		lock.unlock()
+	}
+
 	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool = true) {
 		DrawVecIOSBridge.statusBarHidden = hidden
 		DrawVecIOSBridge.statusBarLightContent = lightContent
@@ -756,6 +820,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			self.applyStatusBarUpdateOnMain()
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
 				self.applyStatusBarUpdateOnMain()
+			}
+			DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+				self.checkStatusBar()
 			}
 		}
 	}
@@ -1471,6 +1538,47 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		} catch {
 			return ["ok": false]
 		}
+	}
+}
+
+// Never gets a touch or the keyboard, and shows nothing.
+final class InkBarWindow: UIWindow {
+	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+		return nil
+	}
+
+	override var canBecomeKey: Bool {
+		return false
+	}
+}
+
+final class InkBarController: UIViewController {
+	override func loadView() {
+		let v = UIView()
+		v.backgroundColor = .clear
+		v.isOpaque = false
+		v.isUserInteractionEnabled = false
+		view = v
+	}
+
+	override var prefersStatusBarHidden: Bool {
+		return DrawVecIOSBridge.statusBarHidden
+	}
+
+	override var preferredStatusBarStyle: UIStatusBarStyle {
+		return DrawVecIOSBridge.statusBarLightContent ? .lightContent : .darkContent
+	}
+
+	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
+		return .none
+	}
+
+	override var prefersHomeIndicatorAutoHidden: Bool {
+		return DrawVecIOSBridge.statusBarHidden
+	}
+
+	override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+		return DrawVecIOSBridge.statusBarHidden ? .all : []
 	}
 }
 
