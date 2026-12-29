@@ -39,6 +39,7 @@ plists = {
     "compat": dict(UIDesignRequiresCompatibility=True),
     "scenes": dict(UIApplicationSceneManifest=dict(UIApplicationSupportsMultipleScenes=False)),
 }
+print('PROBE settings', sim('spawn', 'booted', 'defaults', 'read', 'com.apple.springboard')[:1500].replace(chr(10), ' '))
 runs = [("now", w) for w in ("swiftui_vc", "swiftui_mod", "swiftui_overlays", "uikit")] + [(p, "swiftui_mod") for p in plists if p != "now"] + [("requires_full", "swiftui_vc")]
 for plist, way in runs:
     bid = "com.drawvec.probe." + plist.replace("_", "-")
@@ -51,7 +52,7 @@ for plist, way in runs:
     log = pathlib.Path(sim("get_app_container", "booted", bid, "data")) / "Documents/log.txt"
     log.unlink(missing_ok=True)
     # Steps at 2 s + 4 s each: hidden, shown, hidden, shown
-    got, inks = 0, []
+    got, inks, last = 0, [], -1
     end = time.time() + 45
     time.sleep(3)
     while time.time() < end and got < 4:
