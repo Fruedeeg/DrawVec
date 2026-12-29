@@ -259,6 +259,103 @@ func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on
 	return h
 
 
+# Every part of a theme on its own: from the theme in use, from another one, or none.
+func _parts_card(p: VBoxContainer) -> void:
+	var c := card(p, "Theme Parts")
+	hint(c, "Keep what the theme brings, or take any part from another one.")
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 6)
+	c.add_child(top)
+	for e: Array in [["dice", "Surprise Me", _mix_theme], ["rotate_ccw", "As in the Theme", func():
+		ws.workspace_settings["theme_parts"] = {}
+		ws.workspace_settings["page_effect"] = "theme"
+		ws.restyle_look()
+		sync()]]:
+		var b := Button.new()
+		b.focus_mode = Control.FOCUS_NONE
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		UiIcons.apply_button_icon(b, e[0], 15.0, e[1])
+		b.pressed.connect(e[2])
+		top.add_child(b)
+	var part := func(name: String, key: String, names: Dictionary, none := true) -> void:
+		var list := [["", "From the Theme"]]
+		if none:
+			list.append(["none", "None"])
+		for k: String in names:
+			list.append([k, names[k]])
+		choice(c, name, list, func() -> String: return str(ws.theme_parts().get(key, "")), func(k: String): ws.set_theme_part(key, k))
+	var P: Script = ws.Parts
+	_small_head(c, "Window")
+	part.call("Frame", "frame", P.FRAMES)
+	slider(c, "Size of the Frame", 0.0, 1.5, 0.05, func() -> float: return float(_v("theme_frame", 1.0)), func(x: float):
+		ws.workspace_settings["theme_frame"] = x
+		ws._layout_stage()
+	, _pct, 1.0)
+	_own_toggle(c, "Frame Moves Along", "theme_alive", true, "Reels turn and figures walk while you write and scroll")
+	part.call("Tabs", "tabs", P.TABS, false)
+	part.call("Toolbar", "toolbar", P.NAMES["toolbar"])
+	part.call("Sliders and Switches", "knob", P.KNOBS)
+	part.call("Opening Windows", "window", P.NAMES["window"])
+	_small_head(c, "Page")
+	var fx := choice(c, "Page Effect", _effects(), func() -> String: return str(_v("page_effect", "theme")), func(k: String):
+		ws.workspace_settings["page_effect"] = k
+		ws._sync_page_effect()
+		ws._sync_toolbar()
+	)
+	fx.tooltip_text = "Only on the screen. Notes and exports keep their colors."
+	slider(c, "Strength of the Effect", 0.05, 1.0, 0.05, func() -> float: return float(_v("page_effect_much", 1.0)), func(x: float):
+		ws.workspace_settings["page_effect_much"] = x
+		ws._sync_page_effect()
+		ws._sync_toolbar()
+	, _pct, 1.0)
+	_small_head(c, "Colors")
+	part.call("Color Buttons", "swatch", P.NAMES["swatch"])
+	_own_toggle(c, "Colors as on the Page", "theme_seen", true, "The buttons show what a color looks like below the page effect")
+	toggle(c, "Pen Colors of the Theme", func() -> bool: return bool(_v("theme_palette", true)), func(on: bool): ws.set_theme_palette(on), "Every theme keeps its own set. Your colors come back when this is off.")
+	_small_head(c, "Pen")
+	part.call("Pen Picture", "pen", P.NAMES["pen"])
+	_own_slider(c, "Size of the Picture", "pen_look_size", 0.4, 2.0, 1.0)
+	_own_slider(c, "Visible While Writing", "pen_look_writing", 0.0, 1.0, 1.0)
+	part.call("Pen Trail", "trail", P.NAMES["trail"])
+	_own_slider(c, "Amount of the Trail", "trail_much", 0.0, 2.0, 0.7)
+	if _desktop():
+		part.call("Mouse Pointer", "pointer", P.NAMES["pointer"])
+		_own_slider(c, "Size of the Pointer", "pointer_size", 0.6, 2.5, 1.0)
+	_small_head(c, "Sound")
+	_own_toggle(c, "Sounds", "sounds", false, "Buttons and windows")
+	part.call("Kind of Sound", "sound", P.NAMES["sound"], false)
+	_own_toggle(c, "Sound of the Pen", "sound_pen", false, "A quiet scratching while you write")
+	_own_slider(c, "Volume", "sound_volume", 0.0, 1.0, 0.4)
+
+
+func _own_toggle(box: VBoxContainer, text: String, key: String, usual: bool, tip := "") -> void:
+	toggle(box, text, func() -> bool: return bool(_v(key, usual)), func(on: bool):
+		ws.workspace_settings[key] = on
+		ws._apply_theme_parts()
+		ws._layout_stage()
+		ws._sync_toolbar()
+	, tip)
+
+
+func _own_slider(box: VBoxContainer, text: String, key: String, lo: float, hi: float, usual: float) -> void:
+	slider(box, text, lo, hi, 0.05, func() -> float: return float(_v(key, usual)), func(x: float):
+		ws.workspace_settings[key] = x
+		ws._apply_theme_parts()
+	, _pct, usual)
+
+
+# A mix nobody has planned
+func _mix_theme() -> void:
+	var P: Script = ws.Parts
+	var d := {}
+	for e: Array in [["frame", P.FRAMES], ["tabs", P.TABS], ["knob", P.KNOBS]] + P.NAMES.keys().map(func(k: String) -> Array: return [k, P.NAMES[k]]):
+		d[e[0]] = (e[1] as Dictionary).keys().pick_random()
+	ws.workspace_settings["theme_parts"] = d
+	ws.workspace_settings["page_effect"] = (ws.PageEffects.KINDS as Array).pick_random()
+	ws.restyle_look()
+	sync()
+
+
 func _effects() -> Array:
 	var out := [["theme", "From the Theme"], ["none", "None"]]
 	for k: String in ws.PageEffects.KINDS:
@@ -380,6 +477,8 @@ func _appearance(p: VBoxContainer) -> void:
 	)
 	hint(t, "A saved theme keeps the accent color, font, icons, and everything under Interface.")
 
+	_parts_card(p)
+
 	var a := card(p, "Accent Color")
 	var ar := HBoxContainer.new()
 	a.add_child(ar)
@@ -461,27 +560,6 @@ func _appearance(p: VBoxContainer) -> void:
 		"Tabs shaped to match the theme")
 	# Most themes only have the ordinary ones.
 	_sync.append(func(): tabs.disabled = not ws.theme_has_tabs())
-	toggle(l, "Theme Layout", func() -> bool: return bool(_v("theme_layout", true)), func(on: bool):
-		ws.workspace_settings["theme_layout"] = on
-		ws.restyle_look()
-	, "Tabs at the side or below, and frames around the page")
-	slider(l, "Size of the Frame", 0.0, 1.5, 0.05, func() -> float: return float(_v("theme_frame", 1.0)), func(x: float):
-		ws.workspace_settings["theme_frame"] = x
-		ws._layout_stage()
-	, func(x: float) -> String: return "%d%%" % roundi(x * 100.0), 1.0)
-	toggle(l, "Themed Sliders and Switches", func() -> bool: return bool(_v("theme_controls", true)), func(on: bool):
-		ws.workspace_settings["theme_controls"] = on
-		ws.restyle_look()
-	)
-	var fx := choice(l, "Page Effect", _effects(), func() -> String: return str(_v("page_effect", "theme")), func(k: String):
-		ws.workspace_settings["page_effect"] = k
-		ws._sync_page_effect()
-	)
-	fx.tooltip_text = "Only on the screen. Notes and exports keep their colors."
-	slider(l, "Strength of the Effect", 0.05, 1.0, 0.05, func() -> float: return float(_v("page_effect_much", 1.0)), func(x: float):
-		ws.workspace_settings["page_effect_much"] = x
-		ws._sync_page_effect()
-	, func(x: float) -> String: return "%d%%" % roundi(x * 100.0), 1.0)
 	toggle(l, "Animations", func() -> bool: return bool(_v("animations", true)), func(on: bool):
 		ws.workspace_settings["animations"] = on
 		Motion.enabled = on
@@ -523,7 +601,7 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 		b.draw_style_box(bg, r)
 		var mine: Dictionary = ws.own_themes.one(own_id) if own_id != "" else {}
 		var look: Dictionary = ws.Stage.of(tid if mine.is_empty() else str(mine["look"]["base"]))
-		var staged := bool(_v("theme_layout", true))
+		var staged := true
 		var at := str(look.get("tabs", "top")) if staged else "top"
 		var bw := int(pal.get("border_w", 1))
 		var strip := Rect2(r.position + Vector2(2, 2), Vector2(r.size.x - 4, 9))

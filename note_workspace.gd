@@ -68,6 +68,14 @@ var _root_box: BoxContainer
 var _stage: Control                       # the place for page and frame
 var _sky: ColorRect
 var _page_fx: ColorRect
+var _frame_live: Control                  # what moves in the frame
+var _trail: PenTrail
+var _sounds: UiSounds
+var _was_writing := false
+var _pen_was := Vector2.INF
+var _origin_was := Vector2.INF
+var _zoom_was := 1.0
+var _live_drawn := 0
 var _page_edge: Control                   # corners of the page and what hangs over it
 var btn_new_tab: Button
 var _top_menus_docked := false
@@ -370,6 +378,11 @@ const UI_FONT_PATHS := {
 const UiThemes := preload("res://ui_themes.gd")
 const Stage := preload("res://theme_stage.gd")
 const PageEffects := preload("res://page_effects.gd")
+const Parts := preload("res://theme_parts.gd")
+const BarShapes := preload("res://toolbar_shapes.gd")
+const PenLooks := preload("res://pen_looks.gd")
+const PenTrail := preload("res://pen_trail.gd")
+const UiSounds := preload("res://ui_sounds.gd")
 const UI_THEME_IDS := ["midnight", "eink", "nord", "aurora", "matcha", "brutalist", "paper", "edition", "blueprint", "comic", "poster", "moebius",
 	"story", "candy", "office", "cutting", "future", "matrix", "cassette", "cyberpunk",
 	"sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]
@@ -1376,8 +1389,18 @@ func _get_default_settings() -> Dictionary:
 		"thin_outlines": true,
 		"ui_theme": "midnight",
 		"ui_dark_mode": true,
-		"theme_layout": true,
-		"theme_controls": true,
+		"theme_parts": {},
+		"theme_alive": true,
+		"theme_palette": true,
+		"theme_seen": true,
+		"theme_palettes": {},
+		"pen_look_size": 1.0,
+		"pen_look_writing": 1.0,
+		"pointer_size": 1.0,
+		"trail_much": 0.7,
+		"sounds": false,
+		"sound_volume": 0.4,
+		"sound_pen": false,
 		"theme_frame": 1.0,
 		"page_effect": "theme",
 		"page_effect_much": 1.0,
@@ -1924,7 +1947,108 @@ func _ready() -> void:
 	get_tree().root.files_dropped.connect(_on_workspace_files_dropped)
 
 
+# The frame, the toolbar, the trail and the sounds take part in what happens on the page.
+func _follow_pen(delta: float) -> void:
+	var c := get_active_canvas()
+	if c == null or _trail == null or _frame_live == null:
+		return
+	var writes: bool = c.live != null or c.live_erasing
+	var moved := false
+	if writes:
+		var p: Vector2 = c.global_position + c.cursor_pos
+		if _pen_was != Vector2.INF:
+			var far := _pen_was.distance_to(p)
+			Stage.live["ink"] = float(Stage.live["ink"]) + minf(far, 400.0)
+			moved = far > 0.5
+			_sounds.writes(far / maxf(delta, 0.004))
+		_pen_was = p
+		Stage.live["pen"] = p - _stage.global_position
+		if c.live != null:
+			_trail.here(p, _seen(c._display_color(c._safe_color(c.get_active_color_index()))))
+	elif _was_writing:
+		_pen_was = Vector2.INF
+		_trail.lift()
+		_sounds.writes(0.0)
+		moved = true
+	elif Stage.live_parts and c.cursor_inside and str(_get_active_theme_def().get("frame", "")) in ["scales", "sheet"]:
+		var p: Vector2 = c.global_position + c.cursor_pos - _stage.global_position
+		moved = p.distance_to(Stage.live.get("pen", Vector2.INF)) > 1.0
+		Stage.live["pen"] = p
+	if _origin_was != c.origin or _zoom_was != c.zoom:
+		var by: Vector2 = (c.origin - _origin_was) * c.zoom if _origin_was != Vector2.INF else Vector2.ZERO
+		Stage.live["push"] = by / 14.0
+		if by.length() < 3000.0:
+			Stage.live["ink"] = float(Stage.live["ink"]) + by.length() * 0.35
+		_origin_was = c.origin
+		_zoom_was = c.zoom
+		Stage.live["zoom"] = c.zoom
+		Stage.live["at"] = 1.0 - exp(-maxf(0.0, c.origin.y) / 5000.0)
+		moved = true
+	elif Stage.live["push"] != Vector2.ZERO:
+		Stage.live["push"] = Vector2.ZERO
+		moved = true
+	Stage.live["writes"] = writes
+	_was_writing = writes
+	if moved and Stage.live_parts and Time.get_ticks_msec() - _live_drawn > 30:
+		_live_drawn = Time.get_ticks_msec()
+		if _get_active_theme_def().has("frame"):
+			_frame_live.queue_redraw()
+		if str(_get_active_theme_def().get("toolbar", "")) in ["lamps", "tape", "desk", "skiff"]:
+			floating_toolbox.queue_redraw()
+
+
+## A color as the page shows it now, unless that is switched off.
+func _seen(col: Color, x := 1, y := 1) -> Color:
+	if not bool(workspace_settings.get("theme_seen", true)) or _page_fx == null or not _page_fx.visible:
+		return col
+	var c := get_active_canvas()
+	var out := PageEffects.seen(_fx_kind, col, bool(_get_active_theme_def().get("is_light", false)), c != null and c.dark_mode, x, y)
+	return Color(col.lerp(out, float(workspace_settings.get("page_effect_much", 1.0))), 1.0)
+
+
+var _fx_kind := ""
+
+
+# Everything that comes from the parts of the theme and is not drawn with the frame
+func _apply_theme_parts() -> void:
+	var pal := _get_active_theme_def()
+	PenLooks.use(str(pal.get("pen", "")), pal)
+	PenLooks.size = float(workspace_settings.get("pen_look_size", 1.0))
+	PenLooks.writing = float(workspace_settings.get("pen_look_writing", 1.0))
+	PenLooks.use_pointer(str(pal.get("pointer", "")), pal, float(workspace_settings.get("pointer_size", 1.0)))
+	_trail.kind = str(pal.get("trail", "")) if _cached_tier() > 0 else ""
+	_trail.much = float(workspace_settings.get("trail_much", 0.7))
+	_trail.pal = pal
+	Motion.style = str(pal.get("window", ""))
+	Motion.on_open = _sounds.play.bind("open")
+	_sounds.kind = str(pal.get("sound", "")) if bool(workspace_settings.get("sounds", false)) else ""
+	_sounds.volume = float(workspace_settings.get("sound_volume", 0.4))
+	_sounds.pen = bool(workspace_settings.get("sound_pen", false)) and _sounds.kind != ""
+	Stage.live_parts = bool(workspace_settings.get("theme_alive", true))
+	_frame_live.queue_redraw()
+	if not floating_toolbox.has_meta("_shape"):
+		floating_toolbox.set_meta("_shape", true)
+		floating_toolbox.draw.connect(func():
+			var kind := _bar_shape()
+			if kind != "":
+				BarShapes.paint(floating_toolbox, kind, _get_active_theme_def(), not toolbox_vertical)
+		)
+	floating_toolbox.queue_redraw()
+	for c in canvases:
+		if is_instance_valid(c) and c.overlay != null:
+			c.overlay.queue_redraw()
+
+
+## The shape of the toolbar right now. There is none in small windows, where every bit of room counts.
+func _bar_shape() -> String:
+	var kind := str(_get_active_theme_def().get("toolbar", ""))
+	if kind == "" or canvas_area == null or canvas_area.size.x < 640.0 or canvas_area.size.y < 420.0:
+		return ""
+	return kind if _toolbox_dock_edge == "" or _use_floating_edge_toolbar() else ""
+
+
 func _process(delta: float) -> void:
+	_follow_pen(delta)
 	_scroll_together()
 	if not IOSBridge.is_available():
 		return
@@ -2113,7 +2237,7 @@ func _toggle_quick_menu(global_pos: Vector2, edit := false) -> void:
 	var qmode := app_mode()
 	var q_kept: Array = _quick_menu.cfg.get("items", [])
 	_quick_menu.catalog = QUICK_ACTIONS.filter(func(e: Array) -> bool: return _item_allowed_in_mode(str(e[0]), qmode) or str(e[0]) in q_kept)
-	_quick_menu.colors = palette_colors.map(func(col: Color) -> Color: return InkCanvas.dark_adapt_color(col) if c.dark_mode and not c._is_highlighter_tool() else col)
+	_quick_menu.colors = palette_colors.map(func(col: Color) -> Color: return _seen(InkCanvas.dark_adapt_color(col) if c.dark_mode and not c._is_highlighter_tool() else col))
 	_quick_menu.color_on = c.get_active_color_index() if _is_color_ring_visible(c) else -1
 	var ps := _get_active_presets(c)
 	_quick_menu.sizes = ps
@@ -2791,7 +2915,7 @@ func _setup_ui() -> void:
 		if tabs_at == "top":
 			UiThemes.paint_bar(tab_panel, _get_active_theme_def())
 		elif bool(workspace_settings.get("theme_decorations", true)):
-			Stage.paint_rail(tab_panel, _get_active_theme_def(), tabs_at)
+			Stage.paint_rail(tab_panel, _frame_pal(), tabs_at)
 	)
 	tab_panel.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	vbox.add_child(tab_panel)
@@ -2883,10 +3007,17 @@ func _setup_ui() -> void:
 	_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_stage.clip_contents = true
-	_stage.draw.connect(func(): Stage.paint_frame(_stage, _get_active_theme_def(), Rect2(canvas_area.position, canvas_area.size)))
+	_stage.draw.connect(func(): Stage.paint_frame(_stage, _frame_pal(), Rect2(canvas_area.position, canvas_area.size)))
 	_stage.resized.connect(_layout_stage)
 	_stage.gui_input.connect(_on_frame_input)
 	vbox.add_child(_stage)
+	_frame_live = Control.new()
+	_frame_live.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_frame_live.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_frame_live.draw.connect(func(): Stage.paint_live(_frame_live, _frame_pal(), Rect2(canvas_area.position, canvas_area.size)))
+	_stage.add_child(_frame_live)
+	_sounds = UiSounds.new()
+	add_child(_sounds)
 	canvas_area = Control.new()
 	canvas_area.clip_contents = true
 	canvas_area.resized.connect(_on_canvas_area_resized)
@@ -2910,6 +3041,9 @@ func _setup_ui() -> void:
 	_page_edge.draw.connect(_draw_page_edge)
 	canvas_area.add_child(_page_edge)
 	PageEffects.on_pause = _sync_page_effect
+	_trail = PenTrail.new()
+	_trail.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	canvas_area.add_child(_trail)
 	split_container.sort_children.connect(func(): _place_split_grip.call_deferred())
 	split_container.resized.connect(func():
 		if _split_part > 0.0 and current_mode == ViewMode.SPLIT and not _split_dragging:
@@ -4237,7 +4371,8 @@ func _is_single_tab_hidden() -> bool:
 
 
 func _use_floating_edge_toolbar() -> bool:
-	return _toolbox_dock_edge != "" and (_is_single_tab_hidden() or bool(workspace_settings.get("toolbar_edge_floating", false)))
+	# A toolbar with a shape of its own keeps it at the edge as well.
+	return _toolbox_dock_edge != "" and (_is_single_tab_hidden() or bool(workspace_settings.get("toolbar_edge_floating", false)) or str(_get_active_theme_def().get("toolbar", "")) != "")
 
 
 func _apply_toolbox_style() -> void:
@@ -4245,6 +4380,16 @@ func _apply_toolbox_style() -> void:
 		return
 	if _toolbox_dock_edge == "" or _use_floating_edge_toolbar():
 		if _toolbox_style_floating != null:
+			var kind := _bar_shape()
+			var m := BarShapes.pad(kind, not toolbox_vertical)
+			_toolbox_style_floating.draw_center = kind == ""
+			_toolbox_style_floating.content_margin_left = m[0]
+			_toolbox_style_floating.content_margin_top = m[1]
+			_toolbox_style_floating.content_margin_right = m[2]
+			_toolbox_style_floating.content_margin_bottom = m[3]
+			if kind != "":
+				_toolbox_style_floating.set_border_width_all(0)
+				_toolbox_style_floating.shadow_size = 0
 			floating_toolbox.add_theme_stylebox_override("panel", _toolbox_style_floating)
 		return
 	if _toolbox_style_docked == null:
@@ -6947,9 +7092,9 @@ func _dock_top_menus(should_dock: bool) -> void:
 			_detach_node(top_left_menu)
 			_detach_node(top_right_menu)
 			canvas_area.add_child(top_left_menu)
-			canvas_area.move_child(top_left_menu, mini(3, canvas_area.get_child_count() - 1))
+			canvas_area.move_child(top_left_menu, mini(4, canvas_area.get_child_count() - 1))
 			canvas_area.add_child(top_right_menu)
-			canvas_area.move_child(top_right_menu, mini(4, canvas_area.get_child_count() - 1))
+			canvas_area.move_child(top_right_menu, mini(5, canvas_area.get_child_count() - 1))
 			if _top_menu_style_floating != null:
 				top_left_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
 				top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
@@ -6996,9 +7141,8 @@ func _get_active_theme_def() -> Dictionary:
 	var hex := own_themes.accent()
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
-	var staged := bool(workspace_settings.get("theme_layout", true))
-	var knobs := bool(workspace_settings.get("theme_controls", true))
-	var key := "%s:%d:%s:%s:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, staged, knobs, Tuning.version]
+	var parts: Dictionary = theme_parts()
+	var key := "%s:%d:%s:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, parts.hash(), Tuning.version]
 	if _cached_theme_key != key or _cached_theme_def.is_empty():
 		_cached_theme_key = key
 		_cached_theme_def = UiThemes.with_accent(_theme_variant(tid, dark), hex)
@@ -7010,20 +7154,39 @@ func _get_active_theme_def() -> Dictionary:
 			_cached_theme_def = _cached_theme_def.duplicate()
 			_cached_theme_def.erase("tab_style")
 		_cached_theme_def = UiThemes.tuned(_cached_theme_def)
-		var look := Stage.of(tid).duplicate()
-		if not staged:
-			for k in ["tabs", "frame", "room", "round", "cut", "sky"]:
-				look.erase(k)
-		elif not decor:
+		var look := Parts.of(tid, parts)
+		if not decor:
 			for k in ["frame", "room", "round", "cut", "sky"]:
 				look.erase(k)
-		if not knobs:
-			look.erase("knob")
+		if look.has("frame_of") and UiThemes.More.has(look["frame_of"]):
+			# A frame from elsewhere brings its own colors along.
+			look["frame_inks"] = (UiThemes.More.base(look["frame_of"]) as Dictionary)["inks"]
 		if look.has("cut"):
 			look["page_cut"] = look["cut"]
 			look.erase("cut")
 		_cached_theme_def.merge(look, true)
 	return _cached_theme_def
+
+
+func theme_parts() -> Dictionary:
+	var d: Variant = workspace_settings.get("theme_parts")
+	return d if d is Dictionary else {}
+
+
+## Takes a part from another theme, "none" for none, "" for that of the theme in use.
+func set_theme_part(part: String, what: String) -> void:
+	var d := theme_parts().duplicate()
+	d.erase(part)
+	if what != "":
+		d[part] = what
+	workspace_settings["theme_parts"] = Parts.clean(d)
+	restyle_look()
+
+
+## The colors for painting a frame, which may come from another theme.
+func _frame_pal() -> Dictionary:
+	var pal := _get_active_theme_def()
+	return pal if not pal.has("frame_inks") else pal.merged({"inks": pal["frame_inks"]}, true)
 
 
 ## Whether the theme in use has a tab shape of its own, so that there is something to switch off.
@@ -7247,10 +7410,10 @@ func _layout_floating_hud() -> void:
 						cy = top_clearance
 						if _single_tab_chip != null and _single_tab_chip.visible and top_left_menu != null:
 							_single_tab_chip.position = Vector2(top_left_menu.position.x, top_clearance + top_left_menu.get_combined_minimum_size().y + 6.0)
-				floating_toolbox.position = Vector2(cx, cy)
+				floating_toolbox.position = Vector2(cx, cy + BarShapes.over(_bar_shape()))
 			elif _toolbox_dock_edge == "bottom":
 				var cx := clampf((cw - tb_sz.x) * 0.5, 8.0, maxf(8.0, cw - tb_sz.x - 8.0))
-				floating_toolbox.position = Vector2(cx, maxf(edge_top_y, ch - tb_sz.y - 8.0))
+				floating_toolbox.position = Vector2(cx, maxf(edge_top_y, ch - tb_sz.y - 8.0 - BarShapes.over(_bar_shape(), true)))
 			elif _toolbox_dock_edge == "left":
 				var cy := clampf(edge_top_y + maxf(0.0, ch - 8.0 - edge_top_y - tb_sz.y) * 0.5, edge_top_y, maxf(edge_top_y, ch - tb_sz.y - 8.0))
 				floating_toolbox.position = Vector2(8.0, cy)
@@ -7293,7 +7456,7 @@ func _layout_floating_hud() -> void:
 						_single_tab_chip.position = Vector2(top_left_menu.position.x, top_clearance + top_left_menu.get_combined_minimum_size().y + 6.0)
 				else:
 					cy = dock_top_y if single_tab else (top_clearance + 46.0)
-			floating_toolbox.position = Vector2(cx, cy)
+			floating_toolbox.position = Vector2(cx, cy + BarShapes.over(_bar_shape()))
 		if _toolbox_dock_edge == "" and not _toolbox_has_custom_pos or edge_floating:
 			# Another tool brought more or fewer sizes: the bar grows at its end and otherwise
 			# stays where it is, as long as there is room.
@@ -9407,6 +9570,7 @@ func _set_pdf_quality_level(q_val: int) -> void:
 
 func _choose_theme(tid: String) -> void:
 	_dock_for_theme(tid)
+	_palette_for_theme(tid)
 	var from_own := str(workspace_settings.get("own_theme", "")) != ""
 	own_themes.leave()
 	workspace_settings["ui_theme"] = tid
@@ -9995,7 +10159,7 @@ func _give_surface(p: Control, is_bar := false) -> void:
 	p.set_meta("_surface", true)
 	p.draw.connect(func():
 		# Docked in the tab bar, the two top menus have no background of their own.
-		if not (_top_menus_docked and (p == top_left_menu or p == top_right_menu)):
+		if not (_top_menus_docked and (p == top_left_menu or p == top_right_menu)) and not (p == floating_toolbox and _bar_shape() != ""):
 			UiThemes.paint_surface(p, _get_active_theme_def(), is_bar)
 	)
 	p.queue_redraw()
@@ -10444,6 +10608,7 @@ func _apply_ui_theme_and_icons() -> void:
 	_layout_stage()
 	_layout_stage.call_deferred()
 	_sync_page_effect()
+	_apply_theme_parts()
 	if not canvases.is_empty():
 		_rebuild_tabs_ui()
 	for prev in size_preset_previews:
@@ -10830,6 +10995,9 @@ func _on_any_node_added(n: Node) -> void:
 	if n is Button and not (n is CheckButton or n is CheckBox) and not n.has_meta("_press_fx"):
 		n.set_meta("_press_fx", true)
 		n.button_down.connect(Motion.press.bind(n, true))
+		n.button_down.connect(func():
+			if _sounds != null and _sounds.kind != "":
+				_sounds.play("tap"))
 		n.button_up.connect(Motion.press.bind(n, false))
 
 
@@ -11205,9 +11373,48 @@ func _relayout_toolbar() -> void:
 	_sync_toolbar()
 
 
+# Every theme has pen colors that go with it. What is changed about them stays with the theme, and the
+# own colors come back when this is switched off.
+func _palette_for_theme(tid: String) -> void:
+	if not bool(workspace_settings.get("theme_palette", true)):
+		return
+	var now: Array = palette_colors.map(func(c: Color) -> String: return c.to_html(false))
+	var kept: Dictionary = (workspace_settings.get("theme_palettes", {}) as Dictionary).duplicate()
+	if not kept.has("own"):
+		kept["own"] = now
+	else:
+		kept[str(workspace_settings.get("palette_of", ""))] = now
+	workspace_settings["theme_palettes"] = kept
+	workspace_settings["palette_of"] = tid
+	_take_palette(kept.get(tid, Array(str((Parts.OF.get(tid, Parts.OF["midnight"]) as Array)[7]).split(" "))))
+
+
+func _take_palette(list: Array) -> void:
+	var cols: Array[Color] = []
+	for h: Variant in list:
+		if Color.html_is_valid(str(h)):
+			cols.append(Color.html(str(h)))
+	_apply_color_palette_keep_popups(cols)
+
+
+func set_theme_palette(on: bool) -> void:
+	if on:
+		workspace_settings["theme_palette"] = true
+		_palette_for_theme(str(workspace_settings.get("ui_theme", "midnight")))
+		return
+	var kept: Dictionary = (workspace_settings.get("theme_palettes", {}) as Dictionary).duplicate()
+	workspace_settings["theme_palette"] = false
+	if kept.has("own"):
+		kept[str(workspace_settings.get("palette_of", ""))] = palette_colors.map(func(c: Color) -> String: return c.to_html(false))
+		var own: Array = kept["own"]
+		kept.erase("own")
+		workspace_settings["theme_palettes"] = kept
+		_take_palette(own)
+
+
 # Some themes have a place of their own for the toolbar. Afterwards it goes back to where it was.
 func _dock_for_theme(tid: String) -> void:
-	var want := str(Stage.of(tid).get("dock", "")) if bool(workspace_settings.get("theme_layout", true)) else ""
+	var want := str(Stage.of(tid).get("dock", "")) if not theme_parts().has("tabs") else ""
 	var kept: Variant = workspace_settings.get("dock_before")
 	if want == "":
 		if kept is Dictionary:
@@ -11336,7 +11543,7 @@ func _draw_page_edge() -> void:
 	if canvas_area.size == _stage.size:
 		return
 	if not pal.has("sky"):
-		Stage.paint_front(_page_edge, pal)
+		Stage.paint_front(_page_edge, _frame_pal())
 	var rad := float(pal.get("round", 0)) * clampf(Tuning.ui_round, 0.0, 1.3)
 	if rad >= 1.0:
 		Stage.corners(_page_edge, _page_edge.size, rad, bool(pal.get("page_cut", false)), Stage.ground(pal))
@@ -11365,6 +11572,10 @@ func _sync_page_effect() -> void:
 	var pal := _get_active_theme_def()
 	if PageEffects.paused or c == null:
 		kind = ""
+	if kind == "none":
+		kind = ""
+	_fx_kind = kind
+	PenLooks.mono = kind in ["lcd", "phosphor", "duo", "eink"]
 	PageEffects.set_up(_page_fx, kind, bool(pal.get("is_light", false)), c != null and c.dark_mode, float(workspace_settings.get("page_effect_much", 1.0)))
 
 
@@ -13414,6 +13625,14 @@ func _solid_choices() -> bool:
 
 # Hairlines drawn over see-through edges look ragged on low resolution screens. A swatch only
 # gets a rim when it would vanish into the panel, mixed from its own color and fading inwards.
+func _draw_swatch(cb: Button) -> void:
+	var m: Dictionary = cb.get_meta("sw", {})
+	if m.is_empty() or m["kind"] == "":
+		return
+	var col: Color = m["color"]
+	BarShapes.swatch(cb, m["kind"], _seen(col), m["on"], m["no"], _get_active_theme_def(), func(x: int, y: int) -> Color: return _seen(col, x, y))
+
+
 func _rim_swatch(sb: StyleBoxFlat, pal: Dictionary) -> void:
 	var bg: Color = pal["hud_bg"]
 	var col := sb.bg_color
@@ -13922,6 +14141,17 @@ func _sync_toolbar() -> void:
 		else:
 			style.set_expand_margin_all(0.0)
 			cb.icon = null
+		var shape := str(theme_pal.get("swatch", ""))
+		cb.set_meta("sw", {"kind": shape, "color": style.bg_color, "on": show_color_ring and i == active_col_idx, "no": i})
+		style.bg_color = _seen(style.bg_color)
+		style.draw_center = shape == ""
+		if shape != "":
+			cb.icon = null
+			style.set_border_width_all(0)
+		if not cb.has_meta("_sw_drawn"):
+			cb.set_meta("_sw_drawn", true)
+			cb.draw.connect(_draw_swatch.bind(cb))
+		cb.queue_redraw()
 		cb.add_theme_stylebox_override("normal", style)
 		cb.add_theme_stylebox_override("hover", style)
 		cb.add_theme_stylebox_override("pressed", style)
@@ -14854,7 +15084,7 @@ func _make_split_grip() -> void:
 			_on_split_dragged(split_container.split_offset)
 	)
 	canvas_area.add_child(_split_grip)
-	canvas_area.move_child(_split_grip, _page_edge.get_index() + 1)
+	canvas_area.move_child(_split_grip, _trail.get_index() + 1)
 
 
 func _split_to(part: float) -> void:
@@ -15692,6 +15922,15 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
+		var chosen := Parts.clean(workspace_settings.get("theme_parts"))
+		if workspace_settings.get("theme_layout", true) == false:
+			chosen["frame"] = "none"
+			chosen["tabs"] = "top"
+		if workspace_settings.get("theme_controls", true) == false:
+			chosen["knob"] = "none"
+		workspace_settings.erase("theme_layout")
+		workspace_settings.erase("theme_controls")
+		workspace_settings["theme_parts"] = chosen
 		var had := str(workspace_settings.get("ui_theme", ""))
 		if GONE_THEMES.has(had):
 			workspace_settings["ui_theme"] = GONE_THEMES[had]

@@ -11,6 +11,7 @@ const SLOW := 0.26
 static var enabled := true
 static var haptics := true          # "Vibrate on Touch"
 static var speed := 1.0             # from the "Animation Speed" slider
+static var style := ""              # how windows open in the theme, see theme_parts.gd
 
 
 static func _fresh_tween(c: Node, key: String) -> Tween:
@@ -49,7 +50,12 @@ static func set_origin(p: Control, global_point: Vector2) -> void:
 	p.set_meta("_motion_origin", global_point)
 
 
+static var on_open := Callable()      # for sounds
+
+
 static func pop_in(p: Control) -> void:
+	if on_open.is_valid():
+		on_open.call()
 	if not enabled:
 		p.scale = Vector2.ONE
 		p.modulate.a = 1.0
@@ -63,10 +69,62 @@ static func pop_in(p: Control) -> void:
 			p.pivot_offset = (g - p.global_position).clamp(Vector2.ZERO, p.size)
 		else:
 			p.pivot_offset = p.size * 0.5
-		p.scale = Vector2(0.95, 0.95)
+		match style:
+			"unfold":
+				p.pivot_offset.y = 0.0
+				p.scale = Vector2(1.0, 0.05)
+			"tube":
+				p.pivot_offset = p.size * 0.5
+				p.scale = Vector2(0.35, 0.012)
+			"pop", "bounce":
+				p.scale = Vector2(0.72, 0.72)
+			"bloom":
+				p.scale = Vector2(1.08, 1.08)
+			"slide":
+				p.scale = Vector2(0.86, 1.0)
+				p.pivot_offset.x = p.size.x if p.pivot_offset.x > p.size.x * 0.5 else 0.0
+			"step":
+				p.scale = Vector2(0.5, 0.5)
+			"cut", "glitch":
+				p.scale = Vector2.ONE
+			_:
+				p.scale = Vector2(0.95, 0.95)
 	)
-	tw.tween_property(p, "modulate:a", 1.0, QUICK)
-	tw.parallel().tween_property(p, "scale", Vector2.ONE, NORMAL)
+	match style:
+		"cut":
+			tw.tween_property(p, "modulate:a", 1.0, 0.001)
+		"step":
+			# Three hard steps, as on old machines
+			for s: float in [0.5, 0.75, 1.0]:
+				tw.tween_callback(func():
+					p.modulate.a = 1.0
+					p.scale = Vector2.ONE * s)
+				tw.tween_interval(0.035)
+		"glitch":
+			for s: Array in [[0.9, Vector2(1.06, 0.97)], [0.25, Vector2(0.97, 1.0)], [1.0, Vector2(1.0, 1.03)], [0.6, Vector2(1.02, 0.99)], [1.0, Vector2.ONE]]:
+				tw.tween_callback(func():
+					p.modulate.a = s[0]
+					p.scale = s[1])
+				tw.tween_interval(0.025)
+		"tube":
+			tw.tween_property(p, "modulate:a", 1.0, 0.03)
+			tw.tween_property(p, "scale", Vector2(1.0, 0.012), 0.08)
+			tw.tween_property(p, "scale", Vector2.ONE, 0.13)
+		"pop":
+			tw.tween_property(p, "modulate:a", 1.0, 0.06)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK)
+		"bounce":
+			tw.tween_property(p, "modulate:a", 1.0, 0.08)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.42).set_trans(Tween.TRANS_BOUNCE)
+		"bloom":
+			tw.tween_property(p, "modulate:a", 1.0, 0.24)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.30)
+		"unfold", "slide":
+			tw.tween_property(p, "modulate:a", 1.0, 0.07)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.21)
+		_:
+			tw.tween_property(p, "modulate:a", 1.0, QUICK)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, NORMAL)
 
 
 static func fade_in(c: CanvasItem, dur := NORMAL, from := 0.0) -> void:

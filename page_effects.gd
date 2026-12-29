@@ -190,3 +190,50 @@ static func ink(kind: String, light: bool) -> Color:
 			"phosphor": return Color.html("5bff96")
 			"duo": return Color.html("f2f7ff")
 	return {"lcd": Color.html("1f3a26"), "phosphor": Color.html("0b5a2a"), "duo": Color.html("15407c")}.get(kind, Color.html("2a3a6a"))
+
+
+## A color as it looks on the page below an effect. x and y pick a dot, for effects that mix by dots.
+static func seen(kind: String, c: Color, light: bool, dark: bool, x := 1, y := 1) -> Color:
+	var l := c.get_luminance() * 0.35 + (c.r * 0.299 + c.g * 0.587 + c.b * 0.114) * 0.65
+	var sat := maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b))
+	var inks := Array(str((INKS.get(kind, ["", ""]) as Array)[0 if light else 1]).split(" ", false)).map(func(h: String) -> Color: return Color.html(h))
+	match kind:
+		"lcd":
+			if not light and not dark:
+				l = 1.0 - l
+			const B := [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5]
+			return inks[clampi(floori(l * 3.0 + 0.5 + ((B[(y % 4) * 4 + x % 4] + 0.5) / 16.0 - 0.5) * 0.85), 0, 3)]
+		"phosphor":
+			return (inks[0] as Color).lerp(inks[1], clampf((l if dark else 1.0 - l) * 1.12, 0.0, 1.0)) if light else (inks[0] as Color).lerp(inks[1], clampf((l if dark else 1.0 - l) * 1.12, 0.0, 1.0))
+		"duo":
+			var v := (1.0 - l if dark else l) if light else (l if dark else 1.0 - l)
+			var o: Color = (inks[0] as Color).lerp(inks[1], v)
+			var hi := c / maxf(0.05, maxf(c.r, maxf(c.g, c.b)))
+			hi.a = 1.0
+			return o.lerp((inks[0] as Color).lerp(hi if light else hi.lerp(Color.WHITE, 0.35), 0.86), smoothstep(0.18, 0.55, sat) * 0.8)
+		"news":
+			var g := Color(l, l, l).lerp(c, 0.45)
+			return Color(lerpf(inks[0].r, inks[1].r, g.r), lerpf(inks[0].g, inks[1].g, g.g), lerpf(inks[0].b, inks[1].b, g.b))
+		"eink":
+			var g: Color = (inks[0] as Color).lerp(inks[1], l)
+			return g.lerp(g * (c / maxf(0.2, l)).clamp(Color(0, 0, 0, 1), Color(1.6, 1.6, 1.6, 1)), 0.16 * smoothstep(0.2, 0.5, sat)).clamp()
+		"sprite":
+			var best := 9.0
+			var out := c
+			for h in SPR.split(" "):
+				var q := Color.html(h)
+				var d := Vector3((c.r - q.r) * 0.9, (c.g - q.g) * 1.1, (c.b - q.b) * 0.8).length_squared()
+				if d < best:
+					best = d
+					out = q
+			return out
+		"dots":
+			return Color(clampf((c.r - l) * 1.35 + l, 0, 1), clampf((c.g - l) * 1.35 + l, 0, 1), clampf((c.b - l) * 1.35 + l, 0, 1))
+		"ligne":
+			return Color(l, l, l).lerp(c, 0.86) * inks[1]
+		"film":
+			var m: Color = c * (inks[1] as Color)
+			return Color(lerpf(inks[0].r, 1, m.r), lerpf(inks[0].g, 1, m.g), lerpf(inks[0].b, 1, m.b))
+		"tape", "fiber", "pencil", "crayon", "coffee", "riso":
+			return c * (inks[1] as Color)
+	return c

@@ -8,7 +8,7 @@ const SettingsPages := preload("res://settings_pages.gd")
 const PATH := "user://own_themes.json"
 ## What belongs to a theme besides the values under Interface: key -> usual value.
 const EXTRAS := {"icon_set": "lucide", "ui_font": "default", "thin_outlines": true, "theme_decorations": true, "theme_picture": true, "theme_tabs": true,
-	"theme_layout": true, "theme_controls": true, "theme_frame": 1.0, "page_effect": "theme", "page_effect_much": 1.0}
+	"theme_parts": {}, "theme_alive": true, "theme_seen": true, "pen_look_size": 1.0, "pen_look_writing": 1.0, "pointer_size": 1.0, "trail_much": 0.7, "theme_frame": 1.0, "page_effect": "theme", "page_effect_much": 1.0}
 
 var ws: Control
 var _all: Array = []                     # [{"id", "name", "look"}]
@@ -57,6 +57,7 @@ func clean(look: Dictionary) -> Dictionary:
 	for k: String in EXTRAS:
 		var v: Variant = look.get(k, EXTRAS[k])
 		out[k] = v if typeof(v) == typeof(EXTRAS[k]) else EXTRAS[k]
+	out["theme_parts"] = ws.Parts.clean(out["theme_parts"])
 	out["ui_font"] = ws.GONE_FONTS.get(out["ui_font"], out["ui_font"])
 	return out
 

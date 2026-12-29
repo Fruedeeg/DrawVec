@@ -77,6 +77,10 @@ static var info := {"name": "Note", "at": 1, "count": 1, "date": ""}
 
 ## Parts of the frame that do something: [place, what, name]
 static var hits: Array = []
+static var live_parts := true            # whether they move, see paint_live()
+## What goes on: how much was written (px), where on the page (0 to 1), scroll and zoom, the push of the
+## last scrolling. Frames and toolbars take part in it.
+static var live := {"ink": 0.0, "at": 0.0, "origin": Vector2.ZERO, "zoom": 1.0, "push": Vector2.ZERO, "writes": false}
 
 
 static func of(tid: String) -> Dictionary:
@@ -381,7 +385,7 @@ static func paint_frame(ci: Control, pal: Dictionary, p: Rect2) -> void:
 			if b > 16:
 				ci.draw_rect(Rect2(0, p.end.y, s.x, 1), Color(line, 0.6))
 				var x := 8.0
-				for w: Array in [["Note %d of %d" % [info["at"], info["count"]], 130.0], [str(info["date"]), 170.0], ["Ready", 90.0]]:
+				for w: Array in [["Note %d of %d" % [info["at"], info["count"]], 130.0], [str(info["date"]), 170.0]]:
 					if x + w[1] < s.x:
 						_in(ci, f, x + 4, p.end.y, b, w[0], 12, txt)
 						ci.draw_rect(Rect2(x + w[1], p.end.y + 5, 1, b - 10), Color(line, 0.45))
@@ -476,6 +480,166 @@ static func paint_frame(ci: Control, pal: Dictionary, p: Rect2) -> void:
 			_console(ci, s, p, light)
 		"forest":
 			_forest(ci, s, p, pal, light)
+
+
+## The parts of a frame that move while one writes and scrolls. Little enough to be drawn anew every time.
+static func paint_live(ci: Control, pal: Dictionary, p: Rect2) -> void:
+	if not live_parts or p.size == ci.size:
+		return
+	var s := ci.size
+	var light := bool(pal.get("is_light", false))
+	var acc := Color(pal["accent"], 1.0)
+	var txt := Color(pal["text"], 1.0)
+	var ink: float = live["ink"]
+	var at: float = live["at"]
+	var b := s.y - p.end.y
+	var u := More.px()
+	var pen: Vector2 = live.get("pen", p.get_center())
+	pen = pen.clamp(p.position, p.end)
+	match str(pal.get("frame", "")):
+		"reader":
+			# How far one has read
+			if b > 24:
+				ci.draw_rect(Rect2(p.position.x, s.y - 5, p.size.x, 1), Color(txt, 0.3))
+				ci.draw_rect(Rect2(p.position.x, s.y - 6, p.size.x * at, 3), Color(txt, 0.75))
+		"deck":
+			if b < 40:
+				return
+			var y := p.end.y + 12.0
+			var h := b - 20.0
+			var w := minf(190.0, s.x * 0.24)
+			for i in 2:
+				var c := Vector2(s.x * 0.5 - w * 0.5 + w * (0.27 if i == 0 else 0.73), y + h * 0.5)
+				ci.draw_circle(c, h * lerpf(0.28, 0.45, 1.0 - at if i == 0 else at), Color.html("4a3326"), true, -1.0, true)
+				ci.draw_circle(c, h * 0.20, Color.html("e8dcc4"), true, -1.0, true)
+				for k in 6:
+					ci.draw_line(c, c + Vector2.from_angle(k * TAU / 6.0 + ink * 0.03) * h * 0.18, Color.html("1b1814"), 2.0, true)
+			_in(ci, font("IBMPlexMono.ttf"), s.x * 0.5, y + h * 0.5 - 7, 14, "%04d" % (int(ink / 40.0) % 10000), 10, Color.html("ffb066"), 1)
+		"timeline":
+			if b > 40:
+				var x := roundf(64.0 + (s.x - 80.0) * at)
+				ci.draw_rect(Rect2(x, p.end.y + 6, 1.5, b - 6), Color.html("ff4d4d"))
+				ci.draw_colored_polygon([Vector2(x - 5, p.end.y + 2), Vector2(x + 6.5, p.end.y + 2), Vector2(x + 0.8, p.end.y + 11)], Color.html("ff4d4d"))
+				if bool(live["writes"]):
+					ci.draw_circle(Vector2(50, p.end.y + 9), 4, Color.html("ff3b3b"), true, -1.0, true)
+		"desert":
+			if b > 40:
+				var x := fposmod(s.x * 0.36 + ink * 0.05, s.x + 60.0) - 30.0
+				var k := (b - 6.0) / 100.0
+				var foot := Vector2(x, p.end.y + 6 + k * (89.0 + 1.6 * sin(x * 0.02)))
+				var ln := Color.html("43304f") if light else Color.html("e9d3b0")
+				var st := sin(ink * 0.12) * 3.0
+				ci.draw_line(foot + Vector2(0, -7) * k, foot + Vector2(st, 0) * k, ln, 1.6, true)
+				ci.draw_line(foot + Vector2(0, -7) * k, foot + Vector2(-st, 0) * k, ln, 1.6, true)
+				var robe := PackedVector2Array([foot + Vector2(-5, -3) * k, foot + Vector2(-2, -18) * k, foot + Vector2(3, -18) * k, foot + Vector2(6, -3) * k])
+				ci.draw_colored_polygon(robe, Color.html("4f7fa8") if light else Color.html("8fb8e0"))
+				robe.append(robe[0])
+				ci.draw_polyline(robe, ln, 1.3, true)
+				ci.draw_circle(foot + Vector2(0.6, -20) * k, 2.6 * k, Color.html("fff2cf"), true, -1.0, true)
+				var hat := PackedVector2Array([foot + Vector2(-5, -21) * k, foot + Vector2(0.6, -34) * k, foot + Vector2(6, -21) * k])
+				ci.draw_colored_polygon(hat, Color.html("d9775f"))
+				hat.append(hat[0])
+				ci.draw_polyline(hat, ln, 1.3, true)
+				ci.draw_line(foot + Vector2(9 + st * 0.6, 0) * k, foot + Vector2(8, -24) * k, ln, 1.3, true)
+				# Its shadow and a few footprints
+				ci.draw_line(foot + Vector2(-2, 1) * k, foot + Vector2(-17, 3) * k, Color(ln, 0.4), 1.5, true)
+				for i in 4:
+					ci.draw_circle(foot + Vector2(-22 - i * 7, 2 + (i % 2) * 1.5) * k, 0.9, Color(ln, 0.45 - i * 0.09), true, -1.0, true)
+		"meadow":
+			if b > 24:
+				for i in 2:
+					var x := fposmod(s.x * (0.25 + i * 0.5) + ink * (0.09 + 0.03 * i), s.x + 80.0) - 40.0
+					var hop := absf(sin(ink * 0.03 + i)) * 7.0
+					var c := Vector2(x, p.end.y + b * 0.42 - hop)
+					var fur := Color.html("fff7ea")
+					ci.draw_circle(c + Vector2(0, hop + 6), 6.0, Color(0, 0, 0, 0.10), true, -1.0, true)
+					ci.draw_circle(c, 6.5, fur, true, -1.0, true)
+					ci.draw_circle(c + Vector2(4, 1.5), 5.4, fur, true, -1.0, true)
+					ci.draw_circle(c + Vector2(8, -5), 4.6, fur, true, -1.0, true)
+					for e: float in [-1.0, 2.0]:
+						ci.draw_line(c + Vector2(7 + e, -8), c + Vector2(4.5 + e * 1.6 - hop * 0.3, -16 + hop * 0.3), fur, 2.8, true)
+					ci.draw_circle(c + Vector2(10, -6), 0.9, Color.html("4b3a5c"), true, -1.0, true)
+					ci.draw_circle(c + Vector2(-6, 0), 2.6, Color.WHITE, true, -1.0, true)
+		"scales", "sheet":
+			# Where the pen is
+			var c := acc
+			ci.draw_colored_polygon([Vector2(pen.x, p.position.y - 2), Vector2(pen.x - 6, p.position.y - 12), Vector2(pen.x + 6, p.position.y - 12)], c)
+			ci.draw_colored_polygon([Vector2(p.position.x - 2, pen.y), Vector2(p.position.x - 12, pen.y - 6), Vector2(p.position.x - 12, pen.y + 6)], c)
+			ci.draw_colored_polygon([Vector2(p.end.x + 2, pen.y), Vector2(p.end.x + 12, pen.y - 6), Vector2(p.end.x + 12, pen.y + 6)], c)
+		"signal":
+			var t := p.position.y
+			if t > 26:
+				var d := maxf(2.0, floorf((t - 16.0) / 7.0))
+				var wide := s.x - p.position.x * 2.0 - 20.0
+				var cols := floori(wide / d)
+				for x in 10:
+					var h := 1 + int(6.0 * absf(sin(x * 1.7 + 0.6 + ink * 0.02)) * (1.0 if live["writes"] else 0.45))
+					for y in h:
+						ci.draw_circle(Vector2(p.position.x + 10 + (cols - 11.5 + x) * d, 9 + (6.5 - y) * d), d * 0.42, Color.html("ff2a2a") if y > 3 else (Color.html("111111") if light else txt), true, -1.0, true)
+		"cabinet":
+			if p.position.y > 34:
+				# A light runs along the sign
+				var n := ceili((s.x - 16) / 18.0)
+				for k in 3:
+					var i := (int(ink / 45.0) + k * n / 3) % maxi(1, n)
+					var c := Vector2(16 + i * 18.0, p.position.y - 5)
+					ci.draw_circle(c, 8, Color(1, 0.95, 0.7, 0.35), true, -1.0, true)
+					ci.draw_circle(c, 3.6, Color.WHITE, true, -1.0, true)
+		"handheld", "console":
+			if bool(live["writes"]):
+				var c := Vector2(30, p.position.y + p.size.y * 0.30) if pal["frame"] == "handheld" else Vector2(196, p.end.y + 14 + 6 + (b - 18.0) * 0.5)
+				if p.position.x > 20:
+					ci.draw_circle(c, 9, Color(1, 0.3, 0.25, 0.35), true, -1.0, true)
+					ci.draw_circle(c, 4, Color.html("ff8a7a"), true, -1.0, true)
+		"canopy":
+			if b > 60:
+				# Traffic between the towers
+				for i in 3:
+					var way := 1.0 if i % 2 == 0 else -1.0
+					var x := fposmod(s.x * (0.2 + i * 0.31) + way * (ink * (0.25 + 0.1 * i) + at * 900.0), s.x + 120.0) - 60.0
+					var y := p.end.y + 24.0 + i * 15.0
+					for k in 6:
+						ci.draw_rect(Rect2(x - way * k * 7.0, y, 7, 1.6), Color(Color.html("ffd9a0") if way > 0.0 else Color.html("ff6a4a"), 0.7 - k * 0.11))
+					ci.draw_colored_polygon([Vector2(x + way * 11, y + 0.8), Vector2(x, y - 2.4), Vector2(x - way * 5, y - 1.6), Vector2(x - way * 5, y + 3), Vector2(x + way * 2, y + 3)], Color.html("fff1dc"))
+		"status":
+			if b > 16 and s.x > 500:
+				var f := ci.get_theme_font("font", "Label")
+				_in(ci, f, 324, p.end.y, b, "Writing…" if live["writes"] else "Ready", 12, txt)
+				_in(ci, f, s.x - 10, p.end.y, b, "%d%%" % roundi(float(live["zoom"]) * 100.0), 12, txt, 2)
+				var z := Rect2(s.x - 160, p.end.y + b * 0.5 - 1, 96, 2)
+				ci.draw_rect(z, Color(txt, 0.35))
+				ci.draw_rect(Rect2(z.position.x + 96 * clampf(log(float(live["zoom"])) / log(8.0) * 0.5 + 0.5, 0, 1) - 2, z.position.y - 4, 5, 10), acc)
+		"forest":
+			if b > 34:
+				# A duck out for a walk, with its young
+				var x := fposmod(s.x * 0.3 + ink * 0.07, s.x + 120.0) - 20.0
+				for i in 4:
+					var big := 27.0 if i == 0 else 18.0
+					var tex := UiIcons.make_pixel_charm_icon("duck" if i == 0 else "duckling", big)
+					if tex != null:
+						var up := roundf(absf(sin(ink * 0.05 + i)) * 2.0) * u
+						ci.draw_texture_rect(tex, Rect2(roundf(x - (0.0 if i == 0 else 12.0 + i * 20.0)), s.y - big - 5 - up, big, big), false)
+		"brackets":
+			var n := floori(p.size.y / 60.0)
+			if n > 0:
+				var i := int(ink / 50.0) % n
+				ci.draw_rect(Rect2(3, p.position.y + 40 + i * 60.0, 5, 24), Color.WHITE)
+				ci.draw_rect(Rect2(0, p.position.y + 37 + i * 60.0, 11, 30), Color(acc, 0.35))
+		"tube":
+			if b > 28:
+				for i in 9:
+					if live["writes"] and i <= int(4.0 + 4.5 * sin(ink * 0.05)):
+						ci.draw_rect(Rect2(p.position.x + 12 + i * 7.0, s.y - b * 0.52, 3, b * 0.30), acc)
+		"cafe":
+			if b > 34:
+				var k := maxf(1.0, floorf((b - 10.0) / 13.0))
+				for i in 3:
+					var q := PackedVector2Array()
+					for j in 9:
+						q.append(Vector2(26 + i * (13.0 * k + 8.0) + 4.5 * k + 3.0 * sin(j * 0.8 + ink * 0.02 + i), s.y - 13.0 * k + 2.0 - j * 3.4))
+					ci.draw_polyline(q, Color(1, 1, 1, 0.35), 2.0, true)
+		"editor":
+			pass
 
 
 ## Drawn over the edges of the page. It must not hide more than a little.
@@ -577,11 +741,12 @@ static func _desert(ci: CanvasItem, r: Rect2, light: bool) -> void:
 	# Floating stones, a tower and a wanderer with a tall hat
 	b += "<path d=\"M420 20l16-9 18 4 7 11-14 11-20-2z\" fill=\"%s\" %s/><path d=\"M436 11l3 14 22 1M439 25l-6 10\" fill=\"none\" %s stroke-width=\".8\"/><path d=\"M486 38l8-5 9 2 2 6-8 4-9-2z\" fill=\"%s\" %s/>" % [teal, st, st, teal, st]
 	b += "<path d=\"M250 84c2-24 4-44 9-52 5 8 7 28 9 52z\" fill=\"%s\" %s/><ellipse cx=\"259\" cy=\"32\" rx=\"9\" ry=\"3\" fill=\"%s\" %s/><path d=\"M256 60h6M255 68h8\" %s/>" % ["#d9775f" if light else "#d98a6c", st, teal, st, st]
-	b += "<path d=\"M340 90l3-14 5 0 3 14z\" fill=\"%s\" %s/><circle cx=\"345.500\" cy=\"73\" r=\"2.300\" fill=\"#fff2cf\" %s/><path d=\"M341 72l4.500-11 4.500 11z\" fill=\"%s\" %s/><path d=\"M352 90V70\" %s/>" % ["#4f7fa8" if light else "#8fb8e0", st, st, "#d9775f", st, st]
+	var walker := "<path d=\"M340 90l3-14 5 0 3 14z\" fill=\"%s\" %s/><circle cx=\"345.500\" cy=\"73\" r=\"2.300\" fill=\"#fff2cf\" %s/><path d=\"M341 72l4.500-11 4.500 11z\" fill=\"%s\" %s/><path d=\"M352 90V70\" %s/>" % ["#4f7fa8" if light else "#8fb8e0", st, st, "#d9775f", st, st]
+	b += "" if live_parts else walker
 	var n := maxi(1, roundi(r.size.x / (r.size.y * 9.0)))
 	var w := r.size.x / n
 	for i in n:
-		_svg(ci, "desert%s" % light, Rect2(r.position.x + i * w, r.position.y, w + 0.5, r.size.y), 900, 100, b)
+		_svg(ci, "desert%s%s" % [light, live_parts], Rect2(r.position.x + i * w, r.position.y, w + 0.5, r.size.y), 900, 100, b)
 	ci.draw_rect(Rect2(r.position, Vector2(r.size.x, 2)), Color.html(ink.trim_prefix("#")))
 
 
@@ -597,11 +762,12 @@ static func _meadow(ci: CanvasItem, r: Rect2, light: bool) -> void:
 		for k in 5:
 			b += "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"2.500\" fill=\"%s\"/>" % [x + 3.0 * cos(k * TAU / 5.0), y + 3.0 * sin(k * TAU / 5.0), pc]
 		b += "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"1.900\" fill=\"#f39a4a\"/>" % [x, y]
-	b += "<path d=\"M600 40c-2-10 6-14 12-12s12-2 14 6 0 12-6 12h-14c-4 0-5-2-6-6z\" fill=\"#fff7ea\"/><circle cx=\"624\" cy=\"31\" r=\"6\" fill=\"#fff7ea\"/><path d=\"M621 26l-3-8M626 25l1-8\" stroke=\"#fff7ea\" stroke-width=\"3.600\" stroke-linecap=\"round\"/><circle cx=\"626\" cy=\"30\" r=\"1\" fill=\"#4b3a5c\"/><circle cx=\"599\" cy=\"41\" r=\"3\" fill=\"#fff\"/>"
+	var rabbit := "<path d=\"M600 40c-2-10 6-14 12-12s12-2 14 6 0 12-6 12h-14c-4 0-5-2-6-6z\" fill=\"#fff7ea\"/><circle cx=\"624\" cy=\"31\" r=\"6\" fill=\"#fff7ea\"/><path d=\"M621 26l-3-8M626 25l1-8\" stroke=\"#fff7ea\" stroke-width=\"3.600\" stroke-linecap=\"round\"/><circle cx=\"626\" cy=\"30\" r=\"1\" fill=\"#4b3a5c\"/><circle cx=\"599\" cy=\"41\" r=\"3\" fill=\"#fff\"/>"
+	b += "" if live_parts else rabbit
 	var n := maxi(1, roundi(r.size.x / (r.size.y * 9.0)))
 	var w := r.size.x / n
 	for i in n:
-		_svg(ci, "meadow%s" % light, Rect2(r.position.x + i * w, r.position.y, w + 0.5, r.size.y), 700, 70, b)
+		_svg(ci, "meadow%s%s" % [light, live_parts], Rect2(r.position.x + i * w, r.position.y, w + 0.5, r.size.y), 700, 70, b)
 
 
 static func _timeline(ci: Control, r: Rect2, pal: Dictionary, title: String) -> void:
@@ -639,6 +805,8 @@ static func _timeline(ci: Control, r: Rect2, pal: Dictionary, title: String) -> 
 				_in(ci, f, x + 6, y, h - 2, title if i % 2 == 0 else "Title", 10, Color(1, 1, 1, 0.8) if not light else Color(0, 0, 0, 0.7), 0, w - 12)
 			x += w + 3.0 + (26.0 if i % 3 == 2 else 0.0)
 			i += 1
+	if live_parts:
+		return
 	var at := roundf(r.size.x * 0.38)
 	ci.draw_rect(Rect2(at, r.position.y + 6, 1.5, r.size.y - 6), Color.html("ff4d4d"))
 	ci.draw_colored_polygon([Vector2(at - 5, r.position.y + 2), Vector2(at + 6.5, r.position.y + 2), Vector2(at + 0.8, r.position.y + 11)], Color.html("ff4d4d"))
@@ -666,7 +834,7 @@ static func _dot_text(ci: CanvasItem, at: Vector2, text: String, d: float, on: C
 	for p in lit:
 		ci.draw_circle(p, d * 0.42, on, true, -1.0, true)
 	# A level meter at the end
-	for x in 10:
+	for x in 0 if live_parts else 10:
 		var h := 1 + int(6.0 * absf(sin(x * 1.7 + 0.6)))
 		for y in h:
 			ci.draw_circle(at + Vector2((cols - 11.5 + x) * d, (6.5 - y) * d), d * 0.42, Color.html("ff2a2a") if y > 3 else on, true, -1.0, true)
@@ -691,7 +859,7 @@ static func _deck(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: boo
 	var w := minf(190.0, s.x * 0.24)
 	var win := Rect2(s.x * 0.5 - w * 0.5, y, w, h)
 	_box(ci, win, Color.html("1b1814"), 6, g.darkened(0.5), 2)
-	for x: float in [0.27, 0.73]:
+	for x: float in [] if live_parts else [0.27, 0.73]:
 		var c := win.position + Vector2(w * x, h * 0.5)
 		ci.draw_circle(c, h * (0.44 if x < 0.5 else 0.33), Color.html("4a3326"), true, -1.0, true)
 		ci.draw_circle(c, h * 0.20, Color.html("e8dcc4"), true, -1.0, true)
@@ -877,8 +1045,10 @@ static func _cafe(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: boo
 		ci.draw_rect(Rect2(0, p.end.y, s.x, u * 2), wood.lightened(0.22))
 		var k := maxf(1.0, floorf((b - 10.0) / 13.0))
 		var x := 26.0
+		var pic := More.charm(pal if str(pal.get("charm", "")).trim_prefix("art/") in More.PIX else pal.merged({"charm": "art/cup"}, true), 13)
 		for i in 3:
-			ci.draw_texture_rect(More.charm(pal, 13), Rect2(x, s.y - 13.0 * k - 4.0, 13.0 * k, 13.0 * k), false)
+			if pic != null:
+				ci.draw_texture_rect(pic, Rect2(x, s.y - 13.0 * k - 4.0, 13.0 * k, 13.0 * k), false)
 			x += 13.0 * k + 8.0
 		# The board with today's note
 		var w := minf(330.0, s.x * 0.4)
@@ -919,11 +1089,12 @@ static func _scales(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, f: Font,
 			_say(ci, f, Vector2(2, y + 4), "%02d" % (90 - i), fs, Color(txt, 0.75))
 			_say(ci, f, Vector2(p.end.x + 14, y + 4), "%02d" % (90 - i), fs, Color(txt, 0.75))
 	# Pointers
-	for y: float in [0.31, 0.62]:
+	for y: float in [] if live_parts else [0.31, 0.62]:
 		var q := Vector2(p.position.x - 2, p.position.y + p.size.y * y)
 		ci.draw_colored_polygon([q, q + Vector2(-11, -6), q + Vector2(-11, 6)], acc)
-	var q := Vector2(p.position.x + p.size.x * 0.5, p.position.y - 2)
-	ci.draw_colored_polygon([q, q + Vector2(-6, -10), q + Vector2(6, -10)], acc)
+	if not live_parts:
+		var q := Vector2(p.position.x + p.size.x * 0.5, p.position.y - 2)
+		ci.draw_colored_polygon([q, q + Vector2(-6, -10), q + Vector2(6, -10)], acc)
 	if s.y - p.end.y > 20:
 		var by := p.end.y + 12.0
 		ci.draw_rect(Rect2(p.position.x, by, 8, 8), acc)
@@ -1054,11 +1225,15 @@ static func paint_rail(ci: Control, pal: Dictionary, where: String) -> void:
 		"sheet":
 			ci.draw_rect(e, Color(line, 0.7))
 			ci.draw_rect(Rect2(3, 4, s.x - 6, s.y - 7), Color(line, 0.45), false, 1.0)
+		"shapes" when not side:
+			ci.draw_rect(Rect2(0, 0, s.x, 3), line)
 		"shapes":
 			var ink: Array = pal["inks"]
 			var h := minf(s.x, 260.0)
 			_svg(ci, "rail%s" % _hx(ink[0]), Rect2(0, s.y - h, s.x, h), 100, 100 * h / s.x, "<circle cx=\"0\" cy=\"%.1f\" r=\"78\" fill=\"%s\"/><path d=\"M100 %.1fA62 62 0 0 0 38 %.1fH100z\" fill=\"%s\"/><circle cx=\"70\" cy=\"26\" r=\"13\" fill=\"%s\"/>" % [100.0 * h / s.x, _hx(ink[0]), 100.0 * h / s.x - 62.0, 100.0 * h / s.x, _hx(ink[1] if light else ink[2]), _hx(ink[3] if light else ink[3])])
 			ci.draw_rect(Rect2(s.x - 3, 0, 3, s.y), line)
+		"desert" when not side:
+			ci.draw_rect(e, line)
 		"desert":
 			# A tall tower beside the page
 			var a := _hx(line)

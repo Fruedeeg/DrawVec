@@ -102,6 +102,7 @@ const InkSteps := preload("res://ink_steps.gd")
 const LayerStack := preload("res://layer_stack.gd")
 const PaperGrain := preload("res://paper_grain.gd")
 const BrushCursor := preload("res://brush_cursor.gd")
+const PenLooks := preload("res://pen_looks.gd")
 var pen_look := {}
 var hl_look := {}
 ## What changes the width in the Own Mix, see PenDynamics.MIX.
@@ -21606,11 +21607,16 @@ func _draw_overlay() -> void:
 	elif (cursor_inside or live_erasing or _finger_erase_pending) and _is_standard_erasing() and not _is_editing_text():
 		var eraser_col := Color(1, 1, 1, 0.8) if dark_mode else Color(0, 0, 0, 0.7)
 		overlay.draw_arc(cursor_pos, _eraser_px(), 0.0, TAU, 32, eraser_col, 1.5, true)
+		if not _finger_erase_pending:
+			PenLooks.draw(overlay, cursor_pos, eraser_col, _hover_tilt, left_handed, live_erasing, "eraser")
 	elif (cursor_inside or live != null) and show_pen_tip and (live == null or Tuning.cursor_writing > 0.5) and not _is_editing_text():
 		var tip_pos := cursor_pos
 		var contrast_col := Color(1, 1, 1, 0.55) if dark_mode else Color(0, 0, 0, 0.45)
 		if current_tool in [Tool.PEN, Tool.HIGHLIGHTER] and not aids.special in ["laser", "gauge", "spot", "pick"]:
 			_draw_brush_cursor(tip_pos)
+			if PenLooks.kind != "":
+				var marks := current_tool == Tool.HIGHLIGHTER
+				PenLooks.draw(overlay, tip_pos, _display_color(_safe_color(highlighter_color_index if marks else color_index)), _stroke_tilt if live != null else _hover_tilt, left_handed, live != null, "marker" if marks else "pen")
 		elif current_tool == Tool.PEN:
 			var pen_w := _target_width() if live != null else brush_size
 			var tip_r := maxf(1.0, pen_w * 0.5 * zoom)
