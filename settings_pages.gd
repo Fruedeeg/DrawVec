@@ -259,11 +259,14 @@ func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on
 	return h
 
 
-func choice(box: VBoxContainer, text: String, options: Array, now: Callable, on_set: Callable) -> void:
+func choice(box: VBoxContainer, text: String, options: Array, now: Callable, on_set: Callable) -> OptionButton:
 	var h := row(box, text)
 	var o := OptionButton.new()
 	o.focus_mode = Control.FOCUS_NONE
 	for e: Array in options:
+		if str(e[0]).begins_with("-"):
+			o.add_separator(str(e[0]).substr(1))
+			continue
 		o.add_item(e[1])
 		o.set_item_metadata(o.item_count - 1, e[0])
 	o.item_selected.connect(func(i: int):
@@ -277,6 +280,7 @@ func choice(box: VBoxContainer, text: String, options: Array, now: Callable, on_
 				o.select(i)
 	)
 	h.add_child(o)
+	return o
 
 
 func button(box: Control, text: String, cb: Callable, icon := "") -> Button:
@@ -401,19 +405,25 @@ func _appearance(p: VBoxContainer) -> void:
 	var l := card(p, "Details")
 	var fonts: Array = []
 	for f in ws.UI_FONT_IDS:
-		fonts.append([f, str(ws.UI_FONT_NAMES[f])])
-	choice(l, "Font", fonts, func() -> String: return str(_v("ui_font", "default")), func(f: String):
+		fonts.append([f, str(ws.UI_FONT_NAMES.get(f, ""))])
+	var by_font := choice(l, "Font", fonts, func() -> String: return str(_v("ui_font", "default")), func(f: String):
 		ws.workspace_settings["ui_font"] = f
 		ws._apply_ui_theme_and_icons()
 	)
 	var icons: Array = []
 	for i in UiIcons.ICON_SET_IDS:
-		icons.append([i, str(UiIcons.ICON_SET_NAMES[i])])
-	choice(l, "Icons", icons, func() -> String: return str(_v("icon_set", "lucide")), func(i: String):
+		icons.append([i, str(UiIcons.ICON_SET_NAMES.get(i, ""))])
+	var by_icons := choice(l, "Icons", icons, func() -> String: return str(_v("icon_set", "lucide")), func(i: String):
 		ws.workspace_settings["icon_set"] = i
 		ws._apply_ui_theme_and_icons()
 		ws._sync_toolbar()
 	)
+	# Every font in its own letters, every set with some of its icons.
+	by_font.set_meta("row_look", func(i: int) -> Dictionary: return {"font": ws._load_ui_font(str(by_font.get_item_metadata(i)))})
+	by_icons.set_meta("row_look", func(i: int) -> Dictionary:
+		return {"icons": ["pen", "folder", "image", "trash"].map(func(n: String) -> Texture2D: return UiIcons.sample(str(by_icons.get_item_metadata(i)), n, 18.0))})
+	var by: Label = ws._add_setting_hint(l, "Pixel icons: Pixel Icon Library by HackerNoon, CC BY 4.0, partly changed.")
+	_sync.append(func(): by.visible = UiIcons.pixels())
 	var sc := slider(l, "Interface Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("ui_scale", 1.0)), func(_x: float): pass, _pct, 1.0)
 	sc["slider"].drag_ended.connect(func(_ch: bool): ws._apply_ui_scale(sc["slider"].value))
 	sc["slider"].value_changed.connect(func(x: float):

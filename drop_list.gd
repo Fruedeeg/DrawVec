@@ -189,6 +189,27 @@ func _row(i: int, high: float, sub: String, pal: Dictionary, txt: Color) -> void
 		var fit := func(): b.custom_minimum_size = Vector2(v.get_combined_minimum_size().x + sides.x + sides.y, maxf(high, v.get_combined_minimum_size().y + 8.0))
 		v.minimum_size_changed.connect(fit)
 		fit.call()
+	# A font in its own letters, a set of icons with some of them
+	var look: Callable = _ob.get_meta("row_look", Callable())
+	var own: Dictionary = look.call(i) if look.is_valid() else {}
+	if own.get("font") is Font:
+		b.add_theme_font_override("font", own["font"])
+	if own.has("icons"):
+		var some := HBoxContainer.new()
+		some.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		some.add_theme_constant_override("separation", 8)
+		for t: Texture2D in own["icons"]:
+			var r := TextureRect.new()
+			r.texture = t
+			r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			r.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+			some.add_child(r)
+		b.add_child(some)
+		some.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+		some.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+		some.grow_vertical = Control.GROW_DIRECTION_BOTH
+		some.offset_right = -sides.y
+		b.custom_minimum_size.x = 150.0 + some.get_combined_minimum_size().x + sides.x + sides.y
 	if chosen:
 		var tick := TextureRect.new()
 		tick.texture = UiIcons.get_icon("check", 15.0)

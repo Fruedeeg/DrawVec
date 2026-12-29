@@ -166,23 +166,55 @@ const SVG_DATA: Dictionary = {
 const PixelIcon := preload("res://pixel_icon.gd")
 
 static var _cache: Dictionary = {}
-static var current_icon_set: String = "lucide"  # "lucide", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"
+static var current_icon_set: String = "lucide"  # one of ICON_SET_NAMES
 static var light_ui_mode: bool = false
 static var custom_mono_hex: String = ""  # Optional theme tint for monochrome packs (e.g. phosphor green for CRT)
 static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
-const ICON_SET_IDS := ["lucide", "lucide_thin", "lucide_bold", "phosphor", "remix", "pixel", "flat_color", "colorful_lucide"]
+const ICON_SET_IDS := ["-Outline", "lucide", "lucide_thin", "lucide_bold", "tabler", "iconoir", "fluent", "material", "-Filled", "phosphor", "phosphor_fill", "remix", "-Pixel", "pixel", "pixel_solid", "-Color", "colorful_lucide", "flat_color"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
 	"lucide_bold": "Lucide Bold",
+	"tabler": "Tabler",
+	"iconoir": "Iconoir",
+	"fluent": "Fluent",
+	"material": "Material",
 	"phosphor": "Phosphor",
+	"phosphor_fill": "Phosphor Solid",
 	"remix": "Remix",
 	"pixel": "Pixel",
+	"pixel_solid": "Pixel Solid",
 	"flat_color": "Flat Color",
 	"colorful_lucide": "Lucide Color"
 }
+
+## How strong the lines of a Lucide icon are when a set has none of its own for something
+const STAND_IN := {"tabler": "2", "iconoir": "1.5", "fluent": "1.6", "material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5"}
+static var _sets := {}                   # what was read from icon_sets so far
+
+
+static func _extra(set_id: String) -> Dictionary:
+	if not _sets.has(set_id):
+		var path := "res://icon_sets/%s.gd" % set_id
+		var s: Script = load(path) if ResourceLoader.exists(path) else null
+		_sets[set_id] = s.get_script_constant_map() if s != null else {}
+	return _sets[set_id]
+
+
+static func pixels() -> bool:
+	return current_icon_set.begins_with("pixel")
+
+
+## An icon of any set, for choosing one.
+static func sample(set_id: String, icon_name: String, size_px: float) -> Texture2D:
+	var was := current_icon_set
+	current_icon_set = set_id
+	var t := get_icon(icon_name, size_px)
+	current_icon_set = was
+	return t
+
 
 const COLORFUL_PALETTE: Dictionary = {
 	"pen": "#38bdf8",
@@ -351,7 +383,7 @@ static func set_icon_set(set_id: String) -> void:
 		set_id = "remix"
 	elif set_id == "colorful" or set_id == "pastel":
 		set_id = "flat_color"
-	if not (set_id in ICON_SET_IDS):
+	if not ICON_SET_NAMES.has(set_id):
 		set_id = "lucide"
 	current_icon_set = set_id
 
@@ -406,7 +438,9 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 		if not IconPacksData.PACKS.get("flat_color", {}).has(icon_name):
 			return norm_fc.replace("#ffffff", mono_hex).replace("currentColor", mono_hex)
 		return norm_fc
-	if current_icon_set in ["phosphor", "remix", "pixel"]:
+	if STAND_IN.has(current_icon_set):
+		if raw_svg == str(SVG_DATA.get(icon_name, "")):
+			raw_svg = raw_svg.replace("stroke-width=\"2\"", "stroke-width=\"%s\"" % STAND_IN[current_icon_set])
 		var norm := _normalize_svg_24(raw_svg)
 		return norm.replace("currentColor", mono_hex).replace("#ffffff", mono_hex)
 	if current_icon_set == "lucide":
@@ -486,14 +520,16 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
-	if current_icon_set == "pixel" and PixelIcon.ART.has(icon_name):
+	if pixels() and _extra(current_icon_set).get("BIG", {}).has(icon_name):
 		var mono := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
-		_cache[key] = PixelIcon.make(icon_name, size_px, Color.html(mono))
+		_cache[key] = PixelIcon.make(_extra(current_icon_set)["BIG"][icon_name], _extra(current_icon_set)["SMALL"][icon_name], size_px, Color.html(mono))
 		return _cache[key]
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
 		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
 		raw_svg = str(pack_dict.get(icon_name, ""))
+	if raw_svg.is_empty() and STAND_IN.has(current_icon_set):
+		raw_svg = str(_extra(current_icon_set).get("ICONS", {}).get(icon_name, ""))
 	if raw_svg.is_empty():
 		raw_svg = str(SVG_DATA.get(icon_name, ""))
 	if raw_svg.is_empty():
@@ -749,11 +785,11 @@ static func make_swatch_check_icon(swatch_col: Color, size_px: float = 16.0) -> 
 	var lum := 0.2126 * _srgb_to_lin(swatch_col.r) + 0.7152 * _srgb_to_lin(swatch_col.g) + 0.0722 * _srgb_to_lin(swatch_col.b)
 	var fg_hex := "#ffffff"
 	var halo_hex := "#000000"
-	var key := "swatch_chk2_%s_%s_%s_%.1f" % [current_icon_set == "pixel", fg_hex, halo_hex, size_px]
+	var key := "swatch_chk2_%s_%s_%s_%.1f" % [pixels(), fg_hex, halo_hex, size_px]
 	if _cache.has(key):
 		return _cache[key]
-	if current_icon_set == "pixel":
-		_cache[key] = PixelIcon.make("swatch_check", size_px, Color.WHITE, Color.BLACK)
+	if pixels():
+		_cache[key] = PixelIcon.swatch_check(size_px)
 		return _cache[key]
 	var svg := "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\"><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"5.4\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M20 6 9 17l-5-5\" stroke=\"%s\" stroke-width=\"2.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>" % [halo_hex, fg_hex]
 	var tex := DPITexture.create_from_string(svg, maxf(0.25, size_px / 24.0))

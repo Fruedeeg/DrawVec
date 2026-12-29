@@ -288,18 +288,39 @@ var slider_pan_decay: HSlider
 var lbl_pan_decay_val: Label
 var _font_cache: Dictionary = {}
 
-const UI_FONT_IDS := ["default", "grotesk", "poppins", "rounded", "readable", "serif", "mono", "hand", "comic", "pixel"]
+# Those with "-" are headings in the list.
+const UI_FONT_IDS := ["-Sans", "default", "inter", "dmsans", "outfit", "poppins", "grotesk", "chakra", "-Easy to Read", "readable", "lexend",
+	"-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "bitter", "playfair", "-Monospace", "mono", "jetbrains", "typewriter",
+	"-Handwriting", "hand", "comic", "architect", "gochi", "caveat", "-Pixel", "pixel", "pixelify", "jersey", "silkscreen"]
 const UI_FONT_NAMES := {
 	"default": "System Sans",
 	"grotesk": "Space Grotesk",
 	"mono": "IBM Plex Mono",
-	"rounded": "Nunito Rounded",
-	"serif": "Lora Editorial",
+	"rounded": "Nunito",
+	"serif": "Lora",
 	"poppins": "Poppins",
-	"readable": "Atkinson (Easy to Read)",
+	"readable": "Atkinson",
 	"hand": "Patrick Hand",
 	"comic": "Comic Neue",
-	"pixel": "VT323 Pixel"
+	"pixel": "VT323",
+	"inter": "Inter",
+	"dmsans": "DM Sans",
+	"outfit": "Outfit",
+	"chakra": "Chakra Petch",
+	"lexend": "Lexend",
+	"quicksand": "Quicksand",
+	"fredoka": "Fredoka",
+	"literata": "Literata",
+	"bitter": "Bitter",
+	"playfair": "Playfair Display",
+	"jetbrains": "JetBrains Mono",
+	"typewriter": "Courier Prime",
+	"architect": "Architects Daughter",
+	"gochi": "Gochi Hand",
+	"caveat": "Caveat",
+	"pixelify": "Pixelify Sans",
+	"jersey": "Jersey 10",
+	"silkscreen": "Silkscreen"
 }
 const UI_FONT_PATHS := {
 	"grotesk": "res://fonts/SpaceGrotesk.ttf",
@@ -310,7 +331,25 @@ const UI_FONT_PATHS := {
 	"readable": "res://fonts/AtkinsonHyperlegible.ttf",
 	"hand": "res://fonts/PatrickHand.ttf",
 	"comic": "res://fonts/ComicNeue.ttf",
-	"pixel": "res://fonts/VT323.ttf"
+	"pixel": "res://fonts/VT323.ttf",
+	"inter": "res://fonts/Inter.ttf",
+	"dmsans": "res://fonts/DMSans.ttf",
+	"outfit": "res://fonts/Outfit.ttf",
+	"chakra": "res://fonts/ChakraPetch.ttf",
+	"lexend": "res://fonts/Lexend.ttf",
+	"quicksand": "res://fonts/Quicksand.ttf",
+	"fredoka": "res://fonts/Fredoka.ttf",
+	"literata": "res://fonts/Literata.ttf",
+	"bitter": "res://fonts/Bitter.ttf",
+	"playfair": "res://fonts/PlayfairDisplay.ttf",
+	"jetbrains": "res://fonts/JetBrainsMono.ttf",
+	"typewriter": "res://fonts/CourierPrime.ttf",
+	"architect": "res://fonts/ArchitectsDaughter.ttf",
+	"gochi": "res://fonts/GochiHand.ttf",
+	"caveat": "res://fonts/Caveat.ttf",
+	"pixelify": "res://fonts/PixelifySans.ttf",
+	"jersey": "res://fonts/Jersey10.ttf",
+	"silkscreen": "res://fonts/Silkscreen.ttf"
 }
 
 const UiThemes := preload("res://ui_themes.gd")
@@ -413,7 +452,7 @@ const UI_THEME_DEFS := {
 		"bar": "nes",
 		"is_light": true,
 		"whimsy": "retro_8bitdo",
-		"default_icon_set": "pixel",
+		"default_icon_set": "pixel_solid",
 		"default_font": "mono",
 		"icon_hex": "#1d1d22",
 		"hud_radius": 0,

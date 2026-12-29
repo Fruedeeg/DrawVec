@@ -464,6 +464,7 @@ var _tf_color_swatch_style: StyleBoxFlat
 var btn_tf_font: Button
 var _tf_font_popup: PanelContainer
 var _tf_font_list: VBoxContainer
+var _tf_font_scroll: ScrollContainer
 var _tf_font_anchor: Control = null
 var btn_touch_color: Button
 var _touch_color_swatch_style: StyleBoxFlat
@@ -23535,7 +23536,12 @@ func _setup_gui() -> void:
 	_tf_font_popup.add_theme_stylebox_override("panel", fp_style)
 	_tf_font_list = VBoxContainer.new()
 	_tf_font_list.add_theme_constant_override("separation", 3)
-	_tf_font_popup.add_child(_tf_font_list)
+	_tf_font_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_tf_font_scroll = ScrollContainer.new()
+	_tf_font_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_tf_font_scroll.add_child(_tf_font_list)
+	_tf_font_popup.add_child(_tf_font_scroll)
+	preload("res://touch_scroll.gd").attach(_tf_font_scroll, true)
 	add_child(_tf_font_popup)
 
 	_popup_drop_indicator = ColorRect.new()
@@ -24462,6 +24468,11 @@ func _rebuild_tf_font_popup_list() -> void:
 
 func _position_tf_font_popup(anchor_btn: Control) -> void:
 	_tf_font_popup.visible = true
+	var need := _tf_font_list.get_combined_minimum_size()
+	_tf_font_scroll.custom_minimum_size = Vector2(need.x + 14.0, minf(need.y, maxf(160.0, size.y * 0.45)))
+	for b: Node in _tf_font_list.get_children():
+		if b is Button and (b as Button).text.begins_with("✓"):
+			_tf_font_scroll.set_deferred("scroll_vertical", int((b as Button).position.y))
 	_tf_font_popup.reset_size()
 	var pop_sz := _tf_font_popup.size
 	var min_sz := _tf_font_popup.get_combined_minimum_size()
