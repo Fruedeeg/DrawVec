@@ -7,28 +7,38 @@ on:
 
 jobs:
   bar:
-    runs-on: macos-26
+    # Whichever machine is free first answers the question.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Build and try the new and the old bridge
         run: |
           mkdir -p out
+          ls -d /Applications/Xcode*.app
+          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X"
+          xcodebuild -version
+          xcrun simctl list runtimes
           DEV=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=json.load(sys.stdin)['devices']
           print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPad Pro 11' in x['name'] or 'iPad Air 11' in x['name']][-1])")
           xcrun simctl boot "$DEV"
           xcrun simctl bootstatus "$DEV"
-          git show HEAD~1:ios_native/DrawVecIOSBridge.swift > old.swift
+          git show 7680130:ios_native/DrawVecIOSBridge.swift > old.swift
           for v in old new; do
             APP=$v/BarTest.app
             mkdir -p $APP
             if [ $v = new ]; then SRC=ios_native/DrawVecIOSBridge.swift; else SRC=old.swift; fi
             cp $SRC $v/Bridge.swift
-            xcrun -sdk iphonesimulator swiftc -parse-as-library -target arm64-apple-ios16.0-simulator \
+            xcrun -sdk iphonesimulator swiftc -parse-as-library -target $(uname -m)-apple-ios16.0-simulator \
               $v/Bridge.swift ios_native/bar_test/BarTest.swift -o $APP/BarTest
             cat > $APP/Info.plist <<'P'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -59,5 +69,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: pictures
+          name: pictures-${{ matrix.os }}
           path: out
