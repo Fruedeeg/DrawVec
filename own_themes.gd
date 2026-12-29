@@ -7,7 +7,8 @@ const Tuning := preload("res://tuning.gd")
 const SettingsPages := preload("res://settings_pages.gd")
 const PATH := "user://own_themes.json"
 ## What belongs to a theme besides the values under Interface: key -> usual value.
-const EXTRAS := {"icon_set": "lucide", "ui_font": "default", "thin_outlines": true, "theme_decorations": true, "theme_picture": true, "theme_tabs": true}
+const EXTRAS := {"icon_set": "lucide", "ui_font": "default", "thin_outlines": true, "theme_decorations": true, "theme_picture": true, "theme_tabs": true,
+	"theme_layout": true, "theme_controls": true, "theme_frame": 1.0, "page_effect": "theme", "page_effect_much": 1.0}
 
 var ws: Control
 var _all: Array = []                     # [{"id", "name", "look"}]
@@ -44,6 +45,7 @@ func active() -> Dictionary:
 ## Only what this version knows, and only of the right kind.
 func clean(look: Dictionary) -> Dictionary:
 	var base := str(look.get("base", ""))
+	base = ws.GONE_THEMES.get(base, base)
 	var acc := str(look.get("accent", ""))
 	var out := {"base": base if base in ws.UI_THEME_IDS else "midnight", "accent": acc if Color.html_is_valid(acc) else "", "tuning": {}, "full": bool(look.get("full", false))}
 	var t: Variant = Tuning.upgrade(look.get("tuning"))
@@ -55,6 +57,7 @@ func clean(look: Dictionary) -> Dictionary:
 	for k: String in EXTRAS:
 		var v: Variant = look.get(k, EXTRAS[k])
 		out[k] = v if typeof(v) == typeof(EXTRAS[k]) else EXTRAS[k]
+	out["ui_font"] = ws.GONE_FONTS.get(out["ui_font"], out["ui_font"])
 	return out
 
 

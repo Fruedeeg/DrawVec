@@ -38,11 +38,9 @@ const FONT_PRESETS: Array[Dictionary] = [
 	{"id": "galmuri7", "name": "Galmuri 7", "preview": "Aa Bb 123", "path": "res://fonts/Galmuri7.ttf"},
 	{"id": "monocraft", "name": "Monocraft", "preview": "Aa Bb 123", "path": "res://fonts/Monocraft.ttf"},
 	{"id": "departure", "name": "Departure Mono", "preview": "Aa Bb 123", "path": "res://fonts/DepartureMono.otf"},
-	{"id": "vt323", "name": "VT323", "preview": "Aa Bb 123", "path": "res://fonts/VT323.ttf"},
 	{"id": "jersey", "name": "Jersey 10", "preview": "Aa Bb 123", "path": "res://fonts/Jersey10.ttf"},
 	{"id": "galmuri11", "name": "Galmuri 11", "preview": "Aa Bb 123", "path": "res://fonts/Galmuri11.ttf"},
 	{"id": "galmuri11b", "name": "Galmuri 11 Bold", "preview": "Aa Bb 123", "path": "res://fonts/Galmuri11Bold.ttf"},
-	{"id": "geist_pixel", "name": "Geist Pixel", "preview": "Aa Bb 123", "path": "res://fonts/GeistPixel.ttf"},
 	{"id": "sys_serif", "name": "Classic Serif", "preview": "Aa Bb 123", "sys": ["Georgia", "Times New Roman", "Liberation Serif", "DejaVu Serif", "Noto Serif", "serif"]},
 	{"id": "sys_cursive", "name": "Handwriting", "preview": "Aa Bb 123", "sys": ["Noteworthy", "Bradley Hand", "Segoe Print", "Comic Sans MS", "Purisa", "URW Chancery L", "cursive"]}
 ]
@@ -88,7 +86,12 @@ static func clear_static_caches() -> void:
 	_tables.clear()
 
 
+## Fonts that are no longer there, and what comes closest
+const GONE := {"vt323": "departure", "geist_pixel": "geist_mono", "galmuri9": "galmuri11", "jersey15": "jersey"}
+
+
 static func _find_font_preset(f_id: String) -> Dictionary:
+	f_id = GONE.get(f_id, f_id)
 	for p in FONT_PRESETS:
 		if str(p.get("id", "")) == f_id:
 			return p

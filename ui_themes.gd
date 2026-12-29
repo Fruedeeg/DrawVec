@@ -20,7 +20,7 @@ extends RefCounted
 const StickerLibrary := preload("res://sticker_library.gd")
 const More := preload("res://more_themes.gd")
 
-const IDS := ["blueprint", "clay", "paper", "comic", "desktop", "eink", "aurora"]
+const IDS := ["blueprint", "paper", "comic", "desktop", "eink", "aurora"]
 
 const DEFS := {
 	"blueprint": {
@@ -34,17 +34,7 @@ const DEFS := {
 		"accent": Color(1.0, 0.82, 0.40, 1.0), "border": Color(0.80, 0.90, 1.0, 0.62), "text": Color(0.92, 0.96, 1.0, 1.0),
 		"browser_bg": Color(0.055, 0.175, 0.35, 1.0), "sidebar_bg": Color(0.07, 0.21, 0.40, 0.92), "panel_bg": Color(0.06, 0.19, 0.375, 0.72), "card_bg": Color(0.10, 0.27, 0.49, 0.95)
 	},
-	"clay": {
-		"name": "Soft Clay", "is_light": true, "whimsy": "charm", "charm": "Cozy/Cat",
-		"default_icon_set": "lucide_bold", "default_font": "rounded", "icon_hex": "#4a3b5c",
-		"hud_radius": 20, "btn_radius": 13, "tab_radius": 14, "border_w": 0, "btn_style": "chunky", "pattern": "bubbles", "bar": "bubbles",
-		"shadow_size": 9, "shadow_offset": Vector2(0, 5), "shadow_color": Color(0.42, 0.28, 0.52, 0.22),
-		"hud_bg": Color(0.975, 0.945, 0.985, 1.0), "docked_bg": Color(0.965, 0.93, 0.975, 1.0),
-		"tab_bg": Color(0.90, 0.85, 0.94, 1.0), "tab_active_bg": Color(1.0, 0.99, 1.0, 1.0), "tab_inactive_bg": Color(0.87, 0.81, 0.915, 1.0),
-		"btn_bg": Color(0.93, 0.88, 0.955, 1.0), "btn_hover": Color(0.985, 0.87, 0.90, 1.0),
-		"accent": Color(0.96, 0.42, 0.52, 1.0), "border": Color(0.55, 0.42, 0.65, 0.22), "text": Color(0.27, 0.21, 0.35, 1.0),
-		"browser_bg": Color(0.92, 0.87, 0.95, 1.0), "sidebar_bg": Color(0.975, 0.945, 0.985, 1.0), "panel_bg": Color(0.95, 0.91, 0.97, 0.9), "card_bg": Color(1.0, 0.99, 1.0, 1.0)
-	},
+
 	"paper": {
 		"name": "Paper & Ink", "is_light": true, "whimsy": "charm", "charm": "Arrows/Loop arrow",
 		"default_icon_set": "lucide", "default_font": "hand", "icon_hex": "#2b2b35",
@@ -70,7 +60,7 @@ const DEFS := {
 	},
 	"desktop": {
 		"name": "Classic Desktop", "is_light": true, "whimsy": "charm", "charm": "Planner/Calendar",
-		"default_icon_set": "silk", "default_font": "galmuri11", "icon_hex": "#2b2b2b",
+		"default_icon_set": "pixel_color", "default_font": "galmuri11", "icon_hex": "#2b2b2b",
 		"hud_radius": 0, "btn_radius": 0, "tab_radius": 0, "border_w": 2, "btn_style": "raised", "pattern": "weave", "bar": "title", "surface": "bevel", "tab_style": "folder",
 		"shadow_size": 0, "shadow_offset": Vector2.ZERO, "shadow_color": Color(0, 0, 0, 0),
 		"hud_bg": Color(0.765, 0.765, 0.765, 1.0), "docked_bg": Color(0.765, 0.765, 0.765, 1.0),
@@ -112,14 +102,7 @@ const VARIANTS := {
 		"accent": Color(0.86, 0.30, 0.16, 1.0), "border": Color(0.08, 0.27, 0.52, 0.7), "text": Color(0.06, 0.21, 0.42, 1.0),
 		"browser_bg": Color(0.905, 0.94, 0.985, 1.0), "sidebar_bg": Color(0.97, 0.982, 1.0, 0.92), "panel_bg": Color(0.94, 0.962, 0.99, 0.72), "card_bg": Color(1.0, 1.0, 1.0, 1.0)
 	},
-	"clay": {
-		"is_light": false, "icon_hex": "#f6e9ff", "shadow_color": Color(0.03, 0.01, 0.06, 0.45),
-		"hud_bg": Color(0.215, 0.17, 0.275, 1.0), "docked_bg": Color(0.195, 0.155, 0.255, 1.0),
-		"tab_bg": Color(0.145, 0.11, 0.19, 1.0), "tab_active_bg": Color(0.35, 0.27, 0.44, 1.0), "tab_inactive_bg": Color(0.225, 0.175, 0.285, 1.0),
-		"btn_bg": Color(0.29, 0.23, 0.365, 1.0), "btn_hover": Color(0.40, 0.29, 0.44, 1.0),
-		"accent": Color(1.0, 0.52, 0.60, 1.0), "border": Color(0.85, 0.72, 1.0, 0.18), "text": Color(0.965, 0.93, 0.99, 1.0),
-		"browser_bg": Color(0.145, 0.11, 0.19, 1.0), "sidebar_bg": Color(0.215, 0.17, 0.275, 1.0), "panel_bg": Color(0.175, 0.135, 0.225, 0.9), "card_bg": Color(0.27, 0.215, 0.34, 1.0)
-	},
+
 	"paper": {
 		"name": "Chalkboard", "is_light": false, "icon_hex": "#f2f0e6", "shadow_color": Color(0, 0, 0, 0.35),
 		"hud_bg": Color(0.155, 0.225, 0.20, 1.0), "docked_bg": Color(0.14, 0.21, 0.185, 1.0),

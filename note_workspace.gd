@@ -58,10 +58,17 @@ var _recent_tab_idx: int = -1
 
 # Layout & Navigation Nodes
 var tab_panel: PanelContainer
-var tab_bar_row: HBoxContainer
-var tab_center_box: HBoxContainer
+var tab_bar_row: BoxContainer
+var tab_center_box: BoxContainer
 var tab_scroll: ScrollContainer
-var tab_strip: HBoxContainer
+var tab_strip: BoxContainer
+## Where the theme puts the tabs: top, bottom, left or right
+var tabs_at := "top"
+var _root_box: BoxContainer
+var _stage: Control                       # the place for page and frame
+var _sky: ColorRect
+var _page_fx: ColorRect
+var _page_edge: Control                   # corners of the page and what hangs over it
 var btn_new_tab: Button
 var _top_menus_docked := false
 var _single_tab_chip: PanelContainer
@@ -289,7 +296,7 @@ var lbl_pan_decay_val: Label
 var _font_cache: Dictionary = {}
 
 # Those with "-" are headings in the list.
-const UI_FONT_IDS := ["-Sans", "default", "inter", "jakarta", "outfit", "poppins", "sora", "grotesk", "bricolage", "chakra", "-Easy to Read", "readable", "lexend", "-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "fraunces", "-Monospace", "mono", "jetbrains", "geist_mono", "typewriter", "-Handwriting", "hand", "comic", "mali", "delius", "-Pixel, Small to Large", "tiny5", "galmuri7", "monocraft", "departure", "galmuri9", "pixel", "jersey", "galmuri11", "galmuri11b", "jersey15", "geist_pixel"]
+const UI_FONT_IDS := ["-Sans", "default", "inter", "jakarta", "outfit", "poppins", "sora", "grotesk", "bricolage", "chakra", "saira", "-Easy to Read", "readable", "lexend", "-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "fraunces", "-Monospace", "mono", "jetbrains", "geist_mono", "typewriter", "-Handwriting", "hand", "comic", "mali", "delius", "-Pixel, Small to Large", "tiny5", "galmuri7", "monocraft", "departure", "jersey", "galmuri11", "galmuri11b"]
 const UI_FONT_NAMES := {
 	"default": "System Sans",
 	"inter": "Inter",
@@ -320,13 +327,10 @@ const UI_FONT_NAMES := {
 	"galmuri7": "Galmuri 7",
 	"monocraft": "Monocraft",
 	"departure": "Departure Mono",
-	"galmuri9": "Galmuri 9",
-	"pixel": "VT323",
+	"saira": "Saira",
 	"jersey": "Jersey 10",
 	"galmuri11": "Galmuri 11",
-	"galmuri11b": "Galmuri 11 Bold",
-	"jersey15": "Jersey 15",
-	"geist_pixel": "Geist Pixel"
+	"galmuri11b": "Galmuri 11 Bold"
 }
 const UI_FONT_PATHS := {
 	"inter": "res://fonts/Inter.ttf",
@@ -357,26 +361,29 @@ const UI_FONT_PATHS := {
 	"galmuri7": "res://fonts/Galmuri7.ttf",
 	"monocraft": "res://fonts/Monocraft.ttf",
 	"departure": "res://fonts/DepartureMono.otf",
-	"galmuri9": "res://fonts/Galmuri9.ttf",
-	"pixel": "res://fonts/VT323.ttf",
+	"saira": "res://fonts/Saira.ttf",
 	"jersey": "res://fonts/Jersey10.ttf",
 	"galmuri11": "res://fonts/Galmuri11.ttf",
-	"galmuri11b": "res://fonts/Galmuri11Bold.ttf",
-	"jersey15": "res://fonts/Jersey15.ttf",
-	"geist_pixel": "res://fonts/GeistPixel.ttf"
+	"galmuri11b": "res://fonts/Galmuri11Bold.ttf"
 }
 
 const UiThemes := preload("res://ui_themes.gd")
-const UI_THEME_IDS := ["midnight", "brutalist", "cassette", "retro_8bitdo", "pixel_cute", "terminal", "cyberpunk", "matcha", "nord", "blueprint", "clay", "paper", "comic", "desktop", "eink", "aurora",
-	"sprite", "pocket", "arcade", "blocks", "cafe", "deck", "matrix", "office", "cutting", "edition", "report", "story", "candy", "hangar", "poster", "board"]
+const Stage := preload("res://theme_stage.gd")
+const PageEffects := preload("res://page_effects.gd")
+const UI_THEME_IDS := ["midnight", "eink", "nord", "aurora", "matcha", "brutalist", "paper", "edition", "blueprint", "comic", "poster", "moebius",
+	"story", "candy", "office", "cutting", "future", "matrix", "cassette", "cyberpunk",
+	"sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]
 ## How the settings sort them
 const UI_THEME_GROUPS := [
-	["", ["midnight", "eink", "nord", "aurora", "matcha", "clay", "brutalist"]],
-	["Paper and Print", ["paper", "edition", "report", "blueprint", "comic", "poster"]],
-	["Playful", ["story", "candy", "board"]],
-	["Work and Machines", ["office", "cutting", "hangar", "matrix", "cassette", "cyberpunk"]],
+	["", ["midnight", "eink", "nord", "aurora", "matcha", "brutalist"]],
+	["Paper and Print", ["paper", "edition", "blueprint", "comic", "moebius", "poster"]],
+	["Playful", ["story", "candy"]],
+	["Work and Machines", ["office", "cutting", "future", "matrix", "cassette", "cyberpunk"]],
 	["Pixel", ["sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]]
 ]
+## Themes and fonts that are no longer there, and what comes closest
+const GONE_THEMES := {"clay": "candy", "report": "paper", "board": "midnight", "hangar": "future"}
+const GONE_FONTS := {"galmuri9": "galmuri11", "pixel": "departure", "jersey15": "jersey", "geist_pixel": "geist_mono"}
 const UI_THEME_DEFS := {
 	"midnight": {
 		"name": "Midnight Slate",
@@ -506,7 +513,7 @@ const UI_THEME_DEFS := {
 		"is_light": true,
 		"whimsy": "pixel_forest",
 		"default_icon_set": "pixel_color",
-		"default_font": "galmuri9",
+		"default_font": "galmuri11",
 		"icon_hex": "#1d3826",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -538,7 +545,7 @@ const UI_THEME_DEFS := {
 		"is_light": false,
 		"whimsy": "terminal",
 		"default_icon_set": "pixel",
-		"default_font": "pixel",
+		"default_font": "departure",
 		"icon_hex": "#4ade80",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -1369,6 +1376,11 @@ func _get_default_settings() -> Dictionary:
 		"thin_outlines": true,
 		"ui_theme": "midnight",
 		"ui_dark_mode": true,
+		"theme_layout": true,
+		"theme_controls": true,
+		"theme_frame": 1.0,
+		"page_effect": "theme",
+		"page_effect_much": 1.0,
 		"icon_set": "lucide",
 		"ui_font": "default",
 		"theme_decorations": true,
@@ -1633,15 +1645,20 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 			else:
-				if not _tab_bar_scrolling and absf(gpos.x - _tab_drag_start.x) > 12.0:
+				var ax := 0 if tabs_at in ["top", "bottom"] else 1
+				if not _tab_bar_scrolling and absf(gpos[ax] - _tab_drag_start[ax]) > 12.0:
 					if _tab_hold_timer != null:
 						_tab_hold_timer.stop()
 					_tab_bar_scrolling = true
-				elif not _tab_bar_scrolling and absf(gpos.y - _tab_drag_start.y) > 12.0:
+				elif not _tab_bar_scrolling and absf(gpos[1 - ax] - _tab_drag_start[1 - ax]) > 12.0:
 					if _tab_hold_timer != null:
 						_tab_hold_timer.stop()
 				if _tab_bar_scrolling and tab_scroll != null:
-					tab_scroll.scroll_horizontal = maxi(0, _tab_bar_scroll_start_val - roundi(gpos.x - _tab_drag_start.x))
+					var to := maxi(0, _tab_bar_scroll_start_val - roundi(gpos[ax] - _tab_drag_start[ax]))
+					if ax == 0:
+						tab_scroll.scroll_horizontal = to
+					else:
+						tab_scroll.scroll_vertical = to
 					get_viewport().set_input_as_handled()
 					return
 		elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
@@ -1840,6 +1857,16 @@ func _update_safe_area_top_padding() -> void:
 			pad_bot = clampf(box.shadow_offset.y + box.shadow_size * (1.0 if box.shadow_size <= 2 else 0.4), pad_bot, 12.0)
 	pad_top += maxf(0.0, Tuning.ui_tab_top)
 	pad_bot = maxf(0.0, pad_bot + Tuning.ui_tab_room)
+	if tabs_at == "bottom":
+		var at_page := pad_bot
+		pad_bot = maxf(2.0, pad_top - _top_safe_inset()) + _bottom_safe_inset()
+		pad_top = at_page
+	elif tabs_at != "top":
+		pad_top = 10.0 + _top_safe_inset()
+		pad_bot = 10.0 + _bottom_safe_inset()
+	var across := 8.0 if tabs_at in ["top", "bottom"] else 12.0
+	_tab_panel_style.content_margin_left = across
+	_tab_panel_style.content_margin_right = across
 	if not is_equal_approx(_tab_panel_style.content_margin_top, pad_top):
 		_tab_panel_style.content_margin_top = pad_top
 	if not is_equal_approx(_tab_panel_style.content_margin_bottom, pad_bot):
@@ -2738,10 +2765,17 @@ func _make_hud_style(radius: int = 10, pad_h: int = 8, pad_v: int = 6) -> StyleB
 # ---------------------------------------------------------------- Setup UI
 
 func _setup_ui() -> void:
-	var vbox := VBoxContainer.new()
+	_sky = ColorRect.new()
+	_sky.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_sky.visible = false
+	add_child(_sky)
+	var vbox := BoxContainer.new()
+	vbox.vertical = true
 	vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	vbox.add_theme_constant_override("separation", 0)
 	add_child(vbox)
+	_root_box = vbox
 
 	# --- Slim Custom Tab Bar (Supports N open notes, Rename, Close X, Drag to Split) ---
 	tab_panel = PanelContainer.new()
@@ -2753,16 +2787,21 @@ func _setup_ui() -> void:
 	tp_style.content_margin_bottom = 4
 	_tab_panel_style = tp_style
 	tab_panel.add_theme_stylebox_override("panel", tp_style)
-	tab_panel.draw.connect(func(): UiThemes.paint_bar(tab_panel, _get_active_theme_def()))
+	tab_panel.draw.connect(func():
+		if tabs_at == "top":
+			UiThemes.paint_bar(tab_panel, _get_active_theme_def())
+		elif bool(workspace_settings.get("theme_decorations", true)):
+			Stage.paint_rail(tab_panel, _get_active_theme_def(), tabs_at)
+	)
 	tab_panel.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	vbox.add_child(tab_panel)
 
-	tab_bar_row = HBoxContainer.new()
+	tab_bar_row = BoxContainer.new()
 	tab_bar_row.add_theme_constant_override("separation", 8)
 	tab_bar_row.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, false))
 	tab_panel.add_child(tab_bar_row)
 
-	tab_center_box = HBoxContainer.new()
+	tab_center_box = BoxContainer.new()
 	tab_center_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_center_box.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tab_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -2779,10 +2818,10 @@ func _setup_ui() -> void:
 	tab_scroll.custom_minimum_size = Vector2(0, _get_tab_scroll_height())
 	tab_scroll.gui_input.connect(func(ev: InputEvent): _on_tabbar_empty_gui_input(ev, true))
 	# Only cut off at the sides, and there a little late: shadows and outlines may reach into the space above and below.
-	tab_scroll.draw.connect(func(): RenderingServer.canvas_item_set_custom_rect(tab_scroll.get_canvas_item(), true, Rect2(-6.0, -24.0, tab_scroll.size.x + 12.0, tab_scroll.size.y + 48.0)))
+	tab_scroll.draw.connect(func(): RenderingServer.canvas_item_set_custom_rect(tab_scroll.get_canvas_item(), true, Rect2(-6.0, -24.0, tab_scroll.size.x + 12.0, tab_scroll.size.y + 48.0) if tabs_at in ["top", "bottom"] else Rect2(-16.0, -4.0, tab_scroll.size.x + 32.0, tab_scroll.size.y + 8.0)))
 	tab_center_box.add_child(tab_scroll)
 
-	tab_strip = HBoxContainer.new()
+	tab_strip = BoxContainer.new()
 	tab_strip.add_theme_constant_override("separation", 8)
 	tab_strip.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tab_scroll.add_child(tab_strip)
@@ -2840,12 +2879,18 @@ func _setup_ui() -> void:
 	add_child(_tab_drop_indicator)
 
 	# --- Canvas Area + Floating HUD Overlay ---
+	_stage = Control.new()
+	_stage.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_stage.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_stage.clip_contents = true
+	_stage.draw.connect(func(): Stage.paint_frame(_stage, _get_active_theme_def(), Rect2(canvas_area.position, canvas_area.size)))
+	_stage.resized.connect(_layout_stage)
+	_stage.gui_input.connect(_on_frame_input)
+	vbox.add_child(_stage)
 	canvas_area = Control.new()
-	canvas_area.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	canvas_area.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	canvas_area.clip_contents = true
 	canvas_area.resized.connect(_on_canvas_area_resized)
-	vbox.add_child(canvas_area)
+	_stage.add_child(canvas_area)
 
 	split_container = SplitContainer.new()
 	split_container.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -2853,6 +2898,18 @@ func _setup_ui() -> void:
 	split_container.dragged.connect(_on_split_dragged)
 	split_container.drag_ended.connect(_on_split_drag_ended)
 	canvas_area.add_child(split_container)
+	_page_fx = ColorRect.new()
+	_page_fx.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_page_fx.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_page_fx.visible = false
+	_page_fx.resized.connect(func(): PageEffects.fit(_page_fx))
+	canvas_area.add_child(_page_fx)
+	_page_edge = Control.new()
+	_page_edge.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_page_edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_page_edge.draw.connect(_draw_page_edge)
+	canvas_area.add_child(_page_edge)
+	PageEffects.on_pause = _sync_page_effect
 	split_container.sort_children.connect(func(): _place_split_grip.call_deferred())
 	split_container.resized.connect(func():
 		if _split_part > 0.0 and current_mode == ViewMode.SPLIT and not _split_dragging:
@@ -6839,6 +6896,15 @@ func _update_top_menus_docking() -> void:
 	if tab_panel == null or tab_bar_row == null or tab_center_box == null or canvas_area == null or top_left_menu == null or top_right_menu == null:
 		return
 	var single_tab := _is_single_tab_hidden()
+	if tabs_at in ["left", "right"]:
+		_dock_top_menus(not single_tab)
+		tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		# As high as the tabs, so that + stands right below them.
+		tab_scroll.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+		var used := top_left_menu.get_combined_minimum_size().y + top_right_menu.get_combined_minimum_size().y + btn_new_tab.get_combined_minimum_size().y
+		tab_scroll.custom_minimum_size = Vector2(0, minf(tab_strip.get_combined_minimum_size().y + 4.0, maxf(40.0, _root_box.size.y - used - 70.0 - _top_safe_inset())))
+		tab_center_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+		return
 	var bar_w := (tab_panel.size.x if tab_panel.size.x > 120.0 else size.x) - 16.0
 	if bar_w <= 1.0:
 		bar_w = canvas_area.size.x - 16.0
@@ -6854,6 +6920,14 @@ func _update_top_menus_docking() -> void:
 	if single_tab:
 		should_dock = false
 
+	_dock_top_menus(should_dock)
+	if _top_menus_docked:
+		var max_scroll_w := maxf(40.0, bar_w - left_w - right_w - new_btn_w - 32.0)
+		tab_scroll.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), _get_tab_scroll_height())
+
+
+func _dock_top_menus(should_dock: bool) -> void:
 	if should_dock != _top_menus_docked:
 		_top_menus_docked = should_dock
 		if should_dock:
@@ -6873,20 +6947,15 @@ func _update_top_menus_docking() -> void:
 			_detach_node(top_left_menu)
 			_detach_node(top_right_menu)
 			canvas_area.add_child(top_left_menu)
-			canvas_area.move_child(top_left_menu, mini(1, canvas_area.get_child_count() - 1))
+			canvas_area.move_child(top_left_menu, mini(3, canvas_area.get_child_count() - 1))
 			canvas_area.add_child(top_right_menu)
-			canvas_area.move_child(top_right_menu, mini(2, canvas_area.get_child_count() - 1))
+			canvas_area.move_child(top_right_menu, mini(4, canvas_area.get_child_count() - 1))
 			if _top_menu_style_floating != null:
 				top_left_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
 				top_right_menu.add_theme_stylebox_override("panel", _top_menu_style_floating)
 			tab_center_box.alignment = BoxContainer.ALIGNMENT_BEGIN
 			tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			tab_scroll.custom_minimum_size = Vector2(0, _get_tab_scroll_height())
-
-	if _top_menus_docked:
-		var max_scroll_w := maxf(40.0, bar_w - left_w - right_w - new_btn_w - 32.0)
-		tab_scroll.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-		tab_scroll.custom_minimum_size = Vector2(minf(strip_w + 4.0, max_scroll_w), _get_tab_scroll_height())
 
 
 func _top_safe_inset() -> float:
@@ -6927,7 +6996,9 @@ func _get_active_theme_def() -> Dictionary:
 	var hex := own_themes.accent()
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
-	var key := "%s:%d:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, Tuning.version]
+	var staged := bool(workspace_settings.get("theme_layout", true))
+	var knobs := bool(workspace_settings.get("theme_controls", true))
+	var key := "%s:%d:%s:%s:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, staged, knobs, Tuning.version]
 	if _cached_theme_key != key or _cached_theme_def.is_empty():
 		_cached_theme_key = key
 		_cached_theme_def = UiThemes.with_accent(_theme_variant(tid, dark), hex)
@@ -6939,6 +7010,19 @@ func _get_active_theme_def() -> Dictionary:
 			_cached_theme_def = _cached_theme_def.duplicate()
 			_cached_theme_def.erase("tab_style")
 		_cached_theme_def = UiThemes.tuned(_cached_theme_def)
+		var look := Stage.of(tid).duplicate()
+		if not staged:
+			for k in ["tabs", "frame", "room", "round", "cut", "sky"]:
+				look.erase(k)
+		elif not decor:
+			for k in ["frame", "room", "round", "cut", "sky"]:
+				look.erase(k)
+		if not knobs:
+			look.erase("knob")
+		if look.has("cut"):
+			look["page_cut"] = look["cut"]
+			look.erase("cut")
+		_cached_theme_def.merge(look, true)
 	return _cached_theme_def
 
 
@@ -9127,6 +9211,7 @@ func _apply_global_setting(key: String, val) -> void:
 			"vertical_scroll_lock_angle": c.vertical_scroll_lock_angle = float(val)
 			"dark_mode":
 				c.set_dark_mode(bool(val))
+				_sync_page_effect.call_deferred()
 				_sync_ios_status_bar()
 			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
@@ -9321,6 +9406,7 @@ func _set_pdf_quality_level(q_val: int) -> void:
 
 
 func _choose_theme(tid: String) -> void:
+	_dock_for_theme(tid)
 	var from_own := str(workspace_settings.get("own_theme", "")) != ""
 	own_themes.leave()
 	workspace_settings["ui_theme"] = tid
@@ -9674,6 +9760,7 @@ func _detect_performance_preset() -> int:
 
 
 func _load_ui_font(font_id: String) -> Font:
+	font_id = GONE_FONTS.get(font_id, font_id)
 	if not UI_FONT_PATHS.has(font_id):
 		font_id = "default"
 	if _font_cache.has(font_id):
@@ -10334,7 +10421,7 @@ func _apply_ui_theme_and_icons() -> void:
 		_toolbox_style_docked.bg_color = pal["docked_bg"]
 		_toolbox_style_docked.border_color = border_col
 	if _tab_panel_style != null:
-		_tab_panel_style.bg_color = pal["tab_bg"]
+		_tab_panel_style.bg_color = Color(pal["tab_bg"], 0.0) if pal.has("sky") else pal["tab_bg"]
 		tab_panel.queue_redraw()
 	_give_surface(floating_toolbox, true)
 	for n in canvas_area.get_children():
@@ -10354,6 +10441,9 @@ func _apply_ui_theme_and_icons() -> void:
 	for c in canvases:
 		if is_instance_valid(c):
 			c.apply_ui_theme(pal, false)
+	_layout_stage()
+	_layout_stage.call_deferred()
+	_sync_page_effect()
 	if not canvases.is_empty():
 		_rebuild_tabs_ui()
 	for prev in size_preset_previews:
@@ -10417,6 +10507,7 @@ func _make_title_block(pal: Dictionary) -> GridContainer:
 
 
 func _sync_title_block() -> void:
+	_note_for_frame()
 	if _title_block == null or not is_instance_valid(_title_block):
 		return
 	var c := get_active_canvas()
@@ -11114,6 +11205,169 @@ func _relayout_toolbar() -> void:
 	_sync_toolbar()
 
 
+# Some themes have a place of their own for the toolbar. Afterwards it goes back to where it was.
+func _dock_for_theme(tid: String) -> void:
+	var want := str(Stage.of(tid).get("dock", "")) if bool(workspace_settings.get("theme_layout", true)) else ""
+	var kept: Variant = workspace_settings.get("dock_before")
+	if want == "":
+		if kept is Dictionary:
+			_toolbox_dock_edge = str(kept.get("edge", ""))
+			toolbox_vertical = bool(kept.get("vertical", false))
+			_toolbox_has_custom_pos = bool(kept.get("custom", false))
+			workspace_settings.erase("dock_before")
+			_relayout_toolbar()
+		return
+	if not (kept is Dictionary):
+		workspace_settings["dock_before"] = {"edge": _toolbox_dock_edge, "vertical": toolbox_vertical, "custom": _toolbox_has_custom_pos}
+	if _toolbox_dock_edge != want:
+		_toolbox_dock_edge = want
+		toolbox_vertical = want in ["left", "right"]
+		_relayout_toolbar()
+
+
+# ---------------------------------------------------------------- Tabs, frame and page as the theme has them
+
+func _place_tabs() -> void:
+	if _root_box == null or _stage == null:
+		return
+	var want := str(_get_active_theme_def().get("tabs", "top"))
+	# Beside the page only where there is room.
+	if want in ["left", "right"] and (size.x < 900.0 or size.y < 460.0):
+		want = "top"
+	var side := want in ["left", "right"]
+	tab_panel.custom_minimum_size.x = (204.0 if UiIcons.touch_ui() else 190.0) if side else 0.0
+	if want == tabs_at:
+		return
+	tabs_at = want
+	_root_box.vertical = not side
+	_root_box.move_child(tab_panel, 0 if want in ["top", "left"] else 1)
+	for b: BoxContainer in [tab_bar_row, tab_center_box, tab_strip]:
+		b.vertical = side
+	tab_bar_row.add_theme_constant_override("separation", 8 if not side else 12)
+	tab_center_box.size_flags_vertical = Control.SIZE_EXPAND_FILL if side else Control.SIZE_SHRINK_CENTER
+	tab_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL if side else Control.SIZE_SHRINK_CENTER
+	tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER if side else ScrollContainer.SCROLL_MODE_DISABLED
+	tab_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED if side else ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	tab_strip.size_flags_horizontal = Control.SIZE_EXPAND_FILL if side else Control.SIZE_FILL
+	btn_new_tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL if side else Control.SIZE_FILL
+	tab_scroll.scroll_horizontal = 0
+	tab_scroll.scroll_vertical = 0
+	for m: Control in [top_left_menu, top_right_menu]:
+		if m != null:
+			m.size_flags_horizontal = Control.SIZE_SHRINK_CENTER if side else Control.SIZE_FILL
+	_rebuild_tabs_ui()
+
+
+func _bottom_safe_inset() -> float:
+	if OS.get_name() != "iOS":
+		return 0.0
+	var win := get_window()
+	var sf := win.content_scale_factor if win != null else 1.0
+	var a := DisplayServer.get_display_safe_area()
+	return clampf(float(DisplayServer.screen_get_size().y - a.end.y) / maxf(1.0, sf), 0.0, 24.0)
+
+
+func _layout_stage() -> void:
+	if _stage == null or canvas_area == null:
+		return
+	_place_tabs()
+	var pal := _get_active_theme_def()
+	var m := Stage.room(pal, _stage.size, float(workspace_settings.get("theme_frame", 1.0)))
+	# With the tabs elsewhere, nothing keeps the page away from the clock of the device.
+	if tabs_at != "top" and not _is_single_tab_hidden():
+		m[1] = maxf(m[1], _top_safe_inset())
+	canvas_area.position = Vector2(m[0], m[1])
+	canvas_area.size = (_stage.size - Vector2(m[0] + m[2], m[1] + m[3])).max(Vector2(1, 1))
+	var sky := str(pal.get("sky", ""))
+	_sky.visible = sky != ""
+	if sky != "":
+		_sky.material = Stage.sky_material(sky, bool(pal.get("is_light", false)), size, Vector2.ZERO)
+		_page_edge.material = Stage.sky_material(sky, bool(pal.get("is_light", false)), size, canvas_area.global_position - global_position)
+	else:
+		_page_edge.material = null
+	_note_for_frame()
+	_page_edge.queue_redraw()
+	tab_panel.queue_redraw()
+	PageEffects.fit.call_deferred(_page_fx)
+
+
+# Some frames have parts that work: colors, frames of the film, the buttons of the console.
+func _on_frame_input(ev: InputEvent) -> void:
+	if not (ev is InputEventMouse):
+		return
+	var hit: Array = []
+	for h: Array in Stage.hits:
+		if (h[0] as Rect2).has_point(ev.position):
+			hit = h
+	if ev is InputEventMouseMotion:
+		_stage.tooltip_text = "" if hit.is_empty() else str(hit[2])
+		_stage.mouse_default_cursor_shape = Control.CURSOR_ARROW if hit.is_empty() else Control.CURSOR_POINTING_HAND
+	elif ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed and not hit.is_empty():
+		_frame_action(str(hit[1]))
+		_stage.accept_event()
+
+
+func _frame_action(what: String) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var at := canvases.find(c)
+	var arg := what.get_slice(":", 1)
+	match what.get_slice(":", 0):
+		"color": _on_color_picked(Color.html(arg), c)
+		"tab": _activate_tab(clampi(int(arg), 0, canvases.size() - 1))
+		"first": _activate_tab(0)
+		"last": _activate_tab(canvases.size() - 1)
+		"prev": _activate_tab(posmod(at - 1, canvases.size()))
+		"next": _activate_tab(posmod(at + 1, canvases.size()))
+		"undo": btn_undo.pressed.emit()
+		"redo": btn_redo.pressed.emit()
+		"pan": c.pan_by_pixels(Vector2(float(arg.get_slice(",", 0)), float(arg.get_slice(",", 1))))
+		"browse": btn_back_notes.pressed.emit()
+		"settings": _toggle_settings_popup()
+		"home": _assist.back_to_content_requested.emit()
+		"save": c.save_notes(true)
+	Motion.buzz(8)
+
+
+func _draw_page_edge() -> void:
+	var pal := _get_active_theme_def()
+	if canvas_area.size == _stage.size:
+		return
+	if not pal.has("sky"):
+		Stage.paint_front(_page_edge, pal)
+	var rad := float(pal.get("round", 0)) * clampf(Tuning.ui_round, 0.0, 1.3)
+	if rad >= 1.0:
+		Stage.corners(_page_edge, _page_edge.size, rad, bool(pal.get("page_cut", false)), Stage.ground(pal))
+
+
+# What the frame says about the open note
+func _note_for_frame() -> void:
+	var c := get_active_canvas()
+	if c != null and _stage != null:
+		var d := Time.get_date_dict_from_system()
+		var months := ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+		Stage.info = {"name": c.current_note, "at": canvases.find(c) + 1, "count": canvases.size(), "date": "%d %s %d" % [d["day"], months[int(d["month"]) - 1], d["year"]]}
+		_stage.queue_redraw()
+
+
+## What lies over the page: that of the theme, another one or none.
+func _sync_page_effect() -> void:
+	if _page_fx == null:
+		return
+	var tid := str(workspace_settings.get("ui_theme", "midnight"))
+	var kind := str(workspace_settings.get("page_effect", "theme"))
+	if kind == "theme":
+		# Very slow devices do without, unless one is chosen.
+		kind = str(Stage.of(tid).get("fx", "")) if _cached_tier() > 0 else ""
+	var c := get_active_canvas()
+	var pal := _get_active_theme_def()
+	if PageEffects.paused or c == null:
+		kind = ""
+	PageEffects.set_up(_page_fx, kind, bool(pal.get("is_light", false)), c != null and c.dark_mode, float(workspace_settings.get("page_effect_much", 1.0)))
+
+
 # From the buttons in its window: to an edge, or "" to float in its usual place.
 func _put_toolbar_at(edge: String) -> void:
 	if edge == "flip":
@@ -11294,7 +11548,7 @@ func _on_tabbar_empty_gui_input(ev: InputEvent, allow_scroll: bool) -> void:
 					_tab_drag_idx = -2
 					_tab_drag_start = _tabbar_hold_pos
 					_tab_bar_scroll_start_x = _tab_drag_start.x
-					_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal
+					_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal if tabs_at in ["top", "bottom"] else tab_scroll.scroll_vertical
 					_tab_bar_scrolling = true
 			else:
 				if _tabbar_hold_timer != null:
@@ -13975,7 +14229,7 @@ func _rebuild_tabs_ui() -> void:
 	_update_safe_area_top_padding()
 	var sc_h := _get_tab_scroll_height()
 	if tab_scroll != null:
-		tab_scroll.custom_minimum_size.y = sc_h
+		tab_scroll.custom_minimum_size.y = sc_h if tabs_at in ["top", "bottom"] else 0.0
 	if tab_strip != null:
 		tab_strip.add_theme_constant_override("separation", roundi(Tuning.ui_tab_gap))
 	if btn_new_tab != null:
@@ -14000,7 +14254,8 @@ func _rebuild_tabs_ui() -> void:
 		_add_sel_outline_slot.custom_minimum_size = top_btn_sz
 	if edit_pdf_page != null:
 		edit_pdf_page.custom_minimum_size.y = 22.0 if compact_tabs else 26.0
-	var show_ren_btn := bool(workspace_settings.get("tab_show_rename_btn", true))
+	# Beside the page there is little room, and a double tap renames as well.
+	var show_ren_btn := bool(workspace_settings.get("tab_show_rename_btn", true)) and tabs_at in ["top", "bottom"]
 	var show_cls_btn := bool(workspace_settings.get("tab_show_close_btn", true))
 	var tab_font_sz := maxi(8, roundi(Tuning.ui_tab_text) - (2 if compact_tabs else 0))
 	var tab_icon_px := 13.0 if compact_tabs else 15.0
@@ -14020,10 +14275,18 @@ func _rebuild_tabs_ui() -> void:
 		var pal := _get_active_theme_def()
 		var ps := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		UiThemes.shape_tab(ps, pal, "open" if is_active else ("side" if is_left or is_right else ""))
+		Stage.turn(ps, tabs_at)
 		if is_active:
 			pill.draw.connect(func(): UiThemes.paint_tab(pill, pal))
 		if str(pal.get("tab_style", "")) == "folder":
-			pill.size_flags_vertical = Control.SIZE_SHRINK_END
+			pill.size_flags_vertical = Control.SIZE_SHRINK_END if tabs_at == "top" else Control.SIZE_SHRINK_BEGIN
+			if tabs_at == "left":
+				ps.expand_margin_right += 12.0
+			elif tabs_at == "right":
+				ps.expand_margin_left += 12.0
+		if tabs_at in ["left", "right"]:
+			pill.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+			pill.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		ps.content_margin_left = 8 if compact_tabs else 14
 		ps.content_margin_right = 5 if compact_tabs else 8
 		var tab_v := maxf(0.0, (2.0 if compact_tabs else 6.0) + Tuning.ui_tab_h * 0.5)
@@ -14068,6 +14331,11 @@ func _rebuild_tabs_ui() -> void:
 				lbl_t.custom_minimum_size.x = minf(110.0, lbl_t.get_theme_font("font").get_string_size(c.current_note, HORIZONTAL_ALIGNMENT_LEFT, -1, tab_font_sz).x + 2.0)
 				lbl_t.clip_text = true
 				lbl_t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			if tabs_at in ["left", "right"]:
+				lbl_t.custom_minimum_size.x = 20.0
+				lbl_t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				lbl_t.clip_text = true
+				lbl_t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 			lbl_t.modulate = Color.WHITE if (is_active or is_left or is_right) else Color(1.0, 1.0, 1.0, 0.72)
 			hb.add_child(lbl_t)
 
@@ -14109,7 +14377,7 @@ func _rebuild_tabs_ui() -> void:
 					_tab_dragging = false
 					_tab_bar_scrolling = false
 					_tab_bar_scroll_start_x = _tab_drag_start.x
-					_tab_bar_scroll_start_val = tab_scroll.scroll_horizontal if tab_scroll != null else 0
+					_tab_bar_scroll_start_val = 0 if tab_scroll == null else (tab_scroll.scroll_horizontal if tabs_at in ["top", "bottom"] else tab_scroll.scroll_vertical)
 					_tab_drop_zone = ""
 					_tab_reorder_target_idx = -1
 					if _tab_hold_timer != null:
@@ -14147,6 +14415,24 @@ func _update_tab_reorder_indicator(gpos: Vector2) -> void:
 			_tab_drop_indicator.visible = false
 		return
 	var insert_i := _tab_pill_map.size()
+	if tabs_at in ["left", "right"]:
+		var y := 0.0
+		var pill_r := Rect2()
+		for i in range(_tab_pill_map.size()):
+			var p := _tab_pill_map[i]
+			if not is_instance_valid(p):
+				continue
+			pill_r = p.get_global_rect()
+			if gpos.y < pill_r.get_center().y:
+				insert_i = i
+				y = pill_r.position.y - 4.0
+				break
+			y = pill_r.end.y + 2.0
+		_tab_reorder_target_idx = insert_i
+		_tab_drop_indicator.position = Vector2(pill_r.position.x, y)
+		_tab_drop_indicator.size = Vector2(pill_r.size.x, 3.0)
+		_tab_drop_indicator.visible = true
+		return
 	var line_x := 0.0
 	var line_y := 0.0
 	var line_h := 34.0
@@ -14568,7 +14854,7 @@ func _make_split_grip() -> void:
 			_on_split_dragged(split_container.split_offset)
 	)
 	canvas_area.add_child(_split_grip)
-	canvas_area.move_child(_split_grip, split_container.get_index() + 1)
+	canvas_area.move_child(_split_grip, _page_edge.get_index() + 1)
 
 
 func _split_to(part: float) -> void:
@@ -15406,6 +15692,13 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
+		var had := str(workspace_settings.get("ui_theme", ""))
+		if GONE_THEMES.has(had):
+			workspace_settings["ui_theme"] = GONE_THEMES[had]
+			workspace_settings["icon_set"] = str(_theme_base(GONE_THEMES[had]).get("default_icon_set", "lucide"))
+			workspace_settings["ui_font"] = str(_theme_base(GONE_THEMES[had]).get("default_font", "default"))
+		var letters := str(workspace_settings.get("ui_font", "default"))
+		workspace_settings["ui_font"] = GONE_FONTS.get(letters, letters)
 		workspace_settings["tuning"] = Tuning.upgrade(workspace_settings.get("tuning"))
 		Tuning.take(workspace_settings["tuning"])
 		restyle_look.call_deferred()

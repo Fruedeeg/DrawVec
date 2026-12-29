@@ -3,6 +3,7 @@ extends RefCounted
 ## Also the laser pointer, the spotlight, tape and picking a color from the page. One per page; what is
 ## switched on is the same for all of them.
 
+const PageEffects := preload("res://page_effects.gd")
 const Brush := preload("res://ink_brush.gd")
 const Instruments := preload("res://instruments.gd")
 
@@ -728,6 +729,7 @@ func use(what: String) -> void:
 			if tool_before >= 0:
 				c._set_tool(tool_before as InkCanvas.Tool)
 	special = what
+	PageEffects.pause(what == "pick")
 	_pick_at = Vector2.INF
 	_pick_img = null
 	c.overlay.queue_redraw()

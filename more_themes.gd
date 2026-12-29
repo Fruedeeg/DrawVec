@@ -10,7 +10,7 @@ const ORDER := ["hud_bg", "docked_bg", "tab_bg", "tab_active_bg", "tab_inactive_
 
 # name, [light name, dark name] or "", icons, font, shape, light colors, dark colors, further colors light, dark
 const LIST := {
-	"sprite": ["Sprite Studio", "pixel_color", "galmuri9",
+	"sprite": ["Sprite Studio", "pixel_color", "galmuri11",
 		{"btn_style": "notch", "pixel": true, "bar": "swatches", "surface": "frame", "pattern": "checker", "border_w": 2, "tab_style": "folder", "charm": "art/brush"},
 		"d8cfc8 cbbfb8 8f7f8c f3ece4 b5a6ab efe7de ffe2b8 d9532c 3a2c3e 2f2433 7d6f80 d8cfc8 c7bbb6 f3ece4 2f2433",
 		"3b3247 342b40 221b2c 5a4b6b 2e2539 4a3f59 64557a ff9b54 120d18 f2e9f5 1f1828 342b40 2a2235 4a3f59 f2e9f5",
@@ -20,7 +20,7 @@ const LIST := {
 		"c3cf95 b8c58a 94a66b d4dfa8 a9b87c d0dba3 e2ebbd 2f5d3a 1f3a26 16291b a5b578 b8c58a aebd80 d0dba3 16291b",
 		"0e2a33 0b242c 071a21 17505c 0c2f38 123a45 1b5a67 7ff5e0 4fd0c0 b9fff2 061820 0b242c 08202a 113844 a6fbec",
 		"1f3a26 4c6b42 86a05c", "7ff5e0 2f9c93 155a63"],
-	"arcade": ["Arcade Cabinet", "pixel_color", "jersey15",
+	"arcade": ["Arcade Cabinet", "pixel_color", "jersey",
 		{"btn_style": "notch", "pixel": true, "bar": "marquee", "surface": "arcade", "pattern": "stars", "border_w": 2, "charm": "art/joystick"},
 		"fff3d9 ffe9bd ff8fb8 ffffff ffc2d6 ffffff fff07a e0218a 2a1a5e 2a1a5e 7fe3f2 fff3d9 fbe6c4 ffffff 2a1a5e",
 		"17102e 120c26 0a0618 3a1a6b 1c1238 251a49 3c2879 ff3ea5 35e0ff fff6d6 080414 120c26 0d0820 201640 fff6d6",
@@ -30,7 +30,7 @@ const LIST := {
 		"b9b6ae a9a69e 7fb2ff e6e2d6 9fc6ff cfcbc0 e9e4d3 4f9a34 2b2a28 20201e 7fb2ff b9b6ae a39f96 dcd8cb 20201e",
 		"3a3a42 303038 17171d 55555f 26262d 4a4a54 5f5f6b ff8a2b 0e0e12 f0efe9 1b1b21 303038 26262d 454550 f0efe9",
 		"6cc04a 4f9a34 8a5a35 6f4527 a3714a", "ff8a2b e0501a 3c3c46 2c2c34 52525e"],
-	"cafe": ["Pixel Café", "silk", "galmuri11",
+	"cafe": ["Pixel Café", "pixel_color", "galmuri11",
 		{"btn_style": "notch", "pixel": true, "bar": "awning", "surface": "frame", "pattern": "gingham", "border_w": 2, "charm": "art/cup"},
 		"fff6ea fdebd6 fbe3d3 fffdf8 f4d2c0 fff0de ffd9c9 c2573f 6b4230 4a2c20 f6e0cc fff3e4 fae6d2 fffaf2 4a2c20",
 		"3a2720 33211b 241611 5a3d30 3a261e 4c342a 6a4838 ffb36b 1a0f0b fdeedd 211410 33211b 2b1b16 4a3329 fdeedd",
@@ -39,11 +39,11 @@ const LIST := {
 		{"btn_style": "outline", "pixel": true, "bar": "register", "surface": "crosses", "pattern": "crosses", "border_w": 1, "tab_style": "marks", "charm": "art/rocket"},
 		"f1efe8 e9e6dd dedad0 faf8f2 d6d2c7 f8f6f0 ffe4d2 f0500a 2b2b28 1c1c1a e4e1d7 efece4 e9e6dd fbfaf6 1c1c1a",
 		"101214 0c0e10 08090b 23272b 13161a 1a1d21 2b3036 ffb000 5c6268 f0ead8 0a0c0e 0e1012 0c0e10 1a1e22 f0ead8", "", ""],
-	"matrix": ["Dot Matrix", "material", "geist_pixel",
+	"matrix": ["Dot Matrix", "material", "geist_mono",
 		{"btn_style": "pill", "bar": "dots", "surface": "dots", "pattern": "dotgrid", "border_w": 1, "hud_radius": 22, "btn_radius": 18, "tab_radius": 18, "charm": "art/smile"},
 		"ffffff f4f4f4 ebebeb ffffff e0e0e0 f0f0f0 e2e2e2 e01010 c8c8c8 0a0a0a f2f2f2 fafafa f4f4f4 ffffff 0a0a0a",
 		"0b0b0b 000000 000000 262626 121212 1b1b1b 2e2e2e ff2a2a 3a3a3a ffffff 000000 0b0b0b 060606 171717 ffffff", "", ""],
-	"office": ["Office Days", "silk", "default",
+	"office": ["Office Days", "colorful_lucide", "default",
 		{"btn_style": "menu", "bar": "sheen", "surface": "sheen", "pattern": "sky", "border_w": 1, "hud_radius": 4, "btn_radius": 2, "tab_radius": 5, "tab_style": "folder", "charm": "art/floppy", "shadow": 3},
 		"dce8fb c5d9f7 9ebef5 fdfdff bcd3f8 e3edfc ffdf9e e8851a 3a5fa8 0d2247 8fb0ea d3e2fb c5d9f7 ffffff 0d2247",
 		"3a3d42 2f3237 1c1e21 5a5f67 33363b 45494f 7a6231 ffb22e 15171a f2f2f2 232529 2f3237 2a2c30 484c53 f2f2f2", "", ""],
@@ -55,10 +55,6 @@ const LIST := {
 		{"btn_style": "bare", "bar": "rules", "surface": "press", "pattern": "newsprint", "border_w": 1, "tab_style": "line", "charm": "art/ornament"},
 		"fbf7ee f6f1e5 f1ebdc fffdf7 e9e2d0 f3ecdd ead9c0 a3261b 1d1a16 1d1a16 efe8d8 f8f3e8 f3edde fffdf7 1d1a16",
 		"16202e 121b28 0e1520 24334a 172131 1f2c40 2e405d e8b45a c9b98f f4ecd8 0f1724 141e2c 111a27 1e2b3f f4ecd8", "", ""],
-	"report": ["Field Report", "phosphor", "typewriter",
-		{"btn_style": "", "bar": "ribbon", "surface": "ruled", "pattern": "desk", "border_w": 1, "hud_radius": 3, "btn_radius": 2, "tab_radius": 9, "tab_style": "folder", "charm": "art/key", "shadow": 5},
-		"f4e6c5 ecdcb5 cbb384 fbf2da dcc898 f9efd6 f3d9a8 b02a25 5a4526 2b2319 b79e70 efe0bb e5d3a6 fdf6e3 2b2319",
-		"25382f 1f2f27 15201a 3b5645 24362d 2f463a 3f5d4c d9a441 9a7c3e f0e6cc 172019 1f2f27 1b2821 30473b f0e6cc", "1f1b16 b02a25 8b6b3a", "0c120e d9a441 6e562a"],
 	"story": ["Story Time", "phosphor", "mali",
 		{"btn_style": "chunky", "bar": "hills", "surface": "crayon", "pattern": "clouds", "border_w": 0, "hud_radius": 22, "btn_radius": 15, "tab_radius": 15, "hud_corners": [26, 18, 28, 20], "btn_corners": [16, 12, 17, 13], "charm": "art/house", "shadow": 7},
 		"fffaf0 eaf6fb cdeaf6 fffdf6 e2f3f8 fff1d6 ffe0a8 ef7b5a 7a5c86 4b3a5c d9f0f8 fff6e6 eef8f6 ffffff 4b3a5c",
@@ -67,32 +63,36 @@ const LIST := {
 		{"btn_style": "chunky", "bar": "icing", "surface": "sprinkles", "pattern": "sprinkles", "border_w": 0, "hud_radius": 24, "btn_radius": 18, "tab_radius": 18, "charm": "art/lollipop", "shadow": 9},
 		"fff2f7 ffe3ef ffc4dc ffffff ffd9e8 ffe0ec d9fbef f0408a d9689c 5e2145 c9f3e6 fff2f7 ffe6f0 ffffff 5e2145",
 		"43204f 391a45 2a1134 6b3480 3d1c4a 562c66 733d87 ff7ac0 b87ad0 ffeaf9 260f30 391a45 2f153a 50285f ffeaf9", "ff8fc0 7fe0c8 ffd166 8ec5ff", "ff7ac0 6fe3cf ffd166 8ec5ff"],
-	"hangar": ["Hangar 07", "phosphor_fill", "chakra",
-		{"btn_style": "plate", "cut": true, "bar": "hazard", "surface": "hull", "pattern": "hex", "border_w": 1, "hud_radius": 14, "btn_radius": 9, "tab_radius": 10, "hud_corners": [16, 0, 16, 0], "btn_corners": [8, 0, 8, 0], "tab_corners": [10, 0, 0, 0], "charm": "art/badge"},
-		"eef0ef e1e4e3 c9cecd ffffff d5dad9 f7f8f8 ffdcc4 e8500a 3d4649 20272a c3c9c8 e6e9e8 d9dddc fbfcfc 20272a",
-		"23282c 1c2124 12161a 3a4248 1f2529 30373c 454f56 ff6a13 59646c e8edf0 14181b 1c2124 181c1f 2b3237 e8edf0", "20272a", "0c0f11"],
+	"future": ["Sentinel City", "phosphor_fill", "saira",
+		{"btn_style": "plate", "cut": true, "bar": "canopy", "surface": "chrome", "pattern": "skyline", "border_w": 1, "hud_radius": 16, "btn_radius": 10, "tab_radius": 12, "hud_corners": [18, 4, 18, 4], "btn_corners": [10, 2, 10, 2], "tab_corners": [12, 12, 0, 0], "charm": "art/city", "shadow": 8},
+		"e9edf0 dde3e8 b9c4cd fff6ea c6d0d8 f7f9fa ffdfc2 e2571c 5a6b7d 1d2938 c9d3dc e3e9ee d4dce3 fbfcfd 1d2938",
+		"1c2138 171b30 12162a 3a3a66 1f2542 2a3052 474a7c ff8438 7b86b8 fdeedd 10142a 1a1f38 151a30 283054 fdeedd", "e2571c ffb072 8fb7d9 3a4a68", "ff8438 ffd9a0 c14f8a 5f6fb8"],
+	"moebius": ["Endless Desert", "phosphor", "delius",
+		{"btn_style": "", "bar": "", "surface": "hatch", "pattern": "dunes", "border_w": 2, "hud_radius": 9, "btn_radius": 8, "tab_radius": 9, "charm": "art/crystal", "shadow": 0},
+		"fdf0d8 f8e3c2 f2c9a0 fff8e8 f0d0a8 fff6e2 bfe3da d9694a 43304f 3a2a45 f7d9b4 fbe8c8 fbe6c6 fffaf0 3a2a45",
+		"2a2247 241d3e 2f2858 5a4a86 362d62 3b3168 4c4182 f0a070 e9d3b0 fbeed8 241d40 2f2752 2a2248 3f3570 fbeed8", "6fc0b4 e8b48a d9694a f3dca6", "58b8b0 a8688a f0a070 ffd98f"],
 	"poster": ["Poster Shop", "remix", "bricolage",
 		{"btn_style": "bold", "bar": "shapes", "surface": "poster", "pattern": "shapes", "border_w": 2, "tab_style": "folder", "charm": "art/shapes"},
 		"f7f1e3 f2c230 f2c230 f7f1e3 f7d978 ffffff cfe0ff e2432a 15161a 15161a f2c230 f7f1e3 efe7d3 ffffff 15161a",
 		"1b1c22 1b1c22 2b55d4 1b1c22 1f3f9e 2a2c35 3b3e4a ff6a4d f7f1e3 f7f1e3 121317 1b1c22 16171c 282a33 f7f1e3", "e2432a 2b55d4 f2c230 15161a f7f1e3", "ff6a4d 4f7bff f2c230 f7f1e3 1b1c22"],
-	"board": ["Whiteboard", "colorful_lucide", "delius",
-		{"btn_style": "", "bar": "tray", "surface": "gloss", "pattern": "smudge", "border_w": 1, "hud_radius": 12, "btn_radius": 8, "tab_radius": 8, "charm": "art/markers", "shadow": 8},
-		"ffffff f7f9fa e3e8eb ffffff edf1f3 f4f7f8 e6f6ff 1c7ed6 b5bfc6 23303a eef2f4 ffffff f7f9fa ffffff 23303a",
-		"1f2b2e 1a2426 121a1c 31454a 1e2a2d 29393d 3a5056 5dffb0 6f878d eafaf6 141d1f 1a2426 172022 283739 eafaf6", "e03131 1c7ed6 2f9e44 f08c00", "ff6bcb 4dd9ff 5dffb0 ffe066"]
 }
 
 static var _built := {}
 static var _made := {}
 
+
 static func has(tid: String) -> bool:
 	return LIST.has(tid)
 
+
 static func base(tid: String) -> Dictionary:
-	return _whole(tid, not tid in ["arcade", "matrix", "cutting", "hangar"])
+	return _whole(tid, not tid in ["arcade", "matrix", "cutting", "future"])
+
 
 ## The other half, dark or light
 static func variant(tid: String) -> Dictionary:
-	return _whole(tid, tid in ["arcade", "matrix", "cutting", "hangar"])
+	return _whole(tid, tid in ["arcade", "matrix", "cutting", "future"])
+
 
 static func _whole(tid: String, light: bool) -> Dictionary:
 	var key := "%s|%s" % [tid, light]
@@ -116,12 +116,15 @@ static func _whole(tid: String, light: bool) -> Dictionary:
 	_built[key] = d
 	return d
 
+
 # ---------------------------------------------------------------- Pixels
+
 
 ## One pixel of the decoration, as large as those of the pixel icons.
 static func px() -> float:
 	var on: float = UiIcons.PixelIcon._density()
 	return maxf(1.0, roundf(19.0 * on / 12.0)) / on
+
 
 # A tile out of rows of letters, "." is empty. Each of its pixels covers whole pixels of the screen.
 static func _tile(ci: Control, key: String, rows: Array, cols: Dictionary, r: Rect2, much := 1.0) -> void:
@@ -134,6 +137,7 @@ static func _tile(ci: Control, key: String, rows: Array, cols: Dictionary, r: Re
 	ci.draw_texture_rect(_made[name], Rect2(Vector2.ZERO, r.size * on), true, Color(1, 1, 1, much))
 	ci.draw_set_transform(Vector2.ZERO)
 
+
 static func _image(rows: Array, cols: Dictionary, k: int) -> Image:
 	var w := str(rows[0]).length()
 	var img := Image.create_empty(w, rows.size(), false, Image.FORMAT_RGBA8)
@@ -145,6 +149,7 @@ static func _image(rows: Array, cols: Dictionary, k: int) -> Image:
 	if k > 1:
 		img.resize(w * k, rows.size() * k, Image.INTERPOLATE_NEAREST)
 	return img
+
 
 # Grains that always fall the same way: rows of "a" with some "b" and "c" in them.
 static func _grain(w: int, h: int, seed_: int, b := 0.16, c := 0.10) -> Array:
@@ -159,6 +164,7 @@ static func _grain(w: int, h: int, seed_: int, b := 0.16, c := 0.10) -> Array:
 		out.append(s)
 	return out
 
+
 static func _svg(key: String, w: float, h: float, body: String, much := 1.0) -> Texture2D:
 	var on: float = clampf(ceilf(UiIcons.PixelIcon._density()), 1.0, 3.0) * much
 	var name := "%s|%.2f" % [key, on]
@@ -169,6 +175,7 @@ static func _svg(key: String, w: float, h: float, body: String, much := 1.0) -> 
 		_made[name] = ImageTexture.create_from_image(img)
 	return _made[name]
 
+
 # The tile is finer than it is large, so it is laid out in its own size.
 static func _lay(ci: Control, t: Texture2D, w: float, r: Rect2, col := Color.WHITE) -> void:
 	if t == null:
@@ -178,8 +185,10 @@ static func _lay(ci: Control, t: Texture2D, w: float, r: Rect2, col := Color.WHI
 	ci.draw_texture_rect(t, Rect2(Vector2.ZERO, r.size / f), true, col)
 	ci.draw_set_transform(Vector2.ZERO)
 
+
 static func _hx(c: Color) -> String:
 	return "#" + Color(c, 1.0).to_html(false)
+
 
 static func _shade(ci: Control, key: String, cols: PackedColorArray, r: Rect2, across := false) -> void:
 	var name := "g|%s|%s|%s" % [key, across, var_to_str(cols).hash()]
@@ -196,10 +205,12 @@ static func _shade(ci: Control, key: String, cols: PackedColorArray, r: Rect2, a
 		_made[name] = t
 	ci.draw_texture_rect(_made[name], r, false)
 
+
 # ---------------------------------------------------------------- Tab bar
 
 const TURF := ["..g.....g......g..g.....", "ggGggggggGgggggGgggggGgg", "gGggGgggGgggGggggGggGggG", "GdGGGdGGGGdGGGdGGGGdGGGd", "dddcdddedddddddcddddeddd", "ddeddddddddcdddddddddddc", "cdddddcdddddddeddddcdddd", "dddddddddeddddddddcddddd"]
 const LAVA := ["........................", "..e.......e.....e.......", "dddddcddddddddddddcddddd", "ddeddddddcdddddeddddddcd", "cddddgddddddddddddgddddd", "dGgddGgdddcdgddddGgdddgd", "gGGgGGGgdddgGgddgGGggGGg", "GgGGgGGGgGgGGGggGgGGGgGG"]
+
 
 ## True when it drew the bar.
 static func bar(ci: Control, pal: Dictionary) -> bool:
@@ -320,6 +331,7 @@ static func bar(ci: Control, pal: Dictionary) -> bool:
 			return false
 	return true
 
+
 static func _wave(ci: Control, r: Rect2, ink: Array) -> void:
 	var n := ceili(r.size.x / 4.0)
 	for i in n:
@@ -327,6 +339,7 @@ static func _wave(ci: Control, r: Rect2, ink: Array) -> void:
 		var a := absf(sin(t) * 0.5 + sin(t * 2.7 + 1.0) * 0.3 + sin(t * 0.31) * 0.45)
 		var c: Color = ink[int(i / 46.0) % ink.size()]
 		ci.draw_rect(Rect2(r.position.x + i * 4.0, r.get_center().y - a * r.size.y * 0.42, 2, maxf(2.0, a * r.size.y * 0.84)), Color(c, 0.17))
+
 
 static func _quarters(ink: Array, s: float, n: int) -> String:
 	var out := ""
@@ -344,10 +357,13 @@ static func _quarters(ink: Array, s: float, n: int) -> String:
 			4: out += "<path d=\"M%.2f %.2fA%.2f %.2f 0 0 1 %.2f %.2fz\" fill=\"%s\"/>" % [x, s, s * 0.5, s * 0.5, x + s, s, f]
 	return out
 
+
 static func _grid_lcd(ci: Control, r: Rect2, c: Color, a: float) -> void:
 	_tile(ci, "lcd%.2f" % a, ["aa", "a."], {"a": Color(c, a)}, r)
 
+
 # ---------------------------------------------------------------- Windows and toolbars
+
 
 static func surface(ci: Control, pal: Dictionary, is_bar: bool, r: Rect2, much: float) -> bool:
 	if not pal.has("more"):
@@ -428,6 +444,20 @@ static func surface(ci: Control, pal: Dictionary, is_bar: bool, r: Rect2, much: 
 			if not is_bar:
 				_lay(ci, _svg("hz" + _hx(acc), 10, 5, "<path d=\"M0 5L5 0H9L4 5z\" fill=\"%s\"/>" % _hx(acc)), 10.0, Rect2(r.end.x - 86, r.position.y + 4, 60, 5), Color(1, 1, 1, 0.9 * much))
 				ci.draw_rect(Rect2(r.position + Vector2(24, 4), Vector2(w * 0.3, 1)), c)
+		"chrome":
+			_shade(ci, "chr", [Color(1, 1, 1, 0.55 if light else 0.13), Color(1, 1, 1, 0.05), Color(0, 0, 0, 0.0), Color(0, 0, 0, 0.10)], Rect2(r.position + Vector2(5, 1), Vector2(w - 10, h - 2 if is_bar else minf(h - 2, 120.0))))
+			ci.draw_line(r.position + Vector2(3, 22), r.position + Vector2(22, 3), Color(acc, much), 2.0, true)
+			ci.draw_rect(Rect2(r.position + Vector2(30, 0), Vector2(minf(120.0, w * 0.3), 2)), Color(acc, much))
+			for i in 4:
+				ci.draw_rect(Rect2(r.end - Vector2(26 + i * 9.0, 5), Vector2(6, 2)), Color(acc, (0.9 - i * 0.2) * much))
+		"hatch":
+			var g := minf(46.0, h * 0.3)
+			for i in floori(g * 2.2 / 5.0):
+				var d := 6.0 + i * 5.0
+				var long := (d + 3.0 * sin(i * 2.1)) * (1.0 - i * 5.0 / (g * 2.6))
+				ci.draw_line(r.end + Vector2(-d, -4), r.end + Vector2(-d + long * 0.5, -4 - long * 0.5), Color(line, 0.34 * much), 0.9, true)
+			if not is_bar:
+				ci.draw_rect(Rect2(r.position + Vector2(9, 5), Vector2(w - 18, 1)), Color(line, 0.35 * much))
 		"poster":
 			if not is_bar:
 				var s := minf(150.0, minf(w, h) * 0.4)
@@ -451,6 +481,7 @@ static func surface(ci: Control, pal: Dictionary, is_bar: bool, r: Rect2, much: 
 			return false
 	return true
 
+
 static func _bevel(ci: Control, r: Rect2, u: float, hi: Color, lo: Color, much: float) -> void:
 	hi.a *= much
 	lo.a *= much
@@ -459,6 +490,7 @@ static func _bevel(ci: Control, r: Rect2, u: float, hi: Color, lo: Color, much: 
 	ci.draw_rect(Rect2(r.position + Vector2(u, r.size.y - u), Vector2(r.size.x - u, u)), lo)
 	ci.draw_rect(Rect2(r.position + Vector2(r.size.x - u, u), Vector2(u, r.size.y - u * 2.0)), lo)
 
+
 static func _sprinkle_tile(ink: Array, a: float) -> Texture2D:
 	var body := ""
 	for s: Array in [[8, 10, 30], [30, 22, -40], [52, 8, 70], [74, 20, 10], [18, 32, -20], [44, 36, 50], [66, 38, -60], [84, 34, 25], [38, 2, 5]]:
@@ -466,7 +498,9 @@ static func _sprinkle_tile(ink: Array, a: float) -> Texture2D:
 		body += "<rect x=\"%d\" y=\"%d\" width=\"8\" height=\"3\" rx=\"1.500\" fill=\"%s\" fill-opacity=\"%.2f\" transform=\"rotate(%d %d %d)\"/>" % [s[0], s[1], _hx(c), a, s[2], s[0], s[1]]
 	return _svg("spr" + _hx(ink[0]) + str(a), 90, 44, body)
 
+
 # ---------------------------------------------------------------- Note browser
+
 
 ## A tile for the background, or null when this is not a theme of this file.
 static func pattern(pal: Dictionary) -> Texture2D:
@@ -563,6 +597,26 @@ static func pattern(pal: Dictionary) -> Texture2D:
 			s = "<path d=\"M0 0A90 90 0 0 1 90 90H0zM90 90H180L90 180z\" fill=\"%s\"/>" % low
 			s += "<path d=\"M180 0H250A70 70 0 0 1 180 70z\" fill=\"%s\"/><circle cx=\"290\" cy=\"35\" r=\"25\" fill=\"%s\"/><path d=\"M325 0H360V35A35 35 0 0 1 325 0z\" fill=\"%s\"/>" % [_hx(ink[0]), _hx(ink[1]), _hx(ink[3])]
 			s += "<path d=\"M0 180A45 45 0 0 1 90 180z\" fill=\"%s\"/><path d=\"M270 180V110A70 70 0 0 1 340 180z\" fill=\"%s\"/>" % [_hx(ink[1]), _hx(ink[0])]
+		"dunes":
+			w = 420.0
+			h = 300.0
+			var st := "stroke=\"%s\" stroke-opacity=\".28\" stroke-width=\"1.200\" stroke-linecap=\"round\"" % tx
+			s = "<path d=\"M0 210c70-30 150-26 220-4s140 10 200-6\" fill=\"none\" %s/><path d=\"M0 262c90-22 170 10 250-4s120-18 170-6\" fill=\"none\" %s/>" % [st, st]
+			for i in 15:
+				s += "<path d=\"M%d %.1fl%d 6\" %s/>" % [i * 28 + 6, 222.0 + 8.0 * sin(i * 1.1), 9 + i % 4 * 3, st]
+			s += "<g transform=\"translate(300 96)\"><path d=\"M0 0l16-9 20 4 8 12-15 12-22-3z\" fill=\"%s\" fill-opacity=\".5\"/><path d=\"M0 0l16-9 20 4 8 12-15 12-22-3zM16-9l4 15 24 1M20 6l-5 11\" fill=\"none\" %s/></g><g transform=\"translate(90 120)\"><path d=\"M0 0l9-5 11 3 3 6-9 6-11-2z\" fill=\"%s\" fill-opacity=\".5\" %s/></g>" % [_hx(ink[0]), st, _hx(ink[2]), st]
+		"skyline":
+			w = 480.0
+			h = 320.0
+			for k in 3:
+				var top := 130.0 + k * 46.0
+				s += "<path d=\"M0 320"
+				for i in 16:
+					var y := top + 58.0 * absf(sin(i * 2.7 + k * 1.9)) - (46.0 if (i * 5 + k) % 7 == 0 else 0.0)
+					s += "L%d %.0fL%d %.0f" % [i * 30, y, i * 30 + 24, y]
+				s += "L480 320z\" fill=\"%s\"/>" % _hx(bg.darkened(0.05 + 0.04 * k) if light else bg.lightened(0.025 + 0.02 * k))
+			for i in 26:
+				s += "<rect x=\"%d\" y=\"%d\" width=\"2\" height=\"4\" fill=\"%s\" fill-opacity=\".6\"/>" % [i * 83 % 470, 230 + i * 37 % 84, _hx(ink[1])]
 		"smudge":
 			w = 300.0
 			h = 220.0
@@ -574,6 +628,7 @@ static func pattern(pal: Dictionary) -> Texture2D:
 		return null
 	_made[key] = ImageTexture.create_from_image(img)
 	return _made[key]
+
 
 # ---------------------------------------------------------------- The picture in the corner
 
@@ -589,6 +644,7 @@ const PIX := {
 const INKS := {
 	"o": "1a1c2c", "W": "f4f4f4", "w": "c8d2dc", "G": "94b0c2", "g": "566c86", "R": "d9532c", "P": "ff9e80", "Y": "ffcd75", "y": "ef9a4a", "b": "333c57", "B": "3b5dc9", "s": "b8a89c", "C": "c2573f"
 }
+
 
 static func charm(pal: Dictionary, size_px: int) -> Texture2D:
 	var want := str(pal.get("charm", "")).trim_prefix("art/")
@@ -644,6 +700,10 @@ static func charm(pal: Dictionary, size_px: int) -> Texture2D:
 			s = "<path d=\"M33 36l13 21\" stroke=\"#fff\" stroke-width=\"5\" stroke-linecap=\"round\"/><path d=\"M33 36l13 21\" stroke=\"%s\" stroke-opacity=\".25\" stroke-width=\"1.500\"/><circle cx=\"25\" cy=\"23\" r=\"20\" fill=\"%s\"/><path d=\"M25 23c0-4 6-4 6 1 0 7-12 7-12-1 0-10 18-10 18 1 0 13-24 13-24-1\" fill=\"none\" stroke=\"#fff\" stroke-width=\"4\" stroke-linecap=\"round\"/><circle cx=\"16\" cy=\"12\" r=\"3\" fill=\"#fff\" fill-opacity=\".8\"/>" % [tx, _hx(ink[0])]
 		"badge":
 			s = "<path d=\"M12 4H56V44L46 56H4V14z\" fill=\"%s\"/><path d=\"M4 47h13L8 56H4zM24 47h9l-9 9h-9zM40 47h9l-3 9H31z\" fill=\"#14181b\" fill-opacity=\".9\"/><path d=\"M14 16h13v22H14zM18.500 20.500v13h4v-13zM32 16h17v7l-8 15h-5.500l8-15.500V20.500H32z\" fill=\"#14181b\" fill-rule=\"evenodd\"/>" % acc
+		"city":
+			s = "<path d=\"M4 6H46L56 16V54H14L4 44z\" fill=\"%s\"/><circle cx=\"38\" cy=\"24\" r=\"10\" fill=\"#ffe2b0\"/><path d=\"M4 44V34h6V22h5v-8l2-6 2 6v14h6v-6h6v18h7V28h5v12h13v14H14z\" fill=\"#1a1c38\"/><path d=\"M10 50c16-6 30-5 46-2\" fill=\"none\" stroke=\"#ffe2b0\" stroke-width=\"1.600\"/>" % acc
+		"crystal":
+			s = "<g stroke=\"%s\" stroke-width=\"2\" stroke-linejoin=\"round\"><path d=\"M30 4L46 22 38 44 22 46 13 24z\" fill=\"%s\"/><path d=\"M30 4l2 20 14-2M32 24l-10 22M32 24L13 24M32 24l6 20\" fill=\"none\" stroke-width=\"1.300\"/><path d=\"M8 55c14-4 30-4 46 0\" fill=\"none\"/></g>" % [tx, _hx(ink[0])]
 		"shapes":
 			s = "<g>" + _quarters(ink, 30.0, 2) + "</g><g transform=\"translate(0 30)\"><rect width=\"30\" height=\"30\" fill=\"%s\"/><circle cx=\"15\" cy=\"15\" r=\"9\" fill=\"%s\"/><rect x=\"30\" width=\"30\" height=\"30\" fill=\"%s\"/><path d=\"M30 30L60 0V30z\" fill=\"%s\"/></g>" % [_hx(ink[2]), _hx(ink[3]), _hx(ink[0]), _hx(ink[4])]
 		"markers":

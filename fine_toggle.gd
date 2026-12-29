@@ -6,6 +6,7 @@ extends CheckButton
 const Tuning := preload("res://tuning.gd")
 const Motion := preload("res://motion.gd")
 const UiThemes := preload("res://ui_themes.gd")
+const Skins := preload("res://control_skins.gd")
 
 enum Look { SWITCH, SLIM, CHECK, FILLED, WORDS, LAMP, PLAIN }
 const LOOKS := ["Switch", "Slim", "Check Box", "Filled Row", "On / Off", "Lamp", "Plain"]
@@ -62,6 +63,11 @@ func _look() -> int:
 	return look if look >= 0 else clampi(roundi(Tuning.toggle_look), 0, LOOKS.size() - 1)
 
 
+# What the theme makes of the ordinary switch. Samples in the settings show it too.
+func _skin() -> String:
+	return str(pal.get("knob", ""))
+
+
 func _side() -> int:
 	if text == "":
 		return Side.LEFT
@@ -72,6 +78,9 @@ func _side() -> int:
 func _mark() -> Vector2:
 	var k := Tuning.toggle_size
 	match _look():
+		Look.SWITCH:
+			if _skin() != "":
+				return Skins.mark(_skin()) * k
 		Look.SLIM: return Vector2(36, 20) * k
 		Look.CHECK: return Vector2(20, 20) * k
 		Look.FILLED: return Vector2(18, 18) * k
@@ -210,6 +219,8 @@ func _draw() -> void:
 	var line := int(pal.get("border_w", 1)) > 1
 	var on_acc := Color(Color(0.1, 0.12, 0.16) if acc.get_luminance() > 0.62 else Color.WHITE, a)
 	match _look():
+		Look.SWITCH when _skin() != "" and Skins.toggle(self, _skin(), r, _t, pal, _hover, a):
+			pass
 		Look.SWITCH:
 			var off := Color(txt, (0.30 if _hover else 0.24) * a) if light else Color(txt, (0.30 if _hover else 0.22) * a)
 			_pill(r, off.lerp(acc, _t), Color(pal.get("border", txt), a), 2.0 if line else 0.0)

@@ -259,6 +259,13 @@ func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on
 	return h
 
 
+func _effects() -> Array:
+	var out := [["theme", "From the Theme"], ["none", "None"]]
+	for k: String in ws.PageEffects.KINDS:
+		out.append([k, ws.PageEffects.NAMES[k]])
+	return out
+
+
 func choice(box: VBoxContainer, text: String, options: Array, now: Callable, on_set: Callable) -> OptionButton:
 	var h := row(box, text)
 	var o := OptionButton.new()
@@ -454,6 +461,27 @@ func _appearance(p: VBoxContainer) -> void:
 		"Tabs shaped to match the theme")
 	# Most themes only have the ordinary ones.
 	_sync.append(func(): tabs.disabled = not ws.theme_has_tabs())
+	toggle(l, "Theme Layout", func() -> bool: return bool(_v("theme_layout", true)), func(on: bool):
+		ws.workspace_settings["theme_layout"] = on
+		ws.restyle_look()
+	, "Tabs at the side or below, and frames around the page")
+	slider(l, "Size of the Frame", 0.0, 1.5, 0.05, func() -> float: return float(_v("theme_frame", 1.0)), func(x: float):
+		ws.workspace_settings["theme_frame"] = x
+		ws._layout_stage()
+	, func(x: float) -> String: return "%d%%" % roundi(x * 100.0), 1.0)
+	toggle(l, "Themed Sliders and Switches", func() -> bool: return bool(_v("theme_controls", true)), func(on: bool):
+		ws.workspace_settings["theme_controls"] = on
+		ws.restyle_look()
+	)
+	var fx := choice(l, "Page Effect", _effects(), func() -> String: return str(_v("page_effect", "theme")), func(k: String):
+		ws.workspace_settings["page_effect"] = k
+		ws._sync_page_effect()
+	)
+	fx.tooltip_text = "Only on the screen. Notes and exports keep their colors."
+	slider(l, "Strength of the Effect", 0.05, 1.0, 0.05, func() -> float: return float(_v("page_effect_much", 1.0)), func(x: float):
+		ws.workspace_settings["page_effect_much"] = x
+		ws._sync_page_effect()
+	, func(x: float) -> String: return "%d%%" % roundi(x * 100.0), 1.0)
 	toggle(l, "Animations", func() -> bool: return bool(_v("animations", true)), func(on: bool):
 		ws.workspace_settings["animations"] = on
 		Motion.enabled = on
@@ -493,29 +521,60 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 			bg.set_expand_margin_all(3)
 			bg.set_corner_radius_all(soft_now)
 		b.draw_style_box(bg, r)
-		var pat := UiThemes.pattern(pal)
-		if pat != null:
-			b.draw_texture_rect(pat, r.grow(-2), not UiThemes.pattern_fills(pal))
+		var mine: Dictionary = ws.own_themes.one(own_id) if own_id != "" else {}
+		var look: Dictionary = ws.Stage.of(tid if mine.is_empty() else str(mine["look"]["base"]))
+		var staged := bool(_v("theme_layout", true))
+		var at := str(look.get("tabs", "top")) if staged else "top"
 		var bw := int(pal.get("border_w", 1))
+		var strip := Rect2(r.position + Vector2(2, 2), Vector2(r.size.x - 4, 9))
+		var page := Rect2(r.position + Vector2(2, 11), r.size - Vector2(4, 13))
+		match at:
+			"bottom":
+				strip.position.y = r.end.y - 11
+				page.position.y = r.position.y + 2
+			"left", "right":
+				strip.size = Vector2(22, r.size.y - 4)
+				page = Rect2(r.position + Vector2(24 if at == "left" else 2, 2), r.size - Vector2(26, 4))
+				if at == "right":
+					strip.position.x = r.end.x - 24
+		var tabs_bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+		tabs_bg.bg_color = Color(pal["tab_bg"], 1.0)
+		tabs_bg.set_corner_radius_all(UiIcons.soft(6))
+		b.draw_style_box(tabs_bg, r.grow(-1))
+		for i in 2:
+			var t := Rect2(strip.position + (Vector2(5 + i * 23.0, 2) if at in ["top", "bottom"] else Vector2(3, 5 + i * 8.0)), Vector2(20, 6) if at in ["top", "bottom"] else Vector2(16, 5))
+			var tb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
+			tb.bg_color = Color(pal["tab_active_bg"] if i == 0 else pal["tab_inactive_bg"], 1.0)
+			tb.set_corner_radius_all(mini(int(pal.get("tab_radius", 4)), 3))
+			tb.border_color = pal["accent"] if i == 0 else pal["border"]
+			tb.set_border_width_all(1)
+			b.draw_style_box(tb, t)
+		if staged and look.has("frame"):
+			var m: Array = look["room"]
+			page = page.grow_individual(-1.0 - m[0] * 0.09, -1.0 - m[1] * 0.09, -1.0 - m[2] * 0.09, -1.0 - m[3] * 0.09)
+			b.draw_rect(page.grow(1), Color(pal["border"], 0.9))
+		b.draw_rect(page, ws.PageEffects.paper(str(look.get("fx", "")), bool(pal.get("is_light", false))))
 		var bar := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		bar.bg_color = Color(pal.get("bar_bg", pal["hud_bg"]), 1.0)
 		bar.border_color = pal["border"]
-		bar.set_border_width_all(bw)
-		UiThemes.set_corners(bar, pal, "hud_corners", int(pal.get("card_radius", mini(int(pal.get("hud_radius", 10)), 10))))
-		if bw > 1:
-			bar.shadow_size = int(pal["shadow_size"])
-			bar.shadow_offset = (pal["shadow_offset"] as Vector2) * 0.6
-			bar.shadow_color = pal["shadow_color"]
-		var br := Rect2(r.position + Vector2(10, 16), Vector2(r.size.x - 20, r.size.y - 32))
+		bar.set_border_width_all(mini(bw, 1))
+		UiThemes.set_corners(bar, pal, "", int(pal.get("card_radius", mini(int(pal.get("hud_radius", 10)), 10))))
+		var br := Rect2(page.position + Vector2(5, 5), Vector2(page.size.x - 10, 17))
 		b.draw_style_box(bar, br)
 		var n := 4
 		var side := minf(br.size.y - 10.0, (br.size.x - 14.0) / n - 4.0)
 		var x := br.position.x + (br.size.x - n * side - (n - 1) * 4.0) * 0.5
+		# A line of ink, as it looks on the page
+		var inked: Color = ws.PageEffects.ink(str(look.get("fx", "")), bool(pal.get("is_light", false)))
+		var wave := PackedVector2Array()
+		for i in 19:
+			wave.append(Vector2(br.position.x + 3 + i * (br.size.x - 6) / 18.0, lerpf(br.end.y, page.end.y, 0.5) + 3.0 * sin(i * 1.15)))
+		b.draw_polyline(wave, inked, 1.6, true)
 		for i in n:
 			var cell := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 			cell.bg_color = pal["btn_bg"]
 			cell.border_color = pal["border"]
-			UiThemes.shape_button(cell, "normal", pal, bw if bw > 1 else 0, mini(int(side * 0.5), int(pal["btn_radius"])))
+			UiThemes.shape_button(cell, "normal", pal, bw if bw > 1 else 0, mini(int(side * 0.5), mini(int(pal["btn_radius"]), 4)))
 			if str(pal.get("btn_style", "")) == "pill":
 				cell.set_corner_radius_all(int(side * 0.5))
 			if i == 0:

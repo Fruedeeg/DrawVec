@@ -174,7 +174,7 @@ static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
 const ICON_SET_IDS := ["-Symbolic", "lucide", "lucide_thin", "lucide_bold", "material", "phosphor", "phosphor_fill", "remix",
-	"-Color and Gray", "colorful_lucide", "classic_gray", "-Pixel", "pixel", "pixel_color", "silk"]
+	"-Color and Gray", "colorful_lucide", "classic_gray", "-Pixel", "pixel", "pixel_color"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
@@ -186,17 +186,15 @@ const ICON_SET_NAMES := {
 	"classic_gray": "Classic Gray",
 	"colorful_lucide": "Lucide Color",
 	"pixel": "Pixelarticons",
-	"pixel_color": "Pixel Color",
-	"silk": "Silk"
+	"pixel_color": "Pixel Color"
 }
 ## Who has to be named where the icons are used
 const CREDITS := {
-	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
-	"silk": "Silk icons by Mark James, famfamfam.com, CC BY 2.5, with additions, some by FatCow, fatcow.com/free-icons, CC BY 3.0."
+	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions."
 }
 ## Sets that are no longer there, and what comes closest
 const GONE := {"tabler": "lucide", "iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel",
-	"poly": "colorful_lucide", "flat_color": "colorful_lucide", "plump": "phosphor_fill", "hand": "phosphor", "classic": "classic_gray"}
+	"poly": "colorful_lucide", "flat_color": "colorful_lucide", "plump": "phosphor_fill", "hand": "phosphor", "classic": "classic_gray", "silk": "pixel_color"}
 
 ## How strong the lines of a Lucide icon are when a set has none of its own for something
 const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5"}
@@ -213,7 +211,7 @@ static func _extra(set_id: String) -> Dictionary:
 
 
 static func pixels() -> bool:
-	return current_icon_set in ["pixel", "pixel_color", "silk"]
+	return current_icon_set in ["pixel", "pixel_color"]
 
 
 # One picture out of a sheet. Dark gray and black would vanish on a dark theme, so they turn light there.
@@ -557,10 +555,10 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
-	if current_icon_set in ["classic_gray", "silk"]:
-		var img := _from_sheet("silk" if pixels() else "classic", icon_name, current_icon_set == "classic_gray")
+	if current_icon_set == "classic_gray":
+		var img := _from_sheet("classic", icon_name, true)
 		if img != null:
-			return _keep(key, PixelIcon.from_image(img, size_px) if pixels() else SheetIcon.make(img, size_px), icon_name, size_px)
+			return _keep(key, SheetIcon.make(img, size_px), icon_name, size_px)
 	elif pixels() and _extra("pixel")["CELLS"].has(icon_name):
 		if current_icon_set == "pixel_color":
 			var a: Array = _extra("pixel")["COLORED"][icon_name]
@@ -642,8 +640,7 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 
 
 ## Fonts made of pixels: [pixels of the whole font size, pixels a capital letter is high]
-const PIXEL_FONTS := {"tiny5": [8.0, 5.0], "galmuri7": [8.0, 7.0], "monocraft": [9.0, 7.0], "departure": [11.0, 8.0], "galmuri9": [10.0, 9.0],
-	"pixel": [25.0, 14.0], "jersey": [18.67, 10.0], "galmuri11": [12.0, 11.0], "galmuri11b": [12.0, 11.0], "jersey15": [27.0, 15.0], "geist_pixel": [26.32, 19.0]}
+const PIXEL_FONTS := {"tiny5": [8.0, 5.0], "galmuri7": [8.0, 7.0], "monocraft": [9.0, 7.0], "departure": [11.0, 8.0], "jersey": [18.67, 10.0], "galmuri11": [12.0, 11.0], "galmuri11b": [12.0, 11.0]}
 static var pixel_font: Array = []        # what is in use, empty for ordinary fonts
 
 

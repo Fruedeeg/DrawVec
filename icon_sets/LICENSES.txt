@@ -4,9 +4,6 @@ a set does not have was added in its look.
 pixel.gd          Pixelarticons, Copyright (c) 2019 Gerrit Halfmann, MIT, https://github.com/halfmage/pixelarticons
 classic.gd        Farm-Fresh Web Icons by FatCow Web Hosting, http://www.fatcow.com/free-icons
                   Creative Commons Attribution 3.0, https://creativecommons.org/licenses/by/3.0/
-silk.gd           Silk by Mark James, http://www.famfamfam.com/lab/icons/silk/
-                  Creative Commons Attribution 2.5, https://creativecommons.org/licenses/by/2.5/
-                  filled up with the 16 x 16 icons of the set above
 phosphor*.gd      Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT
 material.gd       Material Symbols by Google, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 remix.gd          Remix Icon, Apache License 2.0

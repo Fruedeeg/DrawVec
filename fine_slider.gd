@@ -11,6 +11,7 @@ signal reset_requested
 const Tuning := preload("res://tuning.gd")
 const NumPad := preload("res://num_pad.gd")
 const UiThemes := preload("res://ui_themes.gd")
+const Skins := preload("res://control_skins.gd")
 
 ## The steps one can choose in the settings, by kind of slider. 0 leaves it to the slider.
 const SIZES := [0.0, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0]
@@ -39,6 +40,7 @@ var _held := false
 var _fine := false
 var _raw := 0.0
 var _field := false
+var _skin := ""                          # the look of the theme, for sliders with a knob
 var _press := Vector2.INF
 var _moved := false
 var _arrow := 0                          # the one that is held down
@@ -53,6 +55,7 @@ var _back_at := Rect2()                  # and the arrow back to the usual value
 var _on_back := false
 var _pointer_was := -1                   # how the mouse pointer was before it got hidden
 var _by_pen := false
+var _bare := false                       # drawn here, not by the engine
 var is_usual := Callable()               # with these two a field has such an arrow
 var to_usual := Callable()
 var in_settings := false                 # always has its arrow
@@ -66,14 +69,14 @@ func _init() -> void:
 	add_to_group("fine_sliders")
 	mouse_entered.connect(func():
 		_hover = true
-		if _field:
+		if _bare:
 			queue_redraw())
 	mouse_exited.connect(func():
 		_hover = false
-		if _field:
+		if _bare:
 			queue_redraw())
 	value_changed.connect(func(_v: float):
-		if _field:
+		if _bare:
 			queue_redraw())
 
 
@@ -177,14 +180,19 @@ func is_field() -> bool:
 
 func restyle() -> void:
 	var on := Tuning.slider_field > 0.5
-	if on != _field:
+	var skin := "" if on or Tuning.sl_knob_look > 0.5 or Tuning.sl_thick != Tuning.usual("sl_thick") else str(pal.get("knob", ""))
+	var bare := on or skin != ""
+	if on != _field or bare != _bare:
 		_field = on
+		_bare = bare
 		for c: Variant in [title, readout] + _hidden:
 			if is_instance_valid(c):
 				(c as Control).visible = not on
-		if on:
-			if _low < 0.0:
-				_low = custom_minimum_size.y
+		if on and _low < 0.0:
+			_low = custom_minimum_size.y
+		if not on:
+			custom_minimum_size.y = _low if _low >= 0.0 else custom_minimum_size.y
+		if bare:
 			if _nothing == null:
 				var img := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
 				_nothing = ImageTexture.create_from_image(img)
@@ -193,11 +201,11 @@ func restyle() -> void:
 			for k: String in NO_ICON:
 				add_theme_icon_override(k, _nothing)
 		else:
-			custom_minimum_size.y = maxf(_low, 0.0)
 			for k: String in NO_BOX:
 				remove_theme_stylebox_override(k)
 			for k: String in NO_ICON:
 				remove_theme_icon_override(k)
+	_skin = skin
 	if on:
 		custom_minimum_size.y = field_height(_low)
 	if _back_btn != null:
@@ -599,6 +607,13 @@ func _draw() -> void:
 		_back_btn.modulate.a = 0.0 if same else 0.8
 		_back_btn.disabled = same
 	var cy := size.y * 0.5
+	if _skin != "":
+		var look := pal
+		if own_colors:
+			look = pal.duplicate()
+			look["accent"] = accent
+		var from := clampf(_ratio_of(0.0), 0.0, 1.0) if bipolar or (min_value < 0.0 and max_value > 0.0) else 0.0
+		Skins.slider(self, _skin, 8.0, _span(), roundf(cy), clampf(_ratio_of(value), 0.0, 1.0), from, look, _hover or _held, 1.0 if editable else 0.4)
 	if _fine:
 		draw_line(Vector2(8.0, cy), Vector2(8.0 + _span(), cy), Color(accent, 0.35), 3.0)
 	if bipolar or (min_value < 0.0 and max_value > 0.0):
@@ -652,8 +667,9 @@ func _draw_field() -> void:
 		var a := minf(from, at)
 		var b := maxf(from, at)
 		if b - a > 0.5:
-			var fill := _box(Color(acc, 0.62 if lit else 0.5), rad if a < 1.0 else 0, rad if b > wide_all - 1.0 else 0)
-			draw_style_box(fill, Rect2(a, 1.0, b - a, h))
+			if not Skins.field(self, str(pal.get("knob", "")), Rect2(a + bw, 1.0 + bw, maxf(0.0, b - a - bw * (2 if b > wide_all - 1.0 else 1)), h - bw * 2), pal if not own_colors else pal.merged({"accent": accent}, true), lit, Rect2(bw, 1.0, wide_all, h)):
+				var fill := _box(Color(acc, 0.62 if lit else 0.5), rad if a < 1.0 else 0, rad if b > wide_all - 1.0 else 0)
+				draw_style_box(fill, Rect2(a, 1.0, b - a, h))
 		if from > 0.0:
 			draw_line(Vector2(from, 4.0), Vector2(from, h - 2.0), Color(txt, 0.35), 1.0)
 	if not is_nan(origin) and not is_equal_approx(origin, value):
