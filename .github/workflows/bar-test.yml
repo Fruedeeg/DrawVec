@@ -1,82 +1,43 @@
 name: Try full screen in the iPad simulator
 
-# Only runs on its own branch.
+# Only runs on its own branch. Mac time is expensive on GitHub: one machine, and the long part only when needed.
 on:
   push:
     branches: [bar-test]
 
 jobs:
   bar:
-    # Whichever machine is free first answers the question.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, macos-15, macos-15-intel, macos-26-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    runs-on: macos-26
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Build and try the new and the old bridge
+      - name: Build
         run: |
-          mkdir -p out
-          ls -d /Applications/Xcode*.app
-          X=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          [ -n "$X" ] && sudo xcode-select -s "$X"
-          xcodebuild -version
-          xcrun simctl list runtimes
+          APP=BarTest.app
+          mkdir -p $APP
+          xcrun -sdk iphonesimulator swiftc -parse-as-library -target $(uname -m)-apple-ios16.0-simulator \
+            ios_native/DrawVecIOSBridge.swift ios_native/bar_test/BarTest.swift -o $APP/BarTest 2>&1 | grep -A3 "error:" || true
+          test -x $APP/BarTest
+          python3 -c "
+          import plistlib
+          o=['UIInterfaceOrientation'+x for x in ('Portrait','PortraitUpsideDown','LandscapeLeft','LandscapeRight')]
+          plistlib.dump(dict(CFBundleIdentifier='com.drawvec.bartest',CFBundleExecutable='BarTest',CFBundleName='BarTest',CFBundleVersion='1',CFBundleShortVersionString='1.0',CFBundlePackageType='APPL',MinimumOSVersion='16.0',UIDeviceFamily=[1,2],UILaunchScreen={},UIRequiresFullScreen=False,UIStatusBarHidden=False,UIViewControllerBasedStatusBarAppearance=True,UISupportedInterfaceOrientations=o),open('$APP/Info.plist','wb'))"
+      - name: Start the iPad
+        run: |
           DEV=$(xcrun simctl list devices available -j | python3 -c "
           import json,sys
           d=json.load(sys.stdin)['devices']
           print([x['udid'] for k in sorted(d) if 'iOS' in k for x in d[k] if 'iPad Pro 11' in x['name'] or 'iPad Air 11' in x['name']][-1])")
           xcrun simctl boot "$DEV"
-          xcrun simctl bootstatus "$DEV"
-      - name: Which way does iPadOS follow
-        if: always()
+          xcrun simctl bootstatus "$DEV" > /dev/null
+      - name: Switch full screen on and off
+        run: |
+          xcrun simctl install booted BarTest.app
+          xcrun simctl launch booted com.drawvec.bartest
+          mkdir -p out
+          python3 ios_native/bar_test/run.py out new
+      - name: Which part breaks it
+        if: failure()
         run: |
           xcrun -sdk iphonesimulator swiftc -parse-as-library -target $(uname -m)-apple-ios16.0-simulator ios_native/bar_test/Probe.swift -o Probe
           python3 ios_native/bar_test/probe.py
-      - name: The bridge itself
-        if: always()
-        run: |
-          mkdir -p out
-          git show 7680130:ios_native/DrawVecIOSBridge.swift > old.swift
-          for v in new; do
-            APP=$v/BarTest.app
-            mkdir -p $APP
-            if [ $v = new ]; then SRC=ios_native/DrawVecIOSBridge.swift; else SRC=old.swift; fi
-            cp $SRC $v/Bridge.swift
-            xcrun -sdk iphonesimulator swiftc -parse-as-library -target $(uname -m)-apple-ios16.0-simulator \
-              $v/Bridge.swift ios_native/bar_test/BarTest.swift -o $APP/BarTest
-            cat > $APP/Info.plist <<'P'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <plist version="1.0"><dict>
-          <key>CFBundleIdentifier</key><string>com.drawvec.bartest</string>
-          <key>CFBundleExecutable</key><string>BarTest</string>
-          <key>CFBundleName</key><string>BarTest</string>
-          <key>CFBundleVersion</key><string>1</string>
-          <key>CFBundleShortVersionString</key><string>1.0</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>MinimumOSVersion</key><string>16.0</string>
-          <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-          <key>UILaunchScreen</key><dict/>
-          <key>UIRequiresFullScreen</key><false/>
-          <key>UIStatusBarHidden</key><false/>
-          <key>UIViewControllerBasedStatusBarAppearance</key><true/>
-          <key>UISupportedInterfaceOrientations</key><array>
-          <string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string>
-          <string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-          </dict></plist>
-          P
-            xcrun simctl uninstall booted com.drawvec.bartest || true
-            xcrun simctl install booted $APP
-            xcrun simctl launch booted com.drawvec.bartest
-            python3 ios_native/bar_test/run.py out $v
-            xcrun simctl terminate booted com.drawvec.bartest || true
-          done
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: pictures-${{ matrix.os }}
-          path: out

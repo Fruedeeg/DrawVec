@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 
+@objc(GDTViewController)
 final class GDTViewController: UIViewController {
 	override var prefersStatusBarHidden: Bool { return true }
 	override var prefersHomeIndicatorAutoHidden: Bool { return true }

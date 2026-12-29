@@ -38,8 +38,6 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	fileprivate static var statusBarHidden: Bool = UserDefaults.standard.object(forKey: "ink_bar_hidden") as? Bool ?? true
 	fileprivate static var statusBarLightContent: Bool = UserDefaults.standard.object(forKey: "ink_bar_light") as? Bool ?? true
 	private static var interfaceStyle: String = UserDefaults.standard.string(forKey: "ink_ui_style") ?? ""
-	// A window of our own above the app, only for deciding about the status bar. See checkStatusBar.
-	private var barWindow: InkBarWindow?
 	private var barSeen: [String: Any] = [:]
 	private static let hiddenBlockIMP: IMP = {
 		let block: @convention(block) (AnyObject) -> Bool = { _ in
@@ -53,25 +51,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 		return imp_implementationWithBlock(block)
 	}()
-	private static let styleAnimBlockIMP: IMP = {
-		let block: @convention(block) (AnyObject) -> Int = { _ in
-			return UIStatusBarAnimation.none.rawValue
-		}
-		return imp_implementationWithBlock(block)
-	}()
 	private static let deferEdgesBlockIMP: IMP = {
 		let block: @convention(block) (AnyObject) -> UInt = { _ in
 			return DrawVecIOSBridge.statusBarHidden ? UIRectEdge.all.rawValue : UIRectEdge().rawValue
 		}
 		return imp_implementationWithBlock(block)
 	}()
-	private static let nilChildBlockIMP: IMP = {
-		let block: @convention(block) (AnyObject) -> UIViewController? = { _ in
-			return nil
-		}
-		return imp_implementationWithBlock(block)
-	}()
-
 	func start() {
 		lock.lock()
 		if started {
@@ -123,7 +108,6 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		)
 
 		DispatchQueue.main.async {
-			self.swizzleStatusBarIfNeeded(for: nil)
 			self.scheduleAttachRetry(attempts: 25)
 		}
 	}
@@ -565,15 +549,15 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private func activeKeyWindow() -> UIWindow? {
 		let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
 		for scene in scenes where scene.activationState == .foregroundActive {
-			if let kw = scene.windows.first(where: { $0.isKeyWindow && $0 !== barWindow }) {
+			if let kw = scene.windows.first(where: { $0.isKeyWindow }) {
 				return kw
 			}
-			if let first = scene.windows.first(where: { $0 !== barWindow }) {
+			if let first = scene.windows.first {
 				return first
 			}
 		}
 		for scene in scenes {
-			if let first = scene.windows.first(where: { $0 !== barWindow }) {
+			if let first = scene.windows.first {
 				return first
 			}
 		}
@@ -656,55 +640,24 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		}
 	}
 
-	private func swizzleStatusBarIfNeeded(for vc: UIViewController?) {
-		let origHiddenSel = #selector(getter: UIViewController.prefersStatusBarHidden)
-		let origStyleSel = #selector(getter: UIViewController.preferredStatusBarStyle)
-		let origAnimSel = #selector(getter: UIViewController.preferredStatusBarUpdateAnimation)
-		let origChildHiddenSel = #selector(getter: UIViewController.childForStatusBarHidden)
-		let origChildStyleSel = #selector(getter: UIViewController.childForStatusBarStyle)
-		let origHomeIndSel = #selector(getter: UIViewController.prefersHomeIndicatorAutoHidden)
-		let origChildHomeIndSel = #selector(getter: UIViewController.childForHomeIndicatorAutoHidden)
-		let origDeferEdgesSel = #selector(getter: UIViewController.preferredScreenEdgesDeferringSystemGestures)
-		let origChildDeferEdgesSel = #selector(getter: UIViewController.childForScreenEdgesDeferringSystemGestures)
-
-		let hiddenEnc = class_getInstanceMethod(UIViewController.self, origHiddenSel).flatMap { method_getTypeEncoding($0) }
-		let styleEnc = class_getInstanceMethod(UIViewController.self, origStyleSel).flatMap { method_getTypeEncoding($0) }
-		let animEnc = class_getInstanceMethod(UIViewController.self, origAnimSel).flatMap { method_getTypeEncoding($0) }
-		let childHiddenEnc = class_getInstanceMethod(UIViewController.self, origChildHiddenSel).flatMap { method_getTypeEncoding($0) }
-		let childStyleEnc = class_getInstanceMethod(UIViewController.self, origChildStyleSel).flatMap { method_getTypeEncoding($0) }
-		let homeIndEnc = class_getInstanceMethod(UIViewController.self, origHomeIndSel).flatMap { method_getTypeEncoding($0) }
-		let childHomeIndEnc = class_getInstanceMethod(UIViewController.self, origChildHomeIndSel).flatMap { method_getTypeEncoding($0) }
-		let deferEdgesEnc = class_getInstanceMethod(UIViewController.self, origDeferEdgesSel).flatMap { method_getTypeEncoding($0) }
-		let childDeferEdgesEnc = class_getInstanceMethod(UIViewController.self, origChildDeferEdgesSel).flatMap { method_getTypeEncoding($0) }
-
-		var classes: [AnyClass] = [UIViewController.self]
-		var vcs: [UIViewController] = []
-		collectViewControllers(vc, into: &vcs)
-		for item in vcs {
-			var cur: AnyClass? = type(of: item)
-			while let c = cur {
-				classes.append(c)
-				if c == UIViewController.self { break }
-				cur = class_getSuperclass(c)
-			}
-		}
-		let wanted: [(Selector, IMP, UnsafePointer<CChar>?)] = [
-			(origHiddenSel, DrawVecIOSBridge.hiddenBlockIMP, hiddenEnc),
-			(origStyleSel, DrawVecIOSBridge.styleBlockIMP, styleEnc),
-			(origAnimSel, DrawVecIOSBridge.styleAnimBlockIMP, animEnc),
-			(origChildHiddenSel, DrawVecIOSBridge.nilChildBlockIMP, childHiddenEnc),
-			(origChildStyleSel, DrawVecIOSBridge.nilChildBlockIMP, childStyleEnc),
-			(origHomeIndSel, DrawVecIOSBridge.hiddenBlockIMP, homeIndEnc),
-			(origChildHomeIndSel, DrawVecIOSBridge.nilChildBlockIMP, childHomeIndEnc),
-			(origDeferEdgesSel, DrawVecIOSBridge.deferEdgesBlockIMP, deferEdgesEnc),
-			(origChildDeferEdgesSel, DrawVecIOSBridge.nilChildBlockIMP, childDeferEdgesEnc)
+	// Godot answers these questions with the project settings, on its own controller and on the one around it
+	// (propagateUIPreferencesToRootViewController, again each time its view appears). So exactly these two
+	// get other answers, every time. Never UIViewController itself or what controllers say about their
+	// children: with that the iPad stopped following at all (tried in the simulator, ios_native/bar_test).
+	private func answerForStatusBar(_ root: UIViewController) {
+		let wanted: [(Selector, IMP)] = [
+			(#selector(getter: UIViewController.prefersStatusBarHidden), DrawVecIOSBridge.hiddenBlockIMP),
+			(#selector(getter: UIViewController.preferredStatusBarStyle), DrawVecIOSBridge.styleBlockIMP),
+			(#selector(getter: UIViewController.prefersHomeIndicatorAutoHidden), DrawVecIOSBridge.hiddenBlockIMP),
+			(#selector(getter: UIViewController.preferredScreenEdgesDeferringSystemGestures), DrawVecIOSBridge.deferEdgesBlockIMP)
 		]
-		// Looked at every time: Godot puts its own answers on the root controller again whenever its view
-		// appears or the orientation is set (propagateUIPreferencesToRootViewController), and these only
-		// know the project setting.
-		for cls in classes {
-			for (sel, imp, enc) in wanted where class_getMethodImplementation(cls, sel) != imp {
-				class_replaceMethod(cls, sel, imp, enc)
+		let godot: AnyClass? = NSClassFromString("GDTViewController")
+		let rootClass: AnyClass = type(of: root)
+		for cls in [rootClass, godot].compactMap({ $0 }) where cls != UIViewController.self {
+			for (sel, imp) in wanted where class_getMethodImplementation(cls, sel) != imp {
+				if let m = class_getInstanceMethod(UIViewController.self, sel) {
+					class_replaceMethod(cls, sel, imp, method_getTypeEncoding(m))
+				}
 			}
 		}
 	}
@@ -729,44 +682,22 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private func applyStatusBarUpdateOnMain() {
 		let style: UIUserInterfaceStyle = DrawVecIOSBridge.interfaceStyle == "dark" ? .dark : (DrawVecIOSBridge.interfaceStyle == "light" ? .light : .unspecified)
-		for win in allAppWindows() where win !== barWindow {
+		for win in allAppWindows() {
 			// The title bar of a window on the iPad, the keyboard and the share sheet follow this.
 			if win.overrideUserInterfaceStyle != style {
 				win.overrideUserInterfaceStyle = style
 			}
 			if let rootVC = win.rootViewController {
-				self.swizzleStatusBarIfNeeded(for: rootVC)
+				self.answerForStatusBar(rootVC)
 				var vcs: [UIViewController] = []
 				self.collectViewControllers(rootVC, into: &vcs)
-				UIView.performWithoutAnimation {
-					for item in vcs {
-						item.modalPresentationCapturesStatusBarAppearance = true
-						item.setNeedsStatusBarAppearanceUpdate()
-						item.setNeedsUpdateOfHomeIndicatorAutoHidden()
-						item.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
-					}
+				for item in vcs {
+					item.setNeedsStatusBarAppearanceUpdate()
+					item.setNeedsUpdateOfHomeIndicatorAutoHidden()
+					item.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
 				}
 			}
 		}
-	}
-
-	// What the system did in the end. When it still doesn't follow, a clear window above the app asks for
-	// the same: the topmost window that fills the scene decides about the status bar, whatever the
-	// controllers of SwiftUI and Godot below it answer.
-	private func checkStatusBar() {
-		guard let scene = mainScene(), let bar = scene.statusBarManager else { return }
-		if barWindow == nil && bar.isStatusBarHidden != DrawVecIOSBridge.statusBarHidden {
-			let win = InkBarWindow(windowScene: scene)
-			win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 1)
-			win.isUserInteractionEnabled = false
-			win.backgroundColor = .clear
-			win.isOpaque = false
-			win.rootViewController = InkBarController()
-			win.isHidden = false
-			barWindow = win
-		}
-		barWindow?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
-		barWindow?.rootViewController?.setNeedsUpdateOfHomeIndicatorAutoHidden()
 	}
 
 	private func mainScene() -> UIWindowScene? {
@@ -793,7 +724,6 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		guard let scene = mainScene() else { return }
 		var seen: [String: Any] = [
 			"really": scene.statusBarManager?.isStatusBarHidden ?? false,
-			"extra_window": barWindow != nil,
 			"system": UIDevice.current.systemVersion
 		]
 		if let win = activeKeyWindow() {
@@ -820,9 +750,6 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			self.applyStatusBarUpdateOnMain()
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
 				self.applyStatusBarUpdateOnMain()
-			}
-			DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-				self.checkStatusBar()
 			}
 		}
 	}
@@ -1538,47 +1465,6 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		} catch {
 			return ["ok": false]
 		}
-	}
-}
-
-// Never gets a touch or the keyboard, and shows nothing.
-final class InkBarWindow: UIWindow {
-	override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-		return nil
-	}
-
-	override var canBecomeKey: Bool {
-		return false
-	}
-}
-
-final class InkBarController: UIViewController {
-	override func loadView() {
-		let v = UIView()
-		v.backgroundColor = .clear
-		v.isOpaque = false
-		v.isUserInteractionEnabled = false
-		view = v
-	}
-
-	override var prefersStatusBarHidden: Bool {
-		return DrawVecIOSBridge.statusBarHidden
-	}
-
-	override var preferredStatusBarStyle: UIStatusBarStyle {
-		return DrawVecIOSBridge.statusBarLightContent ? .lightContent : .darkContent
-	}
-
-	override var preferredStatusBarUpdateAnimation: UIStatusBarAnimation {
-		return .none
-	}
-
-	override var prefersHomeIndicatorAutoHidden: Bool {
-		return DrawVecIOSBridge.statusBarHidden
-	}
-
-	override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
-		return DrawVecIOSBridge.statusBarHidden ? .all : []
 	}
 }
 

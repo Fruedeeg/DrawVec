@@ -33,6 +33,27 @@ struct Content: View {
 	}
 }
 
+// One part of the old bridge each
+func spoil(_ root: UIViewController) {
+	func put(_ cls: AnyClass, _ sel: Selector, _ block: Any) {
+		guard let m = class_getInstanceMethod(UIViewController.self, sel) else { return }
+		class_replaceMethod(cls, sel, imp_implementationWithBlock(block), method_getTypeEncoding(m))
+	}
+	let hidden: @convention(block) (AnyObject) -> Bool = { _ in Hold.shared.hidden }
+	let none: @convention(block) (AnyObject) -> UIViewController? = { _ in nil }
+	let calm: @convention(block) (AnyObject) -> Int = { _ in 0 }
+	let hiddenSel = #selector(getter: UIViewController.prefersStatusBarHidden)
+	switch way {
+	case "old_root": put(type(of: root), hiddenSel, hidden)
+	case "old_base": put(UIViewController.self, hiddenSel, hidden)
+	case "old_child_root": put(type(of: root), hiddenSel, hidden); put(type(of: root), #selector(getter: UIViewController.childForStatusBarHidden), none)
+	case "old_child_base": put(UIViewController.self, hiddenSel, hidden); put(UIViewController.self, #selector(getter: UIViewController.childForStatusBarHidden), none)
+	case "old_anim": put(UIViewController.self, #selector(getter: UIViewController.preferredStatusBarUpdateAnimation), calm)
+	case "old_captures": for v in [root] + root.children { v.modalPresentationCapturesStatusBarAppearance = true }
+	default: break
+	}
+}
+
 func scene() -> UIWindowScene? { return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first }
 
 final class Delegate: NSObject, UIApplicationDelegate {
@@ -55,6 +76,7 @@ final class Delegate: NSObject, UIApplicationDelegate {
 				w.makeKeyAndVisible()
 				extra = w
 			}
+			if n == 0, let root = scene()?.windows.first?.rootViewController { spoil(root) }
 			for w in scene()?.windows ?? [] {
 				w.rootViewController?.setNeedsStatusBarAppearanceUpdate()
 				for c in w.rootViewController?.children ?? [] { c.setNeedsStatusBarAppearanceUpdate() }
