@@ -4535,7 +4535,7 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 		var pat := UiThemes.pattern(pal) if show_decorations else null
 		_forest_moss_bg.visible = whimsy == "pixel_forest" or pat != null
 		_forest_moss_bg.texture = pat if pat != null else UiIcons.make_pixel_moss_texture()
-		_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if pat != null else CanvasItem.TEXTURE_FILTER_NEAREST
+		_forest_moss_bg.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR if pat != null and not pal.get("pixel", false) else CanvasItem.TEXTURE_FILTER_NEAREST
 		_forest_moss_bg.stretch_mode = TextureRect.STRETCH_SCALE if UiThemes.pattern_fills(pal) else TextureRect.STRETCH_TILE
 		_forest_moss_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	if _theme_accent_bar != null:

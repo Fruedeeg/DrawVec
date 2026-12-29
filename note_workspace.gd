@@ -289,7 +289,7 @@ var lbl_pan_decay_val: Label
 var _font_cache: Dictionary = {}
 
 # Those with "-" are headings in the list.
-const UI_FONT_IDS := ["-Sans", "default", "inter", "jakarta", "outfit", "poppins", "sora", "grotesk", "bricolage", "chakra", "-Easy to Read", "readable", "lexend", "-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "fraunces", "-Monospace", "mono", "jetbrains", "geist_mono", "typewriter", "-Handwriting", "hand", "comic", "mali", "delius", "-Pixel, Small to Large", "tiny5", "galmuri7", "monocraft", "departure", "galmuri9", "pixel", "jersey", "galmuri11", "jersey15", "geist_pixel"]
+const UI_FONT_IDS := ["-Sans", "default", "inter", "jakarta", "outfit", "poppins", "sora", "grotesk", "bricolage", "chakra", "-Easy to Read", "readable", "lexend", "-Rounded", "rounded", "quicksand", "fredoka", "-Serif", "serif", "literata", "fraunces", "-Monospace", "mono", "jetbrains", "geist_mono", "typewriter", "-Handwriting", "hand", "comic", "mali", "delius", "-Pixel, Small to Large", "tiny5", "galmuri7", "monocraft", "departure", "galmuri9", "pixel", "jersey", "galmuri11", "galmuri11b", "jersey15", "geist_pixel"]
 const UI_FONT_NAMES := {
 	"default": "System Sans",
 	"inter": "Inter",
@@ -324,6 +324,7 @@ const UI_FONT_NAMES := {
 	"pixel": "VT323",
 	"jersey": "Jersey 10",
 	"galmuri11": "Galmuri 11",
+	"galmuri11b": "Galmuri 11 Bold",
 	"jersey15": "Jersey 15",
 	"geist_pixel": "Geist Pixel"
 }
@@ -360,12 +361,22 @@ const UI_FONT_PATHS := {
 	"pixel": "res://fonts/VT323.ttf",
 	"jersey": "res://fonts/Jersey10.ttf",
 	"galmuri11": "res://fonts/Galmuri11.ttf",
+	"galmuri11b": "res://fonts/Galmuri11Bold.ttf",
 	"jersey15": "res://fonts/Jersey15.ttf",
 	"geist_pixel": "res://fonts/GeistPixel.ttf"
 }
 
 const UiThemes := preload("res://ui_themes.gd")
-const UI_THEME_IDS := ["midnight", "brutalist", "cassette", "retro_8bitdo", "pixel_cute", "terminal", "cyberpunk", "matcha", "nord", "blueprint", "clay", "paper", "comic", "desktop", "eink", "aurora"]
+const UI_THEME_IDS := ["midnight", "brutalist", "cassette", "retro_8bitdo", "pixel_cute", "terminal", "cyberpunk", "matcha", "nord", "blueprint", "clay", "paper", "comic", "desktop", "eink", "aurora",
+	"sprite", "pocket", "arcade", "blocks", "cafe", "deck", "matrix", "office", "cutting", "edition", "report", "story", "candy", "hangar", "poster", "board"]
+## How the settings sort them
+const UI_THEME_GROUPS := [
+	["", ["midnight", "eink", "nord", "aurora", "matcha", "clay", "brutalist"]],
+	["Paper and Print", ["paper", "edition", "report", "blueprint", "comic", "poster"]],
+	["Playful", ["story", "candy", "board"]],
+	["Work and Machines", ["office", "cutting", "hangar", "matrix", "cassette", "cyberpunk"]],
+	["Pixel", ["sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]]
+]
 const UI_THEME_DEFS := {
 	"midnight": {
 		"name": "Midnight Slate",
@@ -464,8 +475,8 @@ const UI_THEME_DEFS := {
 		"bar": "nes",
 		"is_light": true,
 		"whimsy": "retro_8bitdo",
-		"default_icon_set": "pixel",
-		"default_font": "mono",
+		"default_icon_set": "pixel_color",
+		"default_font": "jersey",
 		"icon_hex": "#1d1d22",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -494,8 +505,8 @@ const UI_THEME_DEFS := {
 		"bar": "forest",
 		"is_light": true,
 		"whimsy": "pixel_forest",
-		"default_icon_set": "pixel",
-		"default_font": "mono",
+		"default_icon_set": "pixel_color",
+		"default_font": "galmuri9",
 		"icon_hex": "#1d3826",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -527,7 +538,7 @@ const UI_THEME_DEFS := {
 		"is_light": false,
 		"whimsy": "terminal",
 		"default_icon_set": "pixel",
-		"default_font": "mono",
+		"default_font": "pixel",
 		"icon_hex": "#4ade80",
 		"hud_radius": 0,
 		"btn_radius": 0,
@@ -6894,13 +6905,15 @@ func _top_safe_inset() -> float:
 
 
 static func _theme_base(tid: String) -> Dictionary:
+	if UiThemes.More.has(tid):
+		return UiThemes.More.base(tid)
 	return UI_THEME_DEFS[tid] if UI_THEME_DEFS.has(tid) else UiThemes.DEFS.get(tid, UI_THEME_DEFS["midnight"])
 
 
 ## A theme in its light or dark form, before the user's accent color.
 static func _theme_variant(tid: String, dark: bool) -> Dictionary:
 	var base := _theme_base(tid)
-	var other: Dictionary = UI_THEME_VARIANT_OVERRIDES.get(tid, UiThemes.VARIANTS.get(tid, {}))
+	var other: Dictionary = UiThemes.More.variant(tid) if UiThemes.More.has(tid) else UI_THEME_VARIANT_OVERRIDES.get(tid, UiThemes.VARIANTS.get(tid, {}))
 	if dark == (not bool(base.get("is_light", false))) or other.is_empty():
 		return base
 	var merged := base.duplicate()
@@ -10441,7 +10454,7 @@ func _rebuild_theme_canvas_badge(pal: Dictionary) -> void:
 		_theme_canvas_badge_style.bg_color = Color(bg.r, bg.g, bg.b, minf(bg.a, 0.90) if bw <= 1 else 1.0)
 		_theme_canvas_badge_style.border_color = pal["border"]
 		_theme_canvas_badge_style.set_border_width_all(bw)
-		_theme_canvas_badge_style.set_corner_radius_all(hud_rad)
+		UiThemes.set_corners(_theme_canvas_badge_style, pal, "hud_corners", hud_rad)
 		_theme_canvas_badge_style.shadow_size = int(pal.get("shadow_size", 0))
 		_theme_canvas_badge_style.shadow_offset = pal.get("shadow_offset", Vector2.ZERO)
 		_theme_canvas_badge_style.shadow_color = pal.get("shadow_color", Color(0, 0, 0, 0))

@@ -7,10 +7,6 @@ classic.gd        Farm-Fresh Web Icons by FatCow Web Hosting, http://www.fatcow.
 silk.gd           Silk by Mark James, http://www.famfamfam.com/lab/icons/silk/
                   Creative Commons Attribution 2.5, https://creativecommons.org/licenses/by/2.5/
                   filled up with the 16 x 16 icons of the set above
-poly.gd           Glyphs Poly, Copyright (c) Goran Spasojevic, MIT, https://github.com/gorango/glyphs
-hand.gd           Freehand by Streamline, https://github.com/webalys-hq/streamline-vectors
-plump.gd          Plump by Streamline, the same
-                  Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
 phosphor*.gd      Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT
 material.gd       Material Symbols by Google, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 remix.gd          Remix Icon, Apache License 2.0

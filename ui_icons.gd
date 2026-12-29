@@ -174,7 +174,7 @@ static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
 const ICON_SET_IDS := ["-Symbolic", "lucide", "lucide_thin", "lucide_bold", "material", "phosphor", "phosphor_fill", "remix",
-	"-Color", "poly", "classic", "plump", "hand", "colorful_lucide", "flat_color", "-Grayscale", "classic_gray", "-Pixel", "pixel", "pixel_color", "silk"]
+	"-Color and Gray", "colorful_lucide", "classic_gray", "-Pixel", "pixel", "pixel_color", "silk"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
@@ -183,30 +183,23 @@ const ICON_SET_NAMES := {
 	"phosphor": "Phosphor",
 	"phosphor_fill": "Phosphor Solid",
 	"remix": "Remix",
-	"poly": "Multicolor",
-	"classic": "Classic",
 	"classic_gray": "Classic Gray",
-	"plump": "Plump",
-	"hand": "Hand-Drawn",
 	"colorful_lucide": "Lucide Color",
-	"flat_color": "Flat Color",
 	"pixel": "Pixelarticons",
 	"pixel_color": "Pixel Color",
 	"silk": "Silk"
 }
 ## Who has to be named where the icons are used
 const CREDITS := {
-	"classic": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
 	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
-	"plump": "Plump icons by Streamline, CC BY 4.0, colors changed.",
-	"hand": "Freehand icons by Streamline, CC BY 4.0, colors changed.",
 	"silk": "Silk icons by Mark James, famfamfam.com, CC BY 2.5, with additions, some by FatCow, fatcow.com/free-icons, CC BY 3.0."
 }
 ## Sets that are no longer there, and what comes closest
-const GONE := {"tabler": "lucide", "iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel"}
+const GONE := {"tabler": "lucide", "iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel",
+	"poly": "colorful_lucide", "flat_color": "colorful_lucide", "plump": "phosphor_fill", "hand": "phosphor", "classic": "classic_gray"}
 
 ## How strong the lines of a Lucide icon are when a set has none of its own for something
-const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5", "poly": "2.4", "plump": "2.5", "hand": "1.6"}
+const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5"}
 static var _sets := {}                   # what was read from icon_sets so far
 static var accent_hex := "#58a6f6"       # some sets take on the accent color
 
@@ -428,7 +421,7 @@ static func set_icon_set(set_id: String) -> void:
 	elif set_id == "bold":
 		set_id = "remix"
 	elif set_id == "colorful" or set_id == "pastel":
-		set_id = "flat_color"
+		set_id = "colorful_lucide"
 	elif GONE.has(set_id):
 		set_id = GONE[set_id]
 	if not ICON_SET_NAMES.has(set_id):
@@ -481,32 +474,11 @@ static func _normalize_svg_24(svg: String) -> String:
 
 static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 	var mono_hex := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
-	if current_icon_set == "flat_color":
-		var norm_fc := _normalize_svg_24(raw_svg)
-		if not IconPacksData.PACKS.get("flat_color", {}).has(icon_name):
-			return norm_fc.replace("#ffffff", mono_hex).replace("currentColor", mono_hex)
-		return norm_fc
 	if STAND_IN.has(current_icon_set):
 		var stand_in := raw_svg == str(SVG_DATA.get(icon_name, ""))
 		if stand_in:
 			raw_svg = raw_svg.replace("stroke-width=\"2\"", "stroke-width=\"%s\"" % STAND_IN[current_icon_set])
 		var norm := _normalize_svg_24(raw_svg)
-		var acc := Color.html(accent_hex)
-		match current_icon_set:
-			"poly":
-				if stand_in:
-					mono_hex = str(COLORFUL_PALETTE.get(icon_name, "#2f80ed" if light_ui_mode else "#56ccf2"))
-				elif light_ui_mode:
-					norm = norm.replace("#f2f2f2", "#d5dde6")
-				else:
-					norm = norm.replace("#2f80ed", "#5aa2f7").replace("#4f4f4f", "#9aa6b5").replace("#333\"", "#9aa6b5\"")
-			"hand":
-				norm = norm.replace("#020202", mono_hex).replace("#0c6fff", accent_hex)
-			"plump":
-				var line := acc.darkened(0.35) if light_ui_mode else acc.lightened(0.55)
-				mono_hex = "#" + line.to_html(false)
-				norm = norm.replace("#fff\"", "#%s\"" % (Color.WHITE if light_ui_mode else acc.darkened(0.65)).to_html(false))
-				norm = norm.replace("#2859c5", mono_hex).replace("#8fbffa", "#" + (acc.lightened(0.5) if light_ui_mode else acc.darkened(0.2)).to_html(false))
 		return norm.replace("currentColor", mono_hex).replace("#ffffff", mono_hex)
 	if current_icon_set == "lucide":
 		return raw_svg.replace("#ffffff", mono_hex)
@@ -580,14 +552,12 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 	var tool_key := ""
 	if current_icon_set == "colorful_lucide" and icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text", "highlighter", "lasso_highlighter"]:
 		tool_key = "_%s_%s" % [dynamic_pen_color.to_html(false), dynamic_hl_color.to_html(false)]
-	if current_icon_set in ["plump", "hand"]:
-		tool_key = accent_hex
 	var key := "%s_%d_%s_%s%s_%.2f_%.2f" % [current_icon_set, 1 if light_ui_mode else 0, custom_mono_hex, icon_name, tool_key, size_px, icon_line]
 	if _cache.has(key):
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
-	if current_icon_set in ["classic", "classic_gray", "silk"]:
+	if current_icon_set in ["classic_gray", "silk"]:
 		var img := _from_sheet("silk" if pixels() else "classic", icon_name, current_icon_set == "classic_gray")
 		if img != null:
 			return _keep(key, PixelIcon.from_image(img, size_px) if pixels() else SheetIcon.make(img, size_px), icon_name, size_px)
@@ -673,7 +643,7 @@ static func make_icon_rect(icon_name: String, size_px: float = 16.0, tint: Color
 
 ## Fonts made of pixels: [pixels of the whole font size, pixels a capital letter is high]
 const PIXEL_FONTS := {"tiny5": [8.0, 5.0], "galmuri7": [8.0, 7.0], "monocraft": [9.0, 7.0], "departure": [11.0, 8.0], "galmuri9": [10.0, 9.0],
-	"pixel": [25.0, 14.0], "jersey": [18.67, 10.0], "galmuri11": [12.0, 11.0], "jersey15": [27.0, 15.0], "geist_pixel": [26.32, 19.0]}
+	"pixel": [25.0, 14.0], "jersey": [18.67, 10.0], "galmuri11": [12.0, 11.0], "galmuri11b": [12.0, 11.0], "jersey15": [27.0, 15.0], "geist_pixel": [26.32, 19.0]}
 static var pixel_font: Array = []        # what is in use, empty for ordinary fonts
 
 
@@ -684,10 +654,11 @@ static func whole_text(wanted: int) -> int:
 		return wanted
 	var on := PixelIcon._density()
 	var fit := 0.7 * wanted * on / float(pixel_font[1])
-	if fit < 0.72:
+	if fit < 0.64:
 		# A font with many pixels on a screen with few: there is no room for whole ones.
 		return maxi(6, roundi(float(pixel_font[0]) * fit / on))
-	var k := maxf(1.0, roundf(fit - 0.05))
+	# On a fine screen rather a little too large than half as large.
+	var k := maxf(1.0, floorf(fit + (0.65 if on >= 1.5 else 0.45)))
 	return maxi(6, roundi(float(pixel_font[0]) * k / on))
 
 
@@ -1077,7 +1048,13 @@ static func smooth_stylebox(sb: StyleBoxFlat, detail: int = 8, aa_size: float = 
 	return sb
 
 
+static var corner_detail := 8             # what ordinary corners have at the moment
+static var corner_aa := true
+
+
 static func update_theme_corner_detail(t: Theme, detail: int = 8, aa_size: float = 0.95) -> void:
+	corner_detail = maxi(detail, 5)
+	corner_aa = aa_size > 0.0 or detail == 1
 	if t == null:
 		return
 	# Every stylebox setter makes the Theme emit `changed`, and every emission queues a

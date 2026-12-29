@@ -4,6 +4,9 @@ extends RefCounted
 ##
 ## On top of the keys every theme has, these use:
 ##   "btn_style"    "" flat, "raised" beveled, "chunky" with a thick lower edge, "outline",
+##                  "notch" a dark edge of whole pixels, heavier below, "menu" only an edge when touched,
+##                  "inset" sunken with a light lower edge, "bare" words only, "plate" a colored side,
+##                  "bold" a thick outline without shadow,
 ##                  "pill" fully round, "pop" with a thick outline and a hard shadow
 ##   "tab_style"    "" chips, "folder" index tabs standing on the edge of the page, "line" plain
 ##                  words with a line under the open one, "marks" with corner marks
@@ -15,6 +18,7 @@ extends RefCounted
 ##   "charm"        a sticker from the library as decoration, "Pack/Name"
 
 const StickerLibrary := preload("res://sticker_library.gd")
+const More := preload("res://more_themes.gd")
 
 const IDS := ["blueprint", "clay", "paper", "comic", "desktop", "eink", "aurora"]
 
@@ -66,7 +70,7 @@ const DEFS := {
 	},
 	"desktop": {
 		"name": "Classic Desktop", "is_light": true, "whimsy": "charm", "charm": "Planner/Calendar",
-		"default_icon_set": "pixel", "default_font": "default", "icon_hex": "#2b2b2b",
+		"default_icon_set": "silk", "default_font": "galmuri11", "icon_hex": "#2b2b2b",
 		"hud_radius": 0, "btn_radius": 0, "tab_radius": 0, "border_w": 2, "btn_style": "raised", "pattern": "weave", "bar": "title", "surface": "bevel", "tab_style": "folder",
 		"shadow_size": 0, "shadow_offset": Vector2.ZERO, "shadow_color": Color(0, 0, 0, 0),
 		"hud_bg": Color(0.765, 0.765, 0.765, 1.0), "docked_bg": Color(0.765, 0.765, 0.765, 1.0),
@@ -309,6 +313,15 @@ static func shade(pal: Dictionary, strength := 1.0, lit := false, sat := 1.0) ->
 
 
 static func set_corners(sb: StyleBoxFlat, pal: Dictionary, key: String, rad: int) -> void:
+	# Cut corners and hard pixels. What was there before comes back with the next theme.
+	if pal.get("cut", false) or pal.get("pixel", false):
+		sb.set_meta("_round", true)
+		sb.corner_detail = 1
+		sb.anti_aliasing = not pal.get("pixel", false)
+	elif sb.has_meta("_round"):
+		sb.corner_detail = UiIcons.corner_detail
+		sb.anti_aliasing = UiIcons.corner_aa
+		sb.remove_meta("_round")
 	var four: Variant = pal.get(key)
 	if four is Array and rad > 0:
 		sb.corner_radius_top_left = four[0]
@@ -328,6 +341,39 @@ static func shape_button(sb: StyleBoxFlat, state: String, pal: Dictionary, bw: i
 	var down := state == "pressed"
 	sb.shadow_size = 0
 	match str(pal.get("btn_style", "")):
+		"notch":
+			var u := maxi(1, roundi(More.px()))
+			sb.set_corner_radius_all(u if rad == 0 else rad)
+			sb.set_border_width_all(u)
+			sb.border_width_bottom = u if down else u * 2
+			sb.border_color = Color(pal["border"], 1.0)
+		"menu":
+			if state in ["normal", "disabled"]:
+				sb.bg_color = Color(sb.bg_color, sb.bg_color.a * 0.35)
+				sb.set_border_width_all(0)
+			else:
+				sb.set_border_width_all(1)
+				sb.border_color = pal["border"] if bool(pal.get("is_light", false)) else pal["accent"]
+		"inset":
+			sb.set_border_width_all(1)
+			sb.border_color = Color(pal["border"], 0.9)
+			sb.shadow_size = 1
+			sb.shadow_offset = Vector2(0, 1)
+			sb.shadow_color = Color(1, 1, 1, 0.55 if bool(pal.get("is_light", false)) else 0.09)
+		"bare":
+			sb.set_border_width_all(0)
+			if state in ["hover", "pressed"]:
+				sb.border_width_bottom = 2
+				sb.border_color = pal["accent"]
+		"plate":
+			sb.set_border_width_all(1)
+			sb.border_color = Color(pal["border"], 0.55)
+			sb.border_width_left = 3
+			if state in ["hover", "pressed"]:
+				sb.border_color = pal["accent"]
+		"bold":
+			sb.set_border_width_all(2)
+			sb.border_color = pal["border"]
 		"raised":
 			var dark: Color = (pal["btn_bg"] as Color).darkened(0.52)
 			sb.border_color = dark
@@ -408,6 +454,37 @@ static func shape_bare_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := tr
 
 static func _shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines: bool, acc: Color, light: bool, bw: int, base: Color) -> void:
 	match str(pal.get("btn_style", "")):
+		"notch":
+			var u := maxi(1, roundi(More.px()))
+			sb.set_corner_radius_all(u if int(pal.get("btn_radius", 0)) == 0 else int(pal["btn_radius"]))
+			sb.bg_color = base.lerp(acc, 0.55 if light else 0.5)
+			sb.border_color = Color(pal["border"], 1.0)
+			# Pressed in: the heavy edge is on top.
+			sb.set_border_width_all(u)
+			sb.border_width_top = u * 2
+		"menu":
+			sb.bg_color = Color(pal["btn_hover"], 1.0).lerp(acc, 0.35)
+			sb.border_color = pal["border"] if light else acc
+			sb.set_border_width_all(1)
+		"inset":
+			sb.bg_color = Color(pal["hud_bg"], 1.0).darkened(0.12 if light else 0.35).lerp(acc, 0.16)
+			sb.border_color = acc
+			sb.set_border_width_all(1)
+		"bare":
+			sb.bg_color = Color(pal["text"], 1.0) if light else acc.lerp(base, 0.35)
+			sb.bg_color.a = 0.13 if light else 0.6
+			sb.set_border_width_all(0)
+			sb.border_width_bottom = 3
+			sb.border_color = acc
+		"plate":
+			sb.bg_color = base.lerp(acc, 0.42 if light else 0.38)
+			sb.border_color = acc
+			sb.set_border_width_all(1)
+			sb.border_width_left = 4
+		"bold":
+			sb.bg_color = acc.lerp(Color.WHITE, 0.35) if light else acc.lerp(Color.BLACK, 0.25)
+			sb.border_color = pal["border"]
+			sb.set_border_width_all(2)
 		"pop":
 			sb.bg_color = acc.lerp(Color.WHITE, 0.32) if light else acc.lerp(Color.BLACK, 0.18)
 			sb.border_color = pal["border"]
@@ -464,7 +541,7 @@ static func shape_tab(sb: StyleBoxFlat, pal: Dictionary, state: String) -> void:
 	sb.bg_color = pal["tab_active_bg"] if open else ((pal["tab_active_bg"] as Color).lerp(pal["tab_inactive_bg"], 0.4) if state == "side" else pal["tab_inactive_bg"])
 	sb.border_color = pal["accent"] if open else (Color(pal["accent"], 0.65) if state == "side" else pal["border"])
 	sb.set_border_width_all(bw)
-	sb.set_corner_radius_all(rad)
+	set_corners(sb, pal, "tab_corners", rad)
 	match "" if pal.has("tab_look") and pal["tab_look"] != "pill" else ("pill" if pal.has("tab_look") else str(pal.get("btn_style", ""))):
 		"pop":
 			sb.border_color = pal["border"]
@@ -575,6 +652,8 @@ static func paint_bar(ci: Control, pal: Dictionary) -> void:
 	var line := Color(pal["border"], 1.0)
 	var acc := Color(pal["accent"], 1.0)
 	var light := bool(pal.get("is_light", false))
+	if More.bar(ci, pal):
+		return
 	match str(pal.get("bar", "")):
 		"ruler":
 			var hx := "#" + Color(pal["border"], 1.0).to_html(false)
@@ -632,6 +711,8 @@ static func paint_surface(ci: Control, pal: Dictionary, is_bar := false) -> void
 		return
 	var bw := float(pal.get("border_w", 1))
 	var r := Rect2(Vector2.ONE * bw, ci.size - Vector2.ONE * bw * 2.0)
+	if More.surface(ci, pal, is_bar, r, much.a):
+		return
 	match kind:
 		"grid":
 			var hx := "#" + Color(pal["border"], 1.0).to_html(false)
@@ -673,6 +754,8 @@ static func pattern(pal: Dictionary) -> Texture2D:
 	var kind := str(pal.get("pattern", ""))
 	if kind == "":
 		return null
+	if pal.has("more"):
+		return More.pattern(pal)
 	var line := "#" + Color(pal["text"], 1.0).to_html(false)
 	var acc := "#" + Color(pal["accent"], 1.0).to_html(false)
 	var key := "%s|%s|%s" % [kind, line, acc]
@@ -719,6 +802,8 @@ static func pattern_fills(pal: Dictionary) -> bool:
 
 static func charm(pal: Dictionary, px: int) -> Texture2D:
 	var want := str(pal.get("charm", ""))
+	if want.begins_with("art/"):
+		return More.charm(pal, px)
 	var key := "charm|%s|%d" % [want, px]
 	if _made.has(key):
 		return _made[key]

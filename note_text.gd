@@ -41,6 +41,7 @@ const FONT_PRESETS: Array[Dictionary] = [
 	{"id": "vt323", "name": "VT323", "preview": "Aa Bb 123", "path": "res://fonts/VT323.ttf"},
 	{"id": "jersey", "name": "Jersey 10", "preview": "Aa Bb 123", "path": "res://fonts/Jersey10.ttf"},
 	{"id": "galmuri11", "name": "Galmuri 11", "preview": "Aa Bb 123", "path": "res://fonts/Galmuri11.ttf"},
+	{"id": "galmuri11b", "name": "Galmuri 11 Bold", "preview": "Aa Bb 123", "path": "res://fonts/Galmuri11Bold.ttf"},
 	{"id": "geist_pixel", "name": "Geist Pixel", "preview": "Aa Bb 123", "path": "res://fonts/GeistPixel.ttf"},
 	{"id": "sys_serif", "name": "Classic Serif", "preview": "Aa Bb 123", "sys": ["Georgia", "Times New Roman", "Liberation Serif", "DejaVu Serif", "Noto Serif", "serif"]},
 	{"id": "sys_cursive", "name": "Handwriting", "preview": "Aa Bb 123", "sys": ["Noteworthy", "Bradley Hand", "Segoe Print", "Comic Sans MS", "Purisa", "URW Chancery L", "cursive"]}

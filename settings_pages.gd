@@ -16,7 +16,7 @@ var ws: Control                          # the workspace
 var _sync: Array[Callable] = []
 var _busy := false
 var _fresh: Dictionary = {}              # the settings of a fresh app
-var _theme_grid: GridContainer
+var _theme_grids: Array[GridContainer] = []
 var _storage: Label
 
 
@@ -352,19 +352,24 @@ func _appearance(p: VBoxContainer) -> void:
 	_own_tiles(t)
 	_own_row(t, true)
 	_own_head(t)
-	_theme_grid = GridContainer.new()
-	_theme_grid.columns = 3
-	_theme_grid.add_theme_constant_override("h_separation", 8)
-	_theme_grid.add_theme_constant_override("v_separation", 8)
-	t.add_child(_theme_grid)
-	for tid: String in ws.UI_THEME_IDS:
-		_theme_grid.add_child(_theme_tile(tid))
+	for group: Array in ws.UI_THEME_GROUPS:
+		if group[0] != "":
+			hint(t, group[0])
+		var grid := GridContainer.new()
+		grid.columns = 3
+		grid.add_theme_constant_override("h_separation", 8)
+		grid.add_theme_constant_override("v_separation", 8)
+		t.add_child(grid)
+		_theme_grids.append(grid)
+		for tid: String in group[1]:
+			grid.add_child(_theme_tile(tid))
 	_sync.append(func():
 		var want_cols := 2 if ws._settings_narrow else 3
-		if _theme_grid.columns != want_cols:
-			_theme_grid.columns = want_cols
-		for c in _theme_grid.get_children():
-			c.queue_redraw()
+		for grid in _theme_grids:
+			if grid.columns != want_cols:
+				grid.columns = want_cols
+			for c in grid.get_children():
+				c.queue_redraw()
 	)
 	hint(t, "A saved theme keeps the accent color, font, icons, and everything under Interface.")
 
@@ -496,7 +501,7 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 		bar.bg_color = Color(pal.get("bar_bg", pal["hud_bg"]), 1.0)
 		bar.border_color = pal["border"]
 		bar.set_border_width_all(bw)
-		UiThemes.set_corners(bar, pal, "hud_corners", int(pal.get("card_radius", 10)))
+		UiThemes.set_corners(bar, pal, "hud_corners", int(pal.get("card_radius", mini(int(pal.get("hud_radius", 10)), 10))))
 		if bw > 1:
 			bar.shadow_size = int(pal["shadow_size"])
 			bar.shadow_offset = (pal["shadow_offset"] as Vector2) * 0.6

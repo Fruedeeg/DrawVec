@@ -84,7 +84,7 @@ Copyright 2022–2024 Helena Zhang
 == geistpixel
 Copyright 2026 The Geist Pixel Project Authors (https://github.com/vercel/geistpixel-font.git)
 
-(Galmuri 9 and 11 as Galmuri 7. The Galmuri fonts, Tiny5, Monocraft and Geist Pixel are cut down to Latin, Greek and Cyrillic.)
+(Galmuri 9, 11 and 11 Bold as Galmuri 7. The Galmuri fonts, Tiny5, Monocraft and Geist Pixel are cut down to Latin, Greek and Cyrillic.)
 
 == math (KaTeX fonts, for formulas)
 Copyright (c) 2009-2010, Design Science, Inc. (www.mathjax.org)
