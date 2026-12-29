@@ -2664,6 +2664,10 @@ func _make_hud_style(radius: int = 10, pad_h: int = 8, pad_v: int = 6) -> StyleB
 	s.content_margin_bottom = pad_v
 	var sm := UiIcons.smooth_stylebox(s)
 	_hud_styles.append(sm)
+	if is_node_ready():
+		# Windows made later get the look of the theme at once, not with its next change.
+		var pal := _get_active_theme_def()
+		_restyle_hud_box(sm, pal.get("win_bg", pal["hud_bg"]), pal["border"], int(pal.get("border_w", 1)), int(pal.get("hud_radius", 10)), int(pal.get("shadow_size", 0)), pal.get("shadow_offset", Vector2.ZERO), pal.get("shadow_color", Color(0, 0, 0, 0)))
 	return sm
 
 
@@ -2817,6 +2821,17 @@ func _setup_ui() -> void:
 	notes_manager.zip_import_requested.connect(_import_notes_zip)
 	notes_manager.many_requested.connect(import_many)
 	notes_manager.settings_requested.connect(func(): open_settings_at("Notes Browser", ""))
+	notes_manager.on_escape = func() -> bool:
+		var shown: bool = settings_popup != null and settings_popup.visible
+		if shown:
+			_hide_all_popups()
+		return shown
+	notes_manager.visibility_changed.connect(func():
+		if not notes_manager.visible and settings_popup != null and _over_browser != null and settings_popup.get_parent() == _over_browser:
+			_hide_all_popups()
+			settings_popup.visible = false
+			settings_popup.reparent(canvas_area, false)
+	)
 	add_child(notes_manager)
 
 	# --- Floating HUD Menus ---
@@ -8025,6 +8040,7 @@ const SETTINGS_ICONS := {
 ## The headings in the list, above the page they come before
 const SETTINGS_GROUPS := {"Appearance": "Look", "Pen & Eraser": "Writing", "Selection & Layers": "Editing", "General": "App"}
 const SettingsPages := preload("res://settings_pages.gd")
+const FileBox := preload("res://file_box.gd")
 var _settings_pages: SettingsPages
 const OwnThemes := preload("res://own_themes.gd")
 var own_themes := OwnThemes.new(self)
@@ -8193,7 +8209,7 @@ func _style_settings_list() -> void:
 	for i in _dropdown_sections.size():
 		var hs: StyleBoxFlat = _dropdown_sections[i]["header_style"]
 		if i == _settings_current and not _settings_narrow:
-			UiThemes.shape_choice(hs, pal, _hairlines())
+			UiThemes.shape_bare_choice(hs, pal, _hairlines())
 		else:
 			hs.bg_color = Color(accent, 0.0)
 			hs.set_corner_radius_all(int(pal.get("btn_radius", 6)))
@@ -9366,7 +9382,7 @@ func import_profile() -> void:
 		_profile_dialog.filters = PackedStringArray(["*.json ; Theme or Settings Profile"])
 		_profile_dialog.file_selected.connect(read_profile_file)
 		add_child(_profile_dialog)
-	_profile_dialog.popup_file_dialog()
+	FileBox.open(_profile_dialog, _get_active_theme_def())
 
 
 func read_profile_file(path: String) -> void:
@@ -10529,6 +10545,38 @@ func _fit_new() -> void:
 			_fit(n)
 
 
+var _rows_to_see := {}
+
+
+func _see_rows() -> void:
+	var list := _rows_to_see
+	_rows_to_see = {}
+	for n: Variant in list:
+		if is_instance_valid(n) and (n as Node).is_inside_tree() and not n.has_meta("btn_row") and _is_button_row(n):
+			Tuning.btn_row(n)
+
+
+# Buttons or switches side by side that share the width or carry a name. Toolbars, tabs, swatches and small
+# icons in headings have a spacing of their own.
+func _is_button_row(c: Control) -> bool:
+	if c is GridContainer and (c as GridContainer).columns > 3:
+		return false
+	var n := 0
+	for ch in c.get_children():
+		if ch is BaseButton:
+			var b := ch as BaseButton
+			if b is Button and (b as Button).flat or b.custom_minimum_size.y > 50.0:
+				return false
+			if b is Button and (b as Button).text != "" or b.size_flags_horizontal & Control.SIZE_EXPAND:
+				n += 1
+	if n < 2:
+		return false
+	for bar: Variant in [floating_toolbox, top_right_menu, top_left_menu, notes_manager.notes_grid if notes_manager != null else null]:
+		if bar is Node and is_instance_valid(bar) and (bar as Node).is_ancestor_of(c):
+			return false
+	return true
+
+
 # Many labels and rows have a size of their own. These follow the settings for text and spacing too.
 func _fit(c: Control) -> void:
 	_fit_one(c, "font_size", Tuning.ui_text, true)
@@ -10571,6 +10619,12 @@ func _on_any_node_added(n: Node) -> void:
 		_to_fit.append(n)
 		if _to_fit.size() == 1:
 			_fit_new.call_deferred()
+	if n is BaseButton:
+		var row := n.get_parent()
+		if (row is HBoxContainer or row is HFlowContainer or row is GridContainer) and not row.has_meta("btn_row"):
+			if _rows_to_see.is_empty():
+				_see_rows.call_deferred()
+			_rows_to_see[row] = true
 	if n is Button and not (n is CheckButton or n is CheckBox) and not n.has_meta("_press_fx"):
 		n.set_meta("_press_fx", true)
 		n.button_down.connect(Motion.press.bind(n, true))
@@ -11406,7 +11460,7 @@ func _open_export_pdf_file_dialog() -> void:
 				lbl_export_pdf_status.text = "Export failed: %s" % str(res.get("error", "Unknown error"))
 		return
 	export_pdf_dialog.current_file = default_name
-	export_pdf_dialog.popup_file_dialog()
+	FileBox.open(export_pdf_dialog, _get_active_theme_def())
 
 
 func _position_popup_near(popup: Control, anchor_ctrl: Control, settle := true) -> void:
@@ -11481,6 +11535,32 @@ func _toggle_insert_popup() -> void:
 	_position_popup_near(insert_popup, btn_insert_plus)
 
 
+var _over_browser: Control               # lies where the page is, but above the notes browser
+
+
+# The settings show above the notes browser when it is open. They have to come after it in the tree,
+# or it would get the clicks.
+func _put_settings_on_top() -> void:
+	var home: Control = canvas_area
+	if notes_manager != null and notes_manager.visible:
+		if _over_browser == null:
+			_over_browser = Control.new()
+			_over_browser.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			_over_browser.z_index = 50
+			add_child(_over_browser)
+			canvas_area.resized.connect(_fit_over_browser)
+		_fit_over_browser()
+		move_child(_over_browser, -1)
+		home = _over_browser
+	if settings_popup.get_parent() != home:
+		settings_popup.reparent(home, false)
+
+
+func _fit_over_browser() -> void:
+	_over_browser.global_position = canvas_area.global_position
+	_over_browser.size = canvas_area.size
+
+
 func _toggle_settings_popup() -> void:
 	if settings_popup == null:
 		_setup_settings_popup()
@@ -11491,6 +11571,7 @@ func _toggle_settings_popup() -> void:
 		_hide_all_popups()
 		return
 	_hide_all_popups()
+	_put_settings_on_top()
 	# Its controls are only synced while it is showing, so show it first.
 	settings_popup.visible = true
 	_apply_mode_to_settings()
@@ -12432,7 +12513,7 @@ func _open_texture_dialog() -> void:
 		_texture_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.tga ; Pictures"])
 		_texture_dialog.file_selected.connect(_use_texture_file)
 		add_child(_texture_dialog)
-	_texture_dialog.popup_file_dialog()
+	FileBox.open(_texture_dialog, _get_active_theme_def())
 
 
 func _use_texture_file(path: String) -> void:
@@ -12511,6 +12592,7 @@ func _ask_texture_name(id: String) -> void:
 	)
 	d.canceled.connect(d.queue_free)
 	add_child(d)
+	FileBox.dress(d, _get_active_theme_def())
 	d.popup_centered()
 	e.grab_focus()
 	e.select_all()
@@ -12918,6 +13000,7 @@ func _act_on_touch(b: Button, is_active := Callable()) -> void:
 
 
 var _choice_box: StyleBoxFlat
+var _choice_bare: StyleBoxFlat           # for buttons that have no background otherwise
 
 
 ## After another look or other steps were chosen for sliders.
@@ -12945,12 +13028,14 @@ func _mark_choice(b: Control, on: bool) -> void:
 	if _choice_box == null:
 		_choice_box = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		_choice_box.set_content_margin_all(4)
+		_choice_bare = _choice_box.duplicate()
 		_style_choice_box()
 	if on:
 		b.set_meta("_was_flat", b.flat)
+		var box := _choice_bare if b.flat else _choice_box
 		b.flat = false
 		for st in ["normal", "hover", "pressed", "hover_pressed"]:
-			b.add_theme_stylebox_override(st, _choice_box)
+			b.add_theme_stylebox_override(st, box)
 	else:
 		b.flat = bool(b.get_meta("_was_flat", b.flat))
 		for st in ["normal", "hover", "pressed", "hover_pressed"]:
@@ -12990,6 +13075,7 @@ func _style_choice_box() -> void:
 		(b as Control).modulate.a = 1.0 if int(b.get_meta("_chosen", 0)) == 1 else dim
 	var pal := _get_active_theme_def()
 	UiThemes.shape_choice(_choice_box, pal, _hairlines())
+	UiThemes.shape_bare_choice(_choice_bare, pal, _hairlines())
 
 
 func _sync_toolbar() -> void:
@@ -14753,7 +14839,7 @@ func _open_insert_image_dialog(at: Variant = null) -> void:
 				c.import_image_files(paths, _insert_at)
 		)
 		add_child(active_note_image_dialog)
-	active_note_image_dialog.popup_file_dialog()
+	FileBox.open(active_note_image_dialog, _get_active_theme_def())
 
 
 func _on_insert_pdf_into_active_note_pressed() -> void:
@@ -14773,7 +14859,7 @@ func _on_insert_pdf_into_active_note_pressed() -> void:
 		)
 		add_child(active_note_pdf_dialog)
 
-	active_note_pdf_dialog.popup_file_dialog()
+	FileBox.open(active_note_pdf_dialog, _get_active_theme_def())
 
 
 func _open_insert_file_dialog() -> void:
@@ -14811,7 +14897,7 @@ func _open_insert_file_dialog() -> void:
 			process_picked_files.call(paths)
 		)
 		add_child(active_note_file_dialog)
-	active_note_file_dialog.popup_file_dialog()
+	FileBox.open(active_note_file_dialog, _get_active_theme_def())
 
 
 # ---------------------------------------------------------------- Persistence
@@ -15713,13 +15799,14 @@ func _pick_export_path(mode: FileDialog.FileMode, fname: String) -> String:
 		d.filters = PackedStringArray(["*.%s" % fname.get_extension()])
 		d.current_file = fname
 	var got := [null]
-	d.file_selected.connect(func(p: String): got[0] = p)
+	d.file_selected.connect(func(p: String):
+		# Windows of the system may leave out the ending.
+		got[0] = p if p.get_extension() != "" or p.begins_with("content://") else p + "." + fname.get_extension()
+	)
 	d.dir_selected.connect(func(p: String): got[0] = p)
 	d.canceled.connect(func(): got[0] = "" if got[0] == null else got[0])
 	add_child(d)
-	if OS.get_name() in ["Linux", "Windows", "macOS"] and d.current_dir == "":
-		d.current_dir = OS.get_system_dir(OS.SYSTEM_DIR_DOCUMENTS)
-	d.popup_file_dialog()
+	FileBox.open(d, _get_active_theme_def())
 	while got[0] == null and is_instance_valid(d):
 		await get_tree().process_frame
 	return str(got[0]) if got[0] != null else ""
@@ -15811,7 +15898,7 @@ func _start_backup_all_notes() -> void:
 		)
 		add_child(backup_zip_dialog)
 	backup_zip_dialog.current_file = default_name
-	backup_zip_dialog.popup_file_dialog()
+	FileBox.open(backup_zip_dialog, _get_active_theme_def())
 
 
 # ---------------------------------------------------------------- Custom Tool Presets, Visual Stamps & Formula Sheet
@@ -16701,7 +16788,7 @@ func _open_sticker_import() -> void:
 		stamp_image_dialog.filters = PackedStringArray(["*.svg, *.png, *.jpg, *.jpeg, *.webp, *.zip, *.wastickers ; Stickers and Packs"])
 		stamp_image_dialog.files_selected.connect(_import_stickers)
 		add_child(stamp_image_dialog)
-	stamp_image_dialog.popup_file_dialog()
+	FileBox.open(stamp_image_dialog, _get_active_theme_def())
 
 
 func _import_stickers(paths: PackedStringArray) -> void:
@@ -16966,12 +17053,48 @@ func _flip_switch(id: String, c: InkCanvas) -> void:
 
 
 ## Hands a part of the page to other apps as a picture.
+var _sharing := false
+
+
 func share_picture(what: String, area: Rect2) -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
-	var opts := {"format": "png", "part": what, "area": area, "background": what == "area" or Tuning.share_paper > 0.5, "light": Tuning.share_light > 0.5, "scale": Tuning.share_scale, "pack": false, "mode": "auto"}
-	await _run_export([[c.current_notebook, c.current_note]], opts, c.current_note, "", c)
+	if _sharing:
+		return
+	_sharing = true
+	_busy_begin("Preparing the picture", false)
+	var img: Image = null
+	# What is on the screen is there at once, and as sharp as it was asked for unless one is zoomed out.
+	if what == "area" and (Tuning.share_light > 0.5 or not c.dark_mode) and c.sharpness() >= Tuning.share_scale * 0.9:
+		img = await c.picture_from_screen(area)
+	if img == null or img.is_empty():
+		img = await _exporter.picture_of(c, what != "area", area, {"background": what == "area" or Tuning.share_paper > 0.5, "light": Tuning.share_light > 0.5, "scale": Tuning.share_scale})
+	var tmp := ProjectSettings.globalize_path(EXPORT_TMP)
+	var file := tmp + "/share_%d.png" % Time.get_ticks_usec()
+	var ok := false
+	if img != null and not img.is_empty():
+		_clear_dir(tmp)
+		DirAccess.make_dir_recursive_absolute(tmp)
+		var paper: bool = what == "area" or Tuning.share_paper > 0.5
+		var done := [FAILED]
+		var tid := WorkerThreadPool.add_task(func():
+			if paper:
+				img.convert(Image.FORMAT_RGB8)
+			done[0] = img.save_png(file)
+		)
+		while not WorkerThreadPool.is_task_completed(tid):
+			await get_tree().process_frame
+		WorkerThreadPool.wait_for_task_completion(tid)
+		ok = done[0] == OK
+	busy.finish()
+	_sharing = false
+	if ok:
+		var stem := c.current_note.validate_filename().strip_edges()
+		await _deliver_file(file, (stem if stem != "" else "Note") + ".png", "Exported")
+	else:
+		_export_note("Sharing failed", true)
+	_clear_dir(tmp)
 	if what == "area" and c.current_tool == InkCanvas.Tool.SCREENSHOT:
 		c._set_tool(_share_back)
 		_sync_toolbar()

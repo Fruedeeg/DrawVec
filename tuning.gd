@@ -62,7 +62,7 @@ static var version_keep := 60.0
 static var version_min := 10.0
 static var hl_text := 1.0
 static var lasso_text := 1.0
-static var ask_delete := 2.0
+static var ask_delete := 1.0
 static var snap_on := 1.0
 static var snap_things := 1.0
 static var snap_pages := 1.0
@@ -76,6 +76,7 @@ static var tap_texts := 0.0
 static var tap_strokes := 0.0
 static var hold_list := 1.0
 static var pdf_links := 1.0
+static var sys_files := 1.0
 static var timer_shown := 1.0
 static var timer_size := 1.0
 static var load_mark := 1.0
@@ -286,7 +287,7 @@ const ALL := {
 	"tap_texts": [0.0, 0.0, 1.0, 1.0, "Text Boxes", "on", ""],
 	"tap_strokes": [0.0, 0.0, 1.0, 1.0, "Handwriting", "on", ""],
 	"hold_list": [1.0, 0.0, 1.0, 1.0, "Menu as a List", "on", "Off shows a row of buttons"],
-	"ask_delete": [2.0, 0.0, 2.0, 1.0, "Ask Before Deleting", "pick", "The button turns red and wants a second tap", ["Never", "Except on the Page", "Always"]],
+	"ask_delete": [1.0, 0.0, 1.0, 1.0, "Ask Before Deleting Notes and Folders", "on", "The button wants a second tap"],
 	"snap_more": [1.0, 0.0, 1.0, 1.0, "Keep Some Room Around Snapshots", "on", "The snapshot shows exactly what you selected, but cropping it can bring back a bit more"],
 	"snap_room": [0.25, 0.05, 1.0, 0.05, "Room on Each Side", "", "Compared to the size of the snapshot. Only what was on the screen can be kept"],
 	"version_min": [10.0, 1.0, 60.0, 1.0, "Keep One Every", " min", "While you work on a note"],
@@ -375,6 +376,7 @@ const ALL := {
 	"slider_signs": [0.0, 0.0, 1.0, 1.0, "Arrows Look Like", "pick", "", ["< >", "- +"]],
 	"toggle_h": [0.0, 0.0, 64.0, 1.0, "Height", " px", "Auto is as high as a field"],
 	"ui_row_gap": [6.0, 0.0, 20.0, 1.0, "Space Between Buttons in a Row", " px", ""],
+	"sys_files": [1.0, 0.0, 1.0, 1.0, "File Windows of the System", "on", "Off, opening and saving uses the built-in ones"],
 	"timer_shown": [1.0, 0.0, 2.0, 1.0, "Time on the Page", "pick", "Drag it to where you want it", ["Never", "While It Runs", "Always"]],
 	"timer_size": [1.0, 0.7, 2.5, 0.05, "Size on the Page", "%", ""],
 	"load_mark": [1.0, 0.0, 3.0, 1.0, "While Pages Load", "pick", "", ["Nothing", "Small Ring", "Line at the Bottom", "Ring With Text"]],
@@ -458,14 +460,20 @@ static func upgrade(stored: Variant) -> Dictionary:
 	return d
 
 
-## The height set for rows or fields. Below what makes sense it is left to the app.
-## Rows of buttons all get the same space, see _fit in note_workspace.gd.
+## Rows of buttons all get the same space, wherever they are, see _find_row in note_workspace.gd.
 static func btn_row(h: Control) -> void:
 	h.set_meta("btn_row", true)
-	for k: String in (["separation"] if h is BoxContainer else ["h_separation", "v_separation"]):
-		h.add_theme_constant_override(k, roundi(ui_row_gap))
+	var gap := roundi(ui_row_gap)
+	# Switches show their shade a little beyond themselves, or no shade at all. What counts is what one sees.
+	for ch in h.get_children():
+		if ch.has_method("beyond"):
+			gap = maxi(gap, roundi(ui_row_gap) + int(ch.beyond()))
+	for k: String in (["separation"] if h is BoxContainer else (["h_separation"] if h is GridContainer else ["h_separation", "v_separation"])):
+		if not h.has_theme_constant_override(k) or h.get_theme_constant(k) != gap:
+			h.add_theme_constant_override(k, gap)
 
 
+## The height set for rows or fields. Below what makes sense it is left to the app.
 static func height(v: float) -> float:
 	return v if v >= 16.0 else 0.0
 

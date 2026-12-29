@@ -95,7 +95,16 @@ func _flush() -> bool:
 	return Tuning.toggle_flush > 0.5 and Tuning.slider_field > 0.5 and _has_back()
 
 
+## How much further apart switches have to stand than buttons to look the same.
+func beyond() -> float:
+	if text == "":
+		return 0.0
+	return 0.0 if _look() == Look.FILLED or _flush() else (12.0 if _has_back() else 10.0)
+
+
 func restyle() -> void:
+	if get_parent() is Control and get_parent().has_meta("btn_row"):
+		Tuning.btn_row(get_parent())
 	var m := _mark()
 	var side := _side()
 	var edge := _edge()

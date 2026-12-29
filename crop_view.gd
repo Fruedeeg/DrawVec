@@ -15,12 +15,21 @@ var _bar: PanelContainer
 
 static func open(canvas: Control, what: NoteImage) -> void:
 	var whole: Texture2D = what.texture
-	if what.is_cropped():
-		var im := Image.load_from_file(canvas._get_note_base_dir().path_join(what.rel_path))
-		if im == null or im.is_empty():
-			return
-		whole = NoteImage.make_mipmapped_texture(im)
 	var v: Control = new()
+	if what.texture is AtlasTexture:
+		whole = (what.texture as AtlasTexture).atlas
+	elif what.is_cropped():
+		# Only the part that shows is loaded. The rest joins as soon as it is read.
+		var path: String = canvas._get_note_base_dir().path_join(what.rel_path)
+		if not FileAccess.file_exists(path):
+			return
+		whole = null
+		var box: Array = v._box
+		v._task = WorkerThreadPool.add_task(func():
+			var im := Image.load_from_file(path)
+			if im != null and not im.is_empty() and not im.is_compressed():
+				im.generate_mipmaps()
+			box.append(im))
 	v.c = canvas
 	v.img = what
 	v._full = whole
@@ -47,6 +56,32 @@ func _ready() -> void:
 	resized.connect(_place)
 
 
+var _task := -1
+var _box: Array = []                     # the whole picture, once it is read
+
+
+func _process(_dt: float) -> void:
+	if _task >= 0 and WorkerThreadPool.is_task_completed(_task):
+		_take_whole()
+
+
+func _take_whole() -> void:
+	if _task < 0:
+		return
+	WorkerThreadPool.wait_for_task_completion(_task)
+	_task = -1
+	if not _box.is_empty() and _box[0] != null and not (_box[0] as Image).is_empty():
+		_full = ImageTexture.create_from_image(_box[0])
+	_box.clear()
+	queue_redraw()
+
+
+func _exit_tree() -> void:
+	if _task >= 0:
+		c._bg_save_tasks.append(_task)
+		_task = -1
+
+
 func _place() -> void:
 	_bar.reset_size()
 	var m := _bar.get_combined_minimum_size()
@@ -71,11 +106,18 @@ func _corners(r: Rect2) -> PackedVector2Array:
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.35))
 	var whole := _corners(_all)
-	draw_polygon(whole, PackedColorArray([Color(0.45, 0.45, 0.45)]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), _full)
+	if _full != null:
+		draw_polygon(whole, PackedColorArray([Color(0.45, 0.45, 0.45)]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), _full)
+	else:
+		draw_colored_polygon(whole, Color(0.4, 0.4, 0.4))
 	var a := (_keep.position - _all.position) / _all.size
 	var b := (_keep.end - _all.position) / _all.size
 	var k := _corners(_keep)
-	draw_polygon(k, PackedColorArray([Color.WHITE]), PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]), _full)
+	if _full != null:
+		draw_polygon(k, PackedColorArray([Color.WHITE]), PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]), _full)
+	else:
+		var had := _corners(Rect2(_all.position + img.crop.position * _all.size, img.crop.size * _all.size))
+		draw_polygon(had, PackedColorArray([Color.WHITE]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), img.texture)
 	if _held:
 		for i in [1, 2]:
 			var t: float = i / 3.0
@@ -151,6 +193,10 @@ func _unhandled_key_input(ev: InputEvent) -> void:
 
 
 func _done() -> void:
+	_take_whole()
+	if _full == null:
+		_close()
+		return
 	var part := Rect2((_keep.position - _all.position) / _all.size, _keep.size / _all.size)
 	var rect := Rect2(img.rect.get_center() + _keep.get_center().rotated(img.rotation) - _keep.size * 0.5, _keep.size)
 	c.crop_image(img, part, rect, _full)

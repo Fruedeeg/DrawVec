@@ -11,7 +11,7 @@ const SwatchRow := preload("res://swatch_row.gd")
 const Sure := preload("res://sure.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 
-var on_page := false                    # about things on the page, which can be undone
+var asks := false                       # deleting wants a second tap: notes and folders
 var _closing := false
 var _scroll: ScrollContainer
 var _list: VBoxContainer
@@ -112,7 +112,7 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 		if id.begins_with("!"):
 			Sure.red(b)
 		b.pressed.connect(func():
-			if id.begins_with("!") and not Sure.go(b, on_page):
+			if id.begins_with("!") and not Sure.go(b, asks):
 				return
 			if not id.ends_with("~"):
 				close()

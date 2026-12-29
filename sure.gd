@@ -1,5 +1,5 @@
 extends RefCounted
-## Buttons that delete: red, and asking once more on the button itself instead of in a window.
+## Buttons that delete are red. For notes and folders the button also asks once more.
 
 const Tuning := preload("res://tuning.gd")
 const RED := Color(0.9, 0.27, 0.27)
@@ -39,9 +39,9 @@ static func _tint(b: Button) -> void:
 		b.add_theme_color_override(n, pic)
 
 
-## Call when the button was pressed: true means go ahead. The first press only asks.
-static func go(b: Button, on_page := false) -> bool:
-	if Tuning.ask_delete < 0.5 or on_page and Tuning.ask_delete < 1.5:
+## Call when the button was pressed: true means go ahead. With `asks` the first press only asks.
+static func go(b: Button, asks := false) -> bool:
+	if not asks or Tuning.ask_delete < 0.5:
 		return true
 	if b.has_meta("_armed"):
 		disarm(b)
@@ -94,10 +94,10 @@ static func disarm(b: Button) -> void:
 	b.reset_size()
 
 
-## A button that deletes: red, and `what` runs once it is sure.
-static func guard(b: Button, what: Callable, on_page := false) -> void:
+## A button that deletes: red, and with `asks` it wants a second tap.
+static func guard(b: Button, what: Callable, asks := false) -> void:
 	red(b)
 	b.pressed.connect(func():
-		if go(b, on_page):
+		if go(b, asks):
 			what.call()
 	)

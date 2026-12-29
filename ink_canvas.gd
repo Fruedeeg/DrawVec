@@ -9746,7 +9746,6 @@ func _show_selection_list(screen_p: Vector2) -> void:
 	if items.is_empty():
 		return
 	var s := preload("res://popup_sheet.gd").open(self, Rect2(global_position + screen_p, Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
-	s.on_page = true
 	s.chosen.connect(run_selection_action.bind(at))
 
 
@@ -9825,7 +9824,6 @@ func crop_selected_image() -> void:
 	for img in selected_images:
 		if not img.is_pdf_document_page() and img.texture != null:
 			_clear_selection()
-			_refresh()
 			CropView.open(self, img)
 			return
 
@@ -9838,12 +9836,11 @@ func crop_image(img: NoteImage, part: Rect2, rect: Rect2, whole: Texture2D) -> v
 	var was := [img.crop, img.rect, img.texture]
 	img.crop = part
 	img.rect = rect
-	img.texture = NoteImage.make_mipmapped_texture(img.cropped(whole.get_image())) if img.is_cropped() else whole
+	img.texture = NoteImage.part_of(whole, part) if img.is_cropped() or whole.has_meta("parts") else whole
 	undo_stack.append({"type": "crop", "image": img, "old": was, "new": [img.crop, img.rect, img.texture]})
 	redo_stack.clear()
 	mark_content_dirty()
-	_invalidate_render_batches()
-	_refresh()
+	_pictures_changed()
 
 
 func _take_crop(img: NoteImage, k: Array) -> void:
@@ -16497,6 +16494,7 @@ func copy_selection() -> void:
 
 ## Writes an image's pixels into THIS note's assets as WebP and makes it a plain image item
 func _wait_bg_save_tasks() -> void:
+	_finish_snaps()
 	if _bg_save_tasks.is_empty():
 		return
 	for tid in _bg_save_tasks:
@@ -18594,16 +18592,9 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 				node.draw_set_transform(base_off, 0.0, Vector2(zoom, zoom))
 
 
-# Takes `sel_r` of the screen, but shows only `shown` of it.
-func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
-	if has_pending_chunks():
-		_chunk_force_sync = true
-		_refresh()
-		await RenderingServer.frame_post_draw
-		_chunk_force_sync = false
-	if viewport == null or size.x <= 1.0 or size.y <= 1.0:
-		return
-	_screenshot_capturing = true
+## What the screen shows in `sel_r`, put together from the layers of the page in a viewport of its own.
+## It is there once a frame was drawn.
+func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 	var sx := float(viewport.size.x) / maxf(1.0, size.x)
 	var sy := float(viewport.size.y) / maxf(1.0, size.y)
 	var raw_w := maxf(2.0, sel_r.size.x * sx)
@@ -18687,41 +18678,198 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 		cap_ink.position = -sel_r.position
 		cap_ink.size = size
 		cap_vp.add_child(cap_ink)
+	return cap_vp
 
+
+## A part of the page as a picture, taken from the screen. Null if it can't be had.
+func picture_from_screen(world: Rect2) -> Image:
+	if viewport == null or size.x <= 1.0:
+		return null
+	if _ink_rough:
+		_chunk_force_sync = true
+		_refresh()
+		await RenderingServer.frame_post_draw
+		_chunk_force_sync = false
+	var r := Rect2(to_screen(world.position), world.size * zoom)
+	var vp := _screen_part(r, r)
+	var px := vp.size
+	add_child(vp)
+	await RenderingServer.frame_post_draw
+	if not is_instance_valid(vp):
+		return null
+	var got: Array = []
+	var asked := false
+	var rd := RenderingServer.get_rendering_device()
+	if rd != null:
+		var t := RenderingServer.texture_get_rd_texture(vp.get_texture().get_rid())
+		if t.is_valid() and rd.texture_get_format(t).format == RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM:
+			asked = rd.texture_get_data_async(t, 0, func(data: PackedByteArray): got.append(data)) == OK
+	var n := 0
+	while asked and got.is_empty() and n < 30 and is_inside_tree():
+		n += 1
+		await get_tree().process_frame
+	var im: Image = null
+	if not got.is_empty() and (got[0] as PackedByteArray).size() == px.x * px.y * 4:
+		im = Image.create_from_data(px.x, px.y, false, Image.FORMAT_RGBA8, got[0])
+	elif is_instance_valid(vp):
+		im = vp.get_texture().get_image()
+	if is_instance_valid(vp):
+		vp.queue_free()
+	return im
+
+
+## How many pixels of the screen one unit of the page has.
+func sharpness() -> float:
+	return zoom * float(viewport.size.x) / maxf(1.0, size.x) if viewport != null else zoom
+
+
+# Takes `sel_r` of the screen, but shows only `shown` of it.
+func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
+	if _ink_rough:
+		# Some ink here is still being built. Ink elsewhere on the page can take its time.
+		_chunk_force_sync = true
+		_refresh()
+		await RenderingServer.frame_post_draw
+		_chunk_force_sync = false
+	if viewport == null or size.x <= 1.0 or size.y <= 1.0:
+		return
+	_screenshot_capturing = true
+	var world_rect := Rect2(to_world(sel_r.position), sel_r.size / zoom)
+	var cap_vp := _screen_part(sel_r, shown)
+	var out_w := cap_vp.size.x
+	var out_h := cap_vp.size.y
 	add_child(cap_vp)
-	if overlay != null:
-		overlay.queue_redraw()
 	if DisplayServer.get_name() == "headless":
 		await get_tree().process_frame
 	else:
 		await RenderingServer.frame_post_draw
-	var img: Image = null
-	if is_inside_tree() and is_instance_valid(cap_vp):
-		var tex := cap_vp.get_texture()
-		if tex != null:
-			var raw_img := tex.get_image()
-			if raw_img != null and not raw_img.is_empty():
-				img = raw_img
-		cap_vp.queue_free()
-	if (img == null or img.is_empty()) and DisplayServer.get_name() == "headless":
-		img = Image.create(out_w, out_h, false, Image.FORMAT_RGBA8)
-		img.fill(paper_color)
 	_screenshot_capturing = false
-	if img == null or img.is_empty() or not is_inside_tree():
+	if not is_inside_tree() or not is_instance_valid(cap_vp):
 		return
-	var offset := Vector2(14.0, 14.0) / zoom
-	_add_image(img, world_rect.get_center() + offset, "", false, world_rect.size, true, true, true)
-	var item: NoteImage = selected_images[0] if selected_images.size() == 1 else null
-	if item == null:
-		return
+	# It is on the page right away, straight from the graphics card. The picture itself is fetched, made
+	# smaller for far zooms and saved in the background.
+	var fresh: Texture2D = cap_vp.get_texture()
+	fresh.set_meta("parts", [])
+	var item := NoteImage.new()
+	item.rect = Rect2(world_rect.position + Vector2(14.0, 14.0) / zoom, world_rect.size)
 	item.snap = Rect2((shown.position - sel_r.position) / sel_r.size, shown.size / sel_r.size)
 	if shown != sel_r:
 		item.crop = item.snap
 		item.rect = Rect2(item.rect.position + item.snap.position * item.rect.size, item.snap.size * item.rect.size)
-		item.texture = NoteImage.make_mipmapped_texture(item.cropped(img))
-		_recalculate_selection_bounds()
-		_invalidate_render_batches()
+	item.texture = NoteImage.part_of(fresh, item.crop)
+	item.rel_path = _get_note_assets_rel_dir() + "/img_%d_%d.jpg" % [Time.get_unix_time_from_system(), Time.get_ticks_usec() % 10000000]
+	item.layer_id = _open_layer_id()
+	var at := 0
+	while at < draw_order.size() and draw_order[at] is NoteImage:
+		at += 1
+	images.append(item)
+	draw_order.insert(at, item)
+	_snap_jobs.append({"vp": cap_vp, "tex": fresh, "path": _get_note_assets_dir().path_join(item.rel_path.get_file()), "size": Vector2i(out_w, out_h)})
+	_fetch_snap(_snap_jobs[-1])
+	_clear_selection()
+	selected_images = [item]
+	_update_selection_maps()
+	current_tool = Tool.LASSO_SELECT
+	_recalculate_selection_bounds()
+	tool_changed.emit()
+	undo_stack.append({"type": "add_image", "image": item})
+	redo_stack.clear()
+	mark_content_dirty()
+	_pictures_changed()
+
+
+## Only pictures changed. The ink stays as it is, which matters on full pages.
+func _pictures_changed() -> void:
+	_note_tall_dirty = true
+	if _batches_dirty:
 		_refresh()
+		return
+	_rebuild_ordered_images()
+	_cached_draw_order_size = draw_order.size()
+	_refresh_erase_mask(1)
+	_update_selection_menu()
+
+
+# ---- Snapshots on their way from the graphics card
+
+var _snap_jobs: Array = []
+
+
+func _fetch_snap(job: Dictionary) -> void:
+	var rd := RenderingServer.get_rendering_device()
+	if rd != null:
+		var t := RenderingServer.texture_get_rd_texture((job["tex"] as Texture2D).get_rid())
+		if t.is_valid() and rd.texture_get_format(t).format == RenderingDevice.DATA_FORMAT_R8G8B8A8_UNORM:
+			# Without waiting for the graphics card
+			if rd.texture_get_data_async(t, 0, _snap_fetched.bind(job)) == OK:
+				return
+	_snap_fetched(PackedByteArray(), job)
+
+
+func _snap_fetched(data: PackedByteArray, job: Dictionary) -> void:
+	if job.has("img") or not _snap_jobs.has(job):
+		return
+	var s: Vector2i = job["size"]
+	if data.size() == s.x * s.y * 4:
+		job["data"] = data
+	else:
+		job["img"] = _read_snap(job)
+	job["task"] = WorkerThreadPool.add_task(_prepare_snap.bind(job))
+	_bg_save_tasks.append(job["task"])
+
+
+func _read_snap(job: Dictionary) -> Image:
+	var im: Image = null
+	if is_instance_valid(job["vp"]):
+		im = (job["tex"] as Texture2D).get_image()
+	if im == null or im.is_empty():
+		im = Image.create((job["size"] as Vector2i).x, (job["size"] as Vector2i).y, false, Image.FORMAT_RGBA8)
+		im.fill(paper_color)
+	return im
+
+
+# In the background: the smaller versions for far zooms, then the file.
+func _prepare_snap(job: Dictionary) -> void:
+	var im: Image = job.get("img")
+	if im == null:
+		var s: Vector2i = job["size"]
+		im = Image.create_from_data(s.x, s.y, false, Image.FORMAT_RGBA8, job["data"])
+		job.erase("data")
+	var file := im.duplicate() as Image
+	im.generate_mipmaps()
+	job["img"] = im
+	_snap_arrived.call_deferred(job)
+	_write_snap(file, job["path"])
+
+
+static func _write_snap(im: Image, path: String) -> void:
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var tmp := path.get_basename() + ".part.jpg"
+	if im.save_jpg(tmp, 0.88) == OK:
+		DirAccess.rename_absolute(tmp, path)
+
+
+# From now on the snapshot is a picture like any other.
+func _snap_arrived(job: Dictionary) -> void:
+	if not _snap_jobs.has(job):
+		return
+	_snap_jobs.erase(job)
+	var old: Texture2D = job["tex"]
+	var tex := ImageTexture.create_from_image(job["img"])
+	for part: AtlasTexture in old.get_meta("parts", []):
+		part.atlas = tex
+	old.remove_meta("parts")
+	if is_instance_valid(job["vp"]):
+		(job["vp"] as Node).queue_free()
+	if is_inside_tree():
+		_refresh_erase_mask(1)
+
+
+# Before the note is saved or left, every snapshot has to be a file.
+func _finish_snaps() -> void:
+	for job: Dictionary in _snap_jobs.duplicate():
+		if not job.has("task"):
+			_snap_fetched(PackedByteArray(), job)
 
 
 func arrange_selected_images_in_grid() -> void:
@@ -18987,7 +19135,7 @@ func undo() -> void:
 		"crop":
 			_take_crop(a["image"], a["old"])
 			_clear_selection()
-			need_full_rebuild = true
+			mask |= 1
 		"add_stroke":
 			var s: Stroke = a["stroke"]
 			_erase_from_back(strokes, s)
@@ -19302,7 +19450,7 @@ func redo() -> void:
 		"crop":
 			_take_crop(a["image"], a["new"])
 			_clear_selection()
-			need_full_rebuild = true
+			mask |= 1
 		"add_stroke":
 			var s: Stroke = a["stroke"]
 			strokes.append(s)
@@ -21551,6 +21699,9 @@ func _set_tool(t: Tool) -> void:
 	_clear_selection()
 	_refresh()
 	tool_changed.emit()
+	if t == Tool.SCREENSHOT:
+		# The menu of a selection is needed right after the snapshot.
+		_ensure_gui_built.call_deferred()
 
 
 func _sync_text_editor_theme() -> void:
@@ -22055,8 +22206,7 @@ func _on_del_button_input(event: InputEvent, b: Button) -> void:
 			return
 	elif not (event is InputEventScreenTouch and event.pressed):
 		return
-	if Sure.go(b, true):
-		_delete_selection()
+	_delete_selection()
 
 
 func _ensure_gui_built() -> void:
@@ -22953,7 +23103,7 @@ func _setup_gui() -> void:
 			selected_texts = [t_ref]
 			selected_texts_map = {t_ref: true}
 			_delete_selection()
-	, true)
+	)
 
 	var tf_col_info := _create_color_swatch_button(Vector2(30, 28), 16.0, "Text Color")
 	btn_tf_color = tf_col_info["btn"]
@@ -23203,7 +23353,7 @@ func _setup_gui() -> void:
 	Sure.guard(btn_touch_delete, func():
 		_delete_selection()
 		_hide_touch_context_menu()
-	, true)
+	)
 	tm_hbox.add_child(btn_touch_delete)
 
 	btn_touch_paste = Button.new()

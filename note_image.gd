@@ -1,7 +1,7 @@
 class_name NoteImage
 extends RefCounted
 
-var texture: ImageTexture
+var texture: Texture2D
 var rect: Rect2                     # World coordinates
 var rotation: float = 0.0           # Angle in radians
 var snap := Rect2()                  # a snapshot of the page: the part that was selected, the rest is room for cropping
@@ -65,6 +65,20 @@ static func create_from_image(img: Image, world_center: Vector2, max_world_size:
 	item.rect = Rect2(world_center - size * 0.5, size)
 	item.rotation = 0.0
 	return item
+
+
+## A part of a picture that stays whole on the graphics card, so cropping costs nothing.
+static func part_of(whole: Texture2D, part: Rect2) -> AtlasTexture:
+	var t := AtlasTexture.new()
+	var s := whole.get_size()
+	var a := (part.position * s).round()
+	t.atlas = whole
+	t.region = Rect2(a, ((part.end * s).round() - a).max(Vector2.ONE))
+	t.filter_clip = true
+	if whole.has_meta("parts"):
+		# A fresh snapshot, whose picture is still on its way. See _snap_arrived in ink_canvas.gd.
+		(whole.get_meta("parts") as Array).append(t)
+	return t
 
 
 func is_cropped() -> bool:

@@ -23,6 +23,7 @@ signal export_requested(folders: Array, note_keys: Array)
 signal zip_import_requested(path: String, parent_folder: String, title: String)
 
 const Tuning := preload("res://tuning.gd")
+const FileBox := preload("res://file_box.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
@@ -252,6 +253,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		elif event.keycode == KEY_ESCAPE and _search != "":
 			_reset_search_field()
 			refresh_dialog(false)
+			get_viewport().set_input_as_handled()
+		elif event.keycode == KEY_ESCAPE and on_escape.is_valid() and on_escape.call():
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_ESCAPE:
 			if _multi_select_mode or not _selected_notes.is_empty() or not _selected_folders.is_empty():
@@ -3615,7 +3618,7 @@ func _build_bulk_bar(vbox: VBoxContainer) -> void:
 	btn_bulk_export = _flat_btn("export_pdf", "Export as ZIP, PDF or images", func(): export_requested.emit(_selected_folders.keys(), _selected_notes.keys()), 16.0, "Export")
 	row.add_child(btn_bulk_export)
 	btn_bulk_delete = _flat_btn("trash", "Move to Recently Deleted", func(): pass, 16.0, "Delete")
-	Sure.guard(btn_bulk_delete, _on_bulk_delete_pressed)
+	Sure.guard(btn_bulk_delete, _on_bulk_delete_pressed, true)
 	row.add_child(btn_bulk_delete)
 	var done := Button.new()
 	done.text = "Done"
@@ -4127,6 +4130,7 @@ func _on_texts_indexed(found: Dictionary) -> void:
 
 signal many_requested(paths: PackedStringArray, parent: String)
 signal settings_requested
+var on_escape := Callable()              # true: something above the browser was closed
 const NoteGroups := preload("res://note_groups.gd")
 
 
@@ -4276,6 +4280,7 @@ func _sheet(anchor: Rect2, items: Array, cb: Callable, title := "", colors: Arra
 	if is_instance_valid(open_sheet):
 		open_sheet.close()
 	open_sheet = PopupSheet.open(self, anchor, _cached_theme_pal, items, colors, current, title)
+	open_sheet.asks = true
 	open_sheet.chosen.connect(cb)
 	return open_sheet
 
@@ -4495,7 +4500,7 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	frame.call(_FolderCard._sb_drop, hover, accent, 2, rad)
 	_FolderRow._ensure_shared_styles()
 	frame.call(_FolderRow._sb_normal, Color(btn_bg, 0.0), border, 0, btn_rad)
-	UiThemes.shape_choice(_FolderRow._sb_selected, pal, false)
+	UiThemes.shape_bare_choice(_FolderRow._sb_selected, pal, false)
 	if _choice_style == null:
 		_choice_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	UiThemes.shape_choice(_choice_style, pal)
@@ -5902,7 +5907,7 @@ func _on_import_pdf_as_note_pressed() -> void:
 				many_requested.emit(all, selected_manager_notebook)
 		)
 		add_child(pdf_file_dialog)
-	pdf_file_dialog.popup_file_dialog()
+	FileBox.open(pdf_file_dialog, _cached_theme_pal)
 
 
 var _dir_dialog: FileDialog
@@ -5916,7 +5921,7 @@ func _pick_folder() -> void:
 		_dir_dialog.title = "Import all notes and PDFs of a folder"
 		_dir_dialog.dir_selected.connect(func(d: String): many_requested.emit(PackedStringArray([d]), selected_manager_notebook))
 		add_child(_dir_dialog)
-	_dir_dialog.popup_file_dialog()
+	FileBox.open(_dir_dialog, _cached_theme_pal)
 
 
 func import_picked_pdf_as_note(path: String) -> void:

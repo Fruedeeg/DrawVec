@@ -65,6 +65,7 @@ func _v(key: String, def: Variant) -> Variant:
 
 # ---------------------------------------------------------------- Building blocks
 
+const FileBox := preload("res://file_box.gd")
 const FoldCard := preload("res://fold_card.gd")
 var folds := false                       # groups can be folded, as in the settings window
 var _page_now := ""
@@ -1123,7 +1124,7 @@ func _set_margin(what: String, v: Variant) -> void:
 	c.margins_changed()
 
 
-const NB_KEYS := ["nb_start", "nb_side", "nb_recent", "nb_size", "nb_shape", "nb_info", "nb_lines", "nb_folders", "nb_inside", "nb_pins", "nb_months", "nb_group"]
+const NB_KEYS := ["nb_start", "nb_side", "nb_recent", "nb_size", "nb_shape", "nb_info", "nb_lines", "nb_folders", "nb_inside", "nb_pins", "nb_months", "nb_group", "ask_delete"]
 
 
 func _browser(p: VBoxContainer) -> void:
@@ -1145,6 +1146,8 @@ func _browser(p: VBoxContainer) -> void:
 	tune(f, "nb_folders")
 	tune(f, "nb_inside")
 	tune(f, "nb_group")
+	var dl := card(p, "Deleting")
+	tune(dl, "ask_delete")
 	_reset_row(p, NB_KEYS)
 
 
@@ -1162,13 +1165,12 @@ func _general(p: VBoxContainer) -> void:
 	tune(nn, "note_name")
 	tune(nn, "new_zoom")
 	tune(nn, "open_at")
+	if _desktop() and FileBox.has_system():
+		tune(nn, "sys_files")
 
 	var hp := card(p, "Help")
 	button(hp, "Show the Short Tour", func(): ws.show_tour(), "book_open")
 	own_toggle(hp, "Count Time per Note", "time_log", true, "Shown in the Timer. Stays on this device")
-
-	var dl := card(p, "Deleting")
-	tune(dl, "ask_delete")
 
 	var pg := card(p, "On the Page")
 	tune(pg, "back_button")
@@ -1892,7 +1894,10 @@ func _adv_interface(p: VBoxContainer) -> void:
 			_chosen_looks(lc)
 			continue
 		for k: String in e[1]:
-			if k.begins_with("field_"):
+			if k in ["sl_thick", "sl_knob", "sl_knob_look"]:
+				# A field has neither a line nor a knob.
+				_only_if(lc, func(): (pick if k == "sl_knob_look" else tune).call(lc, k), func() -> bool: return Tuning.slider_field < 0.5)
+			elif k.begins_with("field_"):
 				_only_if(lc, func(): tune(lc, k), func() -> bool: return Tuning.slider_field > 0.5)
 			elif k == "toggle_flush":
 				_only_if(lc, func(): tune(lc, k), func() -> bool: return Tuning.slider_field > 0.5 and Tuning.toggle_back > 0.0 and roundi(Tuning.toggle_look) != FineToggle.Look.FILLED)

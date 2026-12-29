@@ -384,11 +384,11 @@ static func shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -
 		# Put together from the parts chosen in the settings.
 		if str(pal.get("btn_style", "")) == "pill":
 			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
-		sb.bg_color = Color(acc, maxf(1.0 - (1.0 - fill) * (1.0 - tint), 0.05))
+		sb.bg_color = Color(acc, 1.0 - (1.0 - fill) * (1.0 - tint)) if fill > 0.0 or tint > 0.0 else pal["btn_bg"]
 		sb.border_color = Color(acc.lerp(Color(pal["text"], 1.0), 0.35 * fill), Tuning.ui_ch_ink)
 		sb.set_border_width_all(rim)
 		sb.border_width_bottom = rim + line
-		if line > 0 and rim == 0 and sb.bg_color.a < 0.12:
+		if line > 0 and rim == 0 and fill + tint < 0.12:
 			sb.corner_radius_bottom_left = 0
 			sb.corner_radius_bottom_right = 0
 		return
@@ -397,6 +397,13 @@ static func shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -
 		sb.bg_color = Color(base, (pal["btn_bg"] as Color).a).lerp(sb.bg_color, ink)
 	elif ink > 1.0:
 		sb.bg_color = sb.bg_color.lerp(acc, (ink - 1.0) * 0.8)
+
+
+## The same for things that have no background otherwise: they don't get one just for being chosen.
+static func shape_bare_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines := true) -> void:
+	shape_choice(sb, pal, hairlines)
+	if Tuning.ui_ch_fill <= 0.0 and Tuning.ui_ch_tint <= 0.0 and (Tuning.ui_ch_rim > 0.0 or Tuning.ui_ch_line > 0.0):
+		sb.bg_color = Color(pal["btn_bg"], 0.0)
 
 
 static func _shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines: bool, acc: Color, light: bool, bw: int, base: Color) -> void:

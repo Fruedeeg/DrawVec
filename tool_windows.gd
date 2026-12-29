@@ -5,6 +5,7 @@ extends PanelContainer
 signal closed
 
 const Tuning := preload("res://tuning.gd")
+const FileBox := preload("res://file_box.gd")
 const FineToggle := preload("res://fine_toggle.gd")
 const NumPad := preload("res://num_pad.gd")
 const Pages := preload("res://settings_pages.gd")
@@ -1074,8 +1075,11 @@ func _sync_chip() -> void:
 	UiIcons.apply_button_icon(_chip, "timer", 15.0 * k, _clock.text)
 	_chip.add_theme_font_size_override("font_size", roundi(15.0 * k))
 	_chip.modulate.a = 1.0 if _run else 0.6
-	for st: String in ["normal", "hover", "pressed"]:
-		_chip.add_theme_stylebox_override(st, ws._make_hud_style(roundi(10 * k), roundi(6 * k), roundi(4 * k)))
+	if _chip.get_meta("size", 0.0) != k:
+		_chip.set_meta("size", k)
+		var look: StyleBox = ws._make_hud_style(roundi(10 * k), roundi(6 * k), roundi(4 * k))
+		for st: String in ["normal", "hover", "pressed"]:
+			_chip.add_theme_stylebox_override(st, look)
 	_chip.custom_minimum_size = Vector2(88, 36) * k
 	_chip.reset_size()
 	if _chip_from == Vector2.INF:
@@ -1530,7 +1534,7 @@ func _open_reference() -> void:
 		_ref_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp ; Image Files"])
 		_ref_dialog.file_selected.connect(take_reference)
 		add_child(_ref_dialog)
-	_ref_dialog.popup_file_dialog()
+	FileBox.open(_ref_dialog, ws._get_active_theme_def())
 
 
 func take_reference(path: String) -> void:

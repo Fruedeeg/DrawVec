@@ -256,6 +256,9 @@ func _render_pages(dir: String, stem: String, po: Dictionary, k: float, tick: Ca
 	return made
 
 
+var quick := false                       # for a few things only, see picture_of
+
+
 func _take(r: Rect2, k: float) -> Image:
 	var z := minf(k, 4096.0 / maxf(r.size.x, r.size.y))
 	var px := Vector2i((r.size * z).ceil()).max(Vector2i(8, 8))
@@ -266,6 +269,8 @@ func _take(r: Rect2, k: float) -> Image:
 	_canvas.zoom = z
 	_canvas.origin = r.position
 	for im in _canvas.images:
+		if im.is_pdf_page and quick and im.pdf_tex_scale >= 0.9 * minf(4.0, im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x)):
+			continue
 		if im.is_pdf_page and im.pdf_global_path != "" and r.intersects(im.get_bounds()) and PDFImporter.is_pdfium_available():
 			var pimg := PDFImporter.render_page(im.pdf_global_path, im.pdf_page_index, clampf(im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x), 0.5, 4.0))
 			if pimg != null and not pimg.is_empty():
@@ -274,7 +279,7 @@ func _take(r: Rect2, k: float) -> Image:
 	_host.render_target_update_mode = SubViewport.UPDATE_ALWAYS
 	_canvas._commit_viewport_resize()
 	# Highlights and ink are drawn into layers of their own first; give them time to arrive.
-	for n in 4:
+	for n in 2 if quick else 4:
 		_canvas._refresh()
 		busy.queue_redraw()
 		await RenderingServer.frame_post_draw
@@ -344,6 +349,69 @@ func _write_svgs(dir: String, stem: String, po: Dictionary) -> Array:
 		f.close()
 		made.append(fname)
 	return made
+
+
+## A picture of some things of the open note, or of everything in a place. Only these are drawn again, so
+## the size of the note doesn't matter.
+func picture_of(from: InkCanvas, only_selected: bool, area: Rect2, opts: Dictionary) -> Image:
+	_open_host()
+	quick = true
+	_canvas.current_notebook = from.current_notebook
+	_canvas.current_note = from.current_note
+	for k: String in ["paper_color", "grid_type", "grid_spacing", "grid_color", "grid_line_scale"]:
+		_canvas.set(k, from.get(k))
+	_canvas._load_layers(from._serialize_layers(), from.active_layer_id)
+	_canvas.margins.from_dict(from.margins.to_dict())
+	for k: String in ["left", "right", "top", "bottom"]:
+		_canvas.margins.set(k, from.margins.get(k))
+	var clear := not bool(opts["background"])
+	_canvas.set_dark_mode(from.dark_mode and not clear and not bool(opts["light"]))
+	var r := area
+	for it: Object in from.draw_order:
+		var b: Rect2 = it.bounds if it is Stroke else it.get_bounds()
+		if it is Stroke:
+			if from.selected_strokes_map.has(it) if only_selected else (b.intersects(area) and not it.hidden):
+				var st: Stroke = from._clone_stroke(it)
+				_canvas.strokes.append(st)
+				_canvas.draw_order.append(st)
+				b = st.bounds
+			else:
+				continue
+		elif it is NoteImage:
+			if from.selected_images_map.has(it) if only_selected else b.intersects(area):
+				var im := from._clone_image(it)
+				_canvas.images.append(im)
+				_canvas.draw_order.append(im)
+			else:
+				continue
+		elif from.selected_texts_map.has(it) if only_selected else b.intersects(area):
+			var t := from._clone_text(it)
+			_canvas.texts.append(t)
+			_canvas.draw_order.append(t)
+		else:
+			continue
+		if only_selected:
+			r = r.merge(b) if r.has_area() else b
+	if only_selected:
+		r = r.grow(6.0)
+	_canvas._invalidate_render_batches()
+	if _canvas.overlay != null:
+		_canvas.overlay.visible = false
+	var out: Image = null
+	if clear:
+		for k: String in ["left", "right", "top", "bottom"]:
+			_canvas.margins.set(k, 0.0)
+		_canvas.grid_type = InkCanvas.GridType.NONE
+		_canvas.paper_color = Color.WHITE
+		var white := await _take(r, float(opts["scale"]))
+		_canvas.paper_color = Color.BLACK
+		var black := await _take(r, float(opts["scale"]))
+		out = await _cut_out(white, black)
+	else:
+		out = await _take(r, float(opts["scale"]))
+	quick = false
+	_close_host()
+	return out
 
 
 ## A part of the open note as pictures. part: "selection", "page", "view" or "all"
