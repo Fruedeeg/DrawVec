@@ -156,7 +156,7 @@ static func full_screen_note(r: Dictionary) -> String:
 	if not bool(r.get("fills", true)):
 		return "InkNotes is in a window right now, and there the iPad shows the clock and the window buttons itself. To fill the screen, double-tap the top edge of the window, or choose Full Screen Apps in the iPad settings under Multitasking & Gestures."
 	if bool(r["really"]) != bool(r.get("hidden", true)):
-		return "The iPad did not follow this switch. Details: iPadOS %s, %s, %s, %s." % [r.get("system", "?"), r.get("root", "?"), r.get("root_says", "?"), r.get("extra_window", "?")]
+		return "The iPad did not follow this switch. Details: iPadOS %s, %s, %s." % [r.get("system", "?"), r.get("root", "?"), r.get("root_says", "?")]
 	return ""
 
 
