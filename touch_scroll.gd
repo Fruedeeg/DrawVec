@@ -3,6 +3,8 @@ extends Node
 ## Godot only scrolls when the finger lands on an empty spot; here a drag may start on any
 ## button, slider or label. Once it is clearly a scroll, the control underneath is released
 ## without being triggered, and a slider that was touched gets its old value back.
+## Every ScrollContainer gets one by itself, see note_workspace._on_any_node_added. A container that
+## handles its input alone has the meta "own_scroll".
 
 const Tuning := preload("res://tuning.gd")
 const START_DIST_SLIDER := 16.0
@@ -11,6 +13,7 @@ const MAX_FLING := 5200.0
 
 var scroll: ScrollContainer
 var manual := false              # true: the owner feeds track()/release() itself
+var mouse := false               # true: dragging with the mouse scrolls as well
 
 var _down := false
 var _touch_idx := -1
@@ -22,14 +25,22 @@ var _slider: Slider = null
 var _slider_value := 0.0
 var _vel := 0.0
 var _last_y := 0.0
+var _last_x := 0.0
 var _last_usec := 0
 var _fling := 0.0
 var _pos := 0.0
+var _side := false               # scrolling sideways
+var _by_mouse := false           # pressed with a mouse, or with a pen, which looks like one on a computer
+var _both := false               # can go both ways, so the first movement decides
 
 
 static func attach(sc: ScrollContainer, p_manual := false) -> Node:
 	if sc.has_node("TouchScroll"):
-		return sc.get_node("TouchScroll")
+		var has: Node = sc.get_node("TouchScroll")
+		if p_manual:
+			has.manual = true
+			has.set_process_input(false)
+		return has
 	var n: Node = new()
 	n.name = "TouchScroll"
 	n.scroll = sc
@@ -60,7 +71,9 @@ func _input(event: InputEvent) -> void:
 	if scroll == null or not scroll.is_visible_in_tree():
 		_down = false
 		return
-	if Input.emulate_mouse_from_touch:
+	if event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION:
+		_mouse_input(event)
+	elif Input.emulate_mouse_from_touch:
 		# The emulated mouse stream reaches the controls first, so follow that one.
 		if event is InputEventMouseButton and event.device == InputEvent.DEVICE_ID_EMULATION and event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -82,14 +95,38 @@ func _input(event: InputEvent) -> void:
 			_move(event.position)
 
 
+func _mouse_input(event: InputEventMouse) -> void:
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if event.pressed:
+			_press(event.position)
+			_by_mouse = _down
+		elif _by_mouse:
+			_by_mouse = false
+			_release()
+	elif event is InputEventMouseMotion and _by_mouse:
+		# A mouse reports no pressure, or all of it.
+		var pen: bool = event.pressure > 0.0 and event.pressure < 0.9999 and not scroll.has_meta("pen_drags")
+		if mouse or pen or _scrolling:
+			_move(event.position)
+
+
+func _range(side: bool) -> float:
+	var bar: ScrollBar = scroll.get_h_scroll_bar() if side else scroll.get_v_scroll_bar()
+	var mode := scroll.horizontal_scroll_mode if side else scroll.vertical_scroll_mode
+	return 0.0 if mode == ScrollContainer.SCROLL_MODE_DISABLED else maxf(0.0, bar.max_value - bar.page)
+
+
 func _press(p: Vector2) -> void:
 	_down = false
+	_by_mouse = false
 	if not scroll.get_global_rect().has_point(p):
 		return
-	var bar := scroll.get_v_scroll_bar()
-	if bar.visible and bar.get_global_rect().grow(4.0).has_point(p):
-		return
-	if bar.max_value <= bar.page:
+	for bar: ScrollBar in [scroll.get_v_scroll_bar(), scroll.get_h_scroll_bar()]:
+		if bar.visible and bar.get_global_rect().grow(4.0).has_point(p):
+			return
+	var down := _range(false) > 0.0
+	var across := _range(true) > 0.0
+	if not down and not across:
 		return
 	if _keeps(scroll, p):
 		return
@@ -97,6 +134,9 @@ func _press(p: Vector2) -> void:
 		# This touch only stops the list; it must not press what happens to be there.
 		get_viewport().set_input_as_handled()
 	track_begin(p)
+	_both = down and across
+	_side = across and not down
+	_start_scroll = _now()
 	_down = true
 	_rejected = false
 	_slider = _slider_at(scroll, p)
@@ -137,10 +177,15 @@ func _move(p: Vector2) -> void:
 		return
 	if not _scrolling:
 		var d := (p - _start).abs()
-		if d.x > Tuning.list_start and d.x > d.y:
-			_rejected = true      # a slider or a sideways gesture
+		if _both and maxf(d.x, d.y) > Tuning.list_start:
+			_side = d.x > d.y and _slider == null
+			_start_scroll = _now()
+		var along := d.x if _side else d.y
+		var off := d.y if _side else d.x
+		if off > Tuning.list_start and off > along or _side and _slider != null:
+			_rejected = true      # a slider or a gesture the other way
 			return
-		if d.y < (START_DIST_SLIDER if _slider != null else Tuning.list_start) or d.y < d.x * 1.2:
+		if along < (START_DIST_SLIDER if _slider != null else Tuning.list_start) or along < off * 1.2:
 			return
 		_scrolling = true
 		_start = p
@@ -165,20 +210,34 @@ func track_begin(p: Vector2) -> void:
 	stop()
 	_scrolling = false
 	_start = p
-	_start_scroll = scroll.scroll_vertical
+	_side = false
+	_start_scroll = _now()
 	_vel = 0.0
 	_last_y = p.y
+	_last_x = p.x
 	_last_usec = Time.get_ticks_usec()
+
+
+func _now() -> int:
+	return scroll.scroll_horizontal if _side else scroll.scroll_vertical
+
+
+func _go(v: float) -> void:
+	if _side:
+		scroll.scroll_horizontal = maxi(0, roundi(v))
+	else:
+		scroll.scroll_vertical = maxi(0, roundi(v))
 
 
 func track(p: Vector2) -> void:
 	_scrolling = true
-	scroll.scroll_vertical = maxi(0, _start_scroll - roundi(p.y - _start.y))
+	_go(_start_scroll - (p.x - _start.x if _side else p.y - _start.y))
 	var now := Time.get_ticks_usec()
 	var dt := float(now - _last_usec) / 1000000.0
 	if dt > 0.0005:
-		_vel = lerpf(_vel, (_last_y - p.y) / dt, clampf(dt * 28.0, 0.15, 0.9))
+		_vel = lerpf(_vel, (_last_x - p.x if _side else _last_y - p.y) / dt, clampf(dt * 28.0, 0.15, 0.9))
 		_last_y = p.y
+		_last_x = p.x
 		_last_usec = now
 
 
@@ -190,7 +249,7 @@ func release() -> void:
 	if float(Time.get_ticks_usec() - _last_usec) > rest or absf(_vel) < MIN_FLING:
 		return
 	_fling = clampf(_vel, -MAX_FLING, MAX_FLING)
-	_pos = scroll.scroll_vertical
+	_pos = _now()
 	set_process(true)
 
 
@@ -201,8 +260,7 @@ func _process(delta: float) -> void:
 	var dt := minf(delta, 0.05)
 	_pos += _fling * dt
 	_fling *= exp(-Tuning.list_friction * dt)
-	var bar := scroll.get_v_scroll_bar()
-	var top := maxf(0.0, bar.max_value - bar.page)
-	scroll.scroll_vertical = roundi(clampf(_pos, 0.0, top))
+	var top := _range(_side)
+	_go(clampf(_pos, 0.0, top))
 	if _pos <= 0.0 or _pos >= top or absf(_fling) < 14.0:
 		stop()

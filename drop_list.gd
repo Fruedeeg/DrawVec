@@ -252,7 +252,7 @@ func _place() -> void:
 	_scroll.custom_minimum_size.y = minf(need.y, most)
 	if need.y > most:
 		need.x += 12.0
-		TouchScroll.attach(_scroll, true)
+		TouchScroll.attach(_scroll).mouse = true
 	_panel.custom_minimum_size.x = clampf(maxf(at.size.x, need.x + pad.x), 120.0, area.x - 16.0)
 	_panel.reset_size()
 	var sz := _panel.get_combined_minimum_size()

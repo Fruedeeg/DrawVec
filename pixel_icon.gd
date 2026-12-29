@@ -1,23 +1,24 @@
 extends Texture2D
 ## An icon made of square pixels. It is drawn as rectangles, and each of its pixels covers a whole
 ## number of screen pixels, so it stays sharp at every interface size. A scaled picture blurs.
-## There are two drawings of every icon, with 24 and with 16 pixels; the one that fits better is used.
+## Next to the drawing with 24 pixels there can be a finer one with 32, for where there is room.
 
 ## White check with a dark edge, for the chosen color: "#" is white, "+" is black.
 const CHECK := "......++++/.....++##+/....++###+/+++++###++/+##+###++./+#####++../++###++.../.+++++...."
 
 var _side := 16.0
 var _col := Color.WHITE
-var _arts: Array[Dictionary] = []        # largest first: {"w", "h", "runs", "edge"}
+var _arts: Array[Dictionary] = []        # {"w", "h", "runs", "edge"}, the finer one second
 
 
 ## The icons come as in icon_sets/pixel.gd: one hex digit for four pixels.
-static func make(big: String, small: String, size_px: float, col: Color) -> Texture2D:
+static func make(big: String, fine: String, size_px: float, col: Color) -> Texture2D:
 	var t := new()
 	t._side = size_px
 	t._col = col
 	t._arts.append(_read(big, 24))
-	t._arts.append(_read(small, 16))
+	if fine != "":
+		t._arts.append(_read(fine, 32))
 	return t
 
 
@@ -57,14 +58,11 @@ static func _runs(row: String, what: String, y: int, into: Array) -> void:
 func _pick() -> Array:
 	var on := _density()
 	var room := _side * on
-	var best := [_arts[-1], 1.0 / on]
-	var most := 0.0
-	for a: Dictionary in _arts:
-		var k := floorf(room * 1.21 / float(a["w"]))
-		if k >= 1.0 and k * float(a["w"]) > most:
-			most = k * float(a["w"])
-			best = [a, k / on]
-	return best
+	var a := _arts[1] if _arts.size() > 1 and room >= 19.0 else _arts[0]
+	if not (a["edge"] as Array).is_empty():
+		return [a, maxf(1.0, floorf(room * 1.1 / float(a["w"]))) / on]
+	# Most of them leave a little space at the edge.
+	return [a, maxf(1.0, roundf(room / (float(a["w"]) * 0.92))) / on]
 
 
 # Small icons can come out a little bigger than asked for. Text next to them has to know.

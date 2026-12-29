@@ -165,6 +165,7 @@ func _init() -> void:
 	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	v.add_child(_scroll)
 	TouchScroll.attach(_scroll)
+	_scroll.set_meta("pen_drags", true)      # a pen moves layers
 	_stack = VBoxContainer.new()
 	_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_stack.add_theme_constant_override("separation", 4)

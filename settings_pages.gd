@@ -422,8 +422,8 @@ func _appearance(p: VBoxContainer) -> void:
 	by_font.set_meta("row_look", func(i: int) -> Dictionary: return {"font": ws._load_ui_font(str(by_font.get_item_metadata(i)))})
 	by_icons.set_meta("row_look", func(i: int) -> Dictionary:
 		return {"icons": ["pen", "folder", "image", "trash"].map(func(n: String) -> Texture2D: return UiIcons.sample(str(by_icons.get_item_metadata(i)), n, 18.0))})
-	var by: Label = ws._add_setting_hint(l, "Pixel icons: Pixel Icon Library by HackerNoon, CC BY 4.0, partly changed.")
-	_sync.append(func(): by.visible = UiIcons.pixels())
+	var by: Label = ws._add_setting_hint(l, "Pixel icons by Streamline, CC BY 4.0.")
+	_sync.append(func(): by.visible = UiIcons.current_icon_set == "streamline")
 	var sc := slider(l, "Interface Size", 0.5, 2.0, 0.05, func() -> float: return float(_v("ui_scale", 1.0)), func(_x: float): pass, _pct, 1.0)
 	sc["slider"].drag_ended.connect(func(_ch: bool): ws._apply_ui_scale(sc["slider"].value))
 	sc["slider"].value_changed.connect(func(x: float):

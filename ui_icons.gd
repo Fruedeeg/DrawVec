@@ -172,7 +172,7 @@ static var custom_mono_hex: String = ""  # Optional theme tint for monochrome pa
 static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
-const ICON_SET_IDS := ["-Outline", "lucide", "lucide_thin", "lucide_bold", "tabler", "iconoir", "fluent", "material", "-Filled", "phosphor", "phosphor_fill", "remix", "-Pixel", "pixel", "pixel_solid", "-Color", "colorful_lucide", "flat_color"]
+const ICON_SET_IDS := ["-Outline", "lucide", "lucide_thin", "lucide_bold", "tabler", "iconoir", "fluent", "material", "-Filled", "phosphor", "phosphor_fill", "remix", "-Pixel", "pixel", "streamline", "-Color", "colorful_lucide", "flat_color"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
@@ -184,8 +184,8 @@ const ICON_SET_NAMES := {
 	"phosphor": "Phosphor",
 	"phosphor_fill": "Phosphor Solid",
 	"remix": "Remix",
-	"pixel": "Pixel",
-	"pixel_solid": "Pixel Solid",
+	"pixel": "Pixelarticons",
+	"streamline": "Streamline Pixel",
 	"flat_color": "Flat Color",
 	"colorful_lucide": "Lucide Color"
 }
@@ -204,7 +204,7 @@ static func _extra(set_id: String) -> Dictionary:
 
 
 static func pixels() -> bool:
-	return current_icon_set.begins_with("pixel")
+	return current_icon_set in ["pixel", "streamline"]
 
 
 ## An icon of any set, for choosing one.
@@ -383,6 +383,8 @@ static func set_icon_set(set_id: String) -> void:
 		set_id = "remix"
 	elif set_id == "colorful" or set_id == "pastel":
 		set_id = "flat_color"
+	elif set_id == "pixel_solid":
+		set_id = "pixel"
 	if not ICON_SET_NAMES.has(set_id):
 		set_id = "lucide"
 	current_icon_set = set_id
@@ -520,10 +522,10 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 		return _cache[key]
 	if _cache.size() > 1024:
 		_cache.clear()
-	if pixels() and _extra(current_icon_set).get("BIG", {}).has(icon_name):
+	if pixels() and _extra("pixel").get("BIG", {}).has(icon_name):
 		var mono := custom_mono_hex if not custom_mono_hex.is_empty() else ("#1e293b" if light_ui_mode else "#ffffff")
-		_cache[key] = PixelIcon.make(_extra(current_icon_set)["BIG"][icon_name], _extra(current_icon_set)["SMALL"][icon_name], size_px, Color.html(mono))
-		return _cache[key]
+		var fine := str(_extra("streamline")["FINE"].get(icon_name, "")) if current_icon_set == "streamline" else ""
+		return _keep(key, PixelIcon.make(_extra("pixel")["BIG"][icon_name], fine, size_px, Color.html(mono)), icon_name, size_px)
 	var raw_svg := ""
 	if IconPacksData.PACKS.has(current_icon_set):
 		var pack_dict: Dictionary = IconPacksData.PACKS[current_icon_set]
@@ -539,8 +541,21 @@ static func get_icon(icon_name: String, size_px: float = 20.0) -> Texture2D:
 		svg = _thicker(svg)
 	var scale := maxf(0.25, size_px / 24.0)
 	var tex := DPITexture.create_from_string(svg, scale)
+	return _keep(key, tex, icon_name, size_px)
+
+
+# With its name, so that refresh_tree_icons can swap it for the one from another set, wherever it ended up.
+static func _keep(key: String, tex: Texture2D, icon_name: String, size_px: float) -> Texture2D:
+	tex.set_meta("icon", [icon_name, size_px / icon_scale])
 	_cache[key] = tex
 	return tex
+
+
+static func _again(old: Texture2D) -> Texture2D:
+	if old == null or not old.has_meta("icon"):
+		return old
+	var a: Array = old.get_meta("icon")
+	return get_icon(a[0], a[1])
 
 
 static var _stroke_re: RegEx
@@ -631,6 +646,15 @@ static func refresh_tree_icons(root_node: Node, skip_hidden: bool = false) -> vo
 			tr.custom_minimum_size = Vector2.ONE * float(tr.get_meta("_ui_icon_size", 16.0)) * icon_scale
 	elif root_node is LineEdit and root_node.has_meta("_ui_icon_name"):
 		(root_node as LineEdit).right_icon = get_icon(str(root_node.get_meta("_ui_icon_name")), 16.0)
+	elif root_node is Button:
+		(root_node as Button).icon = _again((root_node as Button).icon)
+	elif root_node is TextureRect:
+		(root_node as TextureRect).texture = _again((root_node as TextureRect).texture)
+	elif root_node is PopupMenu:
+		for i in (root_node as PopupMenu).item_count:
+			(root_node as PopupMenu).set_item_icon(i, _again((root_node as PopupMenu).get_item_icon(i)))
+	if root_node is CanvasItem:
+		(root_node as CanvasItem).queue_redraw()      # many draw their icons themselves
 	for ch in root_node.get_children():
 		refresh_tree_icons(ch, skip_hidden)
 

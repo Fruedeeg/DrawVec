@@ -1,8 +1,9 @@
 Where the icons in this folder come from. All were taken from the iconify packages, chosen and renamed for this app.
 
-pixel.gd, pixel_solid.gd   Pixel Icon Library by HackerNoon, https://github.com/hackernoon/pixel-icon-library
-                           Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/
-                           Changed: turned into pixel data. Missing icons were made from Lucide (ISC) and Phosphor (MIT).
+pixel.gd                   Pixelarticons, Copyright (c) 2019 Gerrit Halfmann, MIT, https://github.com/halfmage/pixelarticons
+                           with some more drawn for this app
+streamline.gd              Pixel icons by Streamline, https://github.com/webalys-hq/streamline-vectors
+                           Creative Commons Attribution 4.0, https://creativecommons.org/licenses/by/4.0/, stored as pixel data
 tabler.gd                  Tabler Icons, Copyright (c) 2020-2026 Pawel Kuna, MIT
 iconoir.gd                 Iconoir, Copyright (c) 2021 Luca Burgio, MIT
 fluent.gd                  Fluent UI System Icons, Copyright (c) 2020 Microsoft Corporation, MIT

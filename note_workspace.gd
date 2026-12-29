@@ -452,7 +452,7 @@ const UI_THEME_DEFS := {
 		"bar": "nes",
 		"is_light": true,
 		"whimsy": "retro_8bitdo",
-		"default_icon_set": "pixel_solid",
+		"default_icon_set": "pixel",
 		"default_font": "mono",
 		"icon_hex": "#1d1d22",
 		"hud_radius": 0,
@@ -1454,6 +1454,7 @@ func _init() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	_watch_touch(event)
 	if event is InputEventMouseButton or event is InputEventKey or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventMagnifyGesture or event is InputEventPanGesture:
 		if _is_app_unfocused or _is_app_paused:
 			_is_app_unfocused = false
@@ -1835,6 +1836,7 @@ func _ready() -> void:
 	_is_initializing = true
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	IOSBridge.initialize()
+	Input.emulate_mouse_from_touch = true
 	set_process(IOSBridge.is_available())
 	if OS.get_name() == "Android":
 		DisplayServer.screen_set_orientation(DisplayServer.SCREEN_SENSOR)
@@ -2746,6 +2748,7 @@ func _setup_ui() -> void:
 	tab_bar_row.add_child(tab_center_box)
 
 	tab_scroll = ScrollContainer.new()
+	tab_scroll.set_meta("own_scroll", true)
 	tab_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tab_scroll.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	tab_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -10662,12 +10665,37 @@ func _fit_all(n: Node) -> void:
 			_fit_all(ch)
 
 
+# Deferred: who wants to handle the dragging alone has said so by then.
+func _drag_to_scroll(sc: Variant) -> void:
+	if is_instance_valid(sc) and not (sc as Node).has_meta("own_scroll"):
+		TouchScroll.attach(sc)
+
+
+var _touch_spot := Vector2.INF
+var _touch_msec := -1000
+
+
+# Fingers click on a computer as well. The project switches that off there, because some systems send a
+# click of their own with every touch. When this is one of them, it stays off.
+func _watch_touch(event: InputEvent) -> void:
+	if OS.has_feature("mobile") or not Input.emulate_mouse_from_touch:
+		return
+	if event is InputEventScreenTouch:
+		_touch_spot = event.position
+		_touch_msec = Time.get_ticks_msec()
+	elif event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT and event.device != InputEvent.DEVICE_ID_EMULATION:
+		if Time.get_ticks_msec() - _touch_msec < 120 and event.position.distance_to(_touch_spot) < 3.0:
+			Input.emulate_mouse_from_touch = false
+
+
 # Every button gives a little when it is pressed, the same way everywhere.
 func _on_any_node_added(n: Node) -> void:
 	if n is Control and (Tuning.ui_text != 1.0 or Tuning.ui_gap != 1.0):
 		_to_fit.append(n)
 		if _to_fit.size() == 1:
 			_fit_new.call_deferred()
+	if n is ScrollContainer:
+		_drag_to_scroll.call_deferred(n)
 	if n is OptionButton:
 		DropList.take_over(n, self)
 	if n is BaseButton:

@@ -6130,11 +6130,25 @@ class _FolderGlyph:
 		var h := size.y
 		var r := maxf(1.5, w * 0.1)
 		var back := c.darkened(0.26)
+		if UiIcons.pixels():
+			_blocks(c, back)
+			return
 		_round(Rect2(0, 0, w * 0.46, h * 0.5), r, back)
 		_round(Rect2(0, h * 0.13, w, h * 0.87), r, back)
 		if w > 30.0:
 			_round(Rect2(w * 0.09, h * 0.2, w * 0.82, h * 0.5), r * 0.5, Color(1, 1, 1, 0.85))
 		_round(Rect2(0, h * (0.44 if open else 0.29), w, h * (0.56 if open else 0.71)), r, c)
+
+	# The folder of the pixel icons, filled
+	func _blocks(c: Color, edge: Color) -> void:
+		var on := maxf(0.1, get_viewport().get_final_transform().get_scale().x)
+		var px := maxf(1.0, roundf(minf(size.x * on / 10.0, size.y * on * 1.15 / 7.0))) / on
+		var g := get_global_transform().origin
+		var at := ((g + (size - Vector2(10, 7) * px) * 0.5) * on).round() / on - g
+		for b: Array in [[1, 0, 3, 1, 1], [0, 1, 1, 5, 1], [4, 1, 5, 1, 1], [9, 2, 1, 4, 1], [1, 6, 8, 1, 1], [1, 1, 3, 1, 0], [1, 2, 8, 4, 0]]:
+			draw_rect(Rect2(at + Vector2(b[0], b[1]) * px, Vector2(b[2], b[3]) * px), edge if b[4] == 1 else c)
+		if open:
+			draw_rect(Rect2(at + Vector2(1, 3) * px, Vector2(8, 1) * px), edge)
 
 	func _round(rc: Rect2, r: float, c: Color) -> void:
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new(), 5, 0.7)

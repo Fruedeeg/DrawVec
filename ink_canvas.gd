@@ -23541,7 +23541,7 @@ func _setup_gui() -> void:
 	_tf_font_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_tf_font_scroll.add_child(_tf_font_list)
 	_tf_font_popup.add_child(_tf_font_scroll)
-	preload("res://touch_scroll.gd").attach(_tf_font_scroll, true)
+	preload("res://touch_scroll.gd").attach(_tf_font_scroll).mouse = true
 	add_child(_tf_font_popup)
 
 	_popup_drop_indicator = ColorRect.new()

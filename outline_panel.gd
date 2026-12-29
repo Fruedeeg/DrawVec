@@ -890,8 +890,7 @@ func _pointer_move(g: Vector2) -> void:
 	_hold.stop()
 	_press_row = -1
 	_press_zone = ""
-	if _press_touch or tab == TAB_PAGES:
-		_touch.track(g)
+	_touch.track(g)
 	_list.queue_redraw()
 
 
