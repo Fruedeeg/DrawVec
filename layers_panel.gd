@@ -181,7 +181,10 @@ func _init() -> void:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		b.custom_minimum_size.y = 34
 		b.tooltip_text = e[2]
-		b.pressed.connect(_do.bind(e[0]))
+		if e[0] == "delete":
+			preload("res://sure.gd").guard(b, _do.bind(e[0]))
+		else:
+			b.pressed.connect(_do.bind(e[0]))
 		foot.add_child(b)
 		_foot[e[0]] = b
 

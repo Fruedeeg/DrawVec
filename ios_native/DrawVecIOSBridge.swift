@@ -34,8 +34,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var hasSeenPencilRoll: Bool = false
 
 	private static var didSwizzleSendEvent = false
-	fileprivate static var statusBarHidden: Bool = true
-	fileprivate static var statusBarLightContent: Bool = true
+	// Remembered, so that it is right from the first moment the next time.
+	fileprivate static var statusBarHidden: Bool = UserDefaults.standard.object(forKey: "ink_bar_hidden") as? Bool ?? true
+	fileprivate static var statusBarLightContent: Bool = UserDefaults.standard.object(forKey: "ink_bar_light") as? Bool ?? true
+	private static var interfaceStyle: String = UserDefaults.standard.string(forKey: "ink_ui_style") ?? ""
 	private static var swizzledStatusBarClasses: Set<ObjectIdentifier> = []
 	private static let hiddenBlockIMP: IMP = {
 		let block: @convention(block) (AnyObject) -> Bool = { _ in
@@ -440,6 +442,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		case "set_status_bar_hidden":
 			let hidden = req["hidden"] as? Bool ?? true
 			let lightContent = req["light_content"] as? Bool ?? DrawVecIOSBridge.statusBarLightContent
+			DrawVecIOSBridge.interfaceStyle = req["style"] as? String ?? DrawVecIOSBridge.interfaceStyle
 			setStatusBarHidden(hidden, lightContent: lightContent)
 			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
 		case "get_status_bar_hidden":
@@ -721,7 +724,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	}
 
 	private func applyStatusBarUpdateOnMain() {
+		let style: UIUserInterfaceStyle = DrawVecIOSBridge.interfaceStyle == "dark" ? .dark : (DrawVecIOSBridge.interfaceStyle == "light" ? .light : .unspecified)
 		for win in allAppWindows() {
+			// The title bar of a window on the iPad, the keyboard and the share sheet follow this.
+			if win.overrideUserInterfaceStyle != style {
+				win.overrideUserInterfaceStyle = style
+			}
 			if let rootVC = win.rootViewController {
 				self.swizzleStatusBarIfNeeded(for: rootVC)
 				var vcs: [UIViewController] = []
@@ -741,6 +749,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool = true) {
 		DrawVecIOSBridge.statusBarHidden = hidden
 		DrawVecIOSBridge.statusBarLightContent = lightContent
+		UserDefaults.standard.set(hidden, forKey: "ink_bar_hidden")
+		UserDefaults.standard.set(lightContent, forKey: "ink_bar_light")
+		UserDefaults.standard.set(DrawVecIOSBridge.interfaceStyle, forKey: "ink_ui_style")
 		DispatchQueue.main.async {
 			self.applyStatusBarUpdateOnMain()
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {

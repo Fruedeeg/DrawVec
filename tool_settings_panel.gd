@@ -1148,10 +1148,18 @@ func _sizes_a_tool() -> bool:
 	return sample_of.is_valid() and not (sample_of.call() as Dictionary).is_empty()
 
 
+func _on_page_eraser(on: bool) -> void:
+	action.emit("eraser_on:%d" % int(on))
+	refresh_sample()
+
+
 func refresh_sample() -> void:
 	if not _sample.visible or not sample_of.is_valid():
 		return
 	var p: Dictionary = sample_of.call()
+	if kind != "size" and Tuning.eraser_on_page > 0.5 and str(p.get("tool_kind", "")) == "eraser":
+		p = p.duplicate(true)
+		(p["settings"] as Dictionary)["eraser_radius_px"] = canvas.eraser_radius_px * canvas.zoom
 	var h := 62.0
 	if _can_resize():
 		if _pad_h > 0.0:
@@ -1170,6 +1178,8 @@ func refresh_sample() -> void:
 	if not is_equal_approx(_sample.custom_minimum_size.y, h):
 		_sample.custom_minimum_size.y = h
 	_pad_view.pal = pal
+	if not _pad_view.page_eraser.is_connected(_on_page_eraser):
+		_pad_view.page_eraser.connect(_on_page_eraser)
 	_pad_view.paper = paper
 	_pad_view.dark = dark
 	_pad_view.can_draw = kind in ["pen", "highlighter"]
@@ -2006,7 +2016,7 @@ func _switch(text: String, now: Callable, put: Callable, parent: Control = null)
 ## options: [value, icon or "", text]
 func _segment(text: String, options: Array, cur: Callable, on_pick: Callable, parent: Control = null) -> HBoxContainer:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(row)
 	(parent if parent != null else _body).add_child(row)
 	if text != "":
 		var l := Label.new()
@@ -4519,7 +4529,11 @@ func _shape() -> void:
 		var heads: Array = []
 		for st: int in InkCanvas.ARROW_STYLE_ORDER:
 			heads.append([st, str(InkCanvas.ARROW_STYLE_ICONS[st]), "", str(InkCanvas.ARROW_STYLE_TOOLTIPS[st])])
-		_segment_key("Style", heads, "arrow_head_style")
+		# The style also says whether both ends have a head (4) and whether the arrow is curved (8).
+		_segment("Style", heads, func() -> int: return canvas.arrow_head_style & 3, func(v: int): _emit("arrow_head_style", canvas.arrow_head_style & 12 | v))
+		if canvas.line_shape_mode == "arrow":
+			_switch("Head at Both Ends", func() -> bool: return canvas.arrow_head_style & 4 != 0, func(on: bool): _emit("arrow_head_style", canvas.arrow_head_style & 11 | (4 if on else 0)))
+			_switch("Curved", func() -> bool: return canvas.arrow_head_style & 8 != 0, func(on: bool): _emit("arrow_head_style", canvas.arrow_head_style & 7 | (8 if on else 0)))
 	if canvas.line_shape_mode == "coords":
 		var ax: Array = []
 		for i in 4:
@@ -4576,6 +4590,11 @@ func _mini(icon: String, id: String, row: Control) -> Button:
 func _eraser() -> void:
 	_segment_key("Erases", [[true, "eraser", "Partial"], [false, "eraser_stroke", "Whole Strokes"]], "eraser_partial")
 	_size_row()
+	_segment("Size on", [[0, "", "Screen"], [1, "", "Page"]], func() -> int: return int(Tuning.eraser_on_page > 0.5), func(v: int):
+		action.emit("eraser_on:%d" % v)
+		sync()
+		refresh_sample()
+	)
 	if app_mode != "art":
 		_toggle("Erase Highlights", "eraser_affects_highlighters")
 	_toggle("Pen Tail Erases Strokes", "pen_inverted_uses_whole_stroke")
@@ -4598,6 +4617,8 @@ func _select() -> void:
 				return "vspace"
 			return "rect" if canvas.selection_rect_mode else "lasso", func(m: String): action.emit("subtool:" + m))
 	_label("Selects")
+	if preset_id == "" and not group_row.visible:
+		_switch("Add to Selection", func() -> bool: return canvas.selection_add, func(_on: bool): action.emit("tool:multi"))
 	for e in [["Ink", "select_strokes"], ["Highlights", "select_highlights"], ["Images", "select_images"], ["PDF Pages", "select_pdfs"]]:
 		if app_mode == "art" and str(e[1]) in ["select_highlights", "select_pdfs"]:
 			continue

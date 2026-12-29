@@ -4,6 +4,7 @@ extends RefCounted
 var texture: ImageTexture
 var rect: Rect2                     # World coordinates
 var rotation: float = 0.0           # Angle in radians
+var snap := Rect2()                  # a snapshot of the page: the part that was selected, the rest is room for cropping
 var crop := Rect2(0, 0, 1, 1)       # the part of the picture file that is shown
 
 # Asset Reference Fields
@@ -211,7 +212,14 @@ func to_dict() -> Dictionary:
 		d["look"] = dark_look
 	if is_cropped():
 		d["crop"] = [crop.position.x, crop.position.y, crop.size.x, crop.size.y]
+	if snap.has_area():
+		d["snap"] = [snap.position.x, snap.position.y, snap.size.x, snap.size.y]
 	return d
+
+
+static func read_snap(d: Dictionary) -> Rect2:
+	var k: Variant = d.get("snap")
+	return Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])) if k is Array and k.size() == 4 else Rect2()
 
 
 static func read_crop(d: Dictionary) -> Rect2:
@@ -233,6 +241,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.group_id = str(d.get("gid", ""))
 	item.layer_id = str(d.get("ly", ""))
 	item.crop = read_crop(d)
+	item.snap = read_snap(d)
 	item.dark_look = clampi(int(d.get("look", 0)), 0, 2) as Look
 
 	# 1. Load by file reference

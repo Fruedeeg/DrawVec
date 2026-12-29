@@ -62,6 +62,43 @@ static var version_keep := 60.0
 static var version_min := 10.0
 static var hl_text := 1.0
 static var lasso_text := 1.0
+static var ask_delete := 2.0
+static var snap_on := 1.0
+static var snap_things := 1.0
+static var snap_pages := 1.0
+static var snap_turn := 1.0
+static var snap_px := 10.0
+static var line_bend := 0.05
+static var tap_shapes := 1.0
+static var tap_images := 1.0
+static var tap_marks := 1.0
+static var tap_texts := 0.0
+static var tap_strokes := 0.0
+static var hold_list := 1.0
+static var pdf_links := 1.0
+static var timer_shown := 1.0
+static var timer_size := 1.0
+static var load_mark := 1.0
+static var ui_row_gap := 6.0
+static var toggle_h := 0.0
+static var slider_signs := 0.0
+static var nb_start := 0.0
+static var nb_size := 1.0
+static var nb_shape := 0.0
+static var nb_info := 2.0
+static var nb_lines := 1.0
+static var nb_folders := 1.0
+static var nb_inside := 0.0
+static var nb_recent := 40.0
+static var nb_pins := 1.0
+static var nb_side := 1.0
+static var nb_group := 1.0
+static var nb_months := 1.0
+static var share_paper := 0.0
+static var share_light := 1.0
+static var share_scale := 3.0
+static var snap_more := 1.0
+static var snap_room := 0.25
 static var pn_place := 1.0
 static var pn_edge := 0.0
 static var pn_size := 1.0
@@ -232,12 +269,31 @@ const ALL := {
 	"pn_grow": [0.0, 0.0, 1.0, 1.0, "Grow with the Page", "on", "Zooming in makes the number larger too"],
 	"hl_text": [1.0, 0.0, 1.0, 1.0, "Highlighter Follows Text in PDFs", "on", "A mark along a line of text becomes straight and as tall as the letters"],
 	"lasso_text": [1.0, 0.0, 1.0, 1.0, "Lasso Selects Text in PDFs", "on", "Circle text to select it. Tap a highlight to select it, tap twice for a word, three times for a line"],
+	"pdf_links": [1.0, 0.0, 1.0, 1.0, "Links Can Be Tapped", "on", "With a finger, or with the lasso and Select Text. On a computer also with Ctrl and a click"],
 	"version_keep": [60.0, 0.0, 300.0, 10.0, "Older Versions per Note", "", "0 keeps none. The oldest go first"],
+	"share_paper": [0.0, 0.0, 1.0, 1.0, "Selection with Paper", "on", "Otherwise the picture is transparent. The share box always takes the paper along"],
+	"share_light": [1.0, 0.0, 1.0, 1.0, "Always on Light Paper", "on", ""],
+	"share_scale": [3.0, 1.0, 6.0, 0.5, "Sharpness", "", "Higher makes bigger pictures"],
+	"snap_on": [1.0, 0.0, 1.0, 1.0, "Snapping", "on", "While you draw shapes, move and resize. Hold Ctrl to do without it for a moment"],
+	"snap_things": [1.0, 0.0, 1.0, 1.0, "To Shapes, Pictures and Text", "on", "Corners, ends, middles and edges"],
+	"snap_pages": [1.0, 0.0, 1.0, 1.0, "To Page Edges", "on", "And to the middle of the page"],
+	"snap_turn": [1.0, 0.0, 1.0, 1.0, "Turning Catches at 45°", "on", ""],
+	"snap_px": [10.0, 3.0, 30.0, 1.0, "Snapping Distance", "px", "How close something has to be"],
+	"line_bend": [0.05, 0.01, 0.2, 0.005, "Bend That Is Still a Line", "", "When you hold at the end of a stroke. Low keeps slight curves as curves"],
+	"tap_shapes": [1.0, 0.0, 1.0, 1.0, "Shapes", "on", ""],
+	"tap_images": [1.0, 0.0, 1.0, 1.0, "Pictures", "on", "Unless they are locked"],
+	"tap_marks": [1.0, 0.0, 1.0, 1.0, "Highlights in PDFs", "on", ""],
+	"tap_texts": [0.0, 0.0, 1.0, 1.0, "Text Boxes", "on", ""],
+	"tap_strokes": [0.0, 0.0, 1.0, 1.0, "Handwriting", "on", ""],
+	"hold_list": [1.0, 0.0, 1.0, 1.0, "Menu as a List", "on", "Off shows a row of buttons"],
+	"ask_delete": [2.0, 0.0, 2.0, 1.0, "Ask Before Deleting", "pick", "The button turns red and wants a second tap", ["Never", "Except on the Page", "Always"]],
+	"snap_more": [1.0, 0.0, 1.0, 1.0, "Keep Some Room Around Snapshots", "on", "The snapshot shows exactly what you selected, but cropping it can bring back a bit more"],
+	"snap_room": [0.25, 0.05, 1.0, 0.05, "Room on Each Side", "", "Compared to the size of the snapshot. Only what was on the screen can be kept"],
 	"version_min": [10.0, 1.0, 60.0, 1.0, "Keep One Every", " min", "While you work on a note"],
 	"md_paste": [1.0, 0.0, 1.0, 1.0, "When Pasting", "on", "Pasted Markdown and LaTeX show up as they are meant to look. Ctrl+Shift+V pastes the plain text"],
 	"md_type": [1.0, 0.0, 1.0, 1.0, "While Typing", "on", "**bold**, # headline, - list, $x^2$ and so on. Backspace right after brings back what you typed"],
-	"move_snap": [0.0, 0.0, 1.0, 1.0, "Moving Snaps to Page Lines", "on", "While you drag a selection"],
-	"shape_snap": [0.0, 0.0, 1.0, 1.0, "Shapes Snap to Page Lines", "on", "While you draw them"],
+	"move_snap": [0.0, 0.0, 1.0, 1.0, "To the Grid While Moving", "on", "The upper left corner stays on the lines of the page"],
+	"shape_snap": [0.0, 0.0, 1.0, 1.0, "To the Grid While Drawing", "on", "For shapes, not for writing"],
 	"handle_size": [1.0, 0.6, 3.0, 0.1, "Handle Size", "x", ""],
 	"open_at": [0.0, 0.0, 1.0, 1.0, "Open Notes", "pick", "", ["Where You Were", "At the Start"]],
 	"sel_popup": [1.0, 0.0, 1.0, 1.0, "Show Popup at Selection", "on", ""],
@@ -315,7 +371,25 @@ const ALL := {
 	"toggle_size": [1.0, 0.7, 1.6, 0.05, "Size", "x", ""],
 	"tip_delay": [0.5, 0.1, 2.0, 0.05, "Tooltip Delay", " s", ""],
 	"slider_field": [0.0, 0.0, 1.0, 1.0, "Sliders as Fields, like in Blender", "on", "Drag anywhere on a field to change its value"],
-	"slider_arrows": [1.0, 0.0, 1.0, 1.0, "Arrows for Single Steps", "on", ""],
+	"slider_arrows": [1.0, 0.0, 3.0, 1.0, "Arrows for Single Steps", "pick", "", ["None", "In the Field", "Buttons on Both Sides", "Buttons on the Right"]],
+	"slider_signs": [0.0, 0.0, 1.0, 1.0, "Arrows Look Like", "pick", "", ["< >", "- +"]],
+	"toggle_h": [0.0, 0.0, 64.0, 1.0, "Height", " px", "Auto is as high as a field"],
+	"ui_row_gap": [6.0, 0.0, 20.0, 1.0, "Space Between Buttons in a Row", " px", ""],
+	"timer_shown": [1.0, 0.0, 2.0, 1.0, "Time on the Page", "pick", "Drag it to where you want it", ["Never", "While It Runs", "Always"]],
+	"timer_size": [1.0, 0.7, 2.5, 0.05, "Size on the Page", "%", ""],
+	"load_mark": [1.0, 0.0, 3.0, 1.0, "While Pages Load", "pick", "", ["Nothing", "Small Ring", "Line at the Bottom", "Ring With Text"]],
+	"nb_start": [0.0, 0.0, 3.0, 1.0, "Opens With", "pick", "", ["Where You Left It", "Folder of the Note", "All Notes", "Recent"]],
+	"nb_size": [1.0, 0.6, 2.0, 0.05, "Size of Previews", "%", ""],
+	"nb_shape": [0.0, 0.0, 2.0, 1.0, "Shape of Previews", "pick", "", ["Page", "Square", "Wide"]],
+	"nb_info": [2.0, 0.0, 2.0, 1.0, "Below a Name", "pick", "The folder is only shown where notes of several folders are listed", ["Nothing", "Date", "Date and Folder"]],
+	"nb_lines": [1.0, 1.0, 3.0, 1.0, "Lines for Long Names", "", ""],
+	"nb_folders": [1.0, 0.0, 1.0, 1.0, "Folders Above the Notes", "on", "Off, they are only in the sidebar"],
+	"nb_inside": [0.0, 0.0, 1.0, 1.0, "Show Notes of the Folders Inside", "on", ""],
+	"nb_recent": [40.0, 5.0, 200.0, 5.0, "Notes in Recent", "", ""],
+	"nb_pins": [1.0, 0.0, 1.0, 1.0, "Pinned Notes First", "on", ""],
+	"nb_side": [1.0, 0.0, 1.0, 1.0, "All, Recent and Pinned in the Sidebar", "on", ""],
+	"nb_group": [1.0, 0.0, 1.0, 1.0, "Offer to Sort Into Folders", "on", "After an import, when names look like a row, such as Series 1, Series 2"],
+	"nb_months": [1.0, 0.0, 1.0, 1.0, "Headings by Date", "on", "Today, This Week, This Month... when sorted by date"],
 	"slider_bar": [1.0, 0.0, 1.0, 1.0, "Fill Shows the Value", "on", ""],
 	"slider_type": [1.0, 0.0, 1.0, 1.0, "Tap to Type a Number", "on", ""],
 	"slider_hide": [1.0, 0.0, 1.0, 1.0, "Hide the Pointer While Dragging", "on", "It comes back on the field afterwards"],
@@ -385,12 +459,19 @@ static func upgrade(stored: Variant) -> Dictionary:
 
 
 ## The height set for rows or fields. Below what makes sense it is left to the app.
+## Rows of buttons all get the same space, see _fit in note_workspace.gd.
+static func btn_row(h: Control) -> void:
+	h.set_meta("btn_row", true)
+	for k: String in (["separation"] if h is BoxContainer else ["h_separation", "v_separation"]):
+		h.add_theme_constant_override(k, roundi(ui_row_gap))
+
+
 static func height(v: float) -> float:
 	return v if v >= 16.0 else 0.0
 
 
 static func text(key: String, v: float) -> String:
-	if key in ["row_height", "field_h"] and height(v) == 0.0:
+	if key in ["row_height", "field_h", "toggle_h"] and height(v) == 0.0:
 		return "Auto"
 	var unit: String = ALL[key][5]
 	if unit == "on":

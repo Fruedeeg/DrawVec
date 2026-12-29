@@ -1,7 +1,7 @@
 extends RefCounted
 ## The words of a PDF: where they are on a page, which lines they form, and what they say.
 
-const FOLDER := "user://.pdf_text"
+const FOLDER := "user://.pdf_text2"
 
 static var _pages := {}                  # "path|page": the words, each [text, Rect2 with parts of the page from 0 to 1]
 static var _order: Array[String] = []

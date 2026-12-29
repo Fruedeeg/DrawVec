@@ -97,7 +97,7 @@ var shape_half_size := Vector2.ZERO
 var shape_rotation := 0.0
 var shape_corner_radius := 0.0
 var arrow_head_scale := 1.0
-var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle
+var arrow_head_style := 0   # 0=open connected, 1=open detached, 2=line triangle, 3=filled triangle; +4 a head at both ends
 var shape_control_points := PackedVector2Array()
 var curve_closed: bool = false
 var curve_corner_flags := PackedByteArray()  # 0=smooth spline point, 1=straight corner
@@ -1312,24 +1312,29 @@ func rebuild_shape_geometry(width_override: float = -1.0, rebuild_mesh_now: bool
 	elif shape_type == "arrow":
 		var p0 := shape_control_points[0] if shape_control_points.size() >= 2 else (points[0] if points.size() >= 2 else Vector2.ZERO)
 		var p1 := shape_control_points[1] if shape_control_points.size() >= 2 else (points[1] if points.size() >= 2 else Vector2.ZERO)
-		shape_control_points = PackedVector2Array([p0, p1])
+		# A third point, where the arrow passes through halfway, bends it.
+		var mid := shape_control_points[2] if shape_control_points.size() >= 3 else Vector2.INF
+		if mid != Vector2.INF and mid.distance_to((p0 + p1) * 0.5) < maxf(0.75, p0.distance_to(p1) * 0.012):
+			mid = Vector2.INF
+		shape_control_points = PackedVector2Array([p0, p1]) if mid == Vector2.INF else PackedVector2Array([p0, p1, mid])
+		var shaft := arrow_line()
 		var d := p1 - p0
 		var len_d := d.length()
-		var dir := (d / len_d) if len_d > 0.001 else Vector2.RIGHT
-		var perp := Vector2(-dir.y, dir.x)
 		var base_head := maxf(6.0, w * 5.2)
 		if len_d > 0.001:
 			base_head = minf(base_head, maxf(10.0, len_d * 0.38))
 		var head_len := base_head * clampf(arrow_head_scale, 0.35, 3.5)
 		if len_d > 0.001:
-			head_len = minf(head_len, len_d * 0.85)
-		var head_half_w := head_len * 0.48
-		var lw := p1 - dir * head_len + perp * head_half_w
-		var rw := p1 - dir * head_len - perp * head_half_w
-		points = PackedVector2Array([p0, p1, lw, p1, rw])
-		widths = PackedFloat32Array([w, w, w, w, w])
+			head_len = minf(head_len, len_d * (0.85 if arrow_head_style < 4 else 0.45))
+		points = shaft.duplicate()
+		points.append_array(_arrow_wings(shaft, head_len))
+		if arrow_head_style >= 4:
+			shaft.reverse()
+			points.append_array(_arrow_wings(shaft, head_len))
+		widths.resize(points.size())
+		widths.fill(w)
 		shape_center = (p0 + p1) * 0.5
-		shape_rotation = dir.angle()
+		shape_rotation = d.angle()
 	elif shape_type == "rect":
 		var hw := maxf(2.0, shape_half_size.x)
 		var hh := maxf(2.0, shape_half_size.y)
@@ -2067,6 +2072,52 @@ func _append_flat_segment(p0: Vector2, p1: Vector2, w: float, dashed: bool, tris
 		_append_flat_quad(p0, p1, w, tris)
 
 
+## The line of an arrow without its heads, from the first end to the second
+func arrow_line() -> PackedVector2Array:
+	var p := shape_control_points
+	if p.size() < 2:
+		return PackedVector2Array([points[0], points[1]]) if points.size() >= 2 else PackedVector2Array([Vector2.ZERO, Vector2.ZERO])
+	if p.size() < 3:
+		return PackedVector2Array([p[0], p[1]])
+	var ctl := 2.0 * p[2] - (p[0] + p[1]) * 0.5
+	var out := PackedVector2Array()
+	for i in 29:
+		var t := i / 28.0
+		out.append(p[0].lerp(ctl, t).lerp(ctl.lerp(p[1], t), t))
+	return out
+
+
+# The head at the end of a line: one wing, the tip, the other wing
+static func _arrow_wings(line: PackedVector2Array, size: float) -> PackedVector2Array:
+	var tip := line[-1]
+	# The direction over the length of the head, so that it sits well on a bent line too.
+	var from := line[0]
+	for i in range(line.size() - 2, -1, -1):
+		from = line[i]
+		if from.distance_to(tip) >= size * 0.7:
+			break
+	var dir := (tip - from).normalized() if tip.distance_to(from) > 0.001 else Vector2.RIGHT
+	var side := Vector2(-dir.y, dir.x) * size * 0.48
+	return PackedVector2Array([tip - dir * size + side, tip, tip - dir * size - side])
+
+
+# How many points belong to the line itself
+func _arrow_shaft_n(n: int) -> int:
+	return maxi(2, n - (6 if arrow_head_style >= 4 else 3))
+
+
+# Takes a length off the end of a line.
+static func _cut_end(line: PackedVector2Array, by: float) -> PackedVector2Array:
+	var out := line.duplicate()
+	while out.size() > 2 and out[-2].distance_to(out[-1]) <= by:
+		by -= out[-2].distance_to(out[-1])
+		out.remove_at(out.size() - 1)
+	var last := out[-2].distance_to(out[-1])
+	if last > 0.0001:
+		out[-1] = out[-1].lerp(out[-2], clampf(by / last, 0.0, 0.98))
+	return out
+
+
 func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: PackedVector2Array) -> void:
 	var d := dir.normalized()
 	var perp := Vector2(-d.y, d.x)
@@ -2074,9 +2125,9 @@ func _append_coord_arrow_head(tip: Vector2, dir: Vector2, w: float, tris: Packed
 	var head_half_w := head_len * 0.45
 	var lw := tip - d * head_len + perp * head_half_w
 	var rw := tip - d * head_len - perp * head_half_w
-	if arrow_head_style == 2 or arrow_head_style == 3:
+	if arrow_head_style & 3 >= 2:
 		_append_polyline_mesh(PackedVector2Array([lw, tip, rw, lw]), PackedFloat32Array([w, w, w, w]), tris)
-		if arrow_head_style == 3:
+		if arrow_head_style & 3 == 3:
 			tris.append(lw)
 			tris.append(tip)
 			tris.append(rw)
@@ -2143,9 +2194,10 @@ func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
 	if pts_in.size() < 3 or shape_type == "line":
 		return out
 	if shape_type == "arrow" and pts_in.size() >= 5:
-		if arrow_head_style == 3:
-			return out
-		return PackedVector2Array([pts_in[2], pts_in[3], pts_in[4]])
+		if arrow_head_style & 3 != 3:
+			for i in range(_arrow_shaft_n(pts_in.size()), pts_in.size() - 2, 3):
+				out.append_array(pts_in.slice(i, i + 3))
+		return out
 	var poly := PackedVector2Array()
 	poly.resize(pts_in.size())
 	var n := 0
@@ -2181,6 +2233,15 @@ func _generate_fill_tris(pts_in: PackedVector2Array) -> PackedVector2Array:
 		for i in range(sidx.size()):
 			out[base + i] = sp[sidx[i]]
 	return out
+
+
+func _append_even(line: PackedVector2Array, w: float, tris: PackedVector2Array) -> void:
+	if line.size() < 2:
+		return
+	var ws := PackedFloat32Array()
+	ws.resize(line.size())
+	ws.fill(w)
+	_append_polyline_mesh(line, ws, tris)
 
 
 func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32Array) -> PackedVector2Array:
@@ -2335,50 +2396,53 @@ func _generate_continuous_mesh(pts_in: PackedVector2Array, ws_in: PackedFloat32A
 		return tris
 
 	if shape_type == "arrow" and pts_in.size() >= 5:
-		var p0 := pts_in[0]
-		var p1 := pts_in[1]
-		var lw := pts_in[2]
-		var tip := pts_in[3]
-		var rw := pts_in[4]
-		var base_mid := (lw + rw) * 0.5
-		var shaft_end := p1
-		if arrow_head_style == 1:
-			shaft_end = tip.lerp(base_mid, 0.72)
-		elif arrow_head_style == 2 or arrow_head_style == 3:
-			shaft_end = base_mid
-		var shaft_dir := p1 - p0
-		if (shaft_end - p0).dot(shaft_dir) > 0.0:
-			var shaft_pts := PackedVector2Array([p0, shaft_end])
-			var shaft_ws := PackedFloat32Array([ws_in[0], ws_in[1]])
-			if is_dashed:
-				var avg_w := (ws_in[0] + ws_in[1]) * 0.5
-				var dash_len := maxf(4.0, avg_w * 3.2 * clampf(dash_scale, 0.25, 5.0))
-				var gap_len := maxf(3.0, avg_w * 2.4 * clampf(gap_scale, 0.25, 5.0))
-				var seg_len := p0.distance_to(shaft_end)
-				var pos := 0.0
-				var in_dash := true
-				while pos < seg_len - 0.0001:
-					var take := minf(dash_len if in_dash else gap_len, seg_len - pos)
+		var n := _arrow_shaft_n(pts_in.size())
+		var line := pts_in.slice(0, n)
+		var kind := arrow_head_style & 3
+		var w := ws_in[0]
+		var back := false
+		for i in range(n, pts_in.size() - 2, 3):
+			var lw := pts_in[i]
+			var tip := pts_in[i + 1]
+			var rw := pts_in[i + 2]
+			var head := ((lw + rw) * 0.5).distance_to(tip)
+			if kind > 0:
+				if back:
+					line.reverse()
+				line = _cut_end(line, head * (0.72 if kind == 1 else 1.0))
+				if back:
+					line.reverse()
+			back = true
+			_append_polyline_mesh(PackedVector2Array([lw, tip, rw, lw] if kind >= 2 else [lw, tip, rw]), PackedFloat32Array([w, w, w, w] if kind >= 2 else [w, w, w]), tris)
+			if kind == 3:
+				tris.append_array(PackedVector2Array([lw, tip, rw]))
+		if is_dashed:
+			var on_len := maxf(4.0, w * 3.2 * clampf(dash_scale, 0.25, 5.0))
+			var off_len := maxf(3.0, w * 2.4 * clampf(gap_scale, 0.25, 5.0))
+			var in_dash := true
+			var left := on_len
+			var dash := PackedVector2Array([line[0]])
+			for i in line.size() - 1:
+				var a := line[i]
+				var b := line[i + 1]
+				var seg := a.distance_to(b)
+				var at := 0.0
+				while seg - at > left:
+					at += left
+					var q := a.lerp(b, at / seg)
 					if in_dash:
-						var pa := p0.lerp(shaft_end, pos / maxf(0.0001, seg_len))
-						var pb := p0.lerp(shaft_end, (pos + take) / maxf(0.0001, seg_len))
-						_append_polyline_mesh(PackedVector2Array([pa, pb]), PackedFloat32Array([avg_w, avg_w]), tris)
-					pos += take
+						dash.append(q)
+						_append_even(dash, w, tris)
 					in_dash = not in_dash
-			else:
-				_append_polyline_mesh(shaft_pts, shaft_ws, tris)
-		if arrow_head_style == 2 or arrow_head_style == 3:
-			var head_pts := PackedVector2Array([lw, tip, rw, lw])
-			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4], ws_in[2]])
-			_append_polyline_mesh(head_pts, head_ws, tris)
-			if arrow_head_style == 3:
-				tris.append(lw)
-				tris.append(tip)
-				tris.append(rw)
+					dash = PackedVector2Array([q])
+					left = on_len if in_dash else off_len
+				left -= seg - at
+				if in_dash:
+					dash.append(b)
+			if in_dash:
+				_append_even(dash, w, tris)
 		else:
-			var head_pts := PackedVector2Array([lw, tip, rw])
-			var head_ws := PackedFloat32Array([ws_in[2], ws_in[3], ws_in[4]])
-			_append_polyline_mesh(head_pts, head_ws, tris)
+			_append_even(line, w, tris)
 		return tris
 
 	if has_look():
@@ -3608,7 +3672,7 @@ static func from_fast_dict(fd: Dictionary) -> Stroke:
 		s.shape_rotation = float(fd.get("sr", 0.0))
 		s.shape_corner_radius = float(fd.get("scr", 0.0))
 		s.arrow_head_scale = clampf(float(fd.get("ahs", 1.0)), 0.35, 3.5)
-		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 3)
+		s.arrow_head_style = clampi(int(fd.get("ahy", 0)), 0, 7)
 		s.shape_control_points = fd.get("scp", PackedVector2Array())
 		if s.shape_type == "curve":
 			s.curve_closed = bool(fd.get("cc", false))
@@ -3791,7 +3855,7 @@ static func from_dict(d: Dictionary) -> Stroke:
 		s.shape_rotation = float(d.get("sr", 0.0))
 		s.shape_corner_radius = float(d.get("scr", 0.0))
 		s.arrow_head_scale = clampf(float(d.get("ahs", 1.0)), 0.35, 3.5)
-		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 3)
+		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 7)
 		var scp = d.get("scp", [])
 		if typeof(scp) == TYPE_ARRAY and scp.size() >= 2:
 			var cp_cnt := int(scp.size() / 2.0)

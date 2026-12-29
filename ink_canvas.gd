@@ -11,6 +11,7 @@ const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
 const PageMargins := preload("res://page_margins.gd")
 const TextPick := preload("res://text_pick.gd")
+const Sure := preload("res://sure.gd")
 const CropView := preload("res://crop_view.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
@@ -208,6 +209,11 @@ var left_handed := false                  # menus open away from the writing han
 			_touch_hold_timer.wait_time = touch_hold_menu_delay
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
+const PdfLinks := preload("res://pdf_links.gd")
+signal link_followed(was: Vector2, z: float)   # the view before, to go back to
+const Snapper := preload("res://snapper.gd")
+var snapper := Snapper.new()
+var _drag_no := 0                        # counts drags, so that what to snap to is gathered once for each
 var text_pick := TextPick.new()          # text in PDFs: select, mark, find
 var margins := PageMargins.new()          # around the pages of a PDF
 var pdf_margin_left: float:
@@ -269,6 +275,7 @@ signal color_picked(col: Color)
 signal shortcut_action(id: String)
 signal brush_shape_requested
 signal save_sticker_requested
+signal share_requested(what: String, area: Rect2)   # "selection" or "area"
 signal insert_requested(kind: String, world_pos: Vector2)   # "image" or "sticker"
 signal send_to_formula_sheet_requested(bundle: Dictionary)
 @export var show_internal_toolbar: bool = true
@@ -439,6 +446,7 @@ var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_crop: Button
+var btn_sel_add_more: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
 var btn_sel_use_brush: Button = null
@@ -547,6 +555,8 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "save_stamp", "label": "Sticker", "icon": "sticker", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "use_brush", "label": "Use as Brush", "icon": "pen", "scopes": ["stroke"]},
+	{"id": "share", "label": "Share as Picture", "icon": "share", "scopes": ["stroke", "pdf", "image", "text_box"]},
+	{"id": "add_more", "label": "Add to Selection", "icon": "select_add", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "to_formula", "label": "Formula Sheet", "icon": "file_text", "scopes": ["stroke", "text_box", "image"]}
 ]
 const DEFAULT_TEXT_POPUP_ITEMS: Array[String] = ["bold", "italic", "underline", "strike", "formula", "markdown"]
@@ -566,7 +576,7 @@ const TEXT_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
 	{"id": "delete", "label": "Delete", "icon": "trash"}
 ]
-const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "delete", "paste"]
+const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "duplicate", "paste", "color", "bring_front", "send_back", "share", "delete"]
 const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "copy", "label": "Copy", "icon": "copy"},
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
@@ -580,7 +590,14 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "rotate_90", "label": "Rotate 90°", "icon": "rotate_cw"},
 	{"id": "bring_front", "label": "Bring to Front", "icon": "bring_front"},
 	{"id": "send_back", "label": "Send to Back", "icon": "send_back"},
-	{"id": "add_outline", "label": "Add to Outline", "icon": "outline"}
+	{"id": "add_outline", "label": "Add to Outline", "icon": "outline"},
+	{"id": "share", "label": "Share as Picture", "icon": "share"},
+	{"id": "add_more", "label": "Add to Selection", "icon": "select_add"},
+	{"id": "crop", "label": "Crop", "icon": "crop"},
+	{"id": "group", "label": "Group / Ungroup", "icon": "group"},
+	{"id": "save_stamp", "label": "Save as Sticker", "icon": "sticker"},
+	{"id": "select_same_color", "label": "Select Same Color", "icon": "select_similar"},
+	{"id": "same_kind", "label": "Select Everything Like It", "icon": "select_all"}
 ]
 const SELECTION_POPUP_SLIDERS: Array[Dictionary] = [
 	{"id": "size", "label": "Size", "scopes": ["all", "stroke", "text_box"]},
@@ -776,6 +793,7 @@ var lbl_sel_grid_rows: Label
 var slider_sel_grid_cols: HSlider
 var lbl_sel_grid_cols: Label
 var screenshot_drag_active := false
+var shot_shares := false                 # the snapshot tool sends the picture off instead of putting it on the page
 var screenshot_start_screen := Vector2.ZERO
 var screenshot_cur_screen := Vector2.ZERO
 var _screenshot_capturing := false
@@ -803,6 +821,9 @@ var top_opacity_row: HBoxContainer
 var top_opacity_slider: HSlider
 var lbl_top_opacity: Label
 var _syncing_sel_sliders := false
+var selection_add := false              # new selections join the ones before
+var _sel_kept: Array = []                    # what was selected when a new loop was begun
+var _lent := -1                          # the tool to go back to once the pen lets go of a selection
 var _hover_select_cursor: String = ""
 var _prox_rotate_press_screen := Vector2.ZERO
 var _last_opacity_undo_msec := -10000
@@ -1192,6 +1213,7 @@ void fragment() {
 
 	margins.setup(self)
 	text_pick.setup(self)
+	snapper.setup(self)
 	text_pick.changed.connect(func(): tool_changed.emit())
 	viewport.add_child(margins)
 
@@ -1668,6 +1690,8 @@ func _select_at_click(wp: Vector2) -> void:
 	var re_mask := _reattach_detached_selected_strokes()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
+	if not adds_to_selection() and not _cached_pdf_pages.is_empty() and text_pick._taps < 2 and Time.get_ticks_msec() - text_pick._tap_msec > 450 and PdfLinks.tap(self, to_screen(wp)):
+		return
 	if text_pick.tap(wp):
 		return
 	var hit_r := 6.0 / zoom
@@ -1753,6 +1777,15 @@ func _select_at_click(wp: Vector2) -> void:
 
 
 func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
+	_keep_selected()
+	var got := _tap_select(wp)
+	if not _sel_kept.is_empty():
+		_join_kept(true)
+	return got
+
+
+# What a finger may pick up while another tool is in use is set under Touch.
+func _tap_select(wp: Vector2) -> bool:
 	var re_mask := _reattach_detached_selected_strokes()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
@@ -1762,7 +1795,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 	# 1. Shape border or filled/hull shape interior (topmost first)
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
-		if item is Stroke and item.shape_type != "" and is_item_editable(item):
+		if Tuning.tap_shapes > 0.5 and item is Stroke and item.shape_type != "" and is_item_editable(item):
 			var hit_border: bool = item.hit_select_click(wp, touch_hit_r)
 			var hit_filled: bool = item.shape_type != "coords" and (item.fill_alpha > 0.001 or item.is_hull) and _is_point_on_editable_shape(item, wp)
 			if hit_border or hit_filled:
@@ -1774,7 +1807,7 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 				return true
 
 	# 2. Unlocked non-PDF images (topmost first)
-	if not images_locked:
+	if not images_locked and Tuning.tap_images > 0.5:
 		for i in range(near.size() - 1, -1, -1):
 			var item = near[i]
 			if item is NoteImage and not item.is_pdf_document_page() and is_item_editable(item) and item.has_point(wp):
@@ -1786,17 +1819,36 @@ func _select_shape_or_image_at_tap(wp: Vector2) -> bool:
 				return true
 
 	# Marked text in a PDF: to give it another color or take it away
-	if Tuning.lasso_text > 0.5 and not _cached_pdf_pages.is_empty() and text_pick.pick_mark_at(wp):
+	if Tuning.tap_marks > 0.5 and not _cached_pdf_pages.is_empty() and text_pick.pick_mark_at(wp):
 		selected_strokes.clear()
 		selected_images.clear()
 		selected_texts.clear()
 		_recalculate_selection_bounds()
 		return true
 
+	for i in range(near.size() - 1, -1, -1):
+		var item = near[i]
+		var hit := false
+		if Tuning.tap_texts > 0.5 and item is NoteText:
+			hit = is_item_editable(item) and item.has_point(wp, 4.0 / zoom)
+		elif Tuning.tap_strokes > 0.5 and item is Stroke and item.shape_type == "":
+			hit = is_item_editable(item) and item.hit_select_click(wp, touch_hit_r)
+		if hit:
+			_last_select_text_tap_item = null
+			selected_strokes.clear()
+			selected_images.clear()
+			selected_texts.clear()
+			if item is NoteText:
+				selected_texts.append(item)
+			else:
+				selected_strokes.append(item)
+			_recalculate_selection_bounds()
+			return true
+
 	# 3. Hollow shape interior (topmost first)
 	for i in range(near.size() - 1, -1, -1):
 		var item = near[i]
-		if item is Stroke and item.shape_type != "" and is_item_editable(item) and _is_point_on_editable_shape(item, wp):
+		if Tuning.tap_shapes > 0.5 and item is Stroke and item.shape_type != "" and is_item_editable(item) and _is_point_on_editable_shape(item, wp):
 			_last_select_text_tap_item = null
 			selected_strokes = [item]
 			selected_images.clear()
@@ -7853,7 +7905,7 @@ func load_notes() -> void:
 						s.shape_rotation = float(ex.get("sr", 0.0))
 						s.shape_corner_radius = float(ex.get("scr", 0.0))
 						s.arrow_head_scale = clampf(float(ex.get("ahs", 1.0)), 0.35, 3.5)
-						s.arrow_head_style = clampi(int(ex.get("ahy", 0)), 0, 3)
+						s.arrow_head_style = clampi(int(ex.get("ahy", 0)), 0, 7)
 						s.shape_control_points = ex.get("scp", PackedVector2Array())
 						if s.shape_type == "coords":
 							s.coord_axes_mode = clampi(int(ex.get("cam", 0)), 0, 3)
@@ -9029,7 +9081,9 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				_hold_slop = Tuning.drag_start + 2.0
 				_touch_hold_timer.start(maxf(0.5, touch_hold_menu_delay * 1.6))
 
-			if current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
+			if _lend_selection(e.position):
+				_cancel_touch_hold()
+			elif current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
 				_begin_line(e.position)
 				_refresh_live_stroke()
 			elif current_tool == Tool.TEXT:
@@ -9203,6 +9257,32 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 			_refresh_navigation()
 
 
+# With another tool in hand, what a finger selected can still be moved, turned and resized by the pen.
+# For as long as it holds on, the selection tool takes over.
+func _lend_selection(screen_p: Vector2) -> bool:
+	_unlend()
+	if not _has_selection() or current_tool == Tool.LASSO_SELECT or aids.special != "" or not _on_selection(screen_p):
+		return false
+	_lent = current_tool
+	current_tool = Tool.LASSO_SELECT
+	_handle_lasso_select_press(screen_p)
+	overlay.queue_redraw()
+	return true
+
+
+func _unlend() -> void:
+	if _lent >= 0:
+		current_tool = _lent as Tool
+		_lent = -1
+
+
+func _on_selection(screen_p: Vector2) -> bool:
+	var sh := _get_selected_editable_shape()
+	if sh != null:
+		return _hit_shape_handle(sh, screen_p) != -1 or _is_point_on_editable_shape(sh, to_world(screen_p)) or _is_in_selection_rotate_zone(screen_p)
+	return _hit_selection_handle(screen_p) != -1 or _get_selection_screen_rect().has_point(screen_p) or _is_in_selection_rotate_zone(screen_p)
+
+
 func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	note_pressure(raw_pressure)
 	if touch_context_menu != null and touch_context_menu.visible:
@@ -9219,6 +9299,8 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	_stylus_erase_pending = false
 	cursor_inside = true
 	cursor_pos = screen_p
+	if _lend_selection(screen_p):
+		return
 
 	if current_tool == Tool.LINE or (current_tool == Tool.HULL_HIGHLIGHTER and hull_highlighter_rect_mode):
 		_begin_line(screen_p)
@@ -9324,6 +9406,11 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vect
 
 
 func _end_stylus_touch(screen_p: Vector2) -> void:
+	_end_stylus(screen_p)
+	_unlend()
+
+
+func _end_stylus(screen_p: Vector2) -> void:
 	if line_active:
 		var mask := _end_line(screen_p)
 		_refresh_erase_mask(mask)
@@ -9372,6 +9459,11 @@ func force_end_stuck_stylus() -> void:
 
 
 func _finish_finger_draw_at(screen_p: Vector2) -> void:
+	_finish_finger(screen_p)
+	_unlend()
+
+
+func _finish_finger(screen_p: Vector2) -> void:
 	_finger_drawing = false
 	_finger_draw_touch_idx = -1
 	if line_active:
@@ -9560,26 +9652,136 @@ func _has_pasteable_clipboard() -> bool:
 
 
 ## What a long press on the page offers when nothing is selected.
+func _touch_btn(text: String, id: String) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.pressed.connect(func():
+		_hide_touch_context_menu()
+		run_selection_action(id)
+	)
+	return b
+
+
+## What can be done with the selection, from any menu
+func run_selection_action(id: String, at := Vector2.ZERO) -> void:
+	match id:
+		"copy": copy_selection()
+		"cut": cut_selection()
+		"delete": _delete_selection()
+		"paste": paste(at)
+		"duplicate": duplicate_selection()
+		"color": _toggle_sel_color_popup("selection", selection_menu)
+		"fill": toggle_selected_fill()
+		"flip_h": flip_selection(true)
+		"flip_v": flip_selection(false)
+		"rotate_90": rotate_selection_90(true)
+		"bring_front", "send_back":
+			if _sel_btn_map.has(id):
+				(_sel_btn_map[id] as Button).pressed.emit()
+		"add_outline": add_selection_to_custom_outline(0)
+		"share": share_requested.emit("selection", Rect2())
+		"add_more":
+			selection_add = not selection_add
+			tool_changed.emit()
+			_update_selection_menu()
+		"crop": crop_selected_image()
+		"group": group_or_ungroup_selection()
+		"save_stamp": save_sticker_requested.emit()
+		"select_same_color": select_same_color_as_selection()
+		"same_kind": select_same_kind()
+
+
+## Everything of the kinds that are selected now: handwriting, highlights, shapes, pictures, text
+func select_same_kind() -> void:
+	var kinds := {}
+	for s in selected_strokes:
+		kinds["hl" if s.is_highlighter else ("shape" if s.shape_type != "" else "ink")] = true
+	var im := not selected_images.is_empty()
+	var tx := not selected_texts.is_empty()
+	selected_strokes.assign(strokes.filter(func(s: Stroke) -> bool: return is_item_editable(s) and kinds.has("hl" if s.is_highlighter else ("shape" if s.shape_type != "" else "ink"))))
+	if im:
+		selected_images.assign(images.filter(func(i: NoteImage) -> bool: return not i.is_pdf_document_page() and is_item_editable(i)))
+	if tx:
+		selected_texts.assign(texts.filter(func(t: NoteText) -> bool: return is_item_editable(t)))
+	_recalculate_selection_bounds()
+	overlay.queue_redraw()
+
+
+# The menu of a selection as a list, next to the finger
+func _show_selection_list(screen_p: Vector2) -> void:
+	var at := to_world(screen_p)
+	var items: Array = []
+	var red: Array = []
+	for id in touch_menu_items:
+		if id == "spacer":
+			if not items.is_empty() and not items[-1].is_empty():
+				items.append([])
+			continue
+		var ok := true
+		match id:
+			"paste": ok = _has_pasteable_clipboard()
+			"color", "select_same_color": ok = not selected_strokes.is_empty() or not selected_texts.is_empty()
+			"fill": ok = _has_fillable_strokes_selected()
+			"add_outline": ok = app_mode != "art" and has_outline_addable_selection()
+			"crop": ok = selected_images.size() == 1 and selected_strokes.is_empty() and selected_texts.is_empty() and not selected_images[0].is_pdf_document_page()
+			"group": ok = selected_strokes.size() + selected_images.size() + selected_texts.size() > 1 or bool(_get_selection_group_state()["any_grouped"])
+		if not ok:
+			continue
+		var name_ := id
+		var icon := ""
+		for e in TOUCH_MENU_CATALOG:
+			if e["id"] == id:
+				name_ = e["label"]
+				icon = e["icon"]
+		if id == "group":
+			name_ = "Ungroup" if bool(_get_selection_group_state()["all_same_group"]) else "Group"
+		elif id == "add_more" and selection_add:
+			name_ = "Stop Adding to Selection"
+		elif id == "delete":
+			red = [[], ["!delete", icon, name_]]
+			continue
+		items.append([id, icon, name_])
+	items.append_array(red)
+	if items.is_empty():
+		return
+	var s := preload("res://popup_sheet.gd").open(self, Rect2(global_position + screen_p, Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
+	s.on_page = true
+	s.chosen.connect(run_selection_action.bind(at))
+
+
+var page_menu_items: Array[String] = ["paste", "paste_sys", "words", "image", "sticker", "all"]
+var page_menu_names := {}                # id: [icon, name] of everything else that can be in there
+
+
 func _show_page_menu(screen_p: Vector2) -> void:
 	var at := to_world(screen_p)
 	var items: Array = []
 	var own := not selection_clipboard.is_empty()
 	var sys_img := DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) and DisplayServer.clipboard_has_image()
 	var sys_txt := not sys_img and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) and DisplayServer.clipboard_has()
-	if own:
-		items.append(["paste", "paste", "Paste"])
-	if sys_img or sys_txt:
-		var what := "Image" if sys_img else "Text"
-		items.append(["paste_sys", "image" if sys_img else "text", "Paste %s%s" % [what, " from Clipboard" if own else ""]])
-	if not items.is_empty():
-		items.append([])
 	var word := text_pick.word_at(at)
-	if word.x >= 0:
-		items.append(["words", "text", "Select Text"])
-	items.append(["image", "image", "Insert Image..."])
-	items.append(["sticker", "sticker", "Stickers..."])
-	if not strokes.is_empty() or not images.is_empty() or not texts.is_empty():
-		items.append(["all", "select_all", "Select All"])
+	for id in page_menu_items:
+		match id:
+			"paste":
+				if own:
+					items.append(["paste", "paste", "Paste"])
+			"paste_sys":
+				if sys_img or sys_txt:
+					items.append(["paste_sys", "image" if sys_img else "text", "Paste %s%s" % ["Image" if sys_img else "Text", " from Clipboard" if own else ""]])
+			"words":
+				if word.x >= 0:
+					items.append(["words", "select_text", "Select Text"])
+			"image": items.append(["image", "image", "Insert Image..."])
+			"sticker": items.append(["sticker", "sticker", "Stickers..."])
+			"all":
+				if not strokes.is_empty() or not images.is_empty() or not texts.is_empty():
+					items.append(["all", "select_all", "Select All"])
+			_:
+				if page_menu_names.has(id):
+					items.append([id, page_menu_names[id][0], page_menu_names[id][1]])
+	items.append([])
+	items.append(["edit_menu", "settings", "Edit This Menu..."])
 	var s := preload("res://popup_sheet.gd").open(self, Rect2(global_position + screen_p, Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
 	s.chosen.connect(func(id: String):
 		match id:
@@ -9661,6 +9863,10 @@ func _show_touch_context_menu(screen_p: Vector2) -> void:
 			_show_page_menu(screen_p)
 		elif hold_action != "":
 			_run_tap(hold_action, screen_p)
+		return
+	if Tuning.hold_list > 0.5:
+		touch_context_menu.visible = false
+		_show_selection_list(screen_p)
 		return
 	var has_paste := _has_pasteable_clipboard()
 
@@ -9746,6 +9952,8 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 		_refresh()
 		return
 
+	if not _has_selection() and not _cached_pdf_pages.is_empty() and PdfLinks.tap(self, screen_p):
+		return
 	if current_tool == Tool.LASSO_SELECT:
 		_select_at_click(to_world(screen_p))
 	elif current_tool != Tool.SCREENSHOT and current_tool != Tool.VERTICAL_SPACE:
@@ -9761,6 +9969,10 @@ func _on_button(e: InputEventMouseButton) -> void:
 	match e.button_index:
 		MOUSE_BUTTON_LEFT:
 			if e.pressed:
+				if not space_down and not _is_editing_text() and _lend_selection(e.position):
+					return
+				if e.is_command_or_control_pressed() and not _cached_pdf_pages.is_empty() and PdfLinks.tap(self, e.position):
+					return
 				if _is_editing_text():
 					_commit_text_edit()
 					if current_tool == Tool.TEXT:
@@ -9826,6 +10038,7 @@ func _on_button(e: InputEventMouseButton) -> void:
 					return
 				elif current_tool == Tool.LASSO_SELECT:
 					_handle_lasso_select_release(e.position)
+					_unlend()
 					return
 				elif current_tool == Tool.LASSO_ERASER and lasso_active:
 					_finish_lasso_erase()
@@ -10252,7 +10465,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 				_delete_selection()
 		KEY_BRACKETLEFT:
 			if current_tool == Tool.ERASER:
-				eraser_radius_px = maxf(4.0, eraser_radius_px - 2.0)
+				eraser_radius_px = maxf(0.5, eraser_radius_px - (2.0 if eraser_radius_px > 6.0 else 0.5))
 			elif _is_highlighter_tool():
 				highlighter_size = maxf(4.0, highlighter_size - 2.0)
 			elif current_tool == Tool.TEXT or _is_only_texts_selected():
@@ -10262,7 +10475,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			tool_changed.emit()
 		KEY_BRACKETRIGHT:
 			if current_tool == Tool.ERASER:
-				eraser_radius_px = minf(60.0, eraser_radius_px + 2.0)
+				eraser_radius_px = minf(100.0, eraser_radius_px + (2.0 if eraser_radius_px >= 6.0 else 0.5))
 			elif _is_highlighter_tool():
 				highlighter_size = minf(50.0, highlighter_size + 2.0)
 			elif current_tool == Tool.TEXT or _is_only_texts_selected():
@@ -10941,6 +11154,57 @@ func _try_detect_arrow_oriented(pts: PackedVector2Array, avg_w: float) -> Dictio
 	return {"tail": p0, "tip": best_tip}
 
 
+# A bent line with a head at its end, drawn in one go: [start, tip, middle]
+func _detect_bent_arrow(raw: PackedVector2Array, avg_w: float) -> Array:
+	var pts := _resample_path(raw, 96)
+	var n := pts.size()
+	if n < 40:
+		return []
+	# The tip is where the pen turns back for the first time.
+	var tip := -1
+	for i in range(int(n * 0.4), n - 4):
+		var a := (pts[i] - pts[i - 4]).normalized()
+		var b := (pts[mini(i + 4, n - 1)] - pts[i]).normalized()
+		if a.dot(b) < -0.2:
+			tip = i
+			for k in range(i + 1, mini(i + 4, n - 4)):
+				if (pts[k] - pts[k - 4]).normalized().dot((pts[k + 4] - pts[k]).normalized()) < a.dot(b):
+					tip = k
+			break
+	if tip < 0:
+		return []
+	var step := pts[0].distance_to(pts[1])
+	var shaft := step * tip
+	var rest := step * (n - 1 - tip)
+	if shaft * zoom < 40.0 or rest < maxf(shaft * 0.08, avg_w * 1.5) or rest > shaft * 1.3:
+		return []
+	var dir := (pts[tip] - pts[maxi(0, tip - 8)]).normalized()
+	var side := Vector2(-dir.y, dir.x)
+	var low := 0.0
+	var high := 0.0
+	for i in range(tip, n):
+		var r := pts[i] - pts[tip]
+		if r.length() > shaft * 0.5 or r.dot(dir) > shaft * 0.12:
+			return []
+		low = minf(low, r.dot(side))
+		high = maxf(high, r.dot(side))
+	var least := maxf(3.0 / zoom, shaft * 0.03)
+	if high < least or low > -least:
+		return []
+	# One even bend, not a wave or a spiral
+	var p0 := pts[0]
+	var p1 := pts[tip]
+	var mid := pts[tip / 2]
+	if p0.distance_to(p1) < shaft * 0.45:
+		return []
+	var ctl := 2.0 * mid - (p0 + p1) * 0.5
+	var off := 0.0
+	for i in tip + 1:
+		var t := i / float(tip)
+		off = maxf(off, pts[i].distance_to(p0.lerp(ctl, t).lerp(ctl.lerp(p1, t), t)))
+	return [p0, p1, mid] if off < maxf(shaft * 0.14, 8.0 / zoom) else []
+
+
 func _detect_hand_drawn_arrow(raw_pts: PackedVector2Array, avg_w: float) -> Dictionary:
 	var fwd := _try_detect_arrow_oriented(raw_pts, avg_w)
 	if not fwd.is_empty():
@@ -10954,6 +11218,7 @@ func _detect_hand_drawn_arrow(raw_pts: PackedVector2Array, avg_w: float) -> Dict
 
 
 func _recognize_and_snap_shape() -> void:
+	_drag_no += 1
 	var raw_pts := PackedVector2Array()
 	for p in live.points:
 		raw_pts.append(p)
@@ -11015,8 +11280,29 @@ func _recognize_and_snap_shape() -> void:
 		live.gap_scale = dash_gap_scale
 		live.shape_type = "arrow"
 		live.arrow_head_scale = arrow_head_scale
-		live.arrow_head_style = arrow_head_style
+		live.arrow_head_style = arrow_head_style & 7
 		live.shape_control_points = PackedVector2Array([tail_pt, tip_pt])
+		live.shape_half_size = Vector2.ZERO
+		live.clear_preview()
+		live.rebuild_shape_geometry(avg_w, false)
+		live._dirty = true
+		_refresh()
+		return
+
+	var bent := _detect_bent_arrow(raw_pts, avg_w)
+	if not bent.is_empty():
+		_shape_snapped = true
+		_shape_kind = "arrow"
+		_shape_origin = bent[0]
+		_shape_width = avg_w
+		_shape_ref_vec = bent[1] - bent[0]
+		live.is_dashed = line_dashed
+		live.dash_scale = dash_length_scale
+		live.gap_scale = dash_gap_scale
+		live.shape_type = "arrow"
+		live.arrow_head_scale = arrow_head_scale
+		live.arrow_head_style = arrow_head_style & 7
+		live.shape_control_points = PackedVector2Array(bent)
 		live.shape_half_size = Vector2.ZERO
 		live.clear_preview()
 		live.rebuild_shape_geometry(avg_w, false)
@@ -11033,7 +11319,7 @@ func _recognize_and_snap_shape() -> void:
 		var cp := Geometry2D.get_closest_point_to_segment(p, p0, p1)
 		max_dev = maxf(max_dev, cp.distance_to(p))
 
-	if chord >= maxf(20.0 / zoom, path_len * (1.0 - 0.14 * Tuning.shape_loose)) and max_dev <= maxf(chord * 0.12, 12.0 / zoom) * Tuning.shape_loose:
+	if chord >= maxf(20.0 / zoom, path_len * (1.0 - 0.14 * Tuning.shape_loose)) and max_dev <= maxf(chord * Tuning.line_bend, 100.0 * Tuning.line_bend / zoom) * Tuning.shape_loose:
 		var d := p1 - p0
 		var ang := d.angle()
 		var snapped_card := snappedf(ang, PI * 0.5)
@@ -11832,8 +12118,14 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 			var snapped_card := snappedf(ang, PI * 0.5)
 			if absf(wrapf(ang - snapped_card, -PI, PI)) <= deg_to_rad(Tuning.straighten):
 				p1 = _shape_origin + Vector2.from_angle(snapped_card) * len_d
+		if not _is_shape_snap_active() and Snapper.on():
+			snapper.gather(_drag_no)
+			p1 = snapper.point(p1, false)
 		if _shape_kind == "arrow":
+			var was := live.shape_control_points
 			live.shape_control_points = PackedVector2Array([_shape_origin, p1])
+			if was.size() > 2:
+				live.shape_control_points.append(_bend_along(was, _shape_origin, p1))
 			live.clear_preview()
 			live.rebuild_shape_geometry(_shape_width, false)
 			live._dirty = true
@@ -11873,6 +12165,16 @@ func _update_snapped_shape(screen_p: Vector2) -> void:
 				live._dirty = true
 
 
+# Where the middle of a bent arrow goes when its ends move: the bend keeps its form.
+static func _bend_along(was: PackedVector2Array, p0: Vector2, p1: Vector2) -> Vector2:
+	var d := was[1] - was[0]
+	if d.length_squared() < 0.0001:
+		return (p0 + p1) * 0.5
+	var r := (was[2] - was[0]) / d.length()
+	var to := p1 - p0
+	return p0 + r.rotated(to.angle() - d.angle()) * to.length()
+
+
 # ---------------------------------------------------------------- Line Tool
 
 func _is_shape_snap_active() -> bool:
@@ -11891,7 +12193,10 @@ func _reapply_active_shape_snap() -> void:
 
 
 func _on_lines(wp: Vector2) -> Vector2:
-	return wp.snapped(Vector2(grid_spacing, grid_spacing)) if Tuning.shape_snap > 0.5 and grid_spacing > 2.0 and current_tool == Tool.LINE and aids.special == "" else wp
+	if current_tool != Tool.LINE or aids.special != "" or aids.tools.any():
+		return wp
+	snapper.gather(_drag_no)
+	return snapper.point(wp, Tuning.shape_snap > 0.5)
 
 
 func _compute_line_end(raw_world: Vector2) -> Vector2:
@@ -11949,6 +12254,8 @@ func _apply_direct_shape_geometry(target: Stroke, p0: Vector2, p1: Vector2, mode
 		target.rebuild_shape_geometry(w, false)
 	elif mode == "arrow":
 		target.shape_control_points = PackedVector2Array([p0, p1])
+		if arrow_head_style & 8 != 0 and not snap_on:
+			target.shape_control_points.append((p0 + p1) * 0.5 + (p1 - p0).orthogonal() * 0.2)
 		target.rebuild_shape_geometry(w, false)
 	elif mode == "coords":
 		var span := p1 - p0
@@ -12000,6 +12307,7 @@ func _begin_line(screen_p: Vector2) -> void:
 	if _has_selection():
 		_clear_selection()
 	line_active = true
+	_drag_no += 1
 	line_start = _on_lines(to_world(screen_p))
 	line_end = line_start
 	live = Stroke.new()
@@ -12024,7 +12332,7 @@ func _begin_line(screen_p: Vector2) -> void:
 		live.gap_scale = dash_gap_scale
 		live.fill_alpha = 0.22 if (line_shape_mode == "coords" and coord_grid) else (fill_opacity if (shape_fill_enabled and line_shape_mode != "line" and line_shape_mode != "coords") else 0.0)
 		live.arrow_head_scale = arrow_head_scale
-		live.arrow_head_style = arrow_head_style
+		live.arrow_head_style = arrow_head_style & 7
 		live.shape_corner_radius = shape_corner_radius if (line_shape_mode == "rect" or line_shape_mode == "triangle") else 0.0
 		live.color = _safe_color(color_index)
 		_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
@@ -12947,6 +13255,7 @@ func _follow_selection() -> void:
 
 
 func _cache_selection_original_data() -> void:
+	_drag_no += 1
 	selection_orig_strokes_data.clear()
 	for s in selected_strokes:
 		selection_orig_strokes_data.append({
@@ -12995,12 +13304,51 @@ static func _is_inside(st: Stroke, poly: PackedVector2Array) -> bool:
 	return true
 
 
-# The top left corner stays on the lines of the page, where that is wanted.
+# Lines the moved things up with others, and with the grid where that is wanted.
 func _snapped_move(by: Vector2) -> Vector2:
-	if Tuning.move_snap < 0.5 or grid_spacing < 2.0:
+	if not Snapper.on():
+		snapper.clear()
 		return by
-	var from := selection_initial_rect.position
-	return (from + by).snapped(Vector2(grid_spacing, grid_spacing)) - from
+	if _snap_box_for != _drag_no:
+		_snap_box_for = _drag_no
+		_snap_box = _true_box()
+	snapper.gather(_drag_no, _moved_things())
+	return by + snapper.box(Rect2(_snap_box.position + by, _snap_box.size), Tuning.move_snap > 0.5)
+
+
+var _snap_box := Rect2()
+var _snap_box_for := -1
+
+
+# Around what is selected, without the width of the lines and the room for the handles.
+func _true_box() -> Rect2:
+	var out := Rect2()
+	var first := true
+	var boxes: Array[Rect2] = []
+	for s in selected_strokes:
+		var pts := s.arrow_line() if s.shape_type == "arrow" else s.points
+		if pts.is_empty():
+			continue
+		var r := Rect2(pts[0], Vector2.ZERO)
+		for i in range(0, pts.size(), maxi(1, pts.size() / 300)):
+			r = r.expand(pts[i])
+		boxes.append(r)
+	for i in selected_images:
+		boxes.append(i.get_bounds())
+	for t in selected_texts:
+		boxes.append(t.get_bounds())
+	for r in boxes:
+		out = r if first else out.merge(r)
+		first = false
+	return selection_initial_rect if first else out
+
+
+func _moved_things() -> Dictionary:
+	var out := {}
+	for list: Array in [selected_strokes, selected_images, selected_texts]:
+		for it: Object in list:
+			out[it] = true
+	return out
 
 
 func _apply_selection_move_offset() -> void:
@@ -13049,7 +13397,11 @@ func _get_shape_handles_screen(s: Stroke, xform: Transform2D = Transform2D.IDENT
 			var abase := minf(maxf(6.0, aw * 5.2), maxf(10.0, alen * 0.38))
 			var ahead := minf(abase * clampf(s.arrow_head_scale, 0.35, 3.5), alen * 0.85)
 			var alw := ap1 - adir * ahead + aperp * (ahead * 0.48)
+			if s.shape_control_points.size() >= 3:
+				# On a bent arrow the wings follow the end of the line.
+				alw = s.points[s._arrow_shaft_n(s.points.size())]
 			handles.append(to_screen(xform * alw))
+			handles.append(to_screen(xform * (s.shape_control_points[2] if s.shape_control_points.size() >= 3 else (ap0 + ap1) * 0.5)))
 	elif s.shape_type == "rect" or s.shape_type == "coords" or s.shape_type == "grid":
 		var c := s.shape_center
 		var hw := s.shape_half_size.x
@@ -13233,7 +13585,7 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 			return (lp.x * lp.x) / (rx * rx) + (lp.y * lp.y) / (ry * ry) <= 1.0
 		elif (sh.shape_type == "line" or sh.shape_type == "arrow") and sh.points.size() >= 2:
 			var a := to_screen(sh.points[0])
-			var b := to_screen(sh.points[1])
+			var b := to_screen(sh.shape_control_points[1] if sh.shape_type == "arrow" and sh.shape_control_points.size() > 1 else sh.points[1])
 			var closest := Geometry2D.get_closest_point_to_segment(screen_p, a, b)
 			return screen_p.distance_to(closest) <= (10.0 + zone)
 		elif sh.shape_type == "triangle" or sh.shape_type == "curve":
@@ -13493,6 +13845,7 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 				_update_selection_menu()
 				return
 
+	_keep_selected()
 	_clear_selection()
 	text_pick.warm()
 	_set_raw_input_active(true)
@@ -13502,10 +13855,34 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 	lasso_press_world_pos = wp
 	lasso_dragged = false
 
+# Handles that are places on the page, in contrast to those for turning, rounding or the size of an arrowhead
+func _snaps_handle() -> bool:
+	if not Snapper.on() or _is_shape_snap_active():
+		return false
+	if selection_drag_mode == 2:
+		return selection_initial_rect.size.x > 0.0 and is_zero_approx(selection_transform.get_rotation())
+	if selection_drag_mode != 4:
+		return false
+	var sh := _get_selected_editable_shape()
+	if sh == null:
+		return false
+	match sh.shape_type:
+		"line", "arrow": return selection_drag_handle in [0, 1]
+		"rect", "grid", "coords": return selection_drag_handle < 8 and is_zero_approx(sh.shape_rotation)
+		"triangle": return selection_drag_handle < 3
+		"curve": return selection_drag_handle in [0, sh.shape_control_points.size() - 1]
+	return false
+
+
 func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 	var wp := to_world(screen_p)
 	if selection_drag_mode != 0:
 		_detach_selected_strokes_for_edit()
+	if _snaps_handle():
+		snapper.gather(_drag_no, _moved_things())
+		wp = snapper.point(wp, Tuning.shape_snap > 0.5)
+	elif selection_drag_mode != 1:
+		snapper.clear()
 
 	if selection_drag_mode == 4:
 		if _curve_corner_hold_stroke != null and screen_p.distance_to(_curve_corner_hold_press_scr) > 6.0:
@@ -13518,7 +13895,13 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 			return
 		var orig: Dictionary = selection_orig_strokes_data[0]
 		if sh.shape_type == "line" or sh.shape_type == "arrow":
-			if sh.shape_type == "arrow" and selection_drag_handle == 2:
+			if sh.shape_type == "arrow" and selection_drag_handle == 3:
+				# The middle: bends the arrow, or makes it straight again.
+				var ends := sh.shape_control_points
+				var straight := Geometry2D.get_closest_point_to_segment(wp, ends[0], ends[1]).distance_to(wp) * zoom < 6.0
+				sh.shape_control_points = PackedVector2Array([ends[0], ends[1]]) if straight else PackedVector2Array([ends[0], ends[1], wp])
+				sh.rebuild_shape_geometry(-1.0, false)
+			elif sh.shape_type == "arrow" and selection_drag_handle == 2:
 				var orig_cp: PackedVector2Array = orig.get("shape_control_points", PackedVector2Array())
 				var ap0 := orig_cp[0] if orig_cp.size() >= 2 else (sh.shape_control_points[0] if sh.shape_control_points.size() >= 2 else sh.points[0])
 				var ap1 := orig_cp[1] if orig_cp.size() >= 2 else (sh.shape_control_points[1] if sh.shape_control_points.size() >= 2 else sh.points[1])
@@ -13551,6 +13934,9 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 					if sh.shape_control_points.size() < 2:
 						sh.shape_control_points = PackedVector2Array([sh.points[0], sh.points[1]])
 					sh.shape_control_points[selection_drag_handle] = end_pt
+					var cp0: PackedVector2Array = orig.get("shape_control_points", PackedVector2Array())
+					if cp0.size() >= 3 and sh.shape_control_points.size() >= 3:
+						sh.shape_control_points[2] = _bend_along(cp0, sh.shape_control_points[0], sh.shape_control_points[1])
 				else:
 					sh.points[selection_drag_handle] = end_pt
 					sh.shape_center = (sh.points[0] + sh.points[1]) * 0.5
@@ -13863,6 +14249,8 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 					angle_diff = wrapf(snapped_abs - sh_r.shape_rotation, -PI, PI)
 				else:
 					angle_diff = snappedf(angle_diff, deg_to_rad(Tuning.snap_deg))
+			else:
+				angle_diff = Snapper.turn(angle_diff)
 
 			selection_rot_pivot = pivot
 			selection_rot_angle = angle_diff
@@ -14200,7 +14588,58 @@ func _record_transform_undo() -> void:
 	redo_stack.clear()
 
 
+func adds_to_selection() -> bool:
+	return selection_add or Input.is_key_pressed(KEY_SHIFT)
+
+
+func _keep_selected() -> void:
+	_sel_kept = [selected_strokes.duplicate(), selected_images.duplicate(), selected_texts.duplicate()] if adds_to_selection() and _has_selection() else []
+
+
+# Puts what was selected before and what was picked now together. Tapping something again takes it out.
+func _join_kept(tapped: bool, inside := false) -> void:
+	if _sel_kept.is_empty():
+		return
+	var now: Array = [selected_strokes.duplicate(), selected_images.duplicate(), selected_texts.duplicate()]
+	var empty: bool = now.all(func(l: Array) -> bool: return l.is_empty())
+	var kept := _sel_kept
+	_sel_kept = []
+	if text_pick.has() or empty and tapped and not inside:
+		return
+	for i in 3:
+		var there := {}
+		for it: Object in kept[i]:
+			there[it] = true
+		for it: Object in now[i]:
+			if there.has(it) and tapped:
+				kept[i].erase(it)
+			elif not there.has(it):
+				kept[i].append(it)
+	selected_strokes.assign(kept[0])
+	selected_images.assign(kept[1])
+	selected_texts.assign(kept[2])
+	if _has_selection():
+		_recalculate_selection_bounds()
+	else:
+		_clear_selection()
+	overlay.queue_redraw()
+
+
 func _handle_lasso_select_release(screen_p: Vector2) -> void:
+	var loop := lasso_active
+	var inside := selection_drag_mode == 1 and adds_to_selection() and screen_p.distance_to(to_screen(selection_drag_start)) <= Tuning.drag_start
+	if inside:
+		_keep_selected()
+	_lasso_released(screen_p)
+	if inside:
+		_select_at_click(to_world(screen_p))
+		_join_kept(true, true)
+	elif loop:
+		_join_kept(not lasso_dragged)
+	snapper.clear()
+
+
+func _lasso_released(screen_p: Vector2) -> void:
 	if selection_drag_mode != 0:
 		if selection_drag_mode == 3 and selection_drag_handle == -2 and selection_transform == Transform2D.IDENTITY and screen_p.distance_to(_prox_rotate_press_screen) <= Tuning.drag_start:
 			selection_drag_mode = 0
@@ -15711,6 +16150,25 @@ func _has_arrows_selected() -> bool:
 	return false
 
 
+var btn_arrow_both: Button
+var btn_arrow_bent: Button
+
+
+func _menu_btn(icon: String, tip: String, what: Callable) -> Button:
+	var b := Button.new()
+	UiIcons.apply_button_icon(b, icon, 18.0)
+	b.custom_minimum_size = MENU_BTN
+	b.focus_mode = Control.FOCUS_NONE
+	b.tooltip_text = tip
+	if what.is_valid():
+		b.pressed.connect(what)
+	return b
+
+
+func _arrow_is_bent() -> bool:
+	return selected_strokes.any(func(s: Stroke) -> bool: return s.shape_type == "arrow" and s.shape_control_points.size() >= 3)
+
+
 func _get_selected_arrow_head_scale() -> float:
 	for s in selected_strokes:
 		if s.shape_type == "arrow":
@@ -15722,10 +16180,11 @@ func _get_selected_arrow_head_style() -> int:
 	for s in selected_strokes:
 		if s.shape_type == "arrow":
 			return s.arrow_head_style
-	return arrow_head_style
+	return arrow_head_style & 7
 
 
-func _change_selected_arrows_head(new_scale: float, new_style: int) -> void:
+# `bend`: 1 makes them curved, 0 straight, -1 leaves them. Styles go without the bit for both ends.
+func _change_selected_arrows_head(new_scale: float, new_style: int, both := -1, bend := -1) -> void:
 	var targets: Array[Stroke] = []
 	for s in selected_strokes:
 		if s.shape_type == "arrow":
@@ -15743,15 +16202,22 @@ func _change_selected_arrows_head(new_scale: float, new_style: int) -> void:
 	var old_states: Array = []
 	if not coalesce:
 		for s in targets:
-			old_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style})
+			old_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style, "cps": s.shape_control_points.duplicate()})
 	var new_states: Array = []
 	for s in targets:
 		if new_scale > 0.0:
 			s.arrow_head_scale = clampf(new_scale, 0.35, 3.0)
 		if new_style >= 0:
-			s.arrow_head_style = clampi(new_style, 0, 3)
+			s.arrow_head_style = clampi(new_style, 0, 3) | (s.arrow_head_style & 4)
+		if both >= 0:
+			s.arrow_head_style = s.arrow_head_style & 3 | both * 4
+		var ends := s.shape_control_points
+		if bend == 0:
+			s.shape_control_points = PackedVector2Array([ends[0], ends[1]])
+		elif bend == 1 and ends.size() == 2:
+			s.shape_control_points = PackedVector2Array([ends[0], ends[1], (ends[0] + ends[1]) * 0.5 + (ends[1] - ends[0]).orthogonal() * 0.2])
 		s.rebuild_shape_geometry(-1.0, false)
-		new_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style})
+		new_states.append({"stroke": s, "scale": s.arrow_head_scale, "style": s.arrow_head_style, "cps": s.shape_control_points.duplicate()})
 	if coalesce:
 		undo_stack[-1]["new_states"] = new_states
 		mark_content_dirty()
@@ -15983,6 +16449,7 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.layer_id = img.layer_id
 	cloned.dark_look = img.dark_look
 	cloned.crop = img.crop
+	cloned.snap = img.snap
 	return cloned
 
 func _clone_text(txt: NoteText) -> NoteText:
@@ -16095,6 +16562,7 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 	if item.texture == null:
 		item.texture = NoteImage.make_mipmapped_texture(image)
 	item.crop = Rect2(0, 0, 1, 1)
+	item.snap = Rect2()
 	item.rel_path = _get_note_assets_rel_dir() + "/" + fname
 	item.is_pdf_page = false
 	item.pdf_thumb = null
@@ -18068,7 +18536,16 @@ func _end_screenshot_drag(screen_p: Vector2) -> void:
 	var sel_r := Rect2(sel_pos, sel_end - sel_pos)
 	if sel_r.size.x < 8.0 or sel_r.size.y < 8.0 or _screenshot_capturing:
 		return
-	_capture_and_insert_screenshot(sel_r)
+	var more := sel_r
+	if Tuning.snap_more > 0.5:
+		var room := maxf(sel_r.size.x, sel_r.size.y) * Tuning.snap_room
+		more = sel_r.grow(room).intersection(Rect2(Vector2.ZERO, size))
+		more = Rect2(more.position.ceil(), more.end.floor() - more.position.ceil())
+	if shot_shares:
+		shot_shares = false
+		share_requested.emit("area", Rect2(to_world(sel_r.position), sel_r.size / zoom))
+		return
+	_capture_and_insert_screenshot(more, sel_r)
 
 
 func _build_light_mode_hl_material() -> ShaderMaterial:
@@ -18117,7 +18594,8 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 				node.draw_set_transform(base_off, 0.0, Vector2(zoom, zoom))
 
 
-func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
+# Takes `sel_r` of the screen, but shows only `shown` of it.
+func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 	if has_pending_chunks():
 		_chunk_force_sync = true
 		_refresh()
@@ -18131,7 +18609,8 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 	var raw_w := maxf(2.0, sel_r.size.x * sx)
 	var raw_h := maxf(2.0, sel_r.size.y * sy)
 	var max_cap_side := 1536.0 if (OS.get_name() == "iOS" or OS.get_name() == "Android") else 2048.0
-	var max_side := maxf(raw_w, raw_h)
+	# The room around it doesn't cost the snapshot itself any sharpness.
+	var max_side := maxf(shown.size.x * sx, shown.size.y * sy)
 	var k := (max_cap_side / max_side) if max_side > max_cap_side else 1.0
 	var out_w := maxi(2, roundi(raw_w * k))
 	var out_h := maxi(2, roundi(raw_h * k))
@@ -18232,6 +18711,17 @@ func _capture_and_insert_screenshot(sel_r: Rect2) -> void:
 		return
 	var offset := Vector2(14.0, 14.0) / zoom
 	_add_image(img, world_rect.get_center() + offset, "", false, world_rect.size, true, true, true)
+	var item: NoteImage = selected_images[0] if selected_images.size() == 1 else null
+	if item == null:
+		return
+	item.snap = Rect2((shown.position - sel_r.position) / sel_r.size, shown.size / sel_r.size)
+	if shown != sel_r:
+		item.crop = item.snap
+		item.rect = Rect2(item.rect.position + item.snap.position * item.rect.size, item.snap.size * item.rect.size)
+		item.texture = NoteImage.make_mipmapped_texture(item.cropped(img))
+		_recalculate_selection_bounds()
+		_invalidate_render_batches()
+		_refresh()
 
 
 func arrange_selected_images_in_grid() -> void:
@@ -18728,6 +19218,8 @@ func undo() -> void:
 				var s: Stroke = item["stroke"]
 				s.arrow_head_scale = float(item["scale"])
 				s.arrow_head_style = int(item["style"])
+				if item.has("cps"):
+					s.shape_control_points = (item["cps"] as PackedVector2Array).duplicate()
 				s.rebuild_shape_geometry(-1.0, false)
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
@@ -19038,6 +19530,8 @@ func redo() -> void:
 				var s: Stroke = item["stroke"]
 				s.arrow_head_scale = float(item["scale"])
 				s.arrow_head_style = int(item["style"])
+				if item.has("cps"):
+					s.shape_control_points = (item["cps"] as PackedVector2Array).duplicate()
 				s.rebuild_shape_geometry(-1.0, false)
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
@@ -20544,6 +21038,13 @@ func _draw_overlay() -> void:
 		var ss := stamp_size * zoom
 		overlay.draw_texture_rect(stamp_tex, Rect2(_stamp_at - ss * 0.5, ss), false, Color(1, 1, 1, 0.75))
 	aids.draw(overlay)
+	if lasso_active and not _sel_kept.is_empty():
+		for list: Array in _sel_kept:
+			for it: Object in list.slice(0, 200):
+				var r: Rect2 = it.bounds if it is Stroke else it.get_bounds()
+				overlay.draw_rect(Rect2(to_screen(r.position), r.size * zoom).grow(2.0), _get_sel_accent(0.55), false, 1.0)
+	if line_active or _shape_snapped or selection_drag_mode != 0:
+		snapper.draw(overlay)
 	if text_pick.has() or lasso_active or not text_pick.hits.is_empty():
 		text_pick.draw(overlay)
 		text_pick.place_bar()
@@ -20656,7 +21157,7 @@ func _draw_overlay() -> void:
 	if _shape_snapped and live != null:
 		if (_shape_kind == "line" or _shape_kind == "arrow") and live.points.size() >= 2:
 			var p0 := to_screen(live.points[0])
-			var p1 := to_screen(live.points[1] if _shape_kind == "arrow" else live.points[live.points.size() - 1])
+			var p1 := to_screen(live.shape_control_points[1] if _shape_kind == "arrow" else live.points[live.points.size() - 1])
 			_draw_sel_handle_dot(p0, 3.5, 1.5, 0.9)
 			_draw_sel_handle_dot(p1, 3.5, 1.5, 0.9)
 		else:
@@ -20772,7 +21273,10 @@ func _draw_overlay() -> void:
 			var sh_xform := selection_transform if (selection_drag_mode != 0 and selection_transform != Transform2D.IDENTITY) else Transform2D.IDENTITY
 			var handles := _get_shape_handles_screen(sh, sh_xform)
 			if (sh.shape_type == "line" or sh.shape_type == "arrow") and handles.size() >= 2:
-				overlay.draw_line(handles[0], handles[1], _get_sel_accent(0.45), 1.5, true)
+				if sh.shape_control_points.size() < 3 or sh.shape_type == "line":
+					overlay.draw_line(handles[0], handles[1], _get_sel_accent(0.45), 1.5, true)
+				if handles.size() >= 4:
+					_draw_sel_handle_dot(handles[3], 3.2, 1.5, 0.95)
 				_draw_sel_handle_dot(handles[0], 4.5, 1.8, 0.95)
 				_draw_sel_handle_dot(handles[1], 4.5, 1.8, 0.95)
 				if sh.shape_type == "arrow" and handles.size() >= 3:
@@ -20786,7 +21290,7 @@ func _draw_overlay() -> void:
 				if selection_drag_mode == 4 and selection_drag_handle < 2 and _is_shape_snap_active():
 					var f := ThemeDB.fallback_font
 					if f != null:
-						var deg := roundi(rad_to_deg((sh.points[1] - sh.points[0]).angle()))
+						var deg := roundi(rad_to_deg((to_world(handles[1]) - to_world(handles[0])).angle()))
 						overlay.draw_string(f, handles[selection_drag_handle] + Vector2(12, -10), "%d°" % deg, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, acc)
 			elif (sh.shape_type == "rect" or sh.shape_type == "coords" or sh.shape_type == "grid") and handles.size() >= 9:
 				var poly_scr := PackedVector2Array([handles[0], handles[1], handles[2], handles[3], handles[0]])
@@ -21031,12 +21535,14 @@ func _request_tool_shortcut(t: Tool) -> void:
 
 
 func _set_tool(t: Tool) -> void:
+	_lent = -1
 	if _is_editing_text():
 		_commit_text_edit()
 	_cancel_live_drawing()
 	_hide_touch_context_menu()
 	#canvas_activated.emit()
 	current_tool = t
+	shot_shares = false
 	aids.special = ""
 	if text_pick.on:
 		text_pick.set_on(false)
@@ -21268,6 +21774,8 @@ func _update_selection_menu() -> void:
 					any_f = true
 					break
 			_mark_chosen(btn_sel_fill, any_f)
+	if btn_sel_add_more != null:
+		_mark_chosen(btn_sel_add_more, selection_add)
 	if btn_sel_same_color != null:
 		btn_sel_same_color.visible = active_items.has("select_same_color") and (not selected_strokes.is_empty() or not selected_texts.is_empty())
 	var sel_count := selected_strokes.size() + selected_images.size() + selected_texts.size()
@@ -21385,7 +21893,10 @@ func _update_selection_menu() -> void:
 		if lbl_selection_arrow_size != null:
 			lbl_selection_arrow_size.text = "%.1fx" % ah_sc
 		for i in range(selection_arrow_style_buttons.size()):
-			_mark_chosen(selection_arrow_style_buttons[i], ah_st == ARROW_STYLE_ORDER[i])
+			_mark_chosen(selection_arrow_style_buttons[i], ah_st & 3 == ARROW_STYLE_ORDER[i])
+		if btn_arrow_both != null:
+			_mark_chosen(btn_arrow_both, ah_st >= 4)
+			_mark_chosen(btn_arrow_bent, _arrow_is_bent())
 	var has_cr := _has_corner_radius_shapes_selected()
 	if has_cr:
 		var cr_val := _get_selected_corner_radius()
@@ -21538,12 +22049,13 @@ func _on_drag_dup_button_input(event: InputEvent, btn: Control = null) -> void:
 		_start_drag_duplicate(gpos)
 		get_viewport().set_input_as_handled()
 		
-func _on_del_button_input(event: InputEvent) -> void:
+func _on_del_button_input(event: InputEvent, b: Button) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		if event.device == InputEvent.DEVICE_ID_EMULATION:
 			return
-		_delete_selection()
-	elif event is InputEventScreenTouch and event.pressed:
+	elif not (event is InputEventScreenTouch and event.pressed):
+		return
+	if Sure.go(b, true):
 		_delete_selection()
 
 
@@ -21751,7 +22263,7 @@ func _setup_gui() -> void:
 	selection_arrow_size_row.add_child(lbl_selection_arrow_size)
 
 	selection_arrow_style_row = HBoxContainer.new()
-	selection_arrow_style_row.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(selection_arrow_style_row)
 	selection_arrow_style_row.visible = false
 	m_vbox.add_child(selection_arrow_style_row)
 
@@ -21774,6 +22286,18 @@ func _setup_gui() -> void:
 		)
 		selection_arrow_style_row.add_child(ab)
 		selection_arrow_style_buttons.append(ab)
+
+	btn_arrow_both = _menu_btn("shape_arrow_both", "Head at Both Ends", func():
+		_change_selected_arrows_head(-1.0, -1, 0 if _get_selected_arrow_head_style() >= 4 else 1)
+		_update_selection_menu()
+	)
+	btn_arrow_bent = _menu_btn("shape_arrow_bent", "Curved", func():
+		_change_selected_arrows_head(-1.0, -1, -1, 0 if _arrow_is_bent() else 1)
+		_update_selection_menu()
+	)
+	for ab: Button in [btn_arrow_both, btn_arrow_bent]:
+		ab.custom_minimum_size = Vector2(32, 28)
+		selection_arrow_style_row.add_child(ab)
 
 	# Corner radius slider row (visible when Rectangle, Triangle, or Highlight Rectangle is selected)
 	selection_corner_radius_row = HBoxContainer.new()
@@ -21910,7 +22434,7 @@ func _setup_gui() -> void:
 	gc_row.add_child(lbl_sel_grid_cols)
 
 	var ca_row := HBoxContainer.new()
-	ca_row.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(ca_row)
 	selection_coords_box.add_child(ca_row)
 	var l_ca := Label.new()
 	l_ca.text = "Arrows"
@@ -21957,7 +22481,7 @@ func _setup_gui() -> void:
 	ct_row.add_child(chk_sel_coord_grid)
 
 	var cs_row := HBoxContainer.new()
-	cs_row.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(cs_row)
 	selection_coords_box.add_child(cs_row)
 	selection_coord_step_row = cs_row
 	var l_cs := Label.new()
@@ -22025,7 +22549,8 @@ func _setup_gui() -> void:
 	b_del.custom_minimum_size = MENU_BTN
 	b_del.focus_mode = Control.FOCUS_NONE
 	b_del.tooltip_text = "Delete"
-	b_del.gui_input.connect(_on_del_button_input)
+	b_del.gui_input.connect(_on_del_button_input.bind(b_del))
+	Sure.red(b_del)
 	m_hbox.add_child(b_del)
 	
 	var b_sel_copy := Button.new()
@@ -22249,6 +22774,11 @@ func _setup_gui() -> void:
 			send_to_formula_sheet_requested.emit(bundle)
 	)
 
+	btn_sel_add_more = _menu_btn("select_add", "Add to Selection", func():
+		selection_add = not selection_add
+		tool_changed.emit()
+		_update_selection_menu()
+	)
 	_sel_action_hbox = m_hbox
 	_sel_btn_map = {
 		"bring_front": b_top,
@@ -22282,7 +22812,9 @@ func _setup_gui() -> void:
 		"add_outline": btn_sel_add_outline,
 		"save_stamp": btn_sel_save_stamp,
 		"use_brush": btn_sel_use_brush,
-		"to_formula": btn_sel_to_formula
+		"to_formula": btn_sel_to_formula,
+		"share": _menu_btn("share", "Share as Picture", func(): share_requested.emit("selection", Rect2())),
+		"add_more": btn_sel_add_more
 	}
 
 	# Inline WYSIWYG rich text editor for Text Tool
@@ -22306,7 +22838,7 @@ func _setup_gui() -> void:
 	text_format_menu.add_child(tf_vbox)
 
 	var tf_btns := HBoxContainer.new()
-	tf_btns.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(tf_btns)
 	tf_btns.alignment = BoxContainer.ALIGNMENT_BEGIN
 	tf_vbox.add_child(tf_btns)
 
@@ -22414,14 +22946,14 @@ func _setup_gui() -> void:
 	btn_tf_del.focus_mode = Control.FOCUS_NONE
 	btn_tf_del.tooltip_text = "Delete Text Box"
 	btn_tf_del.custom_minimum_size = Vector2(30, 28)
-	btn_tf_del.pressed.connect(func():
+	Sure.guard(btn_tf_del, func():
 		if _is_editing_text():
 			var t_ref := editing_text
 			_commit_text_edit()
 			selected_texts = [t_ref]
 			selected_texts_map = {t_ref: true}
 			_delete_selection()
-	)
+	, true)
 
 	var tf_col_info := _create_color_swatch_button(Vector2(30, 28), 16.0, "Text Color")
 	btn_tf_color = tf_col_info["btn"]
@@ -22643,7 +23175,7 @@ func _setup_gui() -> void:
 	touch_context_menu.add_theme_stylebox_override("panel", tm_sb)
 
 	var tm_hbox := HBoxContainer.new()
-	tm_hbox.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(tm_hbox)
 	tm_hbox.alignment = BoxContainer.ALIGNMENT_BEGIN
 	touch_context_menu.add_child(tm_hbox)
 
@@ -22668,10 +23200,10 @@ func _setup_gui() -> void:
 	btn_touch_delete = Button.new()
 	btn_touch_delete.text = "Delete"
 	btn_touch_delete.focus_mode = Control.FOCUS_NONE
-	btn_touch_delete.pressed.connect(func():
+	Sure.guard(btn_touch_delete, func():
 		_delete_selection()
 		_hide_touch_context_menu()
-	)
+	, true)
 	tm_hbox.add_child(btn_touch_delete)
 
 	btn_touch_paste = Button.new()
@@ -22758,6 +23290,8 @@ func _setup_gui() -> void:
 
 	_tm_hbox = tm_hbox
 	_tm_btn_map = {
+		"share": _touch_btn("Share", "share"), "add_more": _touch_btn("Add More", "add_more"), "crop": _touch_btn("Crop", "crop"), "group": _touch_btn("Group", "group"),
+		"save_stamp": _touch_btn("Sticker", "save_stamp"), "select_same_color": _touch_btn("Same Color", "select_same_color"), "same_kind": _touch_btn("Same Kind", "same_kind"),
 		"copy": btn_touch_copy,
 		"cut": btn_touch_cut,
 		"delete": btn_touch_delete,

@@ -203,6 +203,39 @@ static func page_words(global_path: String, page_index: int) -> Array:
 		_pdf_mutex.unlock()
 	elif IOSBridge.is_available():
 		out = IOSBridge.pdf_page_words(global_path, page_index)
+	return _join_accents(out)
+
+
+# Some PDFs draw the dots of an ä as a sign of their own. Puts them back on their letter.
+static func _join_accents(words: Array) -> Array:
+	var out: Array = []
+	var loose: Array = []
+	for w: Array in words:
+		(loose if w[0] in ["¨", "´", "`", "ˆ", "¸", "˜", "\u0308"] else out).append(w)
+	for w: Array in out:
+		if "¨" in w[0]:
+			for i in 6:
+				w[0] = (w[0] as String).replace("¨" + "aouAOU"[i], "äöüÄÖÜ"[i]).replace("aouAOU"[i] + "¨", "äöüÄÖÜ"[i])
+	for a: Array in loose:
+		var r: Rect2 = a[1]
+		var mid := r.get_center().x
+		for w: Array in out:
+			var q: Rect2 = w[1]
+			if mid < q.position.x or mid > q.end.x or r.position.y > q.end.y or r.end.y < q.position.y - q.size.y * 0.5:
+				continue
+			var t: String = w[0]
+			var spot := (mid - q.position.x) / maxf(q.size.x, 0.0001) * t.length() - 0.5
+			var pairs: Dictionary = {"¨": "aäoöuüAÄOÖUÜeëiï", "\u0308": "aäoöuüAÄOÖUÜeëiï", "´": "eéaáoóuúiíEÉ", "`": "eèaàoòuùAÀEÈ", "ˆ": "eêaâoôuûiî", "¸": "cçCÇ", "˜": "nñaãoõ"}
+			var with: String = pairs[a[0]]
+			var best := -1
+			for i in t.length():
+				var p := with.find(t[i])
+				if p >= 0 and p % 2 == 0 and absf(i - spot) < 2.2 and (best < 0 or absf(i - spot) < absf(best - spot)):
+					best = i
+			if best >= 0:
+				w[0] = t.left(best) + with[with.find(t[best]) + 1] + t.substr(best + 1)
+				w[1] = q.merge(r)
+				break
 	return out
 
 
@@ -469,14 +502,15 @@ static func _get_rx(pattern: String) -> RegEx:
 	return rx
 
 
-static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
+## Opens a PDF for reading its structure: {ctx, catalog, pages (object numbers), index (object number: page), dests}
+static func open_basics(global_path: String) -> Dictionary:
 	var f := FileAccess.open(global_path, FileAccess.READ)
 	if f == null:
-		return []
+		return {}
 	var file_len := f.get_length()
 	if file_len < 32:
 		f.close()
-		return []
+		return {}
 
 	var ctx := {
 		"file": f,
@@ -484,7 +518,8 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 		"xref": {},        # obj_num -> [type, field1, field2]
 		"obj_cache": {},   # obj_num -> PackedByteArray
 		"objstm_loaded": {},
-		"root_id": -1
+		"root_id": -1,
+		"dest_y": {}
 	}
 
 	# 1. Read startxref from tail of file and parse XRef table/stream chain (with /Prev & /XRefStm)
@@ -519,14 +554,49 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 	var root_id: int = int(ctx["root_id"])
 	if root_id <= 0:
 		f.close()
-		return []
+		return {}
 
 	var catalog_bytes := _pdf_get_obj_bytes(ctx, root_id)
 	if catalog_bytes.is_empty():
 		f.close()
-		return []
+		return {}
 	var catalog_txt := _bytes_to_safe_ascii(catalog_bytes)
 
+
+	# 2. Map page object numbers -> 0-based page index via /Pages tree
+	var page_obj_to_idx := {}
+	var order: Array[int] = []
+	var pages_id := _pdf_ref_for_key(catalog_txt, "Pages")
+	if pages_id > 0:
+		var page_order: Array[int] = []
+		_collect_pdf_page_ids_ctx(ctx, pages_id, page_order, {})
+		for i in range(page_order.size()):
+			page_obj_to_idx[page_order[i]] = i
+		order = page_order
+
+	# 3. Collect named destinations (/Dests and /Names -> /Dests)
+	var named_dests := {}
+	var dests_id := _pdf_ref_for_key(catalog_txt, "Dests")
+	if dests_id > 0:
+		_collect_named_dests_from_dict(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, dests_id)), named_dests)
+	var names_id := _pdf_ref_for_key(catalog_txt, "Names")
+	if names_id > 0:
+		var nd_id := _pdf_ref_for_key(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, names_id)), "Dests")
+		if nd_id > 0:
+			_collect_name_tree_dests_ctx(ctx, nd_id, named_dests, {})
+
+	return {"ctx": ctx, "catalog": catalog_txt, "pages": order, "index": page_obj_to_idx, "dests": named_dests}
+
+
+static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
+	var b := open_basics(global_path)
+	if b.is_empty():
+		return []
+	var ctx: Dictionary = b["ctx"]
+	var f: FileAccess = ctx["file"]
+	var catalog_txt: String = b["catalog"]
+	var page_obj_to_idx: Dictionary = b["index"]
+	var named_dests: Dictionary = b["dests"]
 	var outlines_id := _pdf_ref_for_key(catalog_txt, "Outlines")
 	var outlines_txt := ""
 	if outlines_id > 0:
@@ -540,26 +610,6 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 		f.close()
 		return []
 
-	# 2. Map page object numbers -> 0-based page index via /Pages tree
-	var page_obj_to_idx := {}
-	var pages_id := _pdf_ref_for_key(catalog_txt, "Pages")
-	if pages_id > 0:
-		var page_order: Array[int] = []
-		_collect_pdf_page_ids_ctx(ctx, pages_id, page_order, {})
-		for i in range(page_order.size()):
-			page_obj_to_idx[page_order[i]] = i
-
-	# 3. Collect named destinations (/Dests and /Names -> /Dests)
-	var named_dests := {}
-	var dests_id := _pdf_ref_for_key(catalog_txt, "Dests")
-	if dests_id > 0:
-		_collect_named_dests_from_dict(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, dests_id)), named_dests)
-	var names_id := _pdf_ref_for_key(catalog_txt, "Names")
-	if names_id > 0:
-		var nd_id := _pdf_ref_for_key(_bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, names_id)), "Dests")
-		if nd_id > 0:
-			_collect_name_tree_dests_ctx(ctx, nd_id, named_dests, {})
-
 	# 4. Traverse outline tree from /Outlines -> /First
 	var out_items: Array = []
 	var first_id := _pdf_ref_for_key(outlines_txt, "First")
@@ -567,6 +617,98 @@ static func _parse_pdf_outline_gdscript(global_path: String) -> Array:
 		_walk_pdf_outline_ctx(ctx, first_id, 0, page_obj_to_idx, named_dests, out_items, {})
 	f.close()
 	return out_items
+
+
+## The links of a page: [[Rect2 0..1, address or page number (int), how far down the page 0..1]]
+static func page_links(b: Dictionary, page: int) -> Array:
+	var out: Array = []
+	var order: Array = b["pages"]
+	if page < 0 or page >= order.size():
+		return out
+	var ctx: Dictionary = b["ctx"]
+	var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, order[page]))
+	var refs := ""
+	var at := body.find("/Annots")
+	if at == -1:
+		return out
+	var ref := _pdf_ref_for_key(body, "Annots")
+	refs = _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, ref)) if ref > 0 else body.substr(at)
+	var close := refs.find("]")
+	if close > 0:
+		refs = refs.left(close)
+	var box := _page_box(ctx, order[page])
+	if not box.has_area():
+		return out
+	var turn := int(_inherited(ctx, order[page], "/Rotate\\s+(-?\\d+)").trim_prefix("+")) if _inherited(ctx, order[page], "/Rotate\\s+(-?\\d+)") != "" else 0
+	for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(refs):
+		var a := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, int(m.get_string(1))))
+		if a.find("/Link") == -1:
+			continue
+		var rm := _get_rx("/Rect\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)").search(a)
+		if rm == null:
+			continue
+		var p := Vector2(float(rm.get_string(1)), float(rm.get_string(2)))
+		var q := Vector2(float(rm.get_string(3)), float(rm.get_string(4)))
+		var r := Rect2(p.min(q), (q - p).abs())
+		var u := Rect2((r.position.x - box.position.x) / box.size.x, (box.end.y - r.end.y) / box.size.y, r.size.x / box.size.x, r.size.y / box.size.y)
+		match posmod(turn, 360):
+			90: u = Rect2(1.0 - u.end.y, u.position.x, u.size.y, u.size.x)
+			180: u = Rect2(1.0 - u.end.x, 1.0 - u.end.y, u.size.x, u.size.y)
+			270: u = Rect2(u.position.y, 1.0 - u.end.x, u.size.y, u.size.x)
+		var act := a
+		var act_id := _pdf_ref_for_key(a, "A")
+		if act_id > 0:
+			act = _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, act_id))
+		var um := _get_rx("/URI\\s*\\(((?:\\\\.|[^\\\\)])*)\\)").search(act)
+		if um != null:
+			var url := um.get_string(1).replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\").strip_edges()
+			if url != "":
+				out.append([u, url, 0.0])
+			continue
+		var to := _resolve_outline_page_ctx(ctx, a, b["index"], b["dests"])
+		if to < 0:
+			continue
+		out.append([u, to, _dest_down(ctx, a + " " + act, b, to)])
+	return out
+
+
+# Something a page has itself or takes over from the group of pages it is in
+static func _inherited(ctx: Dictionary, id: int, pattern: String) -> String:
+	for i in 12:
+		var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, id))
+		var m := _get_rx(pattern).search(body)
+		if m != null:
+			return m.get_string(1)
+		id = _pdf_ref_for_key(body, "Parent")
+		if id <= 0:
+			break
+	return ""
+
+
+static func _page_box(ctx: Dictionary, id: int) -> Rect2:
+	for key: String in ["CropBox", "MediaBox"]:
+		var n := _inherited(ctx, id, "/%s\\s*\\[([^\\]]+)\\]" % key).split(" ", false)
+		if n.size() >= 4:
+			var a := Vector2(float(n[0]), float(n[1]))
+			var b := Vector2(float(n[2]), float(n[3]))
+			return Rect2(a.min(b), (b - a).abs())
+	return Rect2(0, 0, 612, 792)
+
+
+# How far down the page a link leads
+static func _dest_down(ctx: Dictionary, body: String, b: Dictionary, page: int) -> float:
+	var y := NAN
+	var m := _get_rx("/XYZ\\s+(?:[-\\d.]+|null)\\s+([-\\d.]+)|/FitB?H\\s+([-\\d.]+)").search(body)
+	if m != null:
+		y = float(m.get_string(1) if m.get_string(1) != "" else m.get_string(2))
+	else:
+		var n := _get_rx("/(?:D|Dest)\\s*(?:\\(([^)]*)\\)|/([^\\s/<>\\[\\]()]+))").search(body)
+		if n != null:
+			y = float(ctx["dest_y"].get(n.get_string(1) if n.get_string(1) != "" else n.get_string(2), NAN))
+	if is_nan(y):
+		return 0.0
+	var box := _page_box(ctx, b["pages"][page])
+	return clampf((box.end.y - y) / box.size.y, 0.0, 1.0)
 
 
 static func _bytes_to_safe_ascii(b: PackedByteArray) -> String:
@@ -1012,6 +1154,9 @@ static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dic
 					var mp := _get_rx("\\[\\s*(\\d+)\\s+\\d+\\s+R").search(tb)
 					if mp != null:
 						out[nm] = int(mp.get_string(1))
+						var my := _get_rx("/XYZ\\s+(?:[-\\d.]+|null)\\s+([-\\d.]+)").search(tb)
+						if my != null:
+							ctx["dest_y"][nm] = float(my.get_string(1))
 
 
 static func _decode_pdf_title_bytes(buf: PackedByteArray, ctx: Dictionary = {}) -> String:

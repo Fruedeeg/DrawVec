@@ -8,8 +8,10 @@ signal color_chosen(hex: String)
 const Motion := preload("res://motion.gd")
 const SwatchRow := preload("res://swatch_row.gd")
 
+const Sure := preload("res://sure.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 
+var on_page := false                    # about things on the page, which can be undone
 var _closing := false
 var _scroll: ScrollContainer
 var _list: VBoxContainer
@@ -108,12 +110,10 @@ func _build(pal: Dictionary, items: Array, colors: Array, current: String, title
 		b.add_theme_stylebox_override("hover", hov)
 		b.add_theme_stylebox_override("pressed", hov)
 		if id.begins_with("!"):
-			var red := Color(0.94, 0.33, 0.33)
-			for cn in ["font_color", "font_hover_color", "font_pressed_color"]:
-				b.add_theme_color_override(cn, red)
-			for cn in ["icon_normal_color", "icon_hover_color", "icon_pressed_color"]:
-				b.add_theme_color_override(cn, red if not UiIcons.light_ui_mode else Color(5.2, 1.6, 1.1))
+			Sure.red(b)
 		b.pressed.connect(func():
+			if id.begins_with("!") and not Sure.go(b, on_page):
+				return
 			if not id.ends_with("~"):
 				close()
 			chosen.emit(id.trim_prefix("!").trim_suffix("~"))

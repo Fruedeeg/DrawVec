@@ -285,7 +285,7 @@ func _value_at(r: float) -> float:
 
 
 func _span() -> float:
-	return maxf(1.0, size.x) if _field else maxf(1.0, size.x - 16.0)
+	return maxf(1.0, _wide()) if _field else maxf(1.0, size.x - 16.0)
 
 
 func _set_to(v: float, exact: bool) -> void:
@@ -298,6 +298,10 @@ func _set_to(v: float, exact: bool) -> void:
 func _gui_input(ev: InputEvent) -> void:
 	if not editable:
 		return
+	if _field and _pad_left() > 0.0 and ev is InputEventMouse:
+		# Inside, everything counts from the left edge of the field itself.
+		ev = ev.duplicate()
+		ev.position.x -= _pad_left()
 	if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
 		accept_event()
 		if _field:
@@ -385,7 +389,7 @@ func _field_button(ev: InputEventMouseButton) -> void:
 			drag_ended.emit(true)
 			if not was_arrow and Tuning.slider_jump > 0.5 and ev.position.distance_to(_press) < 5.0:
 				_second_tap()
-		elif Rect2(Vector2.ZERO, size).has_point(ev.position):
+		elif Rect2(0.0, 0.0, _wide(), size.y).has_point(ev.position):
 			if not _second_tap() and Tuning.slider_type > 0.5:
 				type_in(self)
 
@@ -412,7 +416,52 @@ func _jumps(p: Vector2) -> bool:
 func _arrow_at(p: Vector2) -> int:
 	if Tuning.slider_arrows < 0.5 or size.x < 110.0:
 		return 0
+	if _beside():
+		var x := p.x + _pad_left()
+		for d in [-1, 1]:
+			if _arrow_box(d).grow_individual(GAP * 0.5, 0, GAP * 0.5, 0).has_point(Vector2(x, size.y * 0.5)):
+				return d
+		return 0
 	return -1 if p.x < ARROW else (1 if p.x > size.x - ARROW else 0)
+
+
+# ---- Arrows as buttons of their own beside the field
+
+const GAP := 3.0
+
+
+func _beside() -> bool:
+	return _field and Tuning.slider_arrows > 1.5 and size.x >= 110.0
+
+
+func _arrow_wide() -> float:
+	return clampf(size.y, 24.0, 36.0)
+
+
+func _pad_left() -> float:
+	return _arrow_wide() + GAP if _beside() and Tuning.slider_arrows < 2.5 else 0.0
+
+
+## How wide the field itself is.
+func _wide() -> float:
+	return size.x - (2.0 * (_arrow_wide() + GAP) if _beside() else 0.0)
+
+
+func _arrow_box(d: int) -> Rect2:
+	var w := _arrow_wide()
+	var x := size.x - w
+	if d < 0:
+		x = 0.0 if Tuning.slider_arrows < 2.5 else size.x - 2.0 * w - GAP
+	return Rect2(x, 0.0, w, size.y)
+
+
+func _draw_sign(c: Vector2, d: int, col: Color) -> void:
+	if Tuning.slider_signs > 0.5:
+		draw_line(c - Vector2(4.5, 0), c + Vector2(4.5, 0), col, 1.8, true)
+		if d > 0:
+			draw_line(c - Vector2(0, 4.5), c + Vector2(0, 4.5), col, 1.8, true)
+	else:
+		draw_polyline(PackedVector2Array([c + Vector2(-2.0 * d, -4.5), c + Vector2(2.5 * d, 0.0), c + Vector2(-2.0 * d, 4.5)]), col, 1.8, true)
 
 
 # With a mouse the pointer is only in the way while the value changes.
@@ -431,7 +480,7 @@ func _show_pointer() -> void:
 	Input.mouse_mode = _pointer_was as Input.MouseMode
 	_pointer_was = -1
 	if not _by_pen and is_visible_in_tree():
-		warp_mouse(Vector2(clampf(size.x * _ratio_of(value) if Tuning.slider_jump > 0.5 else _press.x, 4.0, maxf(4.0, size.x - 4.0)), clampf(_press.y, 2.0, size.y - 2.0)))
+		warp_mouse(Vector2(_pad_left() + clampf(_wide() * _ratio_of(value) if Tuning.slider_jump > 0.5 else _press.x, 4.0, maxf(4.0, _wide() - 4.0)), clampf(_press.y, 2.0, size.y - 2.0)))
 
 
 func _notification(what: int) -> void:
@@ -573,6 +622,8 @@ func _box(col: Color, left: int, right: int) -> StyleBoxFlat:
 
 
 func _draw_field() -> void:
+	var wide_all := _wide()
+	var beside := _beside()
 	var txt: Color = tint if own_colors else pal.get("text", Color.WHITE)
 	var acc: Color = accent if own_colors else Color(pal.get("accent", accent), 1.0)
 	var rad := mini(int(pal.get("btn_radius", 6)), 9)
@@ -583,39 +634,47 @@ func _draw_field() -> void:
 	if bw > 1 or (bw == 1 and pal.has("btn_border_w")):
 		back.border_color = pal.get("border", txt)
 		back.set_border_width_all(bw)
-	draw_style_box(back, Rect2(0.0, 1.0, size.x, h))
-	var at := size.x * clampf(_ratio_of(value), 0.0, 1.0)
+	if beside:
+		for d in [-1, 1]:
+			var ab := _arrow_box(d)
+			draw_style_box(back, Rect2(ab.position.x, 1.0, ab.size.x, h))
+			if _arrow == d:
+				draw_style_box(_box(Color(acc, 0.4), rad, rad), Rect2(ab.position.x, 1.0, ab.size.x, h))
+			_draw_sign(ab.get_center(), d, Color(txt, 0.95 if _arrow == d else 0.75))
+	draw_set_transform(Vector2(_pad_left(), 0.0))
+	draw_style_box(back, Rect2(0.0, 1.0, wide_all, h))
+	var at := wide_all * clampf(_ratio_of(value), 0.0, 1.0)
 	var bar := Tuning.slider_bar > 0.5 and not open_ended
 	if bar:
 		var from := 0.0
 		if bipolar or (min_value < 0.0 and max_value > 0.0):
-			from = size.x * clampf(_ratio_of(0.0), 0.0, 1.0)
+			from = wide_all * clampf(_ratio_of(0.0), 0.0, 1.0)
 		var a := minf(from, at)
 		var b := maxf(from, at)
 		if b - a > 0.5:
-			var fill := _box(Color(acc, 0.62 if lit else 0.5), rad if a < 1.0 else 0, rad if b > size.x - 1.0 else 0)
+			var fill := _box(Color(acc, 0.62 if lit else 0.5), rad if a < 1.0 else 0, rad if b > wide_all - 1.0 else 0)
 			draw_style_box(fill, Rect2(a, 1.0, b - a, h))
 		if from > 0.0:
 			draw_line(Vector2(from, 4.0), Vector2(from, h - 2.0), Color(txt, 0.35), 1.0)
 	if not is_nan(origin) and not is_equal_approx(origin, value):
-		var x := clampf(size.x * _ratio_of(clampf(origin, min_value, max_value)), 2.0, size.x - 2.0)
+		var x := clampf(wide_all * _ratio_of(clampf(origin, min_value, max_value)), 2.0, wide_all - 2.0)
 		draw_line(Vector2(x, h - 6.0), Vector2(x, h + 1.0), acc if not bar else Color(txt, 0.8), 2.0)
 	if _fine:
 		var ring := _box(Color(acc, 0.0), rad, rad)
 		ring.draw_center = false
 		ring.border_color = acc
 		ring.set_border_width_all(2)
-		draw_style_box(ring, Rect2(0.0, 1.0, size.x, h))
-	var arrows := Tuning.slider_arrows > 0.5 and size.x >= 110.0
+		draw_style_box(ring, Rect2(0.0, 1.0, wide_all, h))
+	var arrows := Tuning.slider_arrows > 0.5 and wide_all >= 110.0 and not beside
 	var side := 10.0
 	if arrows:
 		side = ARROW
 		if lit or UiIcons.touch_ui():
 			for d in [-1, 1]:
-				var c := Vector2(13.0 if d < 0 else size.x - 13.0, size.y * 0.5)
+				var c := Vector2(13.0 if d < 0 else wide_all - 13.0, size.y * 0.5)
 				if _arrow == d:
 					draw_circle(c, 11.0, Color(txt, 0.2), true, -1.0, true)
-				draw_polyline(PackedVector2Array([c + Vector2(-2.0 * d, -4.5), c + Vector2(2.5 * d, 0.0), c + Vector2(-2.0 * d, 4.5)]), Color(txt, 0.95 if _arrow == d else 0.6), 1.8, true)
+				_draw_sign(c, d, Color(txt, 0.95 if _arrow == d else 0.6))
 	var f := get_theme_font("font", "Label")
 	# Smaller in low fields, so that it stays inside the outline.
 	var fs := clampi(roundi(UiIcons.body_text() * Tuning.ui_text * Tuning.field_text), 8, maxi(8, floori((h - 2.0 * (bw if back.border_width_top > 0 else 0)) / f.get_height(100) * 100.0)))
@@ -623,14 +682,14 @@ func _draw_field() -> void:
 	var ink := Color(txt, 1.0 if editable else 0.45)
 	var num := shown()
 	var name := title.text if is_instance_valid(title) else ""
-	var room := size.x - side * 2.0
+	var room := wide_all - side * 2.0
 	var wide := f.get_string_size(num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
 	# At least as wide as a finger, up to the arrow.
 	var zone := maxf(wide + 14.0, 46.0)
-	_num_at = Rect2((size.x - zone) * 0.5 if name == "" else size.x - (side if arrows else 0.0) - zone, 0.0, zone, size.y)
+	_num_at = Rect2((wide_all - zone) * 0.5 if name == "" else wide_all - (side if arrows else 0.0) - zone, 0.0, zone, size.y)
 	var apart := roundi(Tuning.field_num)
 	if apart > 0:
-		var plate := Rect2((size.x - wide) * 0.5 - 6.0 if name == "" else size.x - side - wide - 6.0, minf(4.0, h * 0.12), wide + 12.0, h + 2.0 - 2.0 * minf(4.0, h * 0.12))
+		var plate := Rect2((wide_all - wide) * 0.5 - 6.0 if name == "" else wide_all - side - wide - 6.0, minf(4.0, h * 0.12), wide + 12.0, h + 2.0 - 2.0 * minf(4.0, h * 0.12))
 		var pb := _box(Color(txt, (0.16 if lit else 0.11) if apart != 2 else 0.0), mini(rad, 6), mini(rad, 6))
 		if apart > 1:
 			pb.border_color = Color(txt, 0.6 if lit else 0.4)
@@ -638,7 +697,7 @@ func _draw_field() -> void:
 		draw_style_box(pb, plate)
 	_back_at = Rect2()
 	if _has_arrow() and not is_usual.call():
-		var bx := (_num_at.position.x if Tuning.slider_jump > 0.5 else size.x - side - wide - 6.0) - 24.0
+		var bx := (_num_at.position.x if Tuning.slider_jump > 0.5 else wide_all - side - wide - 6.0) - 24.0
 		if bx > side + 30.0:
 			_back_at = Rect2(bx - 4.0, 0.0, 28.0, size.y)
 			var ic := UiIcons.get_icon("rotate_ccw", 13.0)
@@ -647,7 +706,7 @@ func _draw_field() -> void:
 		draw_string(f, Vector2(side, y), num, HORIZONTAL_ALIGNMENT_CENTER, room, fs, ink)
 		return
 	var nw := f.get_string_size(num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
-	draw_string(f, Vector2(size.x - side - nw, y), num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
+	draw_string(f, Vector2(wide_all - side - nw, y), num, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, ink)
 	var changed := title.has_theme_color_override("font_color")
 	var left := room - nw - 8.0 if _back_at.size.x == 0.0 else _back_at.position.x - side - 4.0
 	if left > 14.0:

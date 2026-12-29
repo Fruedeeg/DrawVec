@@ -9,7 +9,9 @@ signal pinned(id: String, on: bool)
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 
-const GROUPS := ["Rulers and Guides", "Study", "Show and Pick"]
+const GROUPS := ["Rulers and Guides", "Study", "Show and Pick", "Switches", "Share"]
+## Switches: they are on or off and have no window.
+const SWITCHES := ["snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend"]
 ## id: [icon, name, short name, group, what it is for]
 const TOOLS := {
 	"ruler": ["ruler", "Ruler", "Ruler", 0, "Draw along its edge"],
@@ -35,21 +37,34 @@ const TOOLS := {
 	"layers": ["layers", "Layers", "Layers", 2, "What lies on top of what"],
 	"pick": ["pick", "Pick a Color", "Pick Color", 2, "Take a color from the page"],
 	"reference": ["reference", "Reference Picture", "Reference", 2, "A picture that stays next to your page"],
+	"snap": ["magnet", "Snapping", "Snapping", 3, "Lines things up with others and with the grid. Hold for settings"],
+	"multi": ["select_add", "Add to Selection", "Add Select", 3, "Each new selection joins the one before"],
+	"fill_in": ["fill_bucket", "Fill Inside", "Fill Inside", 3, "What you draw is filled with color"],
+	"auto_shape": ["shape_rect_rounded", "Hold for Shapes", "Auto Shapes", 3, "Hold still at the end of a stroke to get a clean shape"],
+	"press_sw": ["pen_dynamics", "Pen Pressure", "Pressure", 3, "Lines get wider when you press harder"],
+	"arrow_ends": ["shape_arrow_both", "Arrow with Two Heads", "Two Heads", 3, "Arrows get a head at both ends"],
+	"arrow_bend": ["shape_arrow_bent", "Curved Arrow", "Curved Arrow", 3, "The arrow tool draws curved arrows"],
+	"share": ["share", "Share Selection", "Share", 4, "Sends what is selected as a picture"],
+	"share_box": ["share_box", "Share Box", "Share Box", 4, "Draw a box, and what is inside is shared as a picture"],
 }
 ## These lie on the page until they are put away.
 const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
 ## While one of these is on, the pen does something else.
 const MODES := ["laser", "tape", "pick", "gauge", "spot"]
 
-const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape"]
-const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge"]
+const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape", "snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend", "share", "share_box"]
+const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge", "snap", "multi", "fill_in", "auto_shape", "press_sw", "share", "share_box"]
 const NOTE_GROUPS := [
 	["Study", ["find", "words", "calc", "convert", "graph", "elements", "timer", "dice"]],
 	["Present & Review", ["laser", "spot", "tape"]],
+	["Switches", SWITCHES],
+	["Share", ["share", "share_box"]],
 	["Rulers & Measure", ["ruler", "triangle", "protractor", "compass", "curve", "gauge"]],
 ]
 const ART_GROUPS := [
 	["Art Studio", ["brushes", "layers", "pick", "reference", "sym", "guide"]],
+	["Switches", ["snap", "multi", "fill_in", "auto_shape", "press_sw"]],
+	["Share", ["share", "share_box"]],
 	["Rulers & Curves", ["ruler", "triangle", "protractor", "compass", "curve", "gauge"]],
 ]
 

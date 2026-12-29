@@ -442,7 +442,7 @@ static func draw_sample(ci: Control, r: Rect2, p: Dictionary, dark := false, pap
 			ci.draw_string(f, Vector2(r.get_center().x - tw * 0.5, r.get_center().y + (f.get_ascent(fs) - f.get_descent(fs)) * 0.5).round(), "Text", HORIZONTAL_ALIGNMENT_LEFT, -1, fs, col)
 		"eraser":
 			_stroke(ci, _wave(r, r.size.y * 0.2), 2.4, faint, false)
-			var er := clampf(float(st.get("eraser_radius_px", 14.0)), 2.0, r.size.y * 0.5)
+			var er := clampf(float(st.get("eraser_radius_px", 14.0)), 0.5, r.size.y * 0.5)
 			var c := r.get_center()
 			if bool(st.get("eraser_partial", true)):
 				ci.draw_circle(c, er, paper, true, -1.0, true)
@@ -710,7 +710,7 @@ static func _shape(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
 			var dy := (from.y - to.y) * 0.25
 			s.shape_control_points = PackedVector2Array([from - Vector2(0, dy), to + Vector2(0, dy)])
 			s.arrow_head_scale = float(st.get("arrow_head_scale", 1.0))
-			s.arrow_head_style = int(st.get("arrow_head_style", 0))
+			s.arrow_head_style = int(st.get("arrow_head_style", 0)) & 7
 		"curve":
 			s.shape_control_points = PackedVector2Array([Vector2(from.x, r.get_center().y + b.size.y * 0.3), Vector2(r.get_center().x, r.get_center().y - b.size.y * 0.5), Vector2(to.x, r.get_center().y + b.size.y * 0.3)])
 		"triangle":
@@ -723,7 +723,7 @@ static func _shape(ci: Control, r: Rect2, st: Dictionary, col: Color) -> void:
 			s.coord_tick_step = clampf(float(st.get("coord_tick_step", 24.0)), 8.0, 200.0)
 			s.coord_origin_frac = Stroke.default_coord_origin_frac(s.coord_axes_mode)
 			s.arrow_head_scale = float(st.get("arrow_head_scale", 1.0))
-			s.arrow_head_style = int(st.get("arrow_head_style", 0))
+			s.arrow_head_style = int(st.get("arrow_head_style", 0)) & 7
 		"grid":
 			s.grid_rows = clampi(int(st.get("grid_shape_rows", 3)), 1, 24)
 			s.grid_cols = clampi(int(st.get("grid_shape_cols", 3)), 1, 24)

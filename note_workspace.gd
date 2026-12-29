@@ -1682,25 +1682,60 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
-func _sync_ios_status_bar() -> void:
+var _bar_sent := ""                      # what the status bar was told last
+var _bar_tries := 0
+
+
+## The clock and battery at the top of the iPad: hidden in full screen, otherwise light or dark to suit
+## what is behind them. The windows of the system (keyboard, sharing, title bar) follow the app as well.
+func _sync_ios_status_bar(again := false) -> void:
 	if OS.get_name() != "iOS":
 		return
 	var fs_on := bool(workspace_settings.get("ios_fullscreen", true))
-	var pal := _get_active_theme_def()
-	var is_light_ui := bool(pal.get("is_light", false))
-	var dark_top := (not is_light_ui) if (tab_panel != null and tab_panel.visible) else bool(workspace_settings.get("dark_mode", false))
+	var dark_ui := not bool(_get_active_theme_def().get("is_light", false))
+	var dark_top := _top_is_dark()
+	var style := "" if bool(workspace_settings.get("ui_dark_auto", false)) else ("dark" if dark_ui else "light")
+	var want := "%s|%s|%s" % [fs_on, dark_top, style]
+	if want == _bar_sent and not again:
+		return
 	DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if fs_on else DisplayServer.WINDOW_MODE_WINDOWED)
-	IOSBridge.set_status_bar_hidden(fs_on, dark_top)
+	if IOSBridge.set_status_bar_hidden(fs_on, dark_top, style):
+		_bar_sent = want
+		_bar_tries = 0
+	elif _bar_tries < 12 and is_inside_tree():
+		# Right after the start the other side may not be listening yet.
+		_bar_tries += 1
+		get_tree().create_timer(0.4).timeout.connect(_sync_ios_status_bar.bind(true))
+	_pad_top_soon()
+
+
+# Whether what is behind the clock is dark
+func _top_is_dark() -> bool:
+	if notes_manager != null and notes_manager.visible or tab_panel != null and tab_panel.visible:
+		var pal := _get_active_theme_def()
+		var bg: Color = pal.get("tab_bg", pal.get("hud_bg", Color.BLACK))
+		return bg.get_luminance() < 0.5 if bg.a > 0.5 else not bool(pal.get("is_light", false))
+	var c := get_active_canvas()
+	if c == null:
+		return bool(workspace_settings.get("dark_mode", false))
+	var paper: Color = c._display_color(c.paper_color) if c.dark_mode else c.paper_color
+	return c.dark_mode or paper.get_luminance() < 0.5
+
+
+# The system reports the new free area a little later, and not always after the same time.
+func _pad_top_soon() -> void:
+	if not is_inside_tree():
+		return
+	for wait: float in [0.1, 0.35, 0.9]:
+		get_tree().create_timer(wait).timeout.connect(_update_safe_area_top_padding)
 
 
 func toggle_fullscreen() -> void:
 	if OS.get_name() == "iOS":
 		var next_fs := not bool(workspace_settings.get("ios_fullscreen", true))
 		workspace_settings["ios_fullscreen"] = next_fs
-		_sync_ios_status_bar()
+		_sync_ios_status_bar(true)
 		_update_safe_area_top_padding()
-		if is_inside_tree():
-			get_tree().create_timer(0.25).timeout.connect(_update_safe_area_top_padding)
 		_sync_toolbar()
 		_save_workspace()
 		return
@@ -2190,6 +2225,25 @@ func _drop_entry_to_local_path(raw_entry: String) -> String:
 func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Variant = null) -> void:
 	if files.is_empty():
 		return
+	# Folders, or many notes at once, go into the notes browser.
+	var many := PackedStringArray()
+	var folder_in := false
+	for raw_entry in files:
+		var lp := _drop_entry_to_local_path(raw_entry)
+		if DirAccess.dir_exists_absolute(lp):
+			folder_in = true
+			many.append(lp)
+		elif lp.get_extension().to_lower() == "np" or (lp.get_extension().to_lower() == "pdf" and notes_manager != null and notes_manager.visible):
+			many.append(lp)
+	if notes_manager != null and (folder_in or many.size() > 1):
+		import_many(many, notes_manager.selected_manager_notebook if notes_manager.visible else "")
+		var rest := PackedStringArray()
+		for raw_entry in files:
+			if not many.has(_drop_entry_to_local_path(raw_entry)):
+				rest.append(raw_entry)
+		files = rest
+		if files.is_empty():
+			return
 	var remaining := PackedStringArray()
 	var imported_single_np := false
 	var sticker_files := PackedStringArray()
@@ -2571,6 +2625,8 @@ func _notification(what: int) -> void:
 				webdav_sync.start_sync(false)
 	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		IOSBridge.on_app_resumed()
+		if what == NOTIFICATION_APPLICATION_RESUMED:
+			_sync_ios_status_bar.call_deferred(true)
 		_is_app_paused = false
 		_is_app_unfocused = false
 		_is_power_idle = false
@@ -2751,6 +2807,7 @@ func _setup_ui() -> void:
 	notes_manager.export_requested.connect(_ask_export)
 	notes_manager.versions_requested.connect(show_versions)
 	notes_manager.beside_requested.connect(open_beside)
+	notes_manager.visibility_changed.connect(_sync_ios_status_bar)
 	var clock := Timer.new()
 	clock.wait_time = 5.0
 	clock.autostart = true
@@ -2758,6 +2815,8 @@ func _setup_ui() -> void:
 	add_child(clock)
 	get_tree().create_timer(4.0).timeout.connect(_offer_tour)
 	notes_manager.zip_import_requested.connect(_import_notes_zip)
+	notes_manager.many_requested.connect(import_many)
+	notes_manager.settings_requested.connect(func(): open_settings_at("Notes Browser", ""))
 	add_child(notes_manager)
 
 	# --- Floating HUD Menus ---
@@ -4235,8 +4294,10 @@ func _get_popup_toolbar_config() -> Dictionary:
 		for id: String in ["formula", "markdown"]:
 			if not id in d["text"]:
 				d["text"].append(id)
+	if d.get("touch") is Array and int(d.get("text_v", 1)) < 4 and str(d["touch"]) == str(["copy", "cut", "delete", "paste"]):
+		d["touch"] = InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 	var cfg := {
-		"text_v": 3,
+		"text_v": 4,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -5276,9 +5337,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 				b_del_p.focus_mode = Control.FOCUS_NONE
 				b_del_p.tooltip_text = "Delete Preset"
 				var cap_pid := pid
-				b_del_p.pressed.connect(func():
-					_delete_tool_preset(cap_pid)
-				)
+				Sure.guard(b_del_p, func(): _delete_tool_preset(cap_pid))
 				row_p.add_child(b_del_p)
 				cat_flow.add_child(row_p)
 			var b_grp := Button.new()
@@ -5527,7 +5586,7 @@ func _rebuild_toolbar_edit_contents() -> void:
 			var b_srm := Button.new()
 			b_srm.text = "Remove"
 			b_srm.focus_mode = Control.FOCUS_NONE
-			b_srm.modulate = Color(1.0, 0.55, 0.55)
+			Sure.red(b_srm)
 			b_srm.add_theme_font_size_override("font_size", 10)
 			b_srm.pressed.connect(func():
 				_tb_editing_slot_idx = -1
@@ -7412,8 +7471,7 @@ func _setup_color_popup() -> void:
 	btn_color_remove.focus_mode = Control.FOCUS_NONE
 	btn_color_remove.add_theme_font_size_override("font_size", 13)
 	btn_color_remove.custom_minimum_size = Vector2(0, 32)
-	btn_color_remove.modulate = Color(1.0, 0.55, 0.55)
-	btn_color_remove.pressed.connect(_on_color_popup_remove)
+	Sure.guard(btn_color_remove, _on_color_popup_remove)
 	btn_row.add_child(btn_color_remove)
 
 	btn_add_color = Button.new()
@@ -7961,9 +8019,11 @@ func _sync_palette_to_canvases() -> void:
 
 const SETTINGS_ICONS := {
 	"Appearance": "color_swatch", "Paper": "layout_grid", "Pen & Eraser": "pen", "Touch": "finger_draw", "Selection & Layers": "lasso", "PDF & Images": "file_text",
-	"General": "panel_left", "Shortcuts": "keyboard", "Performance": "rotate_cw", "Sync & Storage": "cloud_sync",
+	"General": "panel_left", "Notes Browser": "library", "Shortcuts": "keyboard", "Performance": "rotate_cw", "Sync & Storage": "cloud_sync",
 	"Pen Input": "pen_dynamics", "Touch & Moving": "waves", "Tools & Editing": "toolbox", "Interface": "layout_grid", "Engine": "list"
 }
+## The headings in the list, above the page they come before
+const SETTINGS_GROUPS := {"Appearance": "Look", "Pen & Eraser": "Writing", "Selection & Layers": "Editing", "General": "App"}
 const SettingsPages := preload("res://settings_pages.gd")
 var _settings_pages: SettingsPages
 const OwnThemes := preload("res://own_themes.gd")
@@ -8021,6 +8081,20 @@ func _make_settings_dropdown(parent: VBoxContainer, title: String, start_open: b
 	return content
 
 
+func _settings_group_label(text: String) -> void:
+	var l := Label.new()
+	l.text = text
+	l.modulate.a = 0.55
+	l.set_meta("small", true)
+	l.add_theme_font_size_override("font_size", 12)
+	l.custom_minimum_size.y = 24
+	l.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+	var m := MarginContainer.new()
+	m.add_theme_constant_override("margin_left", 8)
+	m.add_child(l)
+	_settings_root_vbox.add_child(m)
+
+
 func _select_settings_page(idx: int, animate := false) -> void:
 	if idx < 0 or idx >= _dropdown_sections.size():
 		return
@@ -8037,6 +8111,7 @@ func _select_settings_page(idx: int, animate := false) -> void:
 	_detach_collapsed_settings_sections()
 	_style_settings_list()
 	_settings_page_title.text = _dropdown_sections[idx]["title"]
+	_sync_fold_all()
 	if changed or animate:
 		_settings_scroll.scroll_vertical = 0
 	if _settings_narrow and animate:
@@ -8047,6 +8122,28 @@ func _select_settings_page(idx: int, animate := false) -> void:
 
 
 var _adv_header: Button
+var _fold_all: Button                    # opens or folds every group on the page
+
+
+func _sync_fold_all() -> void:
+	if _fold_all == null or _settings_current < 0:
+		return
+	var cards := _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
+	_fold_all.visible = cards.size() > 2
+	_fold_all.text = "Open All" if cards.any(func(k: Control) -> bool: return k.folded) else "Fold All"
+
+
+## Opens the settings at one group of a page.
+func open_settings_at(page: String, group := "") -> void:
+	_hide_all_popups()
+	_toggle_settings_popup()
+	for i in _dropdown_sections.size():
+		if _dropdown_sections[i]["title"] != page:
+			continue
+		_select_settings_page(i, true)
+		for k: Control in _settings_pages.cards_of(_dropdown_sections[i]["content"]):
+			if k.title == group:
+				_show_setting(_dropdown_sections[i], k.box.get_child(0))
 
 
 func _fold_advanced() -> void:
@@ -8393,6 +8490,13 @@ func _show_setting(sec: Dictionary, row: Control) -> void:
 	await get_tree().process_frame
 	if not is_instance_valid(row) or not row.is_inside_tree():
 		return
+	var up: Node = row
+	while up != null and not up.has_meta("card"):
+		up = up.get_parent()
+	if up != null and up.folded:
+		up.folded = false
+		_sync_fold_all()
+		await get_tree().process_frame
 	# A page that was just put in place needs a moment until its full height is known.
 	for i in 6:
 		var y := row.global_position.y - _settings_page.global_position.y
@@ -8527,8 +8631,24 @@ func _setup_settings_popup() -> void:
 	right.add_theme_constant_override("separation", 6)
 	_settings_panes.add_child(right)
 	_settings_page_title = Label.new()
-	_settings_page_title.add_theme_font_size_override("font_size", 15)
-	right.add_child(_settings_page_title)
+	_settings_page_title.add_theme_font_size_override("font_size", 17)
+	_settings_page_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var page_head := HBoxContainer.new()
+	page_head.add_child(_settings_page_title)
+	right.add_child(page_head)
+	_fold_all = Button.new()
+	_fold_all.flat = true
+	_fold_all.focus_mode = Control.FOCUS_NONE
+	_fold_all.add_theme_font_size_override("font_size", 13)
+	_fold_all.modulate.a = 0.75
+	_fold_all.pressed.connect(func():
+		var cards := _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
+		var open: bool = cards.any(func(k: Control) -> bool: return k.folded)
+		for k: Control in cards:
+			k.folded = not open
+			k.folded_changed.emit()
+	)
+	page_head.add_child(_fold_all)
 	_settings_scroll = ScrollContainer.new()
 	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_settings_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -8540,7 +8660,12 @@ func _setup_settings_popup() -> void:
 	_settings_scroll.add_child(_settings_page)
 
 	_settings_pages = SettingsPages.new()
-	_settings_pages.setup(self, func(title: String) -> VBoxContainer: return _make_settings_dropdown(_settings_root_vbox, title))
+	_settings_pages.folds = true
+	_settings_pages.setup(self, func(title: String) -> VBoxContainer:
+		if SETTINGS_GROUPS.has(title):
+			_settings_group_label(SETTINGS_GROUPS[title])
+		return _make_settings_dropdown(_settings_root_vbox, title)
+	)
 
 	# Sync, backup and storage
 	var sec_sync := _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (WebDAV)")
@@ -8701,6 +8826,7 @@ func _setup_settings_popup() -> void:
 	sec_backup.add_child(lbl_backup_status)
 
 	_settings_pages.add_storage(_dropdown_sections[-1]["content"])
+	_settings_pages._fold_page("Sync & Storage", _dropdown_sections[-1]["content"])
 	_settings_root_vbox.add_child(HSeparator.new())
 	_adv_header = Button.new()
 	_adv_header.flat = true
@@ -8725,7 +8851,7 @@ func _setup_settings_popup() -> void:
 	b_export_pdf.flat = true
 	b_export_pdf.add_theme_font_size_override("font_size", 15)
 	b_export_pdf.pressed.connect(_open_export_pdf_popup)
-	_settings_root_vbox.add_child(HSeparator.new())
+	_settings_group_label("This Note")
 	_settings_root_vbox.add_child(b_export_pdf)
 	for e: Array in [["image", "Export as Picture...", ask_picture], ["history", "Older Versions...", func(): show_versions(get_active_canvas().current_notebook, get_active_canvas().current_note)]]:
 		var eb := Button.new()
@@ -9787,6 +9913,7 @@ func restyle_look() -> void:
 func _apply_ui_theme_and_icons() -> void:
 	if _is_initializing:
 		return
+	_sync_ios_status_bar.call_deferred()
 	# Tabs may be higher in another theme. Open windows stay open then.
 	_ui_scale_apply_msec = Time.get_ticks_msec()
 	var pal := _get_active_theme_def()
@@ -10405,7 +10532,9 @@ func _fit_new() -> void:
 # Many labels and rows have a size of their own. These follow the settings for text and spacing too.
 func _fit(c: Control) -> void:
 	_fit_one(c, "font_size", Tuning.ui_text, true)
-	if c is Container:
+	if c.has_meta("btn_row"):
+		Tuning.btn_row(c)
+	elif c is Container:
 		for k: String in ["separation", "h_separation", "v_separation"]:
 			_fit_one(c, k, Tuning.ui_gap, false)
 
@@ -12126,6 +12255,11 @@ func _on_tool_panel_action(id: String) -> void:
 			if _assist != null:
 				_assist.notify_user("Replaced with " + final_name)
 		"shape": _set_shape_mode(c, arg)
+		"tool": toggle_tool_window(arg)
+		"eraser_on":
+			_settings_pages._set_tune("eraser_on_page", float(arg))
+			_settings_pages.sync()
+			c.overlay.queue_redraw()
 		"slot_add": _add_shape_slot()
 		"slot_remove": _remove_shape_slot()
 		"subtool": _select_subtool(arg)
@@ -12526,7 +12660,7 @@ func _get_active_preset_group(c: InkCanvas) -> String:
 
 func _get_tool_size_spec(c: InkCanvas) -> Dictionary:
 	if c.current_tool == InkCanvas.Tool.ERASER:
-		return {"label": "Eraser", "min": 4.0, "max": 60.0, "step": 1.0}
+		return {"label": "Eraser", "min": 0.5, "max": 100.0, "step": 0.5}
 	elif c.current_tool == InkCanvas.Tool.HULL_HIGHLIGHTER:
 		return {"label": "Radius", "min": 0.0, "max": 50.0, "step": 0.5}
 	elif c._is_highlighter_tool():
@@ -13373,11 +13507,16 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	c.popup_toolbar_edit_requested.connect(_on_canvas_popup_toolbar_edit_requested)
 	c.popup_toolbar_items_changed.connect(_on_canvas_popup_toolbar_items_changed)
 	c.save_sticker_requested.connect(_save_selection_as_sticker)
+	c.share_requested.connect(share_picture)
+	c.link_followed.connect(func(was: Vector2, z: float):
+		_assist.notify_user("Followed a link", "Back", func(): c.animate_view_to(was, z), false, 8.0)
+	)
 	c.brush_shape_requested.connect(_use_selection_as_brush)
 	c.shortcut_action.connect(func(id: String): _on_shortcut_action(id, c))
 	c.layer_blocked.connect(func(msg: String): if _assist != null: _assist.notify_user(msg))
 	c.color_picked.connect(func(col: Color): _on_color_picked(col, c))
 	c.insert_requested.connect(_on_insert_requested)
+	_give_page_menu(c)
 	c.stamp_placed.connect(func(at: Vector2): _on_stamp_placed(at, c))
 	c.send_to_formula_sheet_requested.connect(_on_canvas_send_to_formula_sheet_requested)
 	c.drag_duplicate_moved_global.connect(_on_drag_duplicate_moved_global)
@@ -14308,6 +14447,7 @@ func open_beside(folder: String, title: String) -> void:
 const StudyLog := preload("res://study_log.gd")
 const Tour := preload("res://tour.gd")
 var _touched_msec := -1000000
+const Sure := preload("res://sure.gd")
 
 
 func _note_time() -> void:
@@ -14404,12 +14544,29 @@ func _on_new_note_from_manager(nb: String, title: String) -> void:
 	_activate_tab(idx)
 
 
-func _import_bulk_np_archive(parent_folder: String, np_path: String) -> void:
+const NpImporter := preload("res://np_importer.gd")
+
+
+## Several files or whole folders at once. Folders stay folders.
+func import_many(paths: PackedStringArray, parent := "") -> void:
+	_busy_begin("Reading files")
+	var zip := OS.get_cache_dir().path_join("_many_%d.zip" % Time.get_ticks_usec())
+	var n: int = await NpImporter.pack(paths, zip, busy.tick)
+	busy.finish()
+	if n > 0:
+		var one := paths.size() == 1
+		await _import_bulk_np_archive(parent, zip, paths[0].trim_suffix("/").get_file() if one else "", one)
+	else:
+		notes_manager.show_status_message("No notes or PDFs found", true)
+	DirAccess.remove_absolute(zip)
+
+
+func _import_bulk_np_archive(parent_folder: String, np_path: String, title := "", own_folder := true) -> void:
 	if notes_manager == null:
 		return
 	var np_imp = _get_np_importer_script()
 	_busy_begin("Importing notes")
-	var res: Dictionary = await np_imp.import_bulk_np(notes_manager, np_path, parent_folder, true, busy.tick)
+	var res: Dictionary = await np_imp.import_bulk_np(notes_manager, np_path, parent_folder, own_folder, busy.tick, title)
 	busy.finish()
 	if not bool(res.get("ok", false)):
 		return
@@ -14419,6 +14576,9 @@ func _import_bulk_np_archive(parent_folder: String, np_path: String) -> void:
 	notes_manager.refresh_dialog()
 	if not notes_manager.visible:
 		notes_manager.open_manager()
+	if root_folder != "":
+		notes_manager._open_folder(root_folder)
+		notes_manager.offer_folders(root_folder)
 
 
 func _import_np_as_new_note(np_path: String) -> void:
@@ -14540,10 +14700,35 @@ var _insert_at: Variant = null       # where the next picked image goes; null is
 
 
 func _on_insert_requested(kind: String, at: Vector2) -> void:
-	if kind == "image":
-		_open_insert_image_dialog(at)
-	else:
-		_open_stamp_popup(at)
+	match kind:
+		"image": _open_insert_image_dialog(at)
+		"sticker": _open_stamp_popup(at)
+		"edit_menu": open_settings_at("Touch", "What the Menu Offers")
+		_:
+			var c := get_active_canvas()
+			if c != null:
+				_run_gesture(kind, c, c.to_screen(at))
+
+
+## What touching and holding the page offers. Everything the quick menu knows can be in there.
+func page_menu() -> Array:
+	var v: Variant = workspace_settings.get("page_menu")
+	return v if v is Array else ["paste", "paste_sys", "words", "image", "sticker", "all"]
+
+
+func set_page_menu(list: Array) -> void:
+	workspace_settings["page_menu"] = list
+	for c in canvases:
+		if c != null:
+			_give_page_menu(c)
+	_save_aids_later()
+
+
+func _give_page_menu(c: InkCanvas) -> void:
+	c.page_menu_items.assign(page_menu())
+	if c.page_menu_names.is_empty():
+		for e: Array in QUICK_ACTIONS:
+			c.page_menu_names[e[0]] = [e[1], e[2]]
 
 
 func _open_insert_image_dialog(at: Variant = null) -> void:
@@ -15306,7 +15491,7 @@ func _watch_loading() -> void:
 	if on:
 		busy.pal = _get_active_theme_def()
 		busy.place_ring(Vector2(14, size.y - 48.0))
-	busy.set_loading(on, text)
+	busy.set_loading(on and Tuning.load_mark > 0.5, text)
 
 
 func _export_open_pdf(c: InkCanvas, path: String) -> Dictionary:
@@ -15562,6 +15747,9 @@ static func _clear_dir(path: String) -> void:
 
 func _import_notes_zip(path: String, parent: String, title: String) -> void:
 	if not NoteExport.is_notes_zip(path):
+		if NpImporter.holds_files(path):
+			_import_bulk_np_archive(parent, path, title)
+			return
 		notes_manager.show_status_message("No InkNotes notes in this ZIP", true)
 		return
 	_busy_begin("Importing notes")
@@ -16624,6 +16812,21 @@ func _tool_window_on(id: String) -> bool:
 		return _find_bar != null and _find_bar.visible
 	if id == "words":
 		return c != null and c.text_pick.on
+	if id in ToolBox.SWITCHES:
+		if c == null:
+			return false
+		match id:
+			"snap": return Tuning.snap_on > 0.5
+			"multi": return c.selection_add
+			"fill_in": return c.shape_fill_enabled if c.current_tool == InkCanvas.Tool.LINE else c.pen_fill_enabled
+			"auto_shape": return c.hold_shape_enabled
+			"press_sw": return c.use_pressure
+			"arrow_ends": return c.arrow_head_style & 4 != 0
+			"arrow_bend": return c.arrow_head_style & 8 != 0
+	if id == "share":
+		return false
+	if id == "share_box":
+		return c != null and c.shot_shares
 	if id in ToolBox.MODES:
 		return c != null and c.aids.special == id
 	if id in ToolBox.LYING:
@@ -16682,6 +16885,26 @@ func toggle_tool_window(id: String) -> void:
 		_toggle_layers_popup()
 		_sync_toolbar()
 		return
+	if id in ToolBox.SWITCHES:
+		_flip_switch(id, c)
+		return
+	if id == "share":
+		_hide_all_popups()
+		if c._has_selection():
+			share_picture("selection", Rect2())
+		else:
+			_assist.notify_user("Select something first")
+		return
+	if id == "share_box":
+		_hide_all_popups()
+		if c.shot_shares:
+			c._set_tool(_share_back)
+		else:
+			_share_back = c.current_tool
+			c._set_tool(InkCanvas.Tool.SCREENSHOT)
+			c.shot_shares = true
+		_sync_toolbar()
+		return
 	_hide_all_popups()
 	if id in ToolBox.LYING:
 		PageAids.cfg[id] = not bool(PageAids.value(id))
@@ -16718,10 +16941,46 @@ func toggle_tool_window(id: String) -> void:
 	_open_tool_window(id)
 
 
+var _share_back := InkCanvas.Tool.PEN   # the tool in use before the share box
+
+
+func _flip_switch(id: String, c: InkCanvas) -> void:
+	var on := not _tool_window_on(id)
+	match id:
+		"snap":
+			_settings_pages._set_tune("snap_on", 1.0 if on else 0.0)
+			_settings_pages.sync()
+		"multi": c.selection_add = on
+		"fill_in": _on_tool_setting("shape_fill_enabled" if c.current_tool == InkCanvas.Tool.LINE else "pen_fill_enabled", on)
+		"auto_shape": _on_tool_setting("hold_shape_enabled", on)
+		"press_sw": _on_tool_setting("use_pressure", on)
+		"arrow_ends": _on_tool_setting("arrow_head_style", c.arrow_head_style ^ 4)
+		"arrow_bend": _on_tool_setting("arrow_head_style", c.arrow_head_style ^ 8)
+	if on and id in ["arrow_ends", "arrow_bend"]:
+		_activate_tool_id(c, "shape_arrow")
+	c._update_selection_menu()
+	_sync_windows()
+	_sync_toolbar()
+	if _toolbox != null and _toolbox.visible:
+		_toolbox.build()
+
+
+## Hands a part of the page to other apps as a picture.
+func share_picture(what: String, area: Rect2) -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	var opts := {"format": "png", "part": what, "area": area, "background": what == "area" or Tuning.share_paper > 0.5, "light": Tuning.share_light > 0.5, "scale": Tuning.share_scale, "pack": false, "mode": "auto"}
+	await _run_export([[c.current_notebook, c.current_note]], opts, c.current_note, "", c)
+	if what == "area" and c.current_tool == InkCanvas.Tool.SCREENSHOT:
+		c._set_tool(_share_back)
+		_sync_toolbar()
+
+
 ## The window of a tool, without switching it off when it is on already.
 func open_tool_settings(id: String) -> void:
 	_hide_all_popups()
-	if id in ["pick", "toolbox"]:
+	if id in ["pick", "toolbox", "share", "share_box"] or id in ToolBox.SWITCHES and id != "snap":
 		return
 	if id in ["find", "words"]:
 		if not _tool_window_on(id):

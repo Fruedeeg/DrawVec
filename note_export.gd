@@ -378,6 +378,8 @@ func make_pictures(from: InkCanvas, part: String, opts: Dictionary, dir: String)
 			r = r.merge(it.bounds if it is Stroke else it.get_bounds())
 		_canvas._invalidate_render_batches()
 		po["areas"] = [r.grow(6.0)]
+	elif part == "area":
+		po["areas"] = [opts["area"]]
 	elif part == "view":
 		po["areas"] = [Rect2(from.origin, from.size / from.zoom)]
 	elif part == "page":

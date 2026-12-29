@@ -3,6 +3,8 @@ extends Control
 ## bar (and a way out); things that load by themselves get a small turning ring in the corner.
 ## Both appear only when it takes noticeably long.
 
+const Tuning := preload("res://tuning.gd")
+
 const DELAY := 0.25              # shorter jobs come and go without a card
 const RING_DELAY := 0.45
 
@@ -203,14 +205,28 @@ func place_ring(at: Vector2) -> void:
 func _draw_ring() -> void:
 	var acc := Color(pal.get("accent", Color(0.42, 0.68, 1.0)), 1.0)
 	var txt: Color = pal.get("text", Color.WHITE)
+	var kind := roundi(Tuning.load_mark)
+	# It comes slowly, so short waits show nothing at all.
+	var a := clampf((Time.get_ticks_msec() - _ring_since - RING_DELAY * 1000.0) / 500.0, 0.0, 1.0)
+	if kind == 2:
+		var w := get_parent_area_size().x
+		var at := fposmod(_spin / TAU + 0.0001 * Time.get_ticks_msec(), 1.0)
+		var y := 48.0 - 1.0
+		_ring.draw_rect(Rect2(-14.0 + (w + w * 0.2) * at - w * 0.2, y - 1.0, w * 0.2, 2.0), Color(acc, 0.55 * a))
+		return
+	if kind < 3:
+		var ink := Color(0.5, 0.52, 0.56)
+		_ring.draw_arc(Vector2(8, 26), 6.0, 0, TAU, 24, Color(ink, 0.16 * a), 1.6, true)
+		_ring.draw_arc(Vector2(8, 26), 6.0, _spin, _spin + 1.7, 12, Color(ink, 0.6 * a), 1.6, true)
+		return
 	var f := get_theme_font("font", "Label")
 	var tw := f.get_string_size(_ring_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x if _ring_text != "" else 0.0
 	var w := 34.0 + (tw + 10.0 if tw > 0.0 else 0.0)
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
-	sb.bg_color = Color(pal.get("hud_bg", Color(0.12, 0.14, 0.18)), 0.92)
+	sb.bg_color = Color(pal.get("hud_bg", Color(0.12, 0.14, 0.18)), 0.8 * a)
 	sb.set_corner_radius_all(17)
 	_ring.draw_style_box(sb, Rect2(0, 0, w, 34))
-	_ring.draw_arc(Vector2(17, 17), 8.5, 0, TAU, 28, Color(txt, 0.18), 2.4, true)
-	_ring.draw_arc(Vector2(17, 17), 8.5, _spin, _spin + 1.9, 14, acc, 2.4, true)
+	_ring.draw_arc(Vector2(17, 17), 7.5, 0, TAU, 28, Color(txt, 0.16 * a), 2.0, true)
+	_ring.draw_arc(Vector2(17, 17), 7.5, _spin, _spin + 1.9, 14, Color(acc, 0.8 * a), 2.0, true)
 	if tw > 0.0:
-		_ring.draw_string(f, Vector2(33, 22), _ring_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt)
+		_ring.draw_string(f, Vector2(33, 22), _ring_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(txt, 0.75 * a))

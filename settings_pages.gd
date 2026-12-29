@@ -23,7 +23,7 @@ var _storage: Label
 
 func setup(workspace: Control, page: Callable) -> void:
 	ws = workspace
-	for e in [["Appearance", _appearance], ["Paper", _paper], ["Pen & Eraser", _pens], ["Touch", _writing], ["Selection & Layers", _selecting], ["PDF & Images", _pdf], ["General", _general], ["Shortcuts", _shortcuts], ["Performance", _performance]]:
+	for e in [["Appearance", _appearance], ["Paper", _paper], ["Pen & Eraser", _pens], ["Touch", _writing], ["Selection & Layers", _selecting], ["PDF & Images", _pdf], ["General", _general], ["Notes Browser", _browser], ["Shortcuts", _shortcuts], ["Performance", _performance]]:
 		_todo[e[0]] = [e[1], page.call(e[0])]
 
 
@@ -38,6 +38,7 @@ func ensure(title: String) -> void:
 	_todo.erase(title)
 	(t[0] as Callable).call(t[1])
 	ws._touch_size_settings(t[1])
+	_fold_page(title, t[1])
 	sync()
 
 
@@ -64,17 +65,44 @@ func _v(key: String, def: Variant) -> Variant:
 
 # ---------------------------------------------------------------- Building blocks
 
+const FoldCard := preload("res://fold_card.gd")
+var folds := false                       # groups can be folded, as in the settings window
+var _page_now := ""
+
+
+func cards_of(content: Node) -> Array:
+	return content.get_children().filter(func(n: Node) -> bool: return n is FoldCard and n.folds)
+
+
+# On a page with many groups only the first is open, until someone opens others.
+func _fold_page(title: String, content: Node) -> void:
+	var all := cards_of(content)
+	var kept: Dictionary = ws.workspace_settings.get("open_cards", {})
+	for i in all.size():
+		var k: String = title + "/" + all[i].title
+		all[i].folded = not bool(kept.get(k, i == 0 or all.size() <= 2))
+		all[i].folded_changed.connect(keep_fold.bind(k, all[i]))
+
+
+func keep_fold(k: String, card_: Control) -> void:
+	var kept: Dictionary = ws.workspace_settings.get_or_add("open_cards", {})
+	kept[k] = not card_.folded
+	ws._save_aids_later()
+	ws._sync_fold_all()
+
+
 # A titled group of settings on a surface of its own.
 func card(page: VBoxContainer, title: String) -> VBoxContainer:
-	var pc := PanelContainer.new()
+	var pc := FoldCard.new()
 	pc.set_meta("card", true)
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	sb.content_margin_left = 12
 	sb.content_margin_right = 12
 	sb.content_margin_top = 7
 	sb.content_margin_bottom = 7
-	pc.add_theme_stylebox_override("panel", sb)
+	pc.setup(title, sb, folds)
 	_sync.append(func():
+		pc.queue_redraw()
 		var pal: Dictionary = ws._get_active_theme_def()
 		sb.bg_color = pal.get("group_bg", Color(0, 0, 0, 0.17))
 		sb.set_corner_radius_all(int(pal.get("card_radius", 10)))
@@ -83,11 +111,9 @@ func card(page: VBoxContainer, title: String) -> VBoxContainer:
 		sb.border_color = Color(pal["border"], 0.35)
 	)
 	page.add_child(pc)
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 4)
-	pc.add_child(v)
+	var v: VBoxContainer = pc.box
 	v.set_meta("title", title)
-	if title != "":
+	if title != "" and not folds:
 		var l := Label.new()
 		l.text = title
 		l.modulate.a = 0.62
@@ -169,7 +195,7 @@ func _usual_of(key: String, or_else := NAN) -> float:
 
 func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on_set: Callable) -> HBoxContainer:
 	var h := HBoxContainer.new()
-	h.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(h)
 	box.add_child(h)
 	if text != "":
 		var l := Label.new()
@@ -740,6 +766,80 @@ func _picker(now: Callable, on_set: Callable) -> ColorPickerButton:
 	return b
 
 
+## Used here and in the window of the tool
+func snap_rows(at: VBoxContainer) -> void:
+	tune(at, "snap_on")
+	_only_if(at, func():
+		for k: String in ["snap_things", "snap_pages", "shape_snap", "move_snap", "snap_turn", "snap_px"]:
+			tune(at, k)
+	, func() -> bool: return Tuning.snap_on > 0.5)
+
+
+# What can be picked up with a finger, and what the menus offer when it stays down
+func _finger_cards(p: VBoxContainer) -> void:
+	var f := card(p, "A Finger Tap Selects")
+	for k: String in ["tap_shapes", "tap_images", "tap_marks", "tap_texts", "tap_strokes"]:
+		tune(f, k)
+	hint(f, "While the pen or another tool is in use. The lasso always picks up everything.")
+	var m := card(p, "What the Menu Offers")
+	hint(m, "Touch and hold the page with nothing selected.")
+	var list := VBoxContainer.new()
+	list.add_theme_constant_override("separation", 2)
+	m.add_child(list)
+	var add := OptionButton.new()
+	add.focus_mode = Control.FOCUS_NONE
+	var own_names := {"paste": "Paste", "paste_sys": "Paste from Clipboard", "words": "Select Text", "image": "Insert Image", "sticker": "Stickers", "all": "Select All"}
+	var fill := [Callable()]
+	fill[0] = func():
+		for ch in list.get_children():
+			list.remove_child(ch)
+			ch.queue_free()
+		var now: Array = ws.page_menu()
+		var names := own_names.duplicate()
+		for e: Array in ws.QUICK_ACTIONS:
+			if not names.has(e[0]) and e[0] != "select_all":
+				names[e[0]] = e[2]
+		for i in now.size():
+			if not names.has(now[i]):
+				continue
+			var r := row(list, names[now[i]])
+			for d: Array in [["arrow_up", -1, "Move Up"], ["arrow_down", 1, "Move Down"], ["close", 0, "Remove"]]:
+				var b := button(r, "", func():
+					var l: Array = ws.page_menu().duplicate()
+					var it: Variant = l[i]
+					l.remove_at(i)
+					if d[1] != 0:
+						l.insert(clampi(i + d[1], 0, l.size()), it)
+					ws.set_page_menu(l)
+					fill[0].call()
+				, d[0])
+				b.size_flags_horizontal = Control.SIZE_SHRINK_END
+				b.tooltip_text = d[2]
+				b.disabled = d[1] == -1 and i == 0 or d[1] == 1 and i == now.size() - 1
+			ws._touch_size_settings(r)
+		add.clear()
+		add.add_item("Add...")
+		for id: String in names:
+			if not id in now:
+				add.add_item(names[id])
+				add.set_item_metadata(add.item_count - 1, id)
+		add.select(0)
+	add.item_selected.connect(func(i: int):
+		if i > 0:
+			ws.set_page_menu(ws.page_menu() + [add.get_item_metadata(i)])
+			fill[0].call()
+	)
+	m.add_child(add)
+	button(m, "Reset", func():
+		ws.set_page_menu(["paste", "paste_sys", "words", "image", "sticker", "all"])
+		fill[0].call()
+	)
+	fill[0].call()
+	var sm := card(p, "Menu of a Selection")
+	tune(sm, "hold_list")
+	hint(sm, "Touch and hold a selection. What it offers can be changed under Appearance > Edit Toolbar > Touch.")
+
+
 func _writing(p: VBoxContainer) -> void:
 	var h := card(p, "Hand & Pencil")
 	segment(h, "Writing Hand", [["left", "Left"], ["right", "Right"]], func() -> String: return str(_v("writing_hand", "right")), func(v: String): put("writing_hand", v))
@@ -799,6 +899,7 @@ func _writing(p: VBoxContainer) -> void:
 					break
 	)
 	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v, _usual_of("touch_hold_menu_delay"))
+	_finger_cards(p)
 	tune(g, "zoom_lock")
 	key_toggle(g, "Momentum Scrolling", "pan_inertia_enabled", true)
 	key_toggle(g, "Lock Scroll Direction", "vertical_scroll_lock_enabled", true, "Vertical swipes don't drift sideways")
@@ -847,9 +948,17 @@ func _selecting(p: VBoxContainer) -> void:
 	tune(sl, "sel_popup")
 	key_toggle(sl, "Fill Selection Box", "selection_fill_enabled", false)
 	tune(sl, "lasso_inside")
-	tune(sl, "move_snap")
-	tune(sl, "shape_snap")
+	var sp := card(p, "Snapping")
+	snap_rows(sp)
+	hint(sp, "Also a button: All Tools > Switches.")
+	var sh := card(p, "Sharing as a Picture")
+	for k: String in ["share_paper", "share_light", "share_scale"]:
+		tune(sh, k)
+	hint(sh, "Share and Share Box are under All Tools. The menu of a selection can have the button too.")
 
+	var sn := card(p, "Snapshot")
+	tune(sn, "snap_more")
+	_only_if(sn, func(): tune(sn, "snap_room"), func() -> bool: return Tuning.snap_more > 0.5)
 	var md := card(p, "Markdown and Formulas")
 	tune(md, "md_paste")
 	tune(md, "md_type")
@@ -981,6 +1090,7 @@ func _pdf(p: VBoxContainer) -> void:
 	, func() -> bool: return Tuning.pn_place > 0.5)
 
 	var tx := card(p, "Text in PDFs")
+	tune(tx, "pdf_links")
 	tune(tx, "lasso_text")
 	tune(tx, "hl_text")
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
@@ -1013,6 +1123,31 @@ func _set_margin(what: String, v: Variant) -> void:
 	c.margins_changed()
 
 
+const NB_KEYS := ["nb_start", "nb_side", "nb_recent", "nb_size", "nb_shape", "nb_info", "nb_lines", "nb_folders", "nb_inside", "nb_pins", "nb_months", "nb_group"]
+
+
+func _browser(p: VBoxContainer) -> void:
+	var a := card(p, "Opening")
+	pick(a, "nb_start")
+	tune(a, "nb_side")
+	tune(a, "nb_recent")
+	var l := card(p, "List")
+	segment(l, "Show as", [["large", "Large"], ["small", "Small"], ["list", "List"]], func() -> String: return ws.notes_manager._get_layout(), func(v: String): ws.notes_manager._set_layout(v))
+	tune(l, "nb_size")
+	tune(l, "nb_shape")
+	tune(l, "nb_info")
+	tune(l, "nb_lines")
+	var o := card(p, "Order")
+	choice(o, "Sort by", ws.notes_manager.SORTS.map(func(e: Array) -> Array: return [e[0], e[1]]), func() -> String: return ws.notes_manager.get_sort_mode(), func(v: String): ws.notes_manager.set_sort_mode(v))
+	tune(o, "nb_pins")
+	tune(o, "nb_months")
+	var f := card(p, "Folders")
+	tune(f, "nb_folders")
+	tune(f, "nb_inside")
+	tune(f, "nb_group")
+	_reset_row(p, NB_KEYS)
+
+
 func _general(p: VBoxContainer) -> void:
 	var s := card(p, "Startup & Saving")
 	segment(s, "Start With", [["last", "Last Notes"], ["browser", "All Notes"], ["new", "New Note"]], func() -> String: return str(_v("startup", "last")), func(v: String): ws.workspace_settings["startup"] = v)
@@ -1032,8 +1167,14 @@ func _general(p: VBoxContainer) -> void:
 	button(hp, "Show the Short Tour", func(): ws.show_tour(), "book_open")
 	own_toggle(hp, "Count Time per Note", "time_log", true, "Shown in the Timer. Stays on this device")
 
+	var dl := card(p, "Deleting")
+	tune(dl, "ask_delete")
+
 	var pg := card(p, "On the Page")
 	tune(pg, "back_button")
+	pick(pg, "load_mark")
+	tune(pg, "timer_shown")
+	_only_if(pg, func(): tune(pg, "timer_size"), func() -> bool: return Tuning.timer_shown > 0.5)
 	toggle(pg, "Show Zoom Level", func() -> bool: return bool(_v("show_zoom", false)), func(on: bool):
 		ws.workspace_settings["show_zoom"] = on
 		ws._assist.zoom_shown = on
@@ -1092,7 +1233,8 @@ func _profiles(p: VBoxContainer) -> void:
 				ws._assist.notify_user("Saved")], ["Export", func(): ws.export_profile(n)]]:
 				var b := button(r, e[0], e[1])
 				b.size_flags_horizontal = Control.SIZE_SHRINK_END
-			var x := button(r, "", func(): ws.delete_profile(n), "trash")
+			var x := button(r, "", func(): pass, "trash")
+			preload("res://sure.gd").guard(x, func(): ws.delete_profile(n))
 			x.size_flags_horizontal = Control.SIZE_SHRINK_END
 			x.tooltip_text = "Delete"
 			ws._touch_size_settings(r)
@@ -1330,7 +1472,9 @@ func tune(box: VBoxContainer, key: String, least := NAN, home := NAN) -> void:
 # What only matters while sliders are fields.
 func _field_ways(box: VBoxContainer) -> void:
 	for k: String in ["slider_jump", "slider_type", "slider_arrows", "slider_bar"] + (["slider_hide"] if _desktop() else []):
-		_only_if(box, func(): tune(box, k), func() -> bool: return Tuning.slider_field > 0.5)
+		_only_if(box, func(): (pick if k == "slider_arrows" else tune).call(box, k), func() -> bool: return Tuning.slider_field > 0.5)
+		if k == "slider_arrows":
+			_only_if(box, func(): tune(box, "slider_signs"), func() -> bool: return Tuning.slider_field > 0.5 and Tuning.slider_arrows > 0.5)
 
 
 # A choice from tuning.gd as a list to open, for those with many options.
@@ -1362,6 +1506,8 @@ func _set_tune(key: String, v: float) -> void:
 			ws.restyle_sliders()
 			sync()
 		, 0.05)
+	elif key.begins_with("nb_"):
+		ws.notes_manager.look_changed()
 	elif key.get_slice("_", 0) in ["ui", "toggle", "field", "sl", "sb", "row"]:
 		_later("look", ws.restyle_look, 0.05)
 	elif key.begins_with("quick_") and ws._quick_menu != null:
@@ -1525,9 +1671,9 @@ func _adv_tools(p: VBoxContainer) -> void:
 	own_toggle(d, "Ink", "select_strokes", true)
 	own_toggle(d, "Images", "select_images", true)
 	var d_pdf := own_toggle(d, "PDF Pages", "select_pdfs", true)
-	tunes(p, "Shapes and Rulers", ["snap_deg", "ruler_h", "ruler_near"])
+	tunes(p, "Shapes and Rulers", ["snap_deg", "line_bend", "ruler_h", "ruler_near"])
 	var e := card(p, "Eraser")
-	own(e, "Size", "eraser_radius_px", 14.0, 4.0, 60.0, 1.0, _px)
+	own(e, "Size", "eraser_radius_px", 14.0, 0.5, 100.0, 0.5, _px)
 	var e_hl := own_toggle(e, "Highlights Too", "eraser_affects_highlighters", true)
 	own_toggle(e, "Only What It Touches", "eraser_partial", true, "Off, whole strokes go")
 	own_toggle(e, "Pen's Eraser End Takes Whole Strokes", "pen_inverted_uses_whole_stroke", true)
@@ -1542,7 +1688,7 @@ func _adv_tools(p: VBoxContainer) -> void:
 	tunes(p, "Undo, Images and Trash", ["undo_steps", "image_max", "trash_keep"])
 	tunes(p, "Older Versions", ["version_keep", "version_min"])
 	tunes(p, "Autosave", ["save_rest", "save_gap"])
-	_reset_row(p, ["nudge", "nudge_big", "copy_shift", "handle_size", "snap_deg", "ruler_h", "ruler_near", "scribble_tight", "layers_fade", "undo_steps", "image_max", "trash_keep", "version_keep", "version_min", "save_rest", "save_gap"],
+	_reset_row(p, ["nudge", "nudge_big", "copy_shift", "handle_size", "snap_deg", "line_bend", "ruler_h", "ruler_near", "scribble_tight", "layers_fade", "undo_steps", "image_max", "trash_keep", "version_keep", "version_min", "save_rest", "save_gap"],
 		func(): _back_to_usual(["min_selection_box_px", "rotate_zone_px", "theme_selection_handles", "select_strokes", "select_highlights", "select_images", "select_pdfs", "eraser_radius_px", "eraser_affects_highlighters", "eraser_partial", "pen_inverted_uses_whole_stroke"]))
 
 
@@ -1580,11 +1726,11 @@ const LOOK_CARDS := [
 	["Shadows", ["ui_shadow", "ui_shadow_ink"]],
 	["Buttons", ["ui_btn", "ui_pad", "ui_press"]],
 	["Selected Buttons", ["ui_ch_fill", "ui_ch_tint", "ui_ch_rim", "ui_ch_line", "ui_ch_ink", "ui_choice_ink"]],
-	["Switches", ["toggle_look", "toggle_side", "toggle_back", "toggle_flush", "toggle_sat", "toggle_size"]],
+	["Switches", ["toggle_look", "toggle_side", "toggle_h", "toggle_back", "toggle_flush", "toggle_sat", "toggle_size"]],
 	["Sliders and Scroll Bars", ["slider_field", "field_h", "field_text", "field_back", "field_sat", "field_num", "sl_thick", "sl_knob_look", "sl_knob", "sb_width", "sb_ink"]],
 	["Tabs", ["ui_tab", "ui_tab_h", "ui_tab_top", "ui_tab_room", "ui_tab_gap", "ui_tab_text"]],
 	["Text and Icons", ["ui_text", "ui_bold", "ui_track", "ui_icon", "ui_icon_line"]],
-	["Spacing", ["ui_gap", "row_height"]],
+	["Spacing", ["ui_gap", "ui_row_gap", "row_height"]],
 ]
 
 
@@ -1784,7 +1930,7 @@ func _adv_interface(p: VBoxContainer) -> void:
 		toggle(t, "Show Tooltips", func() -> bool: return bool(_v("tooltips", true)), func(on: bool): ws.workspace_settings["tooltips"] = on)
 		tune(t, "tip_delay")
 		own_toggle(t, "Hide the Mouse Pointer over Notes", "hide_os_cursor", true)
-	_reset_row(p, look_keys() + ["slider_reset", "slider_jump", "slider_type", "slider_arrows", "slider_bar", "slider_hide", "wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
+	_reset_row(p, look_keys() + ["slider_reset", "slider_jump", "slider_type", "slider_arrows", "slider_signs", "slider_bar", "slider_hide", "wide_editor", "dock_in", "dock_out", "quick_cell", "quick_cols", "notice_scale", "tip_delay"], func(): ws._apply_toolbar_scale(float(ws._get_default_settings()["toolbar_scale"])))
 
 
 func _adv_engine(p: VBoxContainer) -> void:

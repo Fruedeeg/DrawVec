@@ -23,6 +23,8 @@ var original: Dictionary = {}            # the pen before the changes, to compar
 var _kind: Button
 var _old: Button
 var _shows_old := false
+const Tuning := preload("res://tuning.gd")
+signal page_eraser(on: bool)
 var for_size := false                    # only shows how thick the tool is
 var size_now := 1.0
 var zoom := 1.0                          # of the page
@@ -109,6 +111,9 @@ func _init() -> void:
 
 	_kind = _chip("Another sample line")
 	_kind.pressed.connect(func():
+		if for_size and str(preset.get("tool_kind", "")) in ["eraser", "lasso_eraser"]:
+			page_eraser.emit(Tuning.eraser_on_page < 0.5)
+			return
 		if for_size:
 			at_zoom = not at_zoom
 			refresh()
@@ -286,12 +291,16 @@ func refresh() -> void:
 func _show_size() -> void:
 	var what := str(preset.get("tool_kind", "pen"))
 	var ring := what in ["eraser", "lasso_eraser"]
-	var k := zoom if at_zoom and not ring else 1.0
+	# An eraser has one size on the screen, or one on the page that grows with the view.
+	var on_page := Tuning.eraser_on_page > 0.5
+	var k := zoom if (on_page if ring else at_zoom) else 1.0
 	_old.visible = false
 	_clear.visible = false
-	_kind.visible = not ring
-	_kind.text = "On the Page" if at_zoom else "At 100%"
+	_kind.visible = true
+	_kind.text = ("On the Page" if on_page else "On the Screen") if ring else ("On the Page" if at_zoom else "At 100%")
 	_kind.tooltip_text = "As it looks at the zoom you are at" if at_zoom else "As it looks without zoom"
+	if ring:
+		_kind.tooltip_text = "The eraser grows when you zoom in" if on_page else "The eraser keeps its size when you zoom"
 	_hint.visible = false
 	var px := size_now * k
 	var p := preset.duplicate(true)

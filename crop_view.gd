@@ -35,10 +35,12 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_ALL
 	grab_focus()
-	_bar = c.make_bar([["check", "Crop", _done], ["image", "Whole Picture", func():
-		_keep = _all
+	# A snapshot goes back to what was selected, any other picture to all of it.
+	_bar = c.make_bar([["close", "Cancel", _close], ["image", "Original Picture" if img.snap.has_area() else "Whole Picture", func():
+		_keep = _all if not img.snap.has_area() else Rect2(_all.position + img.snap.position * _all.size, img.snap.size * _all.size)
 		queue_redraw()
-	], ["close", "Cancel", _close]])
+	], ["check", "Crop", _done]])
+	preload("res://sure.gd").red(_bar.get_child(0).get_child(0))
 	_bar.reparent(self, false)
 	_bar.visible = true
 	_place()

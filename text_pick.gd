@@ -461,7 +461,12 @@ func _at_edge() -> void:
 	_drag(_at)
 
 
+const PdfLinks := preload("res://pdf_links.gd")
+var _press_at := Vector2.INF            # where a press began that may be a tap on a link
+
+
 func _begin(p: Vector2) -> bool:
+	_press_at = Vector2.INF
 	if _take_knob(p):
 		return true
 	var w := word_at(c.to_world(p))
@@ -470,6 +475,7 @@ func _begin(p: Vector2) -> bool:
 			clear()
 			return true
 		return false
+	_press_at = p if not has() else Vector2.INF
 	_some = []
 	_from = w
 	_to = w
@@ -487,6 +493,12 @@ func _drag(p: Vector2) -> void:
 
 
 func _end() -> void:
+	if _press_at != Vector2.INF and _at.distance_to(_press_at) < 6.0 and not PdfLinks.at(c, c.to_world(_press_at)).is_empty():
+		var p := _press_at
+		_let_go()
+		clear()
+		PdfLinks.tap(c, p)
+		return
 	_let_go()
 	_press = null
 	_chosen()
@@ -523,12 +535,23 @@ func _show_bar() -> void:
 	Motion.pop_in(_bar)
 
 
+const PdfLatex := preload("res://pdf_latex.gd")
+
+
+func copy_latex() -> void:
+	var all: Array = []
+	for e: Array in _parts():
+		all.append(PdfLatex.make(e[1]))
+	DisplayServer.clipboard_set("\n".join(all))
+	clear()
+
+
 func _make_bar() -> void:
-	_bar = c.make_bar([["copy", "Copy", copy], ["highlighter", "Highlight", func(): put("mark")], ["underline", "", func(): put("under")], ["strikethrough", "", func(): put("strike")],
+	_bar = c.make_bar([["copy", "Copy", copy], ["formula", "", copy_latex], ["highlighter", "Highlight", func(): put("mark")], ["underline", "", func(): put("under")], ["strikethrough", "", func(): put("strike")],
 		["eraser", "", func(): put("remove")], ["select_all", "", func(): select_page(_to.x)], ["close", "", clear]])
 	var row: Control = _bar.get_child(0)
-	var names := ["copy", "mark", "under", "strike", "remove", "page", "close"]
-	var tips := ["", "", "Underline", "Strike Through", "Remove Highlight", "Select the Whole Page", "Close"]
+	var names := ["copy", "latex", "mark", "under", "strike", "remove", "page", "close"]
+	var tips := ["", "Copy as LaTeX", "", "Underline", "Strike Through", "Remove Highlight", "Select the Whole Page", "Close"]
 	for i in names.size():
 		_bar_btn[names[i]] = row.get_child(i)
 		(row.get_child(i) as Button).tooltip_text = tips[i]
@@ -547,6 +570,7 @@ func _sync_bar() -> void:
 	if _bar == null:
 		return
 	(_bar_btn["remove"] as Button).visible = not marks().is_empty()
+	(_bar_btn["latex"] as Button).visible = _parts().any(func(e: Array) -> bool: return PdfLatex.worth(e[1]))
 	var now := color_index()
 	var cols: Array[Color] = c.colors.slice(0, 9)
 	var key := "%s%d%s" % [cols, now, c._paper_is_dark() if c.has_method("_paper_is_dark") else false]

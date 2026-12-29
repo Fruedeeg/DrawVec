@@ -15,6 +15,8 @@ signal note_write_failed(note_path: String)
 signal sync_requested()
 signal backup_requested()
 signal beside_requested(folder: String, title: String)
+const Sure := preload("res://sure.gd")
+
 signal versions_requested(folder: String, title: String)
 const Versions := preload("res://note_versions.gd")
 signal export_requested(folders: Array, note_keys: Array)
@@ -299,6 +301,12 @@ func open_manager() -> void:
 			else:
 				var all_f := get_all_folders()
 				chosen = all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER
+	var start := roundi(Tuning.nb_start)
+	var here := sanitize_folder_path(current_notebook)
+	if start == 1 and here != "" and DirAccess.dir_exists_absolute(get_folder_dir(here)):
+		chosen = here
+	_view = {1: "", 2: VIEW_ALL, 3: VIEW_RECENT}.get(start, _view)
+	_smart_box.visible = Tuning.nb_side > 0.5
 	_manager_opened_once = true
 	_set_selected_folder(chosen, true)
 	_clear_multi_selection(true)
@@ -3441,7 +3449,7 @@ func _build_ui() -> void:
 	_thumb_mat = ShaderMaterial.new()
 	var sh := Shader.new()
 	# Rounded corners without a clipping layer per card.
-	sh.code = "shader_type canvas_item;\nuniform vec2 sz = vec2(180.0, 240.0);\nuniform float rad = 8.0;\nvoid fragment() {\n\tvec2 q = abs(UV * sz - sz * 0.5) - sz * 0.5 + rad;\n\tfloat d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n\tCOLOR = texture(TEXTURE, UV) * COLOR;\n\tCOLOR.a *= 1.0 - smoothstep(-0.8, 0.4, d);\n}\n"
+	sh.code = "shader_type canvas_item;\nuniform vec2 sz = vec2(180.0, 240.0);\nuniform float rad = 8.0;\nuniform float part = 1.0;\nvarying vec4 tone;\nvoid vertex() {\n\ttone = COLOR;\n}\nvoid fragment() {\n\tvec2 q = abs(UV * sz - sz * 0.5) - sz * 0.5 + rad;\n\tfloat d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n\tCOLOR = texture(TEXTURE, UV * vec2(1.0, part)) * tone;\n\tCOLOR.a *= 1.0 - smoothstep(-0.8, 0.4, d);\n}\n"
 	_thumb_mat.shader = sh
 
 	var vbox := VBoxContainer.new()
@@ -3606,7 +3614,8 @@ func _build_bulk_bar(vbox: VBoxContainer) -> void:
 	row.add_child(btn_bulk_duplicate)
 	btn_bulk_export = _flat_btn("export_pdf", "Export as ZIP, PDF or images", func(): export_requested.emit(_selected_folders.keys(), _selected_notes.keys()), 16.0, "Export")
 	row.add_child(btn_bulk_export)
-	btn_bulk_delete = _flat_btn("trash", "Move to Recently Deleted", _on_bulk_delete_pressed, 16.0, "Delete")
+	btn_bulk_delete = _flat_btn("trash", "Move to Recently Deleted", func(): pass, 16.0, "Delete")
+	Sure.guard(btn_bulk_delete, _on_bulk_delete_pressed)
 	row.add_child(btn_bulk_delete)
 	var done := Button.new()
 	done.text = "Done"
@@ -3710,6 +3719,7 @@ func _build_content(parent: Control) -> void:
 	tcol.add_child(_lbl_count)
 
 	_btn_empty_trash = _flat_btn("trash", "Delete everything here for good", _confirm_empty_trash, 16.0, "Empty")
+	Sure.red(_btn_empty_trash)
 	_btn_empty_trash.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	head.add_child(_btn_empty_trash)
 	_btn_sort = _flat_btn("chevron_down", "Sort by", _open_sort_menu, 14.0, "Last edited")
@@ -3750,6 +3760,10 @@ func _build_content(parent: Control) -> void:
 	notes_grid = GridContainer.new()
 	notes_grid.mouse_filter = Control.MOUSE_FILTER_PASS
 	g.add_child(notes_grid)
+	_parts_box = VBoxContainer.new()
+	_parts_box.add_theme_constant_override("separation", 10)
+	_parts_box.mouse_filter = Control.MOUSE_FILTER_PASS
+	g.add_child(_parts_box)
 	_trash_box = VBoxContainer.new()
 	_trash_box.add_theme_constant_override("separation", 6)
 	_trash_box.visible = false
@@ -3920,12 +3934,12 @@ func _current_notes() -> Array[Dictionary]:
 	match _view:
 		VIEW_ALL:
 			out = get_all_notes().duplicate()
-			_sort_notes(out, get_sort_mode(), true)
+			_sort_notes(out, get_sort_mode(), Tuning.nb_pins > 0.5)
 		VIEW_RECENT:
 			out = get_all_notes().duplicate()
 			_sort_notes(out, SORT_LAST_OPENED, false)
-			if out.size() > 40:
-				out.resize(40)
+			if out.size() > int(Tuning.nb_recent):
+				out.resize(int(Tuning.nb_recent))
 		VIEW_PINNED:
 			for n in get_all_notes():
 				if n["pinned"]:
@@ -3934,7 +3948,13 @@ func _current_notes() -> Array[Dictionary]:
 		VIEW_TRASH:
 			pass
 		_:
-			out = get_notes_in_notebook(selected_manager_notebook)
+			if Tuning.nb_inside > 0.5:
+				for n in get_all_notes():
+					if n["folder"] == selected_manager_notebook or str(n["folder"]).begins_with(selected_manager_notebook + "/"):
+						out.append(n)
+				_sort_notes(out, get_sort_mode(), Tuning.nb_pins > 0.5)
+			else:
+				out = get_notes_in_notebook(selected_manager_notebook)
 	return out
 
 
@@ -4105,6 +4125,74 @@ func _on_texts_indexed(found: Dictionary) -> void:
 
 # ---------------------------------------------------------------- Creating things
 
+signal many_requested(paths: PackedStringArray, parent: String)
+signal settings_requested
+const NoteGroups := preload("res://note_groups.gd")
+
+
+## Something in the settings of the browser changed.
+func look_changed() -> void:
+	if notes_grid == null:
+		return
+	_rendered_folder = ""
+	_current_card_w = 0.0
+	_smart_box.visible = Tuning.nb_side > 0.5
+	if visible:
+		refresh_dialog(false)
+
+
+# ---- Notes that belong together
+
+func groups_in(folder: String) -> Dictionary:
+	return NoteGroups.find(get_notes_in_notebook(folder).filter(func(n: Dictionary) -> bool: return n["folder"] == folder).map(func(n: Dictionary) -> String: return n["title"]))
+
+
+## After an import: notes named in rows can go into folders of their own.
+func offer_folders(folder: String) -> void:
+	if Tuning.nb_group < 0.5 or _assist == null:
+		return
+	var g := groups_in(folder)
+	if not g.is_empty():
+		_assist.notify_user("Some names look like groups: %s" % _groups_text(g, 3), "Sort Into Folders", func(): sort_into_folders(folder), false, 14.0)
+
+
+static func _groups_text(g: Dictionary, most: int) -> String:
+	var t := PackedStringArray()
+	for k: String in g:
+		if t.size() == most:
+			t.append("...")
+			break
+		t.append("%s (%d)" % [k, g[k].size()])
+	return ", ".join(t)
+
+
+func ask_to_sort(folder: String) -> void:
+	var g := groups_in(folder)
+	confirm_user("Sort Into Folders", _groups_text(g, 12), "Sort", func(): sort_into_folders(folder))
+
+
+func sort_into_folders(folder: String) -> void:
+	var g := groups_in(folder)
+	var back: Array = []                 # [folder, [title there]], and whether the folder is new
+	for k: String in g:
+		var to := sanitize_folder_path((folder + "/" if folder != "" else "") + sanitize_name(k))
+		var is_new := not DirAccess.dir_exists_absolute(get_folder_dir(to))
+		var moved := move_notes_bulk(folder, g[k], to)
+		back.append([to, moved.map(func(e: Dictionary) -> String: return e["new_title"]), is_new])
+	if back.is_empty():
+		return
+	set_folder_collapsed(folder, false)
+	refresh_dialog(true)
+	_assist.notify_user("Sorted into %d folder%s" % [back.size(), "" if back.size() == 1 else "s"], "Undo", func():
+		for e: Array in back:
+			move_notes_bulk(e[0], e[1], folder)
+			var dir := get_folder_dir(e[0])
+			if e[2] and DirAccess.get_files_at(dir).is_empty() and DirAccess.get_directories_at(dir).is_empty():
+				DirAccess.remove_absolute(dir)
+		refresh_dialog(true)
+	, false, 10.0)
+
+
 func _create_note_now() -> void:
 	var dst := selected_manager_notebook
 	var by_day: String = load("res://note_workspace.gd").name_for_new_note()
@@ -4166,7 +4254,11 @@ func _open_more_menu() -> void:
 	var items: Array = [["name", "file_text", "New Note"], ["folder", "folder", "New Folder"], [], ["pdf", "import_pdf", "Import"]]
 	if has_clipboard_items():
 		items.append(["paste", "paste", "Paste"])
-	items.append_array([[], ["zip", "backup", "Back Up All Notes"]])
+	if not OS.has_feature("mobile"):
+		items.append(["dir", "folder_open", "Import a Folder"])
+	if _is_folder_view() and not groups_in(selected_manager_notebook).is_empty():
+		items.append_array([[], ["sort", "folder", "Sort Into Folders"]])
+	items.append_array([[], ["zip", "backup", "Back Up All Notes"], ["set", "settings", "Browser Settings"]])
 	_sheet(_btn_more.get_global_rect(), items, func(id: String):
 		match id:
 			"name": _prompt_named_note()
@@ -4174,6 +4266,9 @@ func _open_more_menu() -> void:
 			"pdf": _on_import_pdf_as_note_pressed()
 			"paste": paste_clipboard(selected_manager_notebook)
 			"zip": backup_requested.emit()
+			"dir": _pick_folder()
+			"sort": ask_to_sort(selected_manager_notebook)
+			"set": settings_requested.emit()
 	)
 
 
@@ -4878,8 +4973,8 @@ func _update_grid_columns() -> void:
 	avail -= 14.0       # scroll bar
 	var layout := _get_layout()
 	var gap := 10.0 if avail < 480.0 else 18.0
-	var want := 214.0 if layout == "large" else 146.0
-	var cols := maxi(2 if layout == "large" else 3, int(floor((avail + gap) / (want + gap))))
+	var want := (214.0 if layout == "large" else 146.0) * Tuning.nb_size
+	var cols := maxi(1 if Tuning.nb_size > 1.25 else (2 if layout == "large" else 3), int(floor((avail + gap) / (want + gap))))
 	if layout == "list":
 		cols = 1
 		gap = 4.0
@@ -4890,6 +4985,10 @@ func _update_grid_columns() -> void:
 	notes_grid.columns = cols
 	notes_grid.add_theme_constant_override("h_separation", int(gap))
 	notes_grid.add_theme_constant_override("v_separation", int(gap))
+	for pg: GridContainer in _part_grids:
+		pg.columns = cols
+		pg.add_theme_constant_override("h_separation", int(gap))
+		pg.add_theme_constant_override("v_separation", int(gap))
 	var fcols := maxi(2, int(floor((avail + 10.0) / 232.0)))
 	_folders_grid.columns = fcols
 	_folders_grid.add_theme_constant_override("h_separation", 10)
@@ -4903,7 +5002,10 @@ func _update_grid_columns() -> void:
 		for nc in _card_by_key.values():
 			if is_instance_valid(nc):
 				nc.apply_card_width(card_w)
-	_thumb_mat.set_shader_parameter("sz", _NoteCard.thumb_size(card_w, layout))
+	var ts := _NoteCard.thumb_size(card_w, layout)
+	_thumb_mat.set_shader_parameter("sz", ts)
+	# Lower ones show only the top of the page.
+	_thumb_mat.set_shader_parameter("part", clampf(ts.y / ts.x * float(PREVIEW_W) / float(PREVIEW_H), 0.1, 1.0))
 	_on_grid_scrolled()
 
 
@@ -4922,11 +5024,13 @@ func _update_visible_previews() -> void:
 	if not visible:
 		return
 	var h := maxf(200.0, notes_scroll.size.y)
-	var top := float(notes_scroll.scroll_vertical) - notes_grid.position.y
+	var top := float(notes_scroll.scroll_vertical) - (0.0 if _parts_on else notes_grid.position.y)
 	for card: _NoteCard in _card_by_key.values():
 		if not is_instance_valid(card):
 			continue
 		var y := card.position.y
+		if _parts_on:
+			y += (card.get_parent() as Control).position.y + _parts_box.position.y
 		var near := y + card.size.y > top - h * 0.6 and y < top + h * 1.6
 		if near and not card.wants_preview:
 			card.wants_preview = true
@@ -4941,7 +5045,8 @@ func _update_visible_previews() -> void:
 func _needs_more_cards() -> bool:
 	if _pending_card_infos.is_empty():
 		return false
-	return notes_grid.position.y + notes_grid.size.y < float(notes_scroll.scroll_vertical) + notes_scroll.size.y * 3.0
+	var box: Control = _parts_box if _parts_on else notes_grid
+	return box.position.y + box.size.y < float(notes_scroll.scroll_vertical) + notes_scroll.size.y * 3.0
 
 
 func _sync_paste_button() -> void:
@@ -5616,7 +5721,7 @@ func _rebuild_notes_grid() -> void:
 	if notes_grid == null:
 		return
 	var trash := _view == VIEW_TRASH and _search == ""
-	var subs := get_direct_subfolders(selected_manager_notebook) if _is_folder_view() else ([] as Array[String])
+	var subs := get_direct_subfolders(selected_manager_notebook) if _is_folder_view() and Tuning.nb_folders > 0.5 else ([] as Array[String])
 	var notes := _current_notes()
 	_trash_box.visible = trash
 	if trash:
@@ -5665,12 +5770,23 @@ func _rebuild_notes_grid() -> void:
 	_displayed_note_keys = keys
 	_rendered_folder = _view_id()
 	_rendered_sig = sig
-	for g in [notes_grid, _folders_grid]:
+	_parts_on = Tuning.nb_months > 0.5 and _search == "" and not trash and (get_sort_mode() != SORT_NAME or _view == VIEW_RECENT)
+	_part_now = ""
+	_grid_now = null
+	_part_grids.clear()
+	for g: Container in [notes_grid, _folders_grid, _parts_box]:
 		for c in g.get_children():
 			g.remove_child(c)
 			c.queue_free()
 	_folders_grid.visible = not subs.is_empty()
-	notes_grid.visible = not notes.is_empty()
+	notes_grid.visible = not notes.is_empty() and not _parts_on
+	_parts_box.visible = _parts_on and not notes.is_empty()
+	if _parts_on and not notes.is_empty():
+		var same := _part_of(notes[0])
+		if notes.all(func(n: Dictionary) -> bool: return _part_of(n) == same):
+			_parts_on = false
+			notes_grid.visible = true
+			_parts_box.visible = false
 
 	var counts := {}
 	if not subs.is_empty():
@@ -5698,13 +5814,69 @@ func _rebuild_notes_grid() -> void:
 		get_tree().process_frame.connect(_on_grid_scrolled, CONNECT_ONE_SHOT)
 
 
+# ---- Headings by date
+
+# "" when there are none, else the part a note belongs to.
+func _part_of(n: Dictionary) -> String:
+	if not _parts_on:
+		return ""
+	if Tuning.nb_pins > 0.5 and _view != VIEW_RECENT and n["pinned"] and _search == "":
+		return "Pinned"
+	var ts := float(n["last_opened_at"] if _view == VIEW_RECENT or get_sort_mode() == SORT_LAST_OPENED else (n["modified_at"] if get_sort_mode() == SORT_MODIFIED else n["created_at"]))
+	if ts <= 0.0:
+		return "Earlier"
+	var bias := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var today := floori((Time.get_unix_time_from_system() + bias) / 86400.0)
+	var day := floori((ts + bias) / 86400.0)
+	if day >= today:
+		return "Today"
+	if day == today - 1:
+		return "Yesterday"
+	if today - day < 7:
+		return "Last 7 Days"
+	if today - day < 30:
+		return "Last 30 Days"
+	var d := Time.get_date_dict_from_unix_time(int(ts + bias))
+	return "%s %d" % [["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d["month"] - 1], d["year"]]
+
+
+var _parts_on := false
+var _parts_box: VBoxContainer
+var _part_now := ""
+var _grid_now: GridContainer             # where the next card goes
+var _part_grids: Array = []
+
+
+func _next_part(name: String) -> void:
+	_part_now = name
+	var l := Label.new()
+	l.text = name
+	l.add_theme_font_size_override("font_size", 13)
+	l.modulate.a = 0.62
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_parts_box.add_child(l)
+	_grid_now = GridContainer.new()
+	_grid_now.mouse_filter = Control.MOUSE_FILTER_PASS
+	_grid_now.columns = notes_grid.columns
+	for k: String in ["h_separation", "v_separation"]:
+		_grid_now.add_theme_constant_override(k, notes_grid.get_theme_constant(k))
+	_parts_box.add_child(_grid_now)
+	_part_grids.append(_grid_now)
+
+
 func _add_note_card(info: Dictionary) -> void:
 	var k := _note_key(info["folder"], info["title"])
 	var card := _NoteCard.new(self, info, _get_layout())
 	card.apply_card_width(_current_card_w)
 	_card_by_key[k] = card
 	card.set_select_state(_multi_select_mode, _selected_notes.has(k))
-	notes_grid.add_child(card)
+	if _parts_on:
+		var part := _part_of(info)
+		if part != _part_now or _grid_now == null:
+			_next_part(part)
+		_grid_now.add_child(card)
+	else:
+		notes_grid.add_child(card)
 
 
 func _on_import_pdf_as_note_pressed() -> void:
@@ -5713,7 +5885,7 @@ func _on_import_pdf_as_note_pressed() -> void:
 		return
 	if pdf_file_dialog == null:
 		pdf_file_dialog = FileDialog.new()
-		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		pdf_file_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 		pdf_file_dialog.access = FileDialog.ACCESS_FILESYSTEM
 		pdf_file_dialog.use_native_dialog = (OS.get_name() in ["Android", "iOS"])
 		pdf_file_dialog.filters = PackedStringArray([
@@ -5723,8 +5895,28 @@ func _on_import_pdf_as_note_pressed() -> void:
 			"*.zip ; Exported Notes (*.zip)"
 		])
 		pdf_file_dialog.file_selected.connect(_on_pdf_file_selected)
+		pdf_file_dialog.files_selected.connect(func(all: PackedStringArray):
+			if all.size() == 1:
+				_on_pdf_file_selected(all[0])
+			elif all.size() > 1:
+				many_requested.emit(all, selected_manager_notebook)
+		)
 		add_child(pdf_file_dialog)
 	pdf_file_dialog.popup_file_dialog()
+
+
+var _dir_dialog: FileDialog
+
+
+func _pick_folder() -> void:
+	if _dir_dialog == null:
+		_dir_dialog = FileDialog.new()
+		_dir_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+		_dir_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		_dir_dialog.title = "Import all notes and PDFs of a folder"
+		_dir_dialog.dir_selected.connect(func(d: String): many_requested.emit(PackedStringArray([d]), selected_manager_notebook))
+		add_child(_dir_dialog)
+	_dir_dialog.popup_file_dialog()
 
 
 func import_picked_pdf_as_note(path: String) -> void:
@@ -6258,9 +6450,9 @@ class _NoteCard:
 
 	static func thumb_size(card_w: float, layout: String) -> Vector2:
 		if layout == "list":
-			return Vector2(42, 56)
+			return (Vector2(42, 56) * Tuning.nb_size).round()
 		var w := maxf(80.0, card_w - 16.0)
-		return Vector2(w, roundf(w * float(PREVIEW_H) / float(PREVIEW_W)))
+		return Vector2(w, roundf(w * [float(PREVIEW_H) / float(PREVIEW_W), 1.0, 0.62][clampi(roundi(Tuning.nb_shape), 0, 2)]))
 
 	var folder_path: String
 	var note_title: String
@@ -6339,8 +6531,12 @@ class _NoteCard:
 		row.add_child(v)
 		var t := Label.new()
 		t.text = note_title
-		t.clip_text = true
 		t.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		if Tuning.nb_lines > 1.5:
+			t.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			t.max_lines_visible = int(Tuning.nb_lines)
+		else:
+			t.clip_text = true
 		t.add_theme_font_size_override("font_size", 13 if layout == "small" else 15)
 		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		v.add_child(t)
@@ -6382,10 +6578,13 @@ class _NoteCard:
 		var when := NotesManager.format_when(info["shown_at"])
 		if info.has("snippet"):
 			_sub.text = info["snippet"]
-		elif manager._is_folder_view():
+		elif Tuning.nb_info < 0.5:
+			_sub.text = ""
+		elif Tuning.nb_info < 1.5 or info["folder"] == manager.selected_manager_notebook and manager._is_folder_view():
 			_sub.text = when
 		else:
 			_sub.text = (when + "  ·  " + folder_path.get_file()) if _layout != "small" else when
+		_sub.get_parent().visible = _sub.text != ""
 		tooltip_text = "%s\n%s  ·  %s" % [note_title, folder_path.replace("/", " / "), when]
 
 	func apply_card_width(card_w: float) -> void:

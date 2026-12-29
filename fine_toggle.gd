@@ -100,8 +100,17 @@ func restyle() -> void:
 	var side := _side()
 	var edge := _edge()
 	_named = text != ""
-	var tall := (Tuning.row_height if Tuning.height(Tuning.row_height) > 0.0 else (36.0 if UiIcons.touch_ui() else 30.0)) if text != "" else 0.0
-	custom_minimum_size = Vector2(maxf(custom_minimum_size.x, m.x) if text == "" else custom_minimum_size.x, maxf(tall, m.y + (6.0 if text != "" else 0.0)))
+	var tall := 0.0
+	if text != "":
+		var FineSlider: Script = load("res://fine_slider.gd")
+		tall = Tuning.height(Tuning.toggle_h)
+		if tall == 0.0 and Tuning.slider_field > 0.5:
+			tall = FineSlider.field_height()
+		if tall == 0.0:
+			tall = Tuning.height(Tuning.row_height)
+		if tall == 0.0:
+			tall = 36.0 if UiIcons.touch_ui() else 30.0
+	custom_minimum_size = Vector2(maxf(custom_minimum_size.x, m.x) if text == "" else custom_minimum_size.x, maxf(tall, m.y + (2.0 if text != "" else 0.0)))
 	for st: String in ["normal", "hover", "pressed", "hover_pressed", "disabled", "hover_mirrored", "normal_mirrored", "pressed_mirrored", "hover_pressed_mirrored", "disabled_mirrored"]:
 		add_theme_stylebox_override(st, _back(st, edge + (m.x + 9.0 if side == Side.LEFT and text != "" else 0.0), edge + (m.x + 9.0 if side != Side.LEFT else 0.0), int(pal.get("btn_radius", 6))))
 	_mine = get_theme_stylebox("normal")
@@ -133,8 +142,12 @@ func _back(st: String, left: float, right: float, rad: int) -> StyleBox:
 		sb.draw_center = false
 	sb.content_margin_left = left
 	sb.content_margin_right = right
-	sb.content_margin_top = 2
-	sb.content_margin_bottom = 2
+	# As high as the shade of a field, which leaves a pixel free above and below.
+	sb.content_margin_top = 1
+	sb.content_margin_bottom = 1
+	if _has_back() and Tuning.slider_field > 0.5:
+		sb.expand_margin_top = -1
+		sb.expand_margin_bottom = -1
 	_boxes[key] = sb
 	return sb
 

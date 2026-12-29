@@ -55,6 +55,53 @@ static func inspect_np_archive(np_path: String) -> Dictionary:
 
 
 ## Returns true if the archive holds multiple notes, subfolders, or nested .np packages.
+## Whether a ZIP holds notes or PDFs to import
+static func holds_files(zip_path: String) -> bool:
+	var z := ZIPReader.new()
+	if z.open(ProjectSettings.globalize_path(zip_path)) != OK:
+		return false
+	for e in z.get_files():
+		if e.get_extension().to_lower() in ["np", "pdf", "ncc"] and not e.begins_with("__MACOSX/"):
+			return true
+	return false
+
+
+## Puts files and folders into one archive, with the folders they are in. Returns how many there were.
+static func pack(paths: PackedStringArray, to: String, tick := Callable()) -> int:
+	var all: Array = []                  # [file, name inside]
+	for p in paths:
+		if DirAccess.dir_exists_absolute(p):
+			var base := "" if paths.size() == 1 else p.trim_suffix("/").get_file() + "/"
+			_walk(p, base, all, 0)
+		elif p.get_extension().to_lower() in ["np", "pdf"]:
+			all.append([p, p.get_file()])
+	if all.is_empty():
+		return 0
+	var z := ZIPPacker.new()
+	if z.open(to) != OK:
+		return 0
+	z.compression_level = 0
+	for i in all.size():
+		if tick.is_valid() and not await tick.call(float(i) / all.size(), str(all[i][1]).get_file()):
+			break
+		z.start_file(all[i][1])
+		z.write_file(FileAccess.get_file_as_bytes(all[i][0]))
+		z.close_file()
+	z.close()
+	return all.size()
+
+
+static func _walk(dir: String, inside: String, out: Array, depth: int) -> void:
+	if depth > 12 or out.size() > 5000:
+		return
+	for f in DirAccess.get_files_at(dir):
+		if f.get_extension().to_lower() in ["np", "pdf"] and not f.begins_with("."):
+			out.append([dir.path_join(f), inside + f])
+	for d in DirAccess.get_directories_at(dir):
+		if not d.begins_with("."):
+			_walk(dir.path_join(d), inside + d + "/", out, depth + 1)
+
+
 static func is_bulk_np(np_path: String) -> bool:
 	var info := inspect_np_archive(np_path)
 	return bool(info.get("is_bulk", false))
@@ -231,6 +278,17 @@ static func import_np_note_from_zip(
 		# Around the middle with a PDF, else from the corner, where the pattern of the paper starts.
 		p["at"] = Vector2(-w * p["k"] * 0.5 if not pdf_items.is_empty() else 0.0, 0.0)
 	_apply_background_of(canvas, pages)
+	# The room for notes beside the pages, as parts of their width
+	if not pdf_items.is_empty():
+		var left := clampf(float(ncc_info.get("extendLeft", 0.0)), 0.0, 4.0)
+		var right := clampf(float(ncc_info.get("extendRight", 0.0)), 0.0, 4.0)
+		if left > 0.005 or right > 0.005:
+			canvas.margins.left = left
+			canvas.margins.right = right
+			canvas.margins.color = canvas.paper_color
+			canvas.margins.pattern = canvas.margins.LIKE_PAGE
+			canvas.margins.laid = canvas.margins.now_laid()
+			res["margins"] = Vector2(left, right)
 
 	# 3. What is on them
 	_for_each_page(num_pages, func(pi: int) -> void:
@@ -472,7 +530,7 @@ static func _where_to_start(canvas: InkCanvas, pages: Array[Dictionary]) -> Vect
 
 
 ## Imports a bulk .np archive (multiple notes and optional nested subfolders / .np files) into NotesManager.
-static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true, tick := Callable()) -> Dictionary:
+static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_folder: String = "", _use_archive_subfolder: bool = true, tick := Callable(), title := "") -> Dictionary:
 	var out := {
 		"ok": false,
 		"root_folder": "",
@@ -498,7 +556,7 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		return out
 
 	var clean_parent := notes_manager.sanitize_folder_path(parent_folder) if parent_folder.strip_edges() != "" else NotesManager.DEFAULT_FOLDER
-	var archive_folder := notes_manager.sanitize_name(np_path.get_file().get_basename())
+	var archive_folder := notes_manager.sanitize_name(title if title != "" else np_path.get_file().get_basename())
 	var bulk_root := notes_manager.sanitize_folder_path(clean_parent + "/" + archive_folder) if _use_archive_subfolder else clean_parent
 	var bulk_root_dir := notes_manager.get_folder_dir(bulk_root)
 	if not DirAccess.dir_exists_absolute(bulk_root_dir):
@@ -516,10 +574,13 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		var lower := e.to_lower()
 		if lower.ends_with(".ncc"):
 			nccs.append(e)
-		elif lower.ends_with(".np") and not e.ends_with("/"):
+		elif (lower.ends_with(".np") or lower.ends_with(".pdf") and not lower.contains(".note") and not lower.contains("/res/")) and not e.ends_with("/"):
 			nested_nps.append(e)
 	nccs.sort()
 	nested_nps.sort()
+	if not nccs.is_empty():
+		# PDFs beside the notes of an archive belong to these.
+		nested_nps = nested_nps.filter(func(e: String) -> bool: return e.to_lower().ends_with(".np"))
 
 	var folders_seen := {}
 	folders_seen[bulk_root] = true
@@ -578,7 +639,11 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 		var tmp_dir := OS.get_cache_dir()
 		if tmp_dir.is_empty():
 			tmp_dir = ProjectSettings.globalize_path("user://")
+		var nested_no := 0
 		for nested_entry in nested_nps:
+			if tick.is_valid() and not await tick.call(float(nested_no) / nested_nps.size(), nested_entry.get_file().get_basename()):
+				break
+			nested_no += 1
 			var np_bytes := zip.read_file(nested_entry)
 			if np_bytes.is_empty():
 				continue
@@ -596,8 +661,22 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 			nf.store_buffer(np_bytes)
 			nf.close()
 
+			if nested_entry.to_lower().ends_with(".pdf"):
+				var pdf_title := _unique_note_title(notes_manager, target_parent, notes_manager.sanitize_name(nested_entry.get_file().get_basename()))
+				var named := tmp_dir.path_join(nested_entry.get_file())
+				DirAccess.rename_absolute(tmp_np, named)
+				_reset_canvas_for_np_import(tmp_canvas, target_parent, pdf_title)
+				tmp_canvas.import_pdf_file(named)
+				tmp_canvas.zoom = 0.8
+				if not tmp_canvas.images.is_empty():
+					tmp_canvas.save_notes()
+					notes_manager.ensure_note_created(target_parent, pdf_title)
+					out["notes_imported"] = int(out["notes_imported"]) + 1
+					out["pdf_pages"] = int(out["pdf_pages"]) + tmp_canvas.images.size()
+				DirAccess.remove_absolute(named)
+				continue
 			if is_bulk_np(tmp_np):
-				var sub_res: Dictionary = await import_bulk_np(notes_manager, tmp_np, target_parent, true, tick)
+				var sub_res: Dictionary = await import_bulk_np(notes_manager, tmp_np, target_parent, true, tick, nested_entry.get_file().get_basename())
 				if bool(sub_res.get("ok", false)):
 					out["notes_imported"] = int(out["notes_imported"]) + int(sub_res.get("notes_imported", 0))
 					out["strokes"] = int(out["strokes"]) + int(sub_res.get("strokes", 0))
@@ -750,7 +829,7 @@ static func _extract_ncc_info(ncc_bytes: PackedByteArray) -> Dictionary:
 
 # What comes later in the file is newer.
 static func _take_info(out: Dictionary, d: Dictionary) -> void:
-	for k: String in ["name", "pdf", "pageList", "date"]:
+	for k: String in ["name", "pdf", "pageList", "date", "extendLeft", "extendRight"]:
 		if d.has(k):
 			out[k] = d[k]
 

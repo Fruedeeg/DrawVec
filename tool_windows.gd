@@ -4,6 +4,7 @@ extends PanelContainer
 
 signal closed
 
+const Tuning := preload("res://tuning.gd")
 const FineToggle := preload("res://fine_toggle.gd")
 const NumPad := preload("res://num_pad.gd")
 const Pages := preload("res://settings_pages.gd")
@@ -133,6 +134,11 @@ func _when(n: Control, cond: Callable) -> void:
 
 
 # ---------------------------------------------------------------- Aids, laser, tape
+
+func _snap() -> void:
+	ui.snap_rows(_box)
+	ui.hint(_box, "Hold Shift while drawing for fixed angles.")
+
 
 func _set_aid(k: String, v: Variant) -> void:
 	Aids.cfg[k] = v
@@ -977,7 +983,7 @@ func _timer() -> void:
 	_box.add_child(_lap_box)
 	_when(_lap_box, func() -> bool: return _mode == "watch" and not _laps.is_empty())
 	var quick := HBoxContainer.new()
-	quick.add_theme_constant_override("separation", 4)
+	Tuning.btn_row(quick)
 	_box.add_child(quick)
 	for m: int in [1, 3, 5, 10, 15, 30, 60]:
 		var qb := ui.button(quick, str(m), func():
@@ -1005,6 +1011,17 @@ func _timer() -> void:
 		ws._save_aids_later()
 	, "Focus and breaks follow each other. Every fourth break is a long one")
 	_when(by_itself, func() -> bool: return _mode in ["focus", "break"])
+	var spots: Array = []
+	for i in 3:
+		spots.append([i, ["Never", "While It Runs", "Always"][i]])
+	ui.segment(_box, "On the Page", spots, func() -> int: return roundi(Tuning.timer_shown), func(v: int):
+		ws._settings_pages._set_tune("timer_shown", v)
+		_sync_chip()
+	)
+	_when(ui.slider(_box, "Size on the Page", 0.7, 2.5, 0.05, func() -> float: return Tuning.timer_size, func(v: float):
+		ws._settings_pages._set_tune("timer_size", v)
+		_sync_chip()
+	, func(v: float) -> String: return "%d%%" % roundi(v * 100.0))["row"], func() -> bool: return Tuning.timer_shown > 0.5)
 	_study = VBoxContainer.new()
 	_study.add_theme_constant_override("separation", 3)
 	_box.add_child(_study)
@@ -1038,24 +1055,71 @@ var _study: VBoxContainer
 
 
 func _sync_chip() -> void:
+	var kind := roundi(Tuning.timer_shown)
+	var on := kind == 2 or (kind == 1 and _run and not visible)
 	if _chip == null:
-		if not _run:
+		if not on:
 			return
 		_chip = Button.new()
 		_chip.focus_mode = Control.FOCUS_NONE
-		_chip.tooltip_text = "Open the timer"
+		_chip.tooltip_text = "Tap to open the timer, drag to put it somewhere else"
 		_chip.z_index = 2
-		_chip.pressed.connect(func(): ws._open_tool_window("timer"))
+		_chip.gui_input.connect(_on_chip)
 		get_parent().add_child(_chip)
-	_chip.visible = _run and not visible
-	if not _chip.visible:
+		get_parent_control().resized.connect(_place_chip)
+	_chip.visible = on
+	if not on:
 		return
-	UiIcons.apply_button_icon(_chip, "timer", 15.0, _clock.text)
-	_chip.add_theme_stylebox_override("normal", ws._make_hud_style(10, 6, 4))
-	_chip.add_theme_stylebox_override("hover", ws._make_hud_style(10, 6, 4))
-	_chip.custom_minimum_size = Vector2(88, 36)
+	var k := Tuning.timer_size
+	UiIcons.apply_button_icon(_chip, "timer", 15.0 * k, _clock.text)
+	_chip.add_theme_font_size_override("font_size", roundi(15.0 * k))
+	_chip.modulate.a = 1.0 if _run else 0.6
+	for st: String in ["normal", "hover", "pressed"]:
+		_chip.add_theme_stylebox_override(st, ws._make_hud_style(roundi(10 * k), roundi(6 * k), roundi(4 * k)))
+	_chip.custom_minimum_size = Vector2(88, 36) * k
 	_chip.reset_size()
-	_chip.position = Vector2(14.0, get_parent_control().size.y - _chip.size.y - 14.0)
+	if _chip_from == Vector2.INF:
+		_place_chip()
+
+
+var _chip_from := Vector2.INF            # where it was taken hold of
+var _chip_moved := false
+
+
+# Its place is kept as a part of the free room, so it stays at its edge when the window changes.
+func _place_chip() -> void:
+	if _chip == null or _chip_from != Vector2.INF:
+		return
+	var free := (get_parent_control().size - _chip.size - Vector2(28, 28)).max(Vector2.ONE)
+	_chip.position = (Vector2(14, 14) + free * Vector2(float(ws.workspace_settings.get("timer_x", 0.0)), float(ws.workspace_settings.get("timer_y", 1.0)))).round()
+
+
+func _on_chip(ev: InputEvent) -> void:
+	if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT:
+		if ev.pressed:
+			_chip_from = ev.position
+			_chip_moved = false
+			return
+		_chip_from = Vector2.INF
+		if not _chip_moved:
+			ws._open_tool_window("timer")
+			return
+		var free := (get_parent_control().size - _chip.size - Vector2(28, 28)).max(Vector2.ONE)
+		var at := ((_chip.position - Vector2(14, 14)) / free).clamp(Vector2.ZERO, Vector2.ONE)
+		# Edges and the middle hold it.
+		for i in 2:
+			for to: float in [0.0, 0.5, 1.0]:
+				if absf(at[i] - to) * free[i] < 18.0:
+					at[i] = to
+		ws.workspace_settings["timer_x"] = at.x
+		ws.workspace_settings["timer_y"] = at.y
+		ws._save_aids_later()
+		_place_chip()
+	elif ev is InputEventMouseMotion and _chip_from != Vector2.INF:
+		if not _chip_moved and ev.position.distance_to(_chip_from) < 7.0:
+			return
+		_chip_moved = true
+		_chip.position = (_chip.position + ev.position - _chip_from).clamp(Vector2.ZERO, get_parent_control().size - _chip.size)
 
 
 # How long you worked today, the last seven days and on which notes
