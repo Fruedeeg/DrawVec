@@ -66,6 +66,11 @@ jobs:
             python3 ios_native/bar_test/run.py out $v
             xcrun simctl terminate booted com.drawvec.bartest || true
           done
+      - name: Which way does iPadOS follow
+        if: always()
+        run: |
+          xcrun -sdk iphonesimulator swiftc -parse-as-library -target $(uname -m)-apple-ios16.0-simulator ios_native/bar_test/Probe.swift -o Probe
+          python3 ios_native/bar_test/probe.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
