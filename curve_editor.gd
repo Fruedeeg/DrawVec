@@ -223,8 +223,8 @@ func _draw_pad() -> void:
 		_pad.draw_line(b.position + Vector2(0, b.size.y * k), b.position + Vector2(b.size.x, b.size.y * k), c, 1.0)
 	_pad.draw_line(Vector2(b.position.x, b.end.y), Vector2(b.end.x, b.position.y), Color(txt, 0.14), 1.0, true)
 	var f := _pad.get_theme_font("font", "Label")
-	_pad.draw_string(f, Vector2(b.position.x + 4, b.position.y + 13), str(names[1]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x * 0.5, 11, Color(txt, 0.55))
-	_pad.draw_string(f, Vector2(b.position.x + b.size.x * 0.5, b.end.y - 5), str(names[0]), HORIZONTAL_ALIGNMENT_RIGHT, b.size.x * 0.5 - 4, 11, Color(txt, 0.55))
+	_pad.draw_string(f, Vector2(b.position.x + 4, b.position.y + 13), str(names[1]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x * 0.5, UiIcons.whole_text(11), Color(txt, 0.55))
+	_pad.draw_string(f, Vector2(b.position.x + b.size.x * 0.5, b.end.y - 5), str(names[0]), HORIZONTAL_ALIGNMENT_RIGHT, b.size.x * 0.5 - 4, UiIcons.whole_text(11), Color(txt, 0.55))
 	var tab := Curves.table(_pts)
 	var line := PackedVector2Array()
 	for i in tab.size():
@@ -264,7 +264,7 @@ func _draw_pad() -> void:
 	if _held >= 0:
 		# The value stands beside the point, where no finger covers it.
 		var t := "Remove" if _out else "%s → %s%%" % [NumPad.trim(_pts[_held][0] * 100.0, 1), NumPad.trim(_pts[_held][1] * 100.0, 1)]
-		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 16.0
+		var w := f.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(13)).x + 16.0
 		var q := _to_pad(_pts[_held])
 		var r := Rect2(clampf(q.x - w * 0.5, 2.0, _pad.size.x - w - 2.0), q.y - 58.0 if q.y > 66.0 else q.y + 34.0, w, 24)
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
@@ -273,7 +273,7 @@ func _draw_pad() -> void:
 		sb.set_border_width_all(maxi(1, bw))
 		sb.set_corner_radius_all(UiIcons.soft(6))
 		_pad.draw_style_box(sb, r)
-		_pad.draw_string(f, r.position + Vector2(8, 17), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, txt)
+		_pad.draw_string(f, r.position + Vector2(8, 17), t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(13), txt)
 
 
 func _near(at: Vector2) -> int:

@@ -85,6 +85,15 @@ static func pop_in(p: Control) -> void:
 				p.pivot_offset.x = p.size.x if p.pivot_offset.x > p.size.x * 0.5 else 0.0
 			"step":
 				p.scale = Vector2(0.5, 0.5)
+			"iris":
+				p.pivot_offset = p.size * 0.5
+				p.scale = Vector2(0.12, 0.12)
+			"warp":
+				p.pivot_offset = p.size * 0.5
+				p.scale = Vector2(1.28, 0.18)
+			"flip":
+				p.pivot_offset = p.size * 0.5
+				p.scale = Vector2(0.06, 1.0)
 			"cut", "glitch":
 				p.scale = Vector2.ONE
 			_:
@@ -122,6 +131,16 @@ static func pop_in(p: Control) -> void:
 		"unfold", "slide":
 			tw.tween_property(p, "modulate:a", 1.0, 0.07)
 			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.21)
+		"iris":
+			tw.tween_property(p, "modulate:a", 1.0, 0.09)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.24).set_trans(Tween.TRANS_EXPO)
+		"warp":
+			tw.tween_property(p, "modulate:a", 1.0, 0.05)
+			tw.tween_property(p, "scale", Vector2(1.06, 1.04), 0.11)
+			tw.tween_property(p, "scale", Vector2.ONE, 0.10)
+		"flip":
+			tw.tween_property(p, "modulate:a", 1.0, 0.06)
+			tw.parallel().tween_property(p, "scale", Vector2.ONE, 0.22).set_trans(Tween.TRANS_BACK)
 		_:
 			tw.tween_property(p, "modulate:a", 1.0, QUICK)
 			tw.parallel().tween_property(p, "scale", Vector2.ONE, NORMAL)

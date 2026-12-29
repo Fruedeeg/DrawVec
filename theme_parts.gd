@@ -36,7 +36,23 @@ const OF := {
 	"terminal": ["ascii", "cell", "caret", "cross", "glyphs", "tube", "type", "06150b 1f7a3f 3fae68 7a9a20"],
 	"desktop": ["", "", "ballpoint", "classic", "", "cut", "click", "000000 000080 a00000 007000 808000"],
 	"retro_8bitdo": ["pad", "button", "pixelpen", "pixel", "pixels", "step", "chip", "18181b d92626 2563eb 3a9a3a e0a010"],
-	"pixel_cute": ["sign", "mushroom", "twig", "pixel", "leaves", "step", "wood", "1e291e 2f6f3e d9911f 9a4e2a 3f7fa8 c85a53"]
+	"pixel_cute": ["sign", "mushroom", "twig", "pixel", "leaves", "step", "wood", "1e291e 2f6f3e d9911f 9a4e2a 3f7fa8 c85a53"],
+	"grimoire": ["scroll", "wax", "alchemy", "sketch", "embers", "unfold", "brass", "2e1f14 9b2c2c c99846 2b5b4c 6b4226 8a3a5e"],
+	"abyss": ["sub", "pearl", "dive_pen", "glass", "spores", "iris", "water", "0d2a34 0e8c9e 3ef0d8 c79a4b 1b5b70 28b4c8"],
+	"outrun": ["chrome", "eq", "laser_stylus", "neon", "laser", "warp", "synth", "2d1042 ff2e9c 2be8ff ffda4a 8a3ffc e0218a"],
+	"nouveau": ["arch", "lotus", "glass_pen", "sketch", "petals", "bloom", "chime", "23382c 326e58 c8a052 8a4a68 589878 d4a84e"],
+	"radar": ["tactical", "reticle", "reticle", "cross", "ping_trail", "cut", "scifi", "16281c 1c7a44 46f088 d97706 2f5b4a"],
+	"ukiyoe": ["lacquer", "hanko", "bamboo", "sketch", "sakura", "unfold", "wood", "1b2636 b83226 1d4470 d9a441 4e84b8"],
+	"aero": ["gel", "orb", "glass_pen", "glass", "bubbles", "bloom", "water", "0d3452 0a84dc 42c46a 4ed4ff 7ad8ff"],
+	"clockwork": ["brass", "dial", "alchemy", "cross", "gear_sparks", "flip", "brass", "2c1d10 9a5822 c89442 5c3c22 d8a246"],
+	"cosmos": ["orrery", "moon", "star_wand", "glass", "stardust", "iris", "chime", "1e1f40 5a48b8 f0d28c 3e7ec4 c084fc"],
+	"zine": ["cutout", "splat", "marker", "block", "halftone", "glitch", "pop", "141414 e6007a ffd83d 00c2ff 22c55e"],
+	"klimt": ["klimt_bar", "klimt_tile", "gold_nib", "sketch", "gold_foil", "iris", "chime", "1f180d d4a428 1e5642 1c386e 9a6a12"],
+	"vangogh": ["impasto_bar", "swirl_dab", "brush", "sketch", "star_swirls", "bloom", "glass", "142038 1e489e f6d052 4e84d4 1c2c38"],
+	"mondrian": ["destijl", "primary_cell", "marker", "block", "", "cut", "click", "111111 d42020 1c48b8 f5cf1e faf8f2"],
+	"kusama": ["polka_bar", "polka_orb", "lolly", "fat", "dot_burst", "bounce", "pop", "141414 ffdc3a e02160 22b8a8 8a42ff"],
+	"hilma": ["sacred_bar", "vesica", "glass_pen", "glass", "sacred_rings", "bloom", "chime", "282238 3e76b8 e8926a d4a8c8 f2d878"],
+	"hopper": ["diner_bar", "coffee_ring", "ballpoint", "classic", "steam", "slide", "soft", "1c2c2c 1e4844 9c422c e8b858 3a5864"]
 }
 const ORDER := ["toolbar", "swatch", "pen", "pointer", "trail", "window", "sound", "palette"]
 
@@ -44,25 +60,49 @@ const ORDER := ["toolbar", "swatch", "pen", "pointer", "trail", "window", "sound
 const NAMES := {
 	"toolbar": {"glass": "Glass Island", "ice": "Ice", "tray": "Bamboo Tray", "slab": "Slab", "torn": "Torn Paper", "rules": "Newspaper Rules", "dimension": "Drawing", "balloon": "Speech Balloon", "bauhaus": "Bauhaus",
 		"skiff": "Desert Skiff", "cloud": "Cloud", "cookie": "Cookie", "film": "Film Strip", "wing": "Wing", "lamps": "Lamps", "tape": "Cassette", "neon": "Neon Blade", "toolwin": "Tool Window", "cartridge": "Cartridge", "desk": "Arcade Desk",
-		"hotbar": "Hotbar", "platter": "Café Tray", "bracket": "Instrument", "ascii": "ASCII Box", "pad": "Game Pad", "sign": "Wooden Sign"},
+		"hotbar": "Hotbar", "platter": "Café Tray", "bracket": "Instrument", "ascii": "ASCII Box", "pad": "Game Pad", "sign": "Wooden Sign",
+		"scroll": "Gilded Scroll", "sub": "Submarine Hull", "chrome": "Outrun Chrome", "arch": "Botanical Arch", "tactical": "Tactical Bar", "lacquer": "Kintsugi Lacquer", "gel": "Aqua Gel", "brass": "Brass Plate", "orrery": "Orrery Rail", "cutout": "Zine Cutout",
+		"klimt_bar": "Gilded Hairline", "impasto_bar": "Reed-Pen Bar", "destijl": "Studio Grid", "polka_bar": "Infinity Dots", "sacred_bar": "Tempera Arc", "diner_bar": "Late Sun Bar"},
 	"swatch": {"round": "Circles", "gem": "Gems", "bead": "Glass Beads", "leaf": "Leaves", "block": "Blocks", "scribble": "Scribbles", "drop": "Ink Drops", "chip": "Color Chips", "burst": "Bursts", "shapes": "Shapes", "planet": "Planets",
 		"crayon": "Crayons", "sweet": "Sweets", "label": "Labels", "light": "Arrows of Light", "lamp": "Lamps", "key": "Keys", "tube": "Neon Tubes", "pixel": "Pixels", "shades": "LCD Shades", "button": "Arcade Buttons", "ore": "Ore", "cup": "Cups",
-		"signal": "Signals", "cell": "Cells", "mushroom": "Mushrooms"},
+		"signal": "Signals", "cell": "Cells", "mushroom": "Mushrooms",
+		"wax": "Wax Seals", "pearl": "Pearls", "eq": "Equalizer", "lotus": "Lotus", "reticle": "Reticles", "hanko": "Hanko Stamps", "orb": "Aqua Orbs", "dial": "Clock Dials", "moon": "Moon Phases", "splat": "Ink Splats",
+		"klimt_tile": "Gold Leaf Tiles", "swirl_dab": "Oil Swirls", "primary_cell": "Primary Blocks", "polka_orb": "Polka Orbs", "vesica": "Vesica Circles", "coffee_ring": "Coffee Rings"},
 	"pen": {"stylus": "Stylus", "ballpoint": "Ballpoint Pen", "pencil": "Pencil", "crayon": "Crayon", "marker": "Marker", "brush": "Paint Brush", "bamboo": "Bamboo Brush", "quill": "Quill", "dip": "Dip Pen", "drafting": "Drafting Pen", "crystal": "Crystal",
 		"wand": "Wand", "lolly": "Lollipop", "blade": "Razor Blade", "beam": "Light Beam", "laser": "Laser", "dot": "Dot", "needle": "Needle", "reticle": "Reticle", "caret": "Text Cursor", "pixelpen": "Pixel Pencil", "pickaxe": "Pickaxe", "spoon": "Spoon",
-		"twig": "Twig", "glove": "Glove"},
+		"twig": "Twig", "glove": "Glove",
+		"alchemy": "Alchemist Stylus", "laser_stylus": "Laser Stylus", "glass_pen": "Glass Dip Pen", "star_wand": "Starlight Wand", "dive_pen": "Bathysphere Pen", "gold_nib": "24k Gold Nib"},
 	"pointer": {"classic": "Classic", "pixel": "Pixel Arrow", "glove": "Pixel Glove", "fat": "Cartoon", "block": "Black Arrow", "sketch": "Hand-Drawn", "glass": "Glass", "neon": "Neon", "cross": "Crosshair"},
 	"trail": {"pixels": "Pixels", "sparks": "Sparks", "stars": "Stars", "snow": "Snow", "petals": "Petals", "leaves": "Leaves", "bubbles": "Bubbles", "crumbs": "Pencil Crumbs", "dust": "Dust", "puffs": "Puffs", "steam": "Steam", "blocks": "Bits of Blocks",
-		"glyphs": "Ones and Zeros", "beams": "Streaks of Light"},
-	"window": {"unfold": "Unfold", "pop": "Pop", "bounce": "Bounce", "bloom": "Bloom", "slide": "Slide", "step": "In Steps", "tube": "Switch On a Tube", "glitch": "Glitch", "cut": "At Once"},
-	"sound": {"soft": "Soft", "click": "Clicks", "wood": "Wood", "glass": "Glass", "paper": "Paper", "type": "Typewriter", "chip": "Chip Tune", "pop": "Pops", "scifi": "Signals"}
+		"glyphs": "Ones and Zeros", "beams": "Streaks of Light",
+		"embers": "Embers", "spores": "Bioluminescent Spores", "laser": "Laser Streaks", "sakura": "Sakura Petals", "gear_sparks": "Brass Sparks", "stardust": "Stardust", "ping_trail": "Sonar Rings", "halftone": "Halftone Dots",
+		"gold_foil": "Gold Foil Flakes", "star_swirls": "Star Swirls", "dot_burst": "Polka Bursts", "sacred_rings": "Sacred Rings"},
+	"window": {"unfold": "Unfold", "pop": "Pop", "bounce": "Bounce", "bloom": "Bloom", "slide": "Slide", "step": "In Steps", "tube": "Switch On a Tube", "glitch": "Glitch", "cut": "At Once", "iris": "Iris", "warp": "Warp", "flip": "Flip"},
+	"sound": {"soft": "Soft", "click": "Clicks", "wood": "Wood", "glass": "Glass", "paper": "Paper", "type": "Typewriter", "chip": "Chip Tune", "pop": "Pops", "scifi": "Signals",
+		"brass": "Brass", "water": "Water", "synth": "Synth", "chime": "Chime"}
 }
-const FRAMES := {"reader": "Reader", "ice": "Ice", "sky": "Aurora", "shoji": "Paper Windows", "slab": "Big Title", "notebook": "Notebook", "masthead": "Newspaper", "sheet": "Drawing Sheet", "panel": "Comic Panel", "shapes": "Bauhaus", "desert": "Desert", "meadow": "Meadow",
+const FRAMES := {"slate": "Starlit Slate", "reader": "Reader", "ice": "Ice", "sky": "Aurora", "shoji": "Paper Windows", "slab": "Big Title", "notebook": "Notebook", "masthead": "Newspaper", "sheet": "Drawing Sheet", "panel": "Comic Panel", "shapes": "Bauhaus", "desert": "Desert", "meadow": "Meadow",
 	"icing": "Icing", "status": "Office Window", "timeline": "Film and Timeline", "canopy": "City Window", "signal": "Dot Display", "deck": "Cassette Deck", "brackets": "Neon Brackets", "editor": "Sprite Editor", "handheld": "Handheld", "cabinet": "Arcade Cabinet",
-	"blocks": "Blocks", "cafe": "Café", "scales": "Scales", "tube": "Tube Monitor", "window": "Old Window", "console": "Game Console", "forest": "Forest"}
+	"blocks": "Blocks", "cafe": "Café", "scales": "Scales", "tube": "Tube Monitor", "window": "Old Window", "console": "Game Console", "forest": "Forest",
+	"grimoire": "Grimoire", "porthole": "Submarine Porthole", "outrun": "Outrun Grid", "nouveau": "Belle Époque", "radar": "Tactical Radar", "ukiyoe": "Edo Print", "aero": "Aqua Window", "clockwork": "Clockwork", "cosmos": "Observatory", "zine": "Punk Zine",
+	"klimt": "Gilded Salon", "vangogh": "Provence", "mondrian": "Studio Grid", "kusama": "Infinity Net", "hilma": "Tempera Study", "hopper": "Late Sun"}
 const KNOBS := {"ring": "Ring", "rule": "Fine Rule", "crystal": "Crystal", "glow": "Glow", "bamboo": "Bamboo", "block": "Block", "pencil": "Pencil", "measure": "Dimension Line", "bang": "Bang", "shapes": "Shapes", "planet": "Planet", "sun": "Sun and Moon", "candy": "Candy",
-	"track": "Classic", "track95": "Old Window", "fader": "Mixer", "chevron": "Arrows", "dots": "Dots", "laser": "Laser", "pixels": "Pixels", "segments": "LCD Bar", "meter": "Level Meter", "xp": "Experience Bar", "coffee": "Coffee", "tape": "Tape Gauge", "text": "Text", "vine": "Vine"}
-const TABS := {"top": "Above", "bottom": "Below", "left": "Left", "right": "Right"}
+	"track": "Classic", "track95": "Old Window", "fader": "Mixer", "chevron": "Arrows", "dots": "Dots", "laser": "Laser", "pixels": "Pixels", "segments": "LCD Bar", "meter": "Level Meter", "xp": "Experience Bar", "coffee": "Coffee", "tape": "Tape Gauge", "text": "Text", "vine": "Vine",
+	"astrolabe": "Astrolabe", "valve": "Valve", "synth": "Synth Fader", "filigree": "Filigree", "oscillo": "Oscilloscope", "kintsugi": "Kintsugi", "aqua": "Aqua Pill", "gear": "Brass Gear", "eclipse": "Eclipse", "staple": "Staple",
+	"klimt": "Gold Spiral", "swirl": "Reed Pen", "destijl": "Studio Grid", "polka": "Polka Dot", "vesica": "Vesica", "diner": "Sunbeam Dial"}
+const TABS := {
+	"top": "Above",
+	"bottom": "Below",
+	"left": "Left Sidebar",
+	"right": "Right Sidebar",
+	"floating_top": "Floating Top Island",
+	"floating_bottom": "Floating Bottom Dock",
+	"binder_left": "Left Binder Index",
+	"binder_right": "Right Binder Index",
+	"corner_drawer": "Corner Drawer",
+	"strip_ribbon": "Hanging Ribbons"
+}
+const HUDS := {"classic": "Top Corners", "bottom": "Bottom Corners", "mirrored": "Mirrored", "split_side": "Split Sides", "center_pill": "Center Cockpit"}
 
 
 ## The parts in use, ready to be merged into the colors of the theme.
@@ -84,7 +124,7 @@ static func of(tid: String, chosen: Dictionary) -> Dictionary:
 							if l.has(n):
 								out[n] = l[n]
 						out["frame_of"] = other
-			"tabs", "knob", "toolbar", "swatch", "pen", "pointer", "trail", "window", "sound":
+			"tabs", "hud", "knob", "toolbar", "swatch", "pen", "pointer", "trail", "window", "sound":
 				out[k] = "" if v == "none" else v
 	if out.get("knob", "") == "":
 		out.erase("knob")
@@ -96,7 +136,7 @@ static func clean(d: Variant) -> Dictionary:
 	var out := {}
 	if d is Dictionary:
 		for k: Variant in d:
-			var known: Dictionary = {"frame": FRAMES, "tabs": TABS, "knob": KNOBS}.get(k, NAMES.get(k, {}))
-			if known.has(str(d[k])) or (str(d[k]) == "none" and k != "tabs" and not known.is_empty()):
+			var known: Dictionary = {"frame": FRAMES, "tabs": TABS, "hud": HUDS, "knob": KNOBS}.get(k, NAMES.get(k, {}))
+			if known.has(str(d[k])) or (str(d[k]) == "none" and not (k in ["tabs", "hud"]) and not known.is_empty()):
 				out[str(k)] = str(d[k])
 	return out

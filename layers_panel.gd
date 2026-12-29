@@ -535,7 +535,10 @@ func _fill_row(row: Control, ly: Dictionary, i: int) -> void:
 	var name_l: Label = p["name"]
 	name_l.text = ly["name"]
 	if active:
-		name_l.add_theme_color_override("font_color", accent)
+		# In the accent color, unless that is hard to read here.
+		var under: Color = pal.get("hud_bg", Color.WHITE)
+		var ok := absf(accent.get_luminance() - under.get_luminance()) > 0.36
+		name_l.add_theme_color_override("font_color", accent if ok else accent.lerp(Color(pal.get("text", Color.BLACK), 1.0), 0.65))
 	else:
 		name_l.remove_theme_color_override("font_color")
 	name_l.visible = lid != _renaming_id

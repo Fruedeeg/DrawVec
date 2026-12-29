@@ -28,7 +28,7 @@ static func make_colored(digits: String, base: Color, shade: Color, size_px: flo
 	var t := new()
 	t._side = size_px
 	# The edge is dark and has the color of what it surrounds. Bare lines have to stand out themselves.
-	var look := {"1": Color(shade.darkened(0.5), 1.0), "2": base, "3": shade, "4": shade.darkened(0.12) if on_light else base}
+	var look := {"1": Color(shade.darkened(0.5), 1.0), "2": base, "3": shade, "4": shade.darkened(0.55 if shade.s < 0.35 else 0.2) if on_light else base}
 	for y in 12:
 		t._add(digits.substr(y * 12, 12), y, look)
 	return t

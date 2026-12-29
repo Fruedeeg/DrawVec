@@ -4435,26 +4435,41 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	_modal_card_style.bg_color = Color(bg, 0.0)      # the backdrop is this color, and its pattern shows through
 	_left_panel_style.bg_color = pal.get("sidebar_bg", bg)
 	_right_panel_style.bg_color = pal.get("panel_bg", bg)
+	var built := str(pal.get("btn_style", ""))
 	for s in [_left_panel_style, _right_panel_style]:
-		s.set_corner_radius_all(rad)
-		s.border_color = border
-		s.set_border_width_all(bw if bw > 1 or str(pal.get("btn_style", "")) == "outline" else 0)
+		s.set_corner_radius_all(0 if built == "gallery" else rad)
+		s.border_color = Color(accent, 0.5) if built == "gilded" else border
+		s.set_border_width_all(bw if bw > 1 or built in ["outline", "sketch_ink", "riveted"] else 0)
+		if built == "gilded":
+			s.border_width_top = 1
+			s.border_width_bottom = 1
+			s.border_color = Color(accent, 0.45)
+		elif built == "gallery":
+			s.border_width_right = 1 if s == _left_panel_style else 0
+			s.border_color = Color(border, 0.42)
+		elif built == "arch":
+			s.border_width_top = 1
+			s.border_width_bottom = 1
+			s.border_color = Color(border, 0.36)
 	_search_style.bg_color = btn_bg
-	_search_style.border_color = border
-	_search_style.set_border_width_all(bw)
-	_search_style.set_corner_radius_all(btn_rad)
+	_search_style.border_color = Color(accent, 0.45) if built == "gilded" else border
+	_search_style.set_border_width_all(0 if built == "gallery" else maxi(1, bw))
+	if built == "gallery":
+		_search_style.border_width_bottom = 1
+		_search_style.border_color = Color(border, 0.65)
+	_search_style.set_corner_radius_all(0 if built == "gallery" else btn_rad)
 
 	# The one button that matters most is filled with the theme's accent color.
 	_primary_style = UiIcons.smooth_stylebox(StyleBoxFlat.new())
 	_primary_style.bg_color = Color(accent, 1.0)
-	_primary_style.set_corner_radius_all(int(pal.get("pill_radius", 40)) if str(pal.get("btn_style", "")) == "pill" else btn_rad)
+	_primary_style.set_corner_radius_all(int(pal.get("pill_radius", 40)) if built in ["pill", "glass_orb"] else (0 if built == "gallery" else btn_rad))
 	_primary_style.border_color = border
 	_primary_style.set_border_width_all(bw if bw > 1 else 0)
 	_primary_style.content_margin_left = 14
 	_primary_style.content_margin_right = 16
-	var built := str(pal.get("btn_style", ""))
-	if built in ["pop", "chunky", "raised"]:
+	if built in ["pop", "chunky", "raised", "gilded", "arch", "sketch_ink", "riveted", "glass_orb"]:
 		UiThemes.shape_button(_primary_style, "normal", pal, bw, btn_rad)
+		_primary_style.bg_color = Color(accent, 1.0)
 	_primary_hover = _primary_style.duplicate()
 	_primary_hover.bg_color = Color(accent.lightened(0.12), 1.0)
 	var on_accent := Color(0.07, 0.09, 0.12) if accent.get_luminance() > 0.5 else Color.WHITE
@@ -4569,6 +4584,52 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
 			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("aurora_bar", 120.0)
 			_theme_accent_bar.visible = true
+		elif show_decorations and str(pal.get("surface", "")) in ["secession", "mucha_vine", "destijl_rule", "bokashi", "sunbeam", "sacred_arc", "aqua_sheen", "clock_plate", "reed_pen", "infinity_net"]:
+			var surf := str(pal.get("surface", ""))
+			var acc_hx := "#" + Color(pal.get("accent", Color.GOLD), 1.0).to_html(false)
+			var brd_hx := "#" + Color(pal.get("border", Color.GRAY), 1.0).to_html(false)
+			var svg_bar := ""
+			var bar_h := 3
+			match surf:
+				"secession":
+					bar_h = 4
+					svg_bar = "<rect width=\"400\" height=\"4\" fill=\"%s\" fill-opacity=\".22\"/><rect x=\"0\" y=\"1\" width=\"400\" height=\"1.5\" fill=\"%s\" fill-opacity=\".75\"/><rect x=\"12\" y=\"0\" width=\"4\" height=\"4\" fill=\"%s\"/><rect x=\"384\" y=\"0\" width=\"4\" height=\"4\" fill=\"%s\"/>" % [brd_hx, acc_hx, acc_hx, acc_hx]
+				"mucha_vine":
+					bar_h = 3
+					svg_bar = "<line x1=\"0\" y1=\"1.5\" x2=\"400\" y2=\"1.5\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1\"/><circle cx=\"200\" cy=\"1.5\" r=\"1.5\" fill=\"%s\" fill-opacity=\".85\"/>" % [acc_hx, acc_hx]
+				"destijl_rule":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\"/><rect x=\"0\" width=\"72\" height=\"3\" fill=\"#d42020\"/><rect x=\"210\" width=\"24\" height=\"3\" fill=\"#f5cf1e\"/><rect x=\"340\" width=\"60\" height=\"3\" fill=\"#1c48b8\"/>" % brd_hx
+				"bokashi":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\" fill-opacity=\".45\"/><rect x=\"0\" width=\"12\" height=\"3\" fill=\"#b83226\"/>" % acc_hx
+				"sunbeam":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"2\" fill=\"%s\" fill-opacity=\".28\"/><rect x=\"140\" width=\"120\" height=\"2\" fill=\"#e8b858\" fill-opacity=\".85\"/>" % brd_hx
+				"sacred_arc":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"2\" fill=\"#3e76b8\" fill-opacity=\".42\"/><rect x=\"133\" width=\"134\" height=\"2\" fill=\"#e8926a\" fill-opacity=\".52\"/><rect x=\"267\" width=\"133\" height=\"2\" fill=\"#f2d878\" fill-opacity=\".55\"/>"
+				"aqua_sheen":
+					bar_h = 3
+					svg_bar = "<rect width=\"400\" height=\"3\" fill=\"%s\" fill-opacity=\".35\"/><rect width=\"400\" height=\"1\" fill=\"#ffffff\" fill-opacity=\".5\"/>" % acc_hx
+				"clock_plate":
+					bar_h = 4
+					svg_bar = "<rect width=\"400\" height=\"1\" fill=\"%s\" fill-opacity=\".65\"/><rect y=\"3\" width=\"400\" height=\"1\" fill=\"%s\" fill-opacity=\".45\"/>" % [acc_hx, brd_hx]
+				"reed_pen":
+					bar_h = 3
+					svg_bar = "<path d=\"M0 2 Q50 0.5 100 2 T200 2 T300 2 T400 2\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1.4\"/>" % acc_hx
+				"infinity_net":
+					bar_h = 3
+					svg_bar = "<circle cx=\"20\" cy=\"1.5\" r=\"1.2\" fill=\"%s\"/><circle cx=\"60\" cy=\"1.5\" r=\"1.5\" fill=\"%s\"/><circle cx=\"110\" cy=\"1.5\" r=\"1\" fill=\"%s\"/><circle cx=\"170\" cy=\"1.5\" r=\"1.4\" fill=\"%s\"/><circle cx=\"240\" cy=\"1.5\" r=\"1.2\" fill=\"%s\"/><circle cx=\"310\" cy=\"1.5\" r=\"1.5\" fill=\"%s\"/><circle cx=\"370\" cy=\"1.5\" r=\"1\" fill=\"%s\"/>" % [acc_hx, acc_hx, acc_hx, acc_hx, acc_hx, acc_hx, acc_hx]
+			var bar_img := Image.new()
+			if bar_img.load_svg_from_string("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"400\" height=\"%d\" viewBox=\"0 0 400 %d\">%s</svg>" % [bar_h, bar_h, svg_bar], 1.0) == OK:
+				_theme_accent_bar.custom_minimum_size = Vector2(0, bar_h)
+				_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+				_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
+				_theme_accent_bar.texture = ImageTexture.create_from_image(bar_img)
+				_theme_accent_bar.visible = true
+			else:
+				_theme_accent_bar.visible = false
 		else:
 			_theme_accent_bar.visible = false
 	if _theme_charm_box != null:
@@ -6377,6 +6438,7 @@ class _FolderCard:
 		var v := VBoxContainer.new()
 		v.alignment = BoxContainer.ALIGNMENT_CENTER
 		v.add_theme_constant_override("separation", -2)
+		v.set_meta("lines", -2)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(v)
@@ -6545,6 +6607,7 @@ class _NoteCard:
 		var v := VBoxContainer.new()
 		v.alignment = BoxContainer.ALIGNMENT_CENTER
 		v.add_theme_constant_override("separation", -1)
+		v.set_meta("lines", -1)
 		v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		row.add_child(v)

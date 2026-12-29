@@ -8,7 +8,9 @@ const MOST := 90
 
 ## kind: [how often per 100 px, life, fall, spread, size]
 const HOW := {"pixels": [7, 0.55, 90, 26, 3.4], "sparks": [9, 0.38, 220, 120, 1.6], "stars": [4, 0.9, 8, 16, 4.2], "snow": [4, 1.3, 26, 14, 3.6], "petals": [2.6, 1.3, 38, 24, 5.5], "leaves": [2.4, 1.4, 44, 26, 6.0], "bubbles": [3.5, 1.1, -34, 16, 4.6],
-	"crumbs": [9, 0.45, 130, 18, 1.3], "dust": [7, 0.8, -7, 13, 2.2], "puffs": [3, 0.5, -10, 20, 6.0], "steam": [2.6, 1.2, -30, 6, 5.0], "blocks": [5, 0.6, 260, 60, 4.6], "glyphs": [4, 0.8, 42, 8, 9.0], "beams": [5, 0.3, 0, 8, 9.0]}
+	"crumbs": [9, 0.45, 130, 18, 1.3], "dust": [7, 0.8, -7, 13, 2.2], "puffs": [3, 0.5, -10, 20, 6.0], "steam": [2.6, 1.2, -30, 6, 5.0], "blocks": [5, 0.6, 260, 60, 4.6], "glyphs": [4, 0.8, 42, 8, 9.0], "beams": [5, 0.3, 0, 8, 9.0],
+	"embers": [6, 0.95, -52, 22, 3.0], "spores": [4, 1.2, -18, 20, 4.0], "laser": [6, 0.26, 0, 6, 11.0], "sakura": [3.0, 1.4, 32, 30, 5.2], "gear_sparks": [6, 0.48, 160, 80, 3.4], "stardust": [5.5, 0.9, -4, 20, 3.8], "ping_trail": [2.0, 0.65, 0, 0, 14.0], "halftone": [5.0, 0.55, 24, 24, 4.4],
+	"gold_foil": [5.0, 1.0, 28, 22, 4.6], "star_swirls": [3.2, 0.9, 0, 14, 8.0], "dot_burst": [4.5, 0.75, -10, 32, 5.2], "sacred_rings": [2.5, 0.9, 0, 6, 12.0]}
 
 var kind := ""
 var much := 1.0
@@ -121,3 +123,32 @@ func _draw() -> void:
 			"beams":
 				var d: Vector2 = (b[1] as Vector2).normalized() * s0 * (1.0 + t)
 				draw_line(p, p + d, Color(Color(b[5]).lerp(acc, 0.6).lightened(0.2), a), 2.0 * (1.0 - t), true)
+			"embers":
+				draw_circle(p, s0 * (1.1 - t * 0.6), Color(Color("ffad42").lerp(Color("ff4422"), t), a), true, -1.0, true)
+			"spores":
+				draw_circle(p, s0 * (0.6 + 0.3 * sin(t * 9.0 + no)), Color(Color("3ef0d8"), a * 0.65), true, -1.0, true)
+			"laser":
+				var dl: Vector2 = (b[1] as Vector2).normalized() * s0
+				draw_line(p - dl * 0.5, p + dl * 0.5, Color(Color("ff2e9c").lerp(Color("2be8ff"), float(no % 2)), a), 2.4 * (1.0 - t * 0.5), true)
+			"sakura":
+				draw_set_transform(p + Vector2(6.0 * sin(b[2] * 4.5 + no), 0), b[4] + t * 1.4)
+				Skins._leaf(self, s0 * 0.9, Color(Color("ffb7c5").lerp(Color("ffd9e2"), float(no % 2) * 0.5), a))
+				draw_set_transform(Vector2.ZERO)
+			"gear_sparks":
+				draw_rect(Rect2(p - Vector2.ONE * s0 * 0.4, Vector2.ONE * s0 * 0.8), Color(Color("e8ba62"), a))
+			"stardust":
+				Skins._star(self, p, s0 * (1.0 - t * 0.5), s0 * 0.28, 4, Color(Color("fff0b8").lerp(Color("9ad0ff"), float(no % 3) * 0.4), a), b[4] * t)
+			"ping_trail":
+				draw_arc(p, 3.0 + s0 * t, 0, TAU, 20, Color(acc, a * 0.7), 1.4, true)
+			"halftone":
+				draw_circle(p, s0 * (1.0 - t * 0.5), Color(Color(b[5]).lerp(acc, 0.35), a), true, -1.0, true)
+			"gold_foil":
+				draw_set_transform(p, b[4] + t * 2.0)
+				draw_rect(Rect2(-s0 * 0.5, -s0 * 0.35, s0, s0 * 0.7), Color(Color("f0c44d").lerp(Color("fff2a8"), float(no % 2) * 0.5), a))
+				draw_set_transform(Vector2.ZERO)
+			"star_swirls":
+				draw_arc(p, s0 * (0.4 + t * 0.8), t * 3.0 + no, t * 3.0 + no + PI * 1.4, 16, Color(Color("f6d052").lerp(Color("5892e8"), float(no % 2) * 0.6), a), 2.0, true)
+			"dot_burst":
+				draw_circle(p, s0 * (1.1 - t * 0.7), Color([Color("ffdc3a"), Color("ff3ca8"), Color("141414"), Color("30e8d0")][no % 4], a), true, -1.0, true)
+			"sacred_rings":
+				draw_arc(p, s0 * (0.3 + t * 1.0), 0, TAU, 24, Color(acc, a * 0.75), 1.4, true)

@@ -170,10 +170,10 @@ func _card(e: Dictionary, own: bool) -> Button:
 func _draw_card(b: Button, e: Dictionary, own: bool) -> void:
 	var txt: Color = pal.get("text", Color.WHITE)
 	var f := b.get_theme_font("font", "Label")
-	b.draw_string(f, Vector2(12, 21), str(e["name"]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x - 60.0, 14, txt)
+	b.draw_string(f, Vector2(12, 21), str(e["name"]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x - 60.0, UiIcons.whole_text(14), txt)
 	if str(e.get("about", "")) != "":
 		var nx := 12.0 + f.get_string_size(str(e["name"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 10.0
-		b.draw_string(f, Vector2(nx, 21), str(e["about"]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x - nx - 10.0, 12, Color(txt, 0.55))
+		b.draw_string(f, Vector2(nx, 21), str(e["about"]), HORIZONTAL_ALIGNMENT_LEFT, b.size.x - nx - 10.0, UiIcons.whole_text(12), Color(txt, 0.55))
 	# The toolbar in small: the same order, the same icons, the palette that comes with it.
 	var bar := Rect2(10, 30, b.size.x - (58.0 if own else 20.0), 32)
 	var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())

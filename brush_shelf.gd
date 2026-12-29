@@ -494,8 +494,8 @@ func _tile(e: Array, w: float, paper: Color, pal: Dictionary) -> Button:
 			b.draw_circle(dc, 5.0, Color(acc, 0.22), true, -1.0, true)
 			b.draw_circle(dc, 3.0, acc, true, -1.0, true)
 		var f := b.get_theme_font("font", "Label")
-		var tw := f.get_string_size(e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		b.draw_string(f, Vector2(maxf(0.0, (b.size.x - tw) * 0.5), b.size.y - 4.0), e[1], HORIZONTAL_ALIGNMENT_LEFT, b.size.x, 12, acc if on else Color(txt, 0.85))
+		var tw := f.get_string_size(e[1], HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x
+		b.draw_string(f, Vector2(maxf(0.0, (b.size.x - tw) * 0.5), b.size.y - 4.0), e[1], HORIZONTAL_ALIGNMENT_LEFT, b.size.x, UiIcons.whole_text(12), acc if on else Color(txt, 0.85))
 	)
 	if _into != "":
 		var tick := UiIcons.make_icon_rect("check", 14.0)

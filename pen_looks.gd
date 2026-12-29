@@ -168,7 +168,7 @@ static func _vector(ci: CanvasItem, ink: Color, a: float) -> void:
 				l.append(mid + Vector2(-13.0 * sin(PI * pow(t, 0.7)), 5.0 * (1.0 - t)))
 				r.append(mid + Vector2(7.5 * sin(PI * pow(t, 0.8)), 4.0 * (1.0 - t)))
 			r.reverse()
-			ci.draw_colored_polygon(l + r.slice(1, r.size() - 1), Color(0.97, 0.95, 0.90, a))
+			ci.draw_colored_polygon(l + r.slice(1, r.size() - 1), Color(0.73, 0.55, 0.40, a))
 			var rim := l + r
 			ci.draw_polyline(rim, Color(0.35, 0.30, 0.25, 0.8 * a), 1.1, true)
 			for i in 8:
@@ -220,6 +220,7 @@ static func _vector(ci: CanvasItem, ink: Color, a: float) -> void:
 			ci.draw_circle(Vector2(0, -2), 2.4, c, true, -1.0, true)
 			Skins._star(ci, Vector2(0, -70), 7, 2.6, 4, Color(1, 1, 1, a), PI * 0.25)
 		"lolly":
+			ci.draw_line(Vector2(0, -4), Vector2(0, -46), Color(0.55, 0.42, 0.50, a), 5.6, true)
 			ci.draw_line(Vector2(0, -4), Vector2(0, -46), Color(1, 1, 1, a), 4.0, true)
 			ci.draw_line(Vector2(1.6, -4), Vector2(1.6, -46), Color(0, 0, 0, 0.16 * a), 1.0, true)
 			_tri(ci, Vector2.ZERO, Vector2(-2.4, -6), Vector2(2.4, -6), c)
@@ -258,6 +259,40 @@ static func _vector(ci: CanvasItem, ink: Color, a: float) -> void:
 			ci.draw_polyline([Vector2(0, -28), Vector2(0, -62), Vector2(-9, -86)], Color(0.45, 0.46, 0.48, a), 5.0, true)
 			ci.draw_polyline([Vector2(-1, -28), Vector2(-1, -62), Vector2(-10, -86)], Color(0.88, 0.89, 0.91, a), 2.2, true)
 			ci.draw_circle(Vector2.ZERO, 1.7, c, true, -1.0, true)
+		"alchemy":
+			_tri(ci, Vector2.ZERO, Vector2(-3.5, -14), Vector2(3.5, -14), Color(0.82, 0.62, 0.28, a))
+			_box(ci, Rect2(-4, -64, 8, 50), Color(0.28, 0.16, 0.10, a), 2, Color(0.82, 0.62, 0.28, a), 1.2)
+			ci.draw_circle(Vector2(0, -68), 6.5, Color(0.88, 0.72, 0.36, a), true, -1.0, true)
+			ci.draw_circle(Vector2(0, -68), 3.4, c, true, -1.0, true)
+			ci.draw_circle(Vector2.ZERO, 2.0, c, true, -1.0, true)
+		"laser_stylus":
+			for i in 3:
+				ci.draw_line(Vector2.ZERO, Vector2(0, -28), Color(Color("ff2e9c"), [0.9, 0.3, 0.12][i] * a), [1.5, 4.0, 8.0][i], true)
+			_box(ci, Rect2(-4, -72, 8, 44), Color(0.14, 0.06, 0.24, a), 2, Color("2be8ff"), 1.4)
+			ci.draw_circle(Vector2.ZERO, 2.2, Color(1, 1, 1, a), true, -1.0, true)
+		"glass_pen":
+			ci.draw_colored_polygon([Vector2.ZERO, Vector2(-4, -18), Vector2(4, -18)], Color(0.45, 0.74, 0.88, 0.85 * a))
+			_box(ci, Rect2(-4.5, -68, 9, 50), Color(0.62, 0.86, 0.96, 0.75 * a), 4, Color(0.20, 0.46, 0.60, 0.9 * a), 1.2)
+			ci.draw_line(Vector2(1.6, -24), Vector2(1.6, -62), Color(ink, 0.55 * a), 2.2, true)
+			ci.draw_line(Vector2(-2, -18), Vector2(-2, -62), Color(1, 1, 1, 0.75 * a), 1.4, true)
+			ci.draw_circle(Vector2.ZERO, 1.8, c, true, -1.0, true)
+		"star_wand":
+			_box(ci, Rect2(-2.6, -66, 5.2, 64), Color(0.86, 0.72, 0.38, a), 2, Color(0.45, 0.33, 0.12, 0.85 * a), 1)
+			Skins._star(ci, Vector2(0, -72), 12, 5, 5, Color(0.45, 0.33, 0.12, 0.85 * a), 0.2)
+			Skins._star(ci, Vector2(0, -72), 10, 4, 5, Color(1.0, 0.92, 0.58, a), 0.2)
+			ci.draw_circle(Vector2.ZERO, 2.2, c, true, -1.0, true)
+		"dive_pen":
+			_tri(ci, Vector2.ZERO, Vector2(-3.5, -12), Vector2(3.5, -12), Color("c79a4b"))
+			_box(ci, Rect2(-5, -62, 10, 50), Color("183846"), 4, Color("c79a4b"), 1.4)
+			ci.draw_circle(Vector2(0, -42), 3.6, Color("3ef0d8"), true, -1.0, true)
+			ci.draw_circle(Vector2.ZERO, 2.0, c, true, -1.0, true)
+		"gold_nib":
+			_tri(ci, Vector2.ZERO, Vector2(-5, -16), Vector2(5, -16), Color("f0c44d"))
+			ci.draw_line(Vector2.ZERO, Vector2(0, -14), Color("241c10"), 1.0, true)
+			_box(ci, Rect2(-4.5, -68, 9, 52), Color("1d160c"), 2, Color("f0c44d"), 1.6)
+			for i in 3:
+				ci.draw_rect(Rect2(-4.5, -28 - i * 14, 9, 3), Color("d4a428"))
+			ci.draw_circle(Vector2.ZERO, 2.0, c, true, -1.0, true)
 
 
 static func _flat(ci: CanvasItem, ink: Color, a: float) -> void:

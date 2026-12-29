@@ -293,6 +293,7 @@ func _parts_card(p: VBoxContainer) -> void:
 	, _pct, 1.0)
 	_own_toggle(c, "Frame Moves Along", "theme_alive", true, "Reels turn and figures walk while you write and scroll")
 	part.call("Tabs", "tabs", P.TABS, false)
+	part.call("HUD Layout", "hud", P.HUDS, false)
 	part.call("Toolbar", "toolbar", P.NAMES["toolbar"])
 	part.call("Sliders and Switches", "knob", P.KNOBS)
 	part.call("Opening Windows", "window", P.NAMES["window"])
@@ -348,7 +349,7 @@ func _own_slider(box: VBoxContainer, text: String, key: String, lo: float, hi: f
 func _mix_theme() -> void:
 	var P: Script = ws.Parts
 	var d := {}
-	for e: Array in [["frame", P.FRAMES], ["tabs", P.TABS], ["knob", P.KNOBS]] + P.NAMES.keys().map(func(k: String) -> Array: return [k, P.NAMES[k]]):
+	for e: Array in [["frame", P.FRAMES], ["tabs", P.TABS], ["hud", P.HUDS], ["knob", P.KNOBS]] + P.NAMES.keys().map(func(k: String) -> Array: return [k, P.NAMES[k]]):
 		d[e[0]] = (e[1] as Dictionary).keys().pick_random()
 	ws.workspace_settings["theme_parts"] = d
 	ws.workspace_settings["page_effect"] = (ws.PageEffects.KINDS as Array).pick_random()
@@ -607,14 +608,23 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 		var strip := Rect2(r.position + Vector2(2, 2), Vector2(r.size.x - 4, 9))
 		var page := Rect2(r.position + Vector2(2, 11), r.size - Vector2(4, 13))
 		match at:
-			"bottom":
+			"bottom", "floating_bottom":
 				strip.position.y = r.end.y - 11
 				page.position.y = r.position.y + 2
-			"left", "right":
-				strip.size = Vector2(22, r.size.y - 4)
-				page = Rect2(r.position + Vector2(24 if at == "left" else 2, 2), r.size - Vector2(26, 4))
-				if at == "right":
-					strip.position.x = r.end.x - 24
+				if at == "floating_bottom":
+					strip = strip.grow_individual(-6, 0, -6, -1)
+			"floating_top", "strip_ribbon":
+				strip = strip.grow_individual(-6, 1, -6, 0)
+			"left", "right", "binder_left", "binder_right":
+				var sw_t := 10.0 if at.begins_with("binder") else 22.0
+				var is_l := at in ["left", "binder_left"]
+				strip.size = Vector2(sw_t, r.size.y - 4)
+				page = Rect2(r.position + Vector2((sw_t + 2.0) if is_l else 2.0, 2), r.size - Vector2(sw_t + 4.0, 4))
+				if not is_l:
+					strip.position.x = r.end.x - sw_t - 2.0
+			"corner_drawer":
+				strip = Rect2(r.position + Vector2(4, 3), Vector2(22, 8))
+				page = Rect2(r.position + Vector2(2, 2), r.size - Vector2(4, 4))
 		var tabs_bg := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		tabs_bg.bg_color = Color(pal["tab_bg"], 1.0)
 		tabs_bg.set_corner_radius_all(UiIcons.soft(6))
@@ -630,23 +640,29 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 		if staged and look.has("frame"):
 			var m: Array = look["room"]
 			page = page.grow_individual(-1.0 - m[0] * 0.09, -1.0 - m[1] * 0.09, -1.0 - m[2] * 0.09, -1.0 - m[3] * 0.09)
-			b.draw_rect(page.grow(1), Color(pal["border"], 0.9))
+			b.draw_rect(page.grow(1), Color(pal["accent"] if look.has("sky") else pal["border"], 0.85))
 		b.draw_rect(page, ws.PageEffects.paper(str(look.get("fx", "")), bool(pal.get("is_light", false))))
 		var bar := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		bar.bg_color = Color(pal.get("bar_bg", pal["hud_bg"]), 1.0)
 		bar.border_color = pal["border"]
 		bar.set_border_width_all(mini(bw, 1))
 		UiThemes.set_corners(bar, pal, "", int(pal.get("card_radius", mini(int(pal.get("hud_radius", 10)), 10))))
-		var br := Rect2(page.position + Vector2(5, 5), Vector2(page.size.x - 10, 17))
+		var hud_m := str(look.get("hud", "classic"))
+		var by := page.end.y - 16 if hud_m == "bottom" else (page.position.y + 5)
+		var br := Rect2(page.position.x + (9 if hud_m == "center_pill" else 5), by, page.size.x - (18 if hud_m == "center_pill" else 10), 12 if hud_m == "bottom" else 16)
 		b.draw_style_box(bar, br)
+		if hud_m == "split_side":
+			b.draw_rect(Rect2(page.position.x + 2, page.position.y + 10, 3, page.size.y - 20), Color(pal["accent"], 0.7))
+			b.draw_rect(Rect2(page.end.x - 5, page.position.y + 10, 3, page.size.y - 20), Color(pal["accent"], 0.7))
 		var n := 4
-		var side := minf(br.size.y - 10.0, (br.size.x - 14.0) / n - 4.0)
+		var side := minf(br.size.y - 8.0, (br.size.x - 14.0) / n - 4.0)
 		var x := br.position.x + (br.size.x - n * side - (n - 1) * 4.0) * 0.5
 		# A line of ink, as it looks on the page
 		var inked: Color = ws.PageEffects.ink(str(look.get("fx", "")), bool(pal.get("is_light", false)))
 		var wave := PackedVector2Array()
+		var wy := lerpf(page.position.y, br.position.y, 0.5) if hud_m == "bottom" else lerpf(br.end.y, page.end.y, 0.5)
 		for i in 19:
-			wave.append(Vector2(br.position.x + 3 + i * (br.size.x - 6) / 18.0, lerpf(br.end.y, page.end.y, 0.5) + 3.0 * sin(i * 1.15)))
+			wave.append(Vector2(br.position.x + 3 + i * (br.size.x - 6) / 18.0, wy + 2.5 * sin(i * 1.15)))
 		b.draw_polyline(wave, inked, 1.6, true)
 		for i in n:
 			var cell := UiIcons.smooth_stylebox(StyleBoxFlat.new())
@@ -855,7 +871,7 @@ func _patterns(g: VBoxContainer) -> void:
 				sb.set_border_width_all(2)
 				sb.set_corner_radius_all(int(now.get("btn_radius", 6)) + 2)
 				b.draw_style_box(sb, r.grow(2.0))
-			b.draw_string(b.get_theme_font("font", "Label"), Vector2(0, b.size.y - 5.0), Papers.NAMES[i], HORIZONTAL_ALIGNMENT_CENTER, b.size.x, 12, acc if on else Color(now["text"], 0.85))
+			b.draw_string(b.get_theme_font("font", "Label"), Vector2(0, b.size.y - 5.0), Papers.NAMES[i], HORIZONTAL_ALIGNMENT_CENTER, b.size.x, UiIcons.whole_text(12), acc if on else Color(now["text"], 0.85))
 		)
 		b.pressed.connect(func():
 			_c().grid_type = i as InkCanvas.GridType

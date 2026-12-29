@@ -7,6 +7,9 @@ classic.gd        Farm-Fresh Web Icons by FatCow Web Hosting, http://www.fatcow.
 phosphor*.gd      Phosphor Icons, Copyright (c) 2023 Phosphor Icons, MIT
 material.gd       Material Symbols by Google, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
 remix.gd          Remix Icon, Apache License 2.0
+solar.gd          Solar Icons (Bold Duotone) via Iconify, CC BY 4.0, https://github.com/480-Design/Solar-Icon-Set
+mingcute.gd       MingCute Icon (Filled) via Iconify, Apache License 2.0, https://github.com/Richard9394/MingCute
+tabler.gd         Tabler Icons via Iconify, MIT, https://github.com/tabler/tabler-icons
 
 MIT License:
 Permission is hereby granted, free of charge, to any person obtaining a copy

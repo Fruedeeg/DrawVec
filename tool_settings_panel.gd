@@ -780,14 +780,14 @@ func show_tool(p_kind: String, title: String) -> void:
 							if count > 0:
 								var f := b.get_theme_font("font", "Label")
 								var ct := str(count)
-								var tw := f.get_string_size(ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+								var tw := f.get_string_size(ct, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(10)).x
 								var pw := maxf(16.0, tw + 8.0)
 								var pr := Rect2(rx - pw, (b.size.y - 16.0) * 0.5, pw, 16.0)
 								var psb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 								psb.bg_color = acc
 								psb.set_corner_radius_all(UiIcons.soft(8))
 								b.draw_style_box(psb, pr)
-								b.draw_string(f, pr.position + Vector2((pw - tw) * 0.5, 12.0), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.08, 0.09, 0.12) if acc.get_luminance() > 0.5 else Color.WHITE)
+								b.draw_string(f, pr.position + Vector2((pw - tw) * 0.5, 12.0), ct, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(10), Color(0.08, 0.09, 0.12) if acc.get_luminance() > 0.5 else Color.WHITE)
 								rx -= pw + 5.0
 							if changed_on:
 								b.draw_circle(Vector2(rx - 2.0, b.size.y * 0.5), 3.0, acc, true, -1.0, true)
@@ -2129,13 +2129,13 @@ func _tiles(options: Array, cur: Callable, on_pick: Callable, paint: Callable, p
 			var f := b.get_theme_font("font", "Label")
 			var max_tw := maxf(8.0, b.size.x - 8.0)
 			var shown_name := tile_name
-			if f.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_tw:
-				while shown_name.length() > 1 and f.get_string_size(shown_name + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_tw:
+			if f.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x > max_tw:
+				while shown_name.length() > 1 and f.get_string_size(shown_name + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x > max_tw:
 					shown_name = shown_name.left(shown_name.length() - 1)
 				shown_name = shown_name.strip_edges() + "…"
-			var tw := f.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var tw := f.get_string_size(shown_name, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x
 			var tx := maxf(4.0, (b.size.x - tw) * 0.5)
-			b.draw_string(f, Vector2(tx, b.size.y - 4.0), shown_name, HORIZONTAL_ALIGNMENT_LEFT, max_tw, 12, acc if on else Color(txt, 0.85))
+			b.draw_string(f, Vector2(tx, b.size.y - 4.0), shown_name, HORIZONTAL_ALIGNMENT_LEFT, max_tw, UiIcons.whole_text(12), acc if on else Color(txt, 0.85))
 		)
 		var ink: TextureRect
 		if preset_of.is_valid():

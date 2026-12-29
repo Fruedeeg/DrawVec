@@ -107,7 +107,7 @@ func _draw_bar() -> void:
 		var p := Vector2(_x(grad[_held][0]), 15)
 		var txt := "%d%%" % roundi(float(grad[_held][0]) * 100.0)
 		var f := _bar.get_theme_font("font", "Label")
-		var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 12.0
+		var w := f.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(11)).x + 12.0
 		var r := Rect2(clampf(p.x - w * 0.5, 2.0, _bar.size.x - w - 2.0), 4.0, w, 20.0)
 		var sb := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 		sb.bg_color = Color(pal.get("hud_bg", Color.BLACK), 0.92)
@@ -115,7 +115,7 @@ func _draw_bar() -> void:
 		sb.set_border_width_all(1)
 		sb.set_corner_radius_all(UiIcons.soft(5))
 		_bar.draw_style_box(sb, r)
-		_bar.draw_string(f, r.position + Vector2(6, 14), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, pal.get("text", Color.WHITE))
+		_bar.draw_string(f, r.position + Vector2(6, 14), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(11), pal.get("text", Color.WHITE))
 
 
 func _on_bar(ev: InputEvent) -> void:

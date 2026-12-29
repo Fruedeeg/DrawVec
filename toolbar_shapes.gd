@@ -9,7 +9,9 @@ const Skins := preload("res://control_skins.gd")
 ## Room at the ends of the bar, above and below it, for a bar that lies flat
 const PAD := {"glass": [16, 8, 8], "ice": [18, 8, 8], "tray": [26, 8, 8], "slab": [10, 20, 8], "torn": [14, 10, 12], "rules": [10, 10, 10], "dimension": [10, 8, 8], "balloon": [12, 9, 9], "bauhaus": [38, 8, 8], "skiff": [44, 9, 15], "cloud": [22, 12, 12],
 	"cookie": [16, 12, 12], "film": [12, 15, 15], "wing": [34, 9, 10], "lamps": [30, 8, 8], "tape": [52, 9, 11], "neon": [24, 8, 8], "toolwin": [8, 21, 8], "cartridge": [16, 15, 10], "desk": [50, 9, 12], "hotbar": [8, 8, 8], "platter": [22, 9, 11],
-	"bracket": [16, 10, 10], "ascii": [16, 16, 13], "pad": [62, 10, 10], "sign": [18, 11, 11]}
+	"bracket": [16, 10, 10], "ascii": [16, 16, 13], "pad": [62, 10, 10], "sign": [18, 11, 11],
+	"scroll": [22, 9, 9], "sub": [20, 9, 9], "chrome": [22, 8, 8], "arch": [22, 10, 9], "tactical": [16, 10, 10], "lacquer": [18, 8, 8], "gel": [20, 9, 9], "brass": [22, 9, 9], "orrery": [20, 9, 9], "cutout": [14, 10, 10],
+	"klimt_bar": [22, 9, 9], "impasto_bar": [18, 9, 9], "destijl": [14, 8, 8], "polka_bar": [20, 10, 10], "sacred_bar": [22, 9, 9], "diner_bar": [18, 9, 9]}
 
 
 ## How far a shape reaches above and below the bar
@@ -218,7 +220,7 @@ static func paint(ci: Control, kind: String, pal: Dictionary, flat: bool) -> voi
 			if flat:
 				# A sun, or at night the moon, looks out behind it
 				var c := Vector2(w - 14, 0)
-				ci.draw_circle(c, 11, Color("ffd56b"), true, -1.0, true)
+				ci.draw_circle(c, 11, Color("ffd56b") if light else Color("e9e4f7"), true, -1.0, true)
 				_poly(ci, PackedVector2Array([Vector2(w - 34, 12), Vector2(w - 22, 3), Vector2(w - 8, 6), Vector2(w - 2, 16), Vector2(w - 10, 26), Vector2(w - 34, 24)]), bg)
 		"cookie":
 			var dough := Color("e6b272") if light else Color("7a4a34")
@@ -301,11 +303,13 @@ static func paint(ci: Control, kind: String, pal: Dictionary, flat: bool) -> voi
 			ci.draw_rect(Rect2(0, 0, w, u), Color(0, 0, 0, 0.35))
 			ci.draw_rect(Rect2(0, 0, u, h), Color(0, 0, 0, 0.35))
 			if flat and w > 260:
-				# Hearts, one for every ten strokes up to ten
-				var tex := UiIcons.make_pixel_charm_icon("mushroom", 14.0)
-				for i in clampi(int(spin / 900.0) + 1, 1, 10):
-					if tex != null:
-						ci.draw_texture_rect(tex, Rect2(4 + i * 15.0 - 15.0, -22, 14, 14), false)
+				# Experience: the bar fills up with everything that is drawn.
+				var got := fmod(spin / 4000.0, 1.0)
+				ci.draw_rect(Rect2(-u, -u * 5, w + u * 2, u * 3), Color("0d0d0d"))
+				ci.draw_rect(Rect2(0, -u * 4, w, u), Color("2c3a22"))
+				ci.draw_rect(Rect2(0, -u * 4, roundf(w * maxf(got, 0.04) / u) * u, u), Color("8ae234"))
+				for i in range(1, 20):
+					ci.draw_rect(Rect2(roundf(w * i / 20.0), -u * 4, u, u), Color("0d0d0d"))
 		"platter":
 			var metal := Color("b9a48c") if light else Color("5a4333")
 			_box(ci, Rect2(a.x, a.y + 5, w, h - 2), Color(0, 0, 0, 0.18), 10)
@@ -351,6 +355,79 @@ static func paint(ci: Control, kind: String, pal: Dictionary, flat: bool) -> voi
 			_pad(ci, r, light, flat, bg, line)
 		"sign":
 			_sign(ci, r, light, u)
+		"scroll":
+			_box(ci, r, bg, 8, Color("c99846"), 2, 6)
+			for i in 2:
+				var sx := 6.0 if i == 0 else w - 6.0
+				_box(ci, Rect2(sx - 5, -3, 10, h + 6), Color("c99846"), 5, Color("4a2e16"), 1.5)
+		"sub":
+			var hull := Color("183846") if not light else Color("567d8c")
+			_box(ci, r, hull, h * 0.45, Color("c79a4b"), 2.5, 8)
+			ci.draw_rect(Rect2(14, 3, maxf(0, w - 28), 2), Color(acc, 0.65))
+			for i in 2:
+				ci.draw_circle(Vector2(12 if i == 0 else w - 12, h * 0.5), 3.0, Color("c79a4b"), true, -1.0, true)
+		"chrome":
+			var p := PackedVector2Array([Vector2(12, 0), Vector2(w, 0), Vector2(w - 12, h), Vector2(0, h)])
+			_poly(ci, p, Color(bg, 0.94), Color("ff2e9c"), 2.0)
+			ci.draw_line(Vector2(16, 2), Vector2(w - 4, 2), Color("2be8ff"), 2.0)
+		"arch":
+			var gold := Color("c8a052") if light else Color("e8c474")
+			_box(ci, r, bg, minf(22, h * 0.45), gold, 2.0, 5)
+			ci.draw_arc(Vector2(10, h * 0.5), 6, PI * 0.5, PI * 1.5, 12, gold, 1.8, true)
+			ci.draw_arc(Vector2(w - 10, h * 0.5), 6, -PI * 0.5, PI * 0.5, 12, gold, 1.8, true)
+		"tactical":
+			_box(ci, r, Color(bg, 0.96), 3, acc, 1.5)
+			for i in 4:
+				var c := Vector2(w if i in [1, 2] else 0.0, h if i > 1 else 0.0)
+				var d := Vector2(-1.0 if i in [1, 2] else 1.0, -1.0 if i > 1 else 1.0)
+				ci.draw_rect(Rect2(c, Vector2(d.x * 12, d.y * 2.5)).abs(), acc)
+				ci.draw_rect(Rect2(c, Vector2(d.x * 2.5, d.y * 12)).abs(), acc)
+		"lacquer":
+			_box(ci, r, bg, 3, Color(txt, 0.55), 1.4, 5)
+			ci.draw_rect(Rect2(r.position + Vector2(0, 0), Vector2(4.0, r.size.y)), Color("b43c2f"))
+			ci.draw_polyline([Vector2(w * 0.25, h - 2), Vector2(w * 0.27, h - 6), Vector2(w * 0.30, h - 3)], Color("c8a042", 0.55), 1.1, true)
+		"gel":
+			var rad := minf(h if flat else w, 72.0) * 0.5
+			_box(ci, r, Color(bg, 0.84), rad, Color(1, 1, 1, 0.85 if light else 0.48), 2.0, 10, Color(acc, 0.25))
+			_box(ci, Rect2(rad * 0.5, 3, maxf(0, w - rad), minf(h * 0.34, 18)), Color(1, 1, 1, 0.42), 9)
+		"brass":
+			_box(ci, r, bg, 6, Color("c89442"), 2.0, 6)
+			for q: Vector2 in [Vector2(9, 9), Vector2(w - 9, 9), Vector2(9, h - 9), Vector2(w - 9, h - 9)]:
+				Stage._screw(ci, q, Color("c89442"), 2.6)
+		"orrery":
+			_box(ci, r, Color(bg, 0.92), minf(20, h * 0.45), Color(acc, 0.8), 1.5, 8)
+			ci.draw_arc(Vector2(w * 0.5, h * 0.5), minf(w, h) * 0.48, 0, TAU, 24, Color(acc, 0.22), 1.2, true)
+		"cutout":
+			ci.draw_rect(Rect2(a + Vector2(5, 5), r.size), acc)
+			ci.draw_rect(r, bg)
+			ci.draw_rect(r, txt, false, 2.5)
+		"klimt_bar":
+			_box(ci, r, bg, 5, Color("cfae5e", 0.82), 1.5, 6)
+			ci.draw_rect(Rect2(r.position + Vector2(12, 1.5), Vector2(maxf(0, w - 24), 1.0)), Color("cfae5e", 0.42))
+			ci.draw_rect(Rect2(r.position + Vector2(12, h - 2.5), Vector2(maxf(0, w - 24), 1.0)), Color("2e6e56", 0.48))
+		"impasto_bar":
+			_box(ci, r, bg, minf(20, h * 0.42), Color("e6c462", 0.72), 1.5, 5)
+			for i in 3:
+				ci.draw_arc(Vector2(18 + i * (w - 36) * 0.5, h * 0.5), 14, 0, PI, 14, Color("6c86b0", 0.26), 1.6, true)
+		"destijl":
+			ci.draw_rect(r, bg)
+			ci.draw_rect(Rect2(0, 0, 5, h), Color("c82c24"))
+			ci.draw_rect(Rect2(w - 5, 0, 5, h), Color("244ea8"))
+			ci.draw_rect(Rect2(5, 0, w - 10, 2.5), Color("e8c230"))
+			ci.draw_rect(r, Color(txt, 0.85), false, 1.8)
+		"polka_bar":
+			_box(ci, r, bg, minf(22, h * 0.46), Color(txt, 0.35), 1.4, 5)
+			for i in floori(w / 28.0):
+				var dr_p := 2.0 + (i % 3) * 0.6
+				ci.draw_circle(Vector2(14 + i * 28.0, 5 if i % 2 == 0 else h - 5), dr_p, Color(acc, 0.48), true, -1.0, true)
+		"sacred_bar":
+			_box(ci, r, bg, minf(22, h * 0.46), Color("4c78a8", 0.62), 1.4, 5)
+			ci.draw_arc(Vector2(18, h * 0.5), 9, 0, TAU, 20, Color("d89878", 0.42), 1.3, true)
+			ci.draw_arc(Vector2(w - 18, h * 0.5), 9, 0, TAU, 20, Color("e8cf82", 0.52), 1.3, true)
+		"diner_bar":
+			_box(ci, r, bg, 3, Color("56726e", 0.72), 1.4, 5)
+			ci.draw_rect(Rect2(6, 1.5, maxf(0, w - 12), 1.5), Color("e2b668", 0.68))
+			ci.draw_rect(Rect2(6, h - 3, maxf(0, w - 12), 1.5), Color("964a32", 0.55))
 
 
 static func _skiff(ci: Control, r: Rect2, bg: Color, line: Color, acc: Color, light: bool, flat: bool) -> void:
@@ -360,12 +437,13 @@ static func _skiff(ci: Control, r: Rect2, bg: Color, line: Color, acc: Color, li
 		_rocket(ci, r, bg, line, acc, Color("6fc0b4") if light else Color("58b8b0"))
 		return
 	var teal := Color("6fc0b4") if light else Color("58b8b0")
-	# Fin and pennant
+	# Fin and pennant. They stand before the page, which stays pale when the bar is dark.
+	var edge := line if light else bg
 	var fin := PackedVector2Array([Vector2(w - 46, 3), Vector2(w - 18, -20), Vector2(w - 6, -20), Vector2(w - 14, 8)])
-	_poly(ci, fin, teal, line, 1.6)
-	ci.draw_line(Vector2(22, 8), Vector2(22, -24), line, 1.6, true)
+	_poly(ci, fin, teal, edge, 1.6)
+	ci.draw_line(Vector2(22, 8), Vector2(22, -24), edge, 1.6, true)
 	var sway := 2.0 * sin(float(Stage.live.get("ink", 0.0)) * 0.02)
-	_poly(ci, PackedVector2Array([Vector2(22, -24), Vector2(46, -19 + sway), Vector2(36, -15 + sway), Vector2(48, -10 - sway), Vector2(22, -9)]), acc, line, 1.4)
+	_poly(ci, PackedVector2Array([Vector2(22, -24), Vector2(46, -19 + sway), Vector2(36, -15 + sway), Vector2(48, -10 - sway), Vector2(22, -9)]), acc, edge, 1.4)
 	var p := PackedVector2Array([Vector2(-14, 12)])
 	for i in 7:
 		p.append(Vector2(-14, 12).bezier_interpolate(Vector2(4, 0), Vector2(20, 0), Vector2(40, 0), (i + 1) / 7.0))
@@ -391,7 +469,7 @@ static func _skiff(ci: Control, r: Rect2, bg: Color, line: Color, acc: Color, li
 		ci.draw_circle(c, 6, teal, true, -1.0, true)
 		ci.draw_arc(c, 6, 0, TAU, 24, line, 1.5, true)
 		ci.draw_arc(c, 3.6, 3.4, 4.8, 8, Color(1, 1, 1, 0.8), 1.3, true)
-	_poly(ci, PackedVector2Array([Vector2(w * 0.5 - 15, h + 7), Vector2(w * 0.5 + 12, h + 6), Vector2(w * 0.5 + 18, h + 11), Vector2(w * 0.5 + 4, h + 18), Vector2(w * 0.5 - 12, h + 14)]), teal, line, 1.3)
+	_poly(ci, PackedVector2Array([Vector2(w * 0.5 - 15, h + 7), Vector2(w * 0.5 + 12, h + 6), Vector2(w * 0.5 + 18, h + 11), Vector2(w * 0.5 + 4, h + 18), Vector2(w * 0.5 - 12, h + 14)]), teal, edge, 1.3)
 
 
 static func _wing(ci: Control, r: Rect2, bg: Color, acc: Color, light: bool, flat: bool) -> void:
@@ -521,9 +599,11 @@ static func _pad(ci: Control, r: Rect2, light: bool, flat: bool, bg: Color, line
 		return
 	# The cable
 	var pts := PackedVector2Array()
-	for i in 13:
-		pts.append(Vector2(w * 0.5 + 26.0 * sin(i * 0.5) * i / 12.0, -i * 3.0))
-	ci.draw_polyline(pts, Color("1b1b20"), 3.0, true)
+	var up := ci.position.y + 6.0
+	for i in 17:
+		pts.append(Vector2(w * 0.5 + 26.0 * sin(i * 0.5) * i / 16.0, -i * up / 16.0))
+	if up < 220.0:
+		ci.draw_polyline(pts, Color("1b1b20"), 3.0, true)
 	_box(ci, Rect2(6, 6, w - 12, h - 12), Color("1b1b20"), 3)
 	_box(ci, Rect2(52, 6, w - 108, h - 12), bg, 0)
 	ci.draw_rect(Rect2(50, 6, 2, h - 12), Color("c8232c"))
@@ -583,7 +663,7 @@ static func swatch(ci: Control, kind: String, c: Color, on: bool, no: int, pal: 
 	var checked := false
 	# A color that is close to the bar gets a pale spot behind it.
 	var under := Color(pal["hud_bg"], 1.0)
-	if absf(c.r - under.r) + absf(c.g - under.g) + absf(c.b - under.b) < 0.5:
+	if absf(c.r - under.r) + absf(c.g - under.g) + absf(c.b - under.b) < 0.42:
 		_box(ci, Rect2(Vector2.ZERO, s).grow(-0.5), Color(txt, 0.26), minf(r, 7.0))
 	match kind:
 		"round":
@@ -709,7 +789,7 @@ static func swatch(ci: Control, kind: String, c: Color, on: bool, no: int, pal: 
 			var d := 3.0 if on else 0.0
 			_box(ci, Rect2(1, 3, s.x - 2, s.y - 3), Color("14110e"), 4)
 			_box(ci, Rect2(2, 2 + d, s.x - 4, s.y - 8), Color(pal["btn_bg"], 1.0).lightened(0.08), 3, Color(0, 0, 0, 0.35), 1)
-			_box(ci, Rect2(5, 5 + d, s.x - 10, s.y - 15), c, 2)
+			_box(ci, Rect2(5, 5 + d, s.x - 10, s.y - 15), c, 2, Color(1, 1, 1, 0.45 if c.get_luminance() < 0.15 else 0.0), 1)
 			ci.draw_rect(Rect2(6, 6 + d, s.x - 12, 1.5), Color(1, 1, 1, 0.4))
 			if on:
 				ci.draw_circle(Vector2(s.x - 5, 4), 2.2, Color("ff4a2a"), true, -1.0, true)
@@ -775,6 +855,7 @@ static func swatch(ci: Control, kind: String, c: Color, on: bool, no: int, pal: 
 		"signal":
 			ci.draw_rect(Rect2(1, 1, s.x - 2, s.y - 2), Color(0, 0, 0, 0.5 if not light else 0.08))
 			ci.draw_rect(Rect2(4, 4, s.x - 8, s.y - 8), c)
+			ci.draw_rect(Rect2(4.5, 4.5, s.x - 9, s.y - 9), Color(txt, 0.4), false, 1.0)
 			for i in 4:
 				var q := Vector2(s.x if i in [1, 2] else 0.0, s.y if i > 1 else 0.0)
 				var d := Vector2(-1.0 if i in [1, 2] else 1.0, -1.0 if i > 1 else 1.0)
@@ -797,6 +878,67 @@ static func swatch(ci: Control, kind: String, c: Color, on: bool, no: int, pal: 
 			if on:
 				ci.draw_rect(Rect2(0, s.y - 1, s.x, u * 1.5), acc)
 			checked = true
+		"wax":
+			Skins._star(ci, m, r - 1, r * 0.82, 9, c.darkened(0.25), 0.2)
+			ci.draw_circle(m, r * 0.68, c, true, -1.0, true)
+			ci.draw_arc(m, r * 0.52, 0, TAU, 20, Color(1, 1, 1, 0.35), 1.2, true)
+		"pearl":
+			ci.draw_circle(m, r - 2.5, c, true, -1.0, true)
+			ci.draw_circle(m - Vector2(r, r) * 0.28, r * 0.26, Color(1, 1, 1, 0.72), true, -1.0, true)
+			ci.draw_arc(m, r - 2.5, 0, TAU, 24, Color("c79a4b") if on else Color(1, 1, 1, 0.4), 2.0 if on else 1.0, true)
+		"eq":
+			for i in 3:
+				var bh := (r * 0.75) * (0.55 + 0.45 * absf(sin(i * 1.8 + no)))
+				ci.draw_rect(Rect2(m.x - 8 + i * 6, s.y - 4 - bh, 4, bh), c)
+			if on:
+				ci.draw_rect(Rect2(2, s.y - 2, s.x - 4, 2), acc)
+			checked = true
+		"lotus":
+			_poly(ci, PackedVector2Array([m + Vector2(0, -r + 2), m + Vector2(r * 0.6, 0), m + Vector2(0, r - 2), m + Vector2(-r * 0.6, 0)]), c, Color("c8a052"), 1.6 if on else 1.0)
+		"reticle":
+			ci.draw_circle(m, r - 4, c, true, -1.0, true)
+			ci.draw_arc(m, r - 1.5, 0, TAU, 20, acc if on else line, 1.5, true)
+			ci.draw_line(m + Vector2(-r, 0), m + Vector2(r, 0), Color(acc, 0.6), 1.0)
+			ci.draw_line(m + Vector2(0, -r), m + Vector2(0, r), Color(acc, 0.6), 1.0)
+		"hanko":
+			_box(ci, Rect2(2, 2, s.x - 4, s.y - 4), c, 3, Color("f2e8d4") if on else c.darkened(0.3), 2.0 if on else 1.0)
+		"orb":
+			ci.draw_circle(m, r - 2, c, true, -1.0, true)
+			ci.draw_circle(m + Vector2(0, -r * 0.32), r * 0.46, Color(1, 1, 1, 0.48), true, -1.0, true)
+			ci.draw_arc(m, r - 2, 0, TAU, 28, Color(1, 1, 1, 0.78), 1.5, true)
+		"dial":
+			ci.draw_circle(m, r - 2, Color("c89442"), true, -1.0, true)
+			ci.draw_circle(m, r - 4.5, c, true, -1.0, true)
+			ci.draw_line(m, m + Vector2.from_angle(no * 0.9) * (r - 5), Color.WHITE, 1.4, true)
+		"moon":
+			ci.draw_circle(m, r - 2.5, c, true, -1.0, true)
+			if not on:
+				ci.draw_circle(m + Vector2(r * 0.32, -r * 0.15), r * 0.56, Color(pal["hud_bg"], 0.75), true, -1.0, true)
+		"splat":
+			Skins._star(ci, m, r, r * 0.62, 7, c, float(no) * 0.5)
+			if on:
+				ci.draw_arc(m, r - 1, 0, TAU, 16, txt, 1.8, true)
+		"klimt_tile":
+			ci.draw_rect(Rect2(2, 2, s.x - 4, s.y - 4), Color("f0c44d"))
+			ci.draw_rect(Rect2(4.5, 4.5, s.x - 9, s.y - 9), c)
+			if on:
+				ci.draw_arc(m, 3.5, 0, TAU, 14, Color("fff4c4"), 1.4, true)
+		"swirl_dab":
+			ci.draw_circle(m, r - 2.5, c, true, -1.0, true)
+			ci.draw_arc(m, r - 4.0, 0.2, PI * 1.4, 14, Color("f6d052"), 1.6, true)
+		"primary_cell":
+			ci.draw_rect(Rect2(1, 1, s.x - 2, s.y - 2), c)
+			ci.draw_rect(Rect2(1, 1, s.x - 2, s.y - 2), Color("111111"), false, 2.5 if on else 1.5)
+		"polka_orb":
+			ci.draw_circle(m, r - 1.5, c, true, -1.0, true)
+			ci.draw_circle(m + Vector2(-2.5, -2.5), 2.5, Color("141414") if light else Color("fff6d0"), true, -1.0, true)
+			ci.draw_circle(m + Vector2(3, 2), 1.8, Color("141414") if light else Color("fff6d0"), true, -1.0, true)
+		"vesica":
+			ci.draw_circle(m + Vector2(-2.5, 0), r * 0.68, Color(c, 0.85), true, -1.0, true)
+			ci.draw_circle(m + Vector2(2.5, 0), r * 0.68, Color(c.lightened(0.25), 0.72), true, -1.0, true)
+		"coffee_ring":
+			ci.draw_circle(m, r - 3, c, true, -1.0, true)
+			ci.draw_arc(m, r - 2, 0, TAU, 24, Color("f0b85c") if on else Color("9c422c"), 2.0, true)
 	if on and not checked:
 		var t := maxf(2.0, r * 0.17)
 		var p := PackedVector2Array([m + Vector2(-0.38, 0.02) * r, m + Vector2(-0.08, 0.32) * r, m + Vector2(0.42, -0.34) * r])

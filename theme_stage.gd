@@ -12,12 +12,12 @@ extends RefCounted
 ##   "sky"     a moving-looking background behind everything, drawn by a shader
 
 const LOOK := {
-	"midnight": {"knob": "ring"},
+	"midnight": {"sky": "midnight_stars", "frame": "slate", "room": [12, 10, 12, 22], "round": 14, "fx": "rain_glass", "knob": "ring"},
 	"eink": {"tabs": "bottom", "frame": "reader", "room": [26, 26, 26, 40], "round": 5, "fx": "eink", "knob": "rule"},
-	"nord": {"fx": "frost", "knob": "crystal", "frame": "ice", "room": [8, 8, 8, 8], "round": 10},
+	"nord": {"sky": "nord_snow", "fx": "frost", "knob": "crystal", "frame": "ice", "room": [12, 10, 12, 12], "round": 12},
 	"aurora": {"sky": "aurora", "frame": "sky", "room": [24, 10, 24, 24], "round": 26, "fx": "aurora", "knob": "glow"},
 	"matcha": {"tabs": "left", "frame": "shoji", "room": [16, 34, 16, 16], "fx": "fiber", "knob": "bamboo"},
-	"brutalist": {"tabs": "left", "frame": "slab", "room": [0, 0, 0, 64], "knob": "block"},
+	"brutalist": {"tabs": "left", "frame": "slab", "room": [0, 0, 0, 64], "fx": "xerox", "knob": "block", "hud": "center_pill"},
 	"paper": {"tabs": "right", "frame": "notebook", "room": [40, 8, 6, 10], "round": 8, "fx": "pencil", "knob": "pencil"},
 	"edition": {"frame": "masthead", "room": [22, 70, 22, 22], "fx": "news", "knob": "rule"},
 	"blueprint": {"tabs": "bottom", "frame": "sheet", "room": [26, 26, 26, 26], "fx": "duo", "knob": "measure"},
@@ -25,46 +25,264 @@ const LOOK := {
 	"poster": {"tabs": "left", "frame": "shapes", "room": [0, 0, 0, 58], "fx": "riso", "knob": "shapes"},
 	"moebius": {"tabs": "right", "frame": "desert", "room": [16, 16, 16, 104], "round": 12, "fx": "ligne", "knob": "planet"},
 	"story": {"tabs": "bottom", "frame": "meadow", "room": [18, 16, 18, 62], "round": 26, "fx": "crayon", "knob": "sun"},
-	"candy": {"tabs": "bottom", "frame": "icing", "room": [18, 34, 18, 18], "round": 24, "knob": "candy"},
+	"candy": {"tabs": "bottom", "sky": "candy_swirl", "frame": "icing", "room": [18, 34, 18, 18], "round": 24, "fx": "holo", "knob": "candy", "hud": "bottom"},
 	"office": {"tabs": "bottom", "frame": "status", "room": [5, 26, 5, 24], "knob": "track", "dock": "top"},
 	"cutting": {"tabs": "right", "frame": "timeline", "room": [24, 0, 24, 82], "fx": "film", "knob": "fader", "dock": "left"},
-	"future": {"tabs": "bottom", "sky": "dusk", "frame": "canopy", "room": [30, 40, 30, 112], "round": 34, "cut": true, "fx": "dusk", "knob": "chevron"},
+	"future": {"tabs": "bottom", "sky": "dusk", "frame": "canopy", "room": [30, 40, 30, 112], "round": 34, "cut": true, "fx": "dusk", "knob": "chevron", "hud": "bottom"},
 	"matrix": {"tabs": "bottom", "frame": "signal", "room": [14, 46, 14, 14], "round": 20, "fx": "matrix", "knob": "dots"},
 	"cassette": {"tabs": "right", "frame": "deck", "room": [30, 24, 30, 74], "round": 10, "fx": "tape", "knob": "fader"},
-	"cyberpunk": {"tabs": "left", "frame": "brackets", "room": [16, 16, 16, 24], "round": 20, "cut": true, "fx": "neon", "knob": "laser"},
+	"cyberpunk": {"tabs": "left", "sky": "cyber_rain", "frame": "brackets", "room": [18, 18, 18, 28], "round": 20, "cut": true, "fx": "neon", "knob": "laser", "hud": "split_side"},
 	"sprite": {"frame": "editor", "room": [44, 0, 0, 40], "fx": "sprite", "knob": "pixels"},
 	"pocket": {"frame": "handheld", "room": [54, 40, 54, 104], "round": 4, "fx": "lcd", "knob": "segments"},
-	"arcade": {"tabs": "bottom", "frame": "cabinet", "room": [46, 62, 46, 18], "round": 14, "fx": "crt", "knob": "meter"},
-	"blocks": {"tabs": "left", "frame": "blocks", "room": [26, 26, 26, 26], "knob": "xp", "dock": "bottom"},
+	"arcade": {"tabs": "bottom", "sky": "outrun_grid", "frame": "cabinet", "room": [46, 62, 46, 20], "round": 14, "fx": "crt", "knob": "meter"},
+	"blocks": {"tabs": "left", "sky": "voxel_sky", "frame": "blocks", "room": [26, 26, 26, 26], "knob": "xp", "dock": "bottom", "hud": "center_pill"},
 	"cafe": {"tabs": "left", "frame": "cafe", "room": [14, 44, 14, 54], "fx": "coffee", "knob": "coffee"},
 	"deck": {"tabs": "bottom", "frame": "scales", "room": [34, 26, 34, 26], "knob": "tape"},
 	"terminal": {"tabs": "left", "frame": "tube", "room": [36, 30, 36, 46], "round": 26, "fx": "phosphor", "knob": "text"},
 	"desktop": {"tabs": "bottom", "frame": "window", "room": [12, 36, 12, 12], "knob": "track95", "dock": "top"},
 	"retro_8bitdo": {"frame": "console", "room": [34, 16, 34, 56], "round": 8, "fx": "crt", "knob": "meter"},
-	"pixel_cute": {"tabs": "left", "frame": "forest", "room": [30, 28, 30, 48], "round": 6, "knob": "vine"}
+	"pixel_cute": {"tabs": "left", "sky": "voxel_sky", "frame": "forest", "room": [30, 28, 30, 48], "round": 6, "knob": "vine"},
+	"grimoire": {"tabs": "binder_left", "sky": "grimoire_ember", "frame": "grimoire", "room": [36, 42, 36, 48], "round": 10, "fx": "vellum", "knob": "astrolabe", "hud": "mirrored"},
+	"abyss": {"tabs": "floating_bottom", "sky": "abyss_ocean", "frame": "porthole", "room": [38, 32, 38, 56], "round": 42, "fx": "caustics", "knob": "valve", "dock": "top", "hud": "classic"},
+	"outrun": {"tabs": "floating_top", "sky": "outrun_grid", "frame": "outrun", "room": [28, 30, 28, 54], "round": 18, "cut": true, "fx": "synthwave", "knob": "synth", "hud": "bottom"},
+	"nouveau": {"tabs": "binder_right", "sky": "nouveau_glass", "frame": "nouveau", "room": [42, 54, 42, 36], "round": 30, "fx": "stained", "knob": "filigree", "hud": "mirrored"},
+	"radar": {"tabs": "corner_drawer", "sky": "radar_grid", "frame": "radar", "room": [34, 28, 34, 54], "round": 14, "cut": true, "fx": "thermal", "knob": "oscillo", "hud": "split_side"},
+	"ukiyoe": {"tabs": "binder_right", "sky": "ukiyoe_wave", "frame": "ukiyoe", "room": [30, 28, 30, 62], "round": 4, "fx": "woodblock", "knob": "kintsugi"},
+	"aero": {"tabs": "floating_bottom", "sky": "aqua_aero", "frame": "aero", "room": [28, 28, 28, 48], "round": 26, "fx": "aqua_glass", "knob": "aqua", "dock": "top", "hud": "center_pill"},
+	"clockwork": {"tabs": "binder_left", "sky": "grimoire_ember", "frame": "clockwork", "room": [42, 32, 42, 60], "round": 12, "fx": "brass_etch", "knob": "gear", "hud": "mirrored"},
+	"cosmos": {"tabs": "floating_top", "sky": "cosmos_nebula", "frame": "cosmos", "room": [32, 32, 32, 48], "round": 32, "fx": "starlight", "knob": "eclipse", "hud": "bottom"},
+	"zine": {"tabs": "strip_ribbon", "frame": "zine", "room": [26, 36, 26, 40], "fx": "xerox", "knob": "staple", "hud": "split_side"},
+	"klimt": {"tabs": "floating_top", "sky": "klimt_gold", "frame": "klimt", "room": [42, 38, 42, 54], "round": 10, "fx": "gold_leaf", "knob": "klimt", "hud": "bottom"},
+	"vangogh": {"tabs": "corner_drawer", "sky": "starry_swirl", "frame": "vangogh", "room": [40, 34, 40, 52], "round": 22, "fx": "impasto", "knob": "swirl", "hud": "bottom"},
+	"mondrian": {"tabs": "strip_ribbon", "frame": "mondrian", "room": [42, 34, 42, 50], "round": 0, "fx": "neoplastic", "knob": "destijl", "dock": "left", "hud": "classic"},
+	"kusama": {"tabs": "floating_bottom", "sky": "infinity_dots", "frame": "kusama", "room": [36, 30, 36, 54], "round": 28, "fx": "polka_aura", "knob": "polka", "hud": "center_pill"},
+	"hilma": {"tabs": "corner_drawer", "sky": "sacred_geometry", "frame": "hilma", "room": [38, 36, 38, 50], "round": 28, "fx": "tempera", "knob": "vesica", "hud": "mirrored"},
+	"hopper": {"tabs": "floating_bottom", "sky": "nighthawks", "frame": "hopper", "room": [36, 34, 36, 54], "round": 14, "fx": "chiaroscuro", "knob": "diner", "dock": "right", "hud": "classic"}
 }
 
+const ANIMATED_FRAMES := ["grimoire", "porthole", "outrun", "nouveau", "radar", "ukiyoe", "aero", "clockwork", "cosmos", "brackets", "cabinet", "slate", "klimt", "vangogh", "kusama", "hilma", "hopper"]
+
 const SKY := {
-	"aurora": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"aurora": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void vertex() { v = VERTEX + from; }
-void fragment() { vec2 u = v / all; vec3 c = mix(vec3(0.020, 0.030, 0.095), vec3(0.075, 0.060, 0.190), u.y); vec3 s = vec3(0.0);
-	for (int i = 0; i < 4; i++) { float k = float(i); float w = 0.20 + 0.19 * k + 0.13 * sin(u.x * (3.1 + k) + k * 1.7) + 0.05 * sin(u.x * 11.0 + k * 4.0); float d = u.y - w;
-		float ray = 0.45 + 0.55 * n(vec2(u.x * (46.0 + 9.0 * k), k * 7.0)); float a = d < 0.0 ? exp(d * (7.0 - k)) * ray : exp(-d * 42.0);
+void fragment() { float t0 = TIME * anim * 0.25; vec2 u = v / all; vec3 c = mix(vec3(0.020, 0.030, 0.095), vec3(0.075, 0.060, 0.190), u.y); vec3 s = vec3(0.0);
+	for (int i = 0; i < 4; i++) { float k = float(i); float w = 0.20 + 0.19 * k + 0.13 * sin(u.x * (3.1 + k) + k * 1.7 + t0) + 0.05 * sin(u.x * 11.0 + k * 4.0 - t0 * 1.4); float d = u.y - w;
+		float ray = 0.45 + 0.55 * n(vec2(u.x * (46.0 + 9.0 * k) + t0 * 1.5, k * 7.0)); float a = d < 0.0 ? exp(d * (7.0 - k)) * ray : exp(-d * 42.0);
 		vec3 t = mix(vec3(0.10, 0.98, 0.62), vec3(0.45, 0.30, 1.0), clamp(-d * 3.2 + k * 0.10, 0.0, 1.0)); t = mix(t, vec3(1.0, 0.32, 0.72), clamp(-d * 2.4 - 0.45, 0.0, 1.0)); s += t * a * (0.62 - 0.09 * k); }
-	float st = step(0.9975, h(floor(v / 2.0))); vec3 day = mix(vec3(0.80, 0.86, 1.0), vec3(0.95, 0.90, 1.0), u.y); day = mix(day, vec3(0.62, 0.96, 0.88), clamp(s.g * 0.55, 0.0, 0.75)); day = mix(day, vec3(0.78, 0.66, 1.0), clamp(s.b * 0.35, 0.0, 0.7));
+	float st = step(0.9975, h(floor(v / 2.0))) * (0.65 + 0.35 * sin(t0 * 6.0 + h(floor(v / 2.0)) * 30.0)); vec3 day = mix(vec3(0.80, 0.86, 1.0), vec3(0.95, 0.90, 1.0), u.y); day = mix(day, vec3(0.62, 0.96, 0.88), clamp(s.g * 0.55, 0.0, 0.75)); day = mix(day, vec3(0.78, 0.66, 1.0), clamp(s.b * 0.35, 0.0, 0.7));
 	COLOR = vec4(mix(c + s * 0.80 + st * 0.75 * (1.0 - u.y), day, light), 1.0); }""",
-	"dusk": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"dusk": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(float p) { return fract(sin(p * 127.1) * 43758.5453); }
 float n(float p) { float i = floor(p); float f = fract(p); return mix(h(i), h(i + 1.0), f * f * (3.0 - 2.0 * f)); }
 void vertex() { v = VERTEX + from; }
-void fragment() { vec2 u = vec2(v.x / all.x, max(0.0, (v.y - all.y + 240.0) / 300.0)); float y = 0.35 * clamp(v.y / (all.y - 240.0), 0.0, 1.0) + u.y / 0.62 * 0.65; vec3 a = mix(vec3(0.050, 0.070, 0.200), vec3(0.30, 0.52, 0.76), light); vec3 b = mix(vec3(0.42, 0.16, 0.42), vec3(0.96, 0.78, 0.62), light); vec3 d = mix(vec3(1.0, 0.47, 0.20), vec3(1.0, 0.62, 0.36), light);
+void fragment() { float t0 = TIME * anim * 0.3; vec2 u = vec2(v.x / all.x, max(0.0, (v.y - all.y + 240.0) / 300.0)); float y = 0.35 * clamp(v.y / (all.y - 240.0), 0.0, 1.0) + u.y / 0.62 * 0.65; vec3 a = mix(vec3(0.050, 0.070, 0.200), vec3(0.30, 0.52, 0.76), light); vec3 b = mix(vec3(0.42, 0.16, 0.42), vec3(0.96, 0.78, 0.62), light); vec3 d = mix(vec3(1.0, 0.47, 0.20), vec3(1.0, 0.62, 0.36), light);
 	vec3 c = mix(a, b, smoothstep(0.0, 0.62, y)); c = mix(c, d, smoothstep(0.5, 1.0, y)); vec2 q = (v - vec2(all.x * 0.76, all.y - 126.0)) / 420.0; float r = length(q);
-	c = mix(c, vec3(1.0, 0.86, 0.60), smoothstep(0.118, 0.114, r) * step(0.34, fract(q.y * 26.0 + 0.5) + smoothstep(0.02, -0.10, q.y))); c += d * exp(-r * 5.0) * 0.32;
+	c = mix(c, vec3(1.0, 0.86, 0.60), smoothstep(0.118, 0.114, r) * step(0.34, fract(q.y * 26.0 + 0.5 + t0 * 0.2) + smoothstep(0.02, -0.10, q.y))); c += d * exp(-r * 5.0) * 0.32;
 	for (int i = 0; i < 3; i++) { float k = float(i); float x = v.x / (34.0 + 22.0 * k); float t = 0.50 - 0.05 * k - 0.20 * pow(n(floor(x) * 1.7 + k * 31.0), 3.0) * (0.45 + 0.4 * k) + 0.045 * k * 2.0; float sp = 1.0 - smoothstep(0.02, 0.10, abs(fract(x) - 0.5)); t -= sp * 0.07 * step(0.72, h(floor(x) + k * 9.0)); 
 		vec3 m = mix(c, mix(vec3(0.045, 0.040, 0.115), vec3(0.34, 0.28, 0.42), light), 0.42 + 0.26 * k); if (u.y > t) { c = m; float w = step(0.80, h(floor(v.x / 5.0) + floor(v.y / 7.0) * 57.0 + k)); c += vec3(1.0, 0.76, 0.42) * w * 0.30 * step(t + 0.02, u.y) * (1.0 - 0.6 * light); } }
-	float g = smoothstep(0.62, 0.9, u.y); c = mix(c, mix(vec3(0.050, 0.055, 0.110), vec3(0.62, 0.56, 0.60), light), g * 0.9); float l = smoothstep(0.985, 1.0, sin((u.x - 0.5) / max(0.02, u.y - 0.55) * 9.0)) * step(0.60, u.y); c += d * l * 0.35; COLOR = vec4(c, 1.0); }"""
+	float g = smoothstep(0.62, 0.9, u.y); c = mix(c, mix(vec3(0.050, 0.055, 0.110), vec3(0.62, 0.56, 0.60), light), g * 0.9); float l = smoothstep(0.985, 1.0, sin((u.x - 0.5) / max(0.02, u.y - 0.55) * 9.0 + t0 * 0.5)) * step(0.60, u.y); c += d * l * 0.35; COLOR = vec4(c, 1.0); }""",
+	"midnight_stars": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.7; vec2 u = v / all;
+	vec3 dark_bg = mix(vec3(0.045, 0.058, 0.095), vec3(0.09, 0.12, 0.20), u.y);
+	vec3 day_bg = mix(vec3(0.86, 0.90, 0.97), vec3(0.76, 0.83, 0.94), u.y);
+	vec2 id = floor(v / 4.0); float st = step(0.994, h(id)) * (0.45 + 0.55 * sin(t + h(id) * 40.0));
+	float moon = exp(-length((u - vec2(0.88, 0.14)) * vec2(1.4, 1.0)) * 5.0);
+	vec3 c = dark_bg + vec3(0.55, 0.74, 1.0) * (st * 0.65 + moon * 0.12);
+	COLOR = vec4(mix(c, day_bg + vec3(1.0) * moon * 0.12, light), 1.0); }""",
+	"abyss_ocean": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.4; vec2 u = v / all;
+	vec3 d = mix(vec3(0.03, 0.24, 0.34), vec3(0.01, 0.05, 0.11), pow(u.y, 0.8));
+	vec3 l = mix(vec3(0.52, 0.88, 0.94), vec3(0.18, 0.56, 0.68), u.y);
+	float ray = pow(max(0.0, sin((u.x - 0.5) * 14.0 + u.y * 4.0 + t * 0.6)), 5.0) * (1.0 - u.y);
+	vec2 b = vec2(v.x * 0.025, v.y * 0.025 + t * 0.9);
+	vec2 bf = fract(b) - 0.5; vec2 bi = floor(b);
+	float pick = step(0.92, h(bi));
+	float pl = pick * smoothstep(0.18, 0.0, length(bf)) * (0.4 + 0.6 * sin(t * 2.8 + h(bi) * 30.0));
+	vec3 c = mix(d, l, light) + vec3(0.28, 0.95, 0.88) * (ray * 0.20 + pl * 0.48);
+	COLOR = vec4(c, 1.0); }""",
+	"outrun_grid": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.65; vec2 u = v / all; float hy = 0.52;
+	vec3 sky = mix(vec3(0.06, 0.02, 0.16), vec3(0.45, 0.06, 0.38), smoothstep(0.0, hy, u.y));
+	vec2 q = (u - vec2(0.5, hy - 0.06)) * vec2(all.x / all.y, 1.0); float sr = length(q);
+	float sun = smoothstep(0.20, 0.19, sr) * step(0.22, fract(q.y * 20.0 + t * 0.25) + smoothstep(0.02, -0.05, q.y));
+	sky = mix(sky, mix(vec3(1.0, 0.84, 0.25), vec3(1.0, 0.18, 0.58), smoothstep(-0.18, 0.18, q.y)), sun);
+	sky += vec3(1.0, 0.25, 0.62) * exp(-sr * 5.0) * 0.45;
+	vec3 c = sky;
+	if (u.y > hy) {
+		float dy = max(0.008, u.y - hy); float gx = (u.x - 0.5) / dy; float gz = 0.22 / dy + t;
+		float line = max(smoothstep(0.92, 1.0, abs(cos(gx * 2.4))), smoothstep(0.90, 1.0, abs(cos(gz * 3.1416))));
+		c = mix(vec3(0.04, 0.01, 0.10), vec3(0.16, 0.03, 0.28), exp(-dy * 5.0));
+		c += mix(vec3(0.12, 0.92, 1.0), vec3(1.0, 0.22, 0.68), smoothstep(0.0, 0.4, dy)) * line * (0.45 + 0.55 * exp(-dy * 3.0));
+	}
+	vec3 day = mix(vec3(0.98, 0.82, 0.92), vec3(0.76, 0.90, 1.0), u.y);
+	COLOR = vec4(mix(c, mix(day, c, 0.28), light), 1.0); }""",
+	"cosmos_nebula": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float n(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.12; vec2 u = v / all;
+	float f1 = n(u * 3.4 + vec2(t, -t * 0.6)); float f2 = n(u * 7.2 - vec2(t * 0.7, t) + f1 * 1.8);
+	vec3 c = vec3(0.03, 0.03, 0.09) + vec3(0.28, 0.14, 0.52) * f1 * 0.55 + vec3(0.10, 0.46, 0.72) * f2 * 0.42;
+	c += vec3(0.95, 0.42, 0.68) * smoothstep(0.62, 0.95, f1 * f2 * 1.8) * 0.42;
+	vec2 id = floor(v / 3.0); float st = step(0.995, h(id)) * (0.4 + 0.6 * sin(TIME * anim * 2.2 + h(id) * 50.0));
+	c += vec3(1.0, 0.96, 0.86) * st * 0.95;
+	vec3 day = mix(vec3(0.90, 0.90, 0.98), vec3(0.84, 0.92, 0.99), u.y) + vec3(0.98, 0.85, 0.95) * f1 * 0.15;
+	COLOR = vec4(mix(c, day, light), 1.0); }""",
+	"aqua_aero": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.4; vec2 u = v / all;
+	vec3 sky_l = mix(vec3(0.24, 0.72, 0.98), vec3(0.76, 0.96, 0.82), smoothstep(0.0, 1.0, u.y));
+	vec3 sky_d = mix(vec3(0.05, 0.18, 0.34), vec3(0.06, 0.34, 0.38), u.y);
+	vec3 c = mix(sky_d, sky_l, light);
+	float w1 = smoothstep(0.02, -0.02, u.y - (0.62 + 0.06 * sin(u.x * 5.0 + t)));
+	float w2 = smoothstep(0.02, -0.02, u.y - (0.76 + 0.05 * cos(u.x * 6.0 - t * 0.8)));
+	c = mix(c, mix(vec3(0.10, 0.52, 0.62), vec3(0.45, 0.88, 0.52), light), w1 * 0.32);
+	c = mix(c, vec3(0.92, 1.0, 1.0), w2 * 0.16);
+	for (int i = 0; i < 4; i++) { float fi = float(i); vec2 bp = vec2(fract(0.18 + fi * 0.23 + t * 0.03), fract(0.75 - fi * 0.19 - t * 0.04)); float d = length((u - bp) * vec2(all.x / all.y, 1.0)); c += vec3(0.75, 0.98, 1.0) * smoothstep(0.10, 0.01, d) * 0.22; }
+	COLOR = vec4(c, 1.0); }""",
+	"cyber_rain": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim; vec2 u = v / all;
+	vec3 bg = mix(vec3(0.04, 0.02, 0.10), vec3(0.10, 0.03, 0.18), u.y);
+	float col = floor(v.x / 10.0); float sp = 0.6 + h(vec2(col, 1.0)) * 1.4;
+	float drop = fract(v.y / 180.0 - t * sp * 0.7 + h(vec2(col, 9.0)));
+	float streak = step(0.84, h(vec2(col, 3.0))) * smoothstep(0.0, 0.12, drop) * smoothstep(0.42, 0.12, drop) * step(0.72, fract(v.x / 10.0));
+	vec3 rain_col = mix(vec3(1.0, 0.18, 0.56), vec3(0.13, 0.85, 0.98), step(0.5, h(vec2(col, 5.0))));
+	vec3 c = bg + rain_col * streak * 0.65 + vec3(0.13, 0.85, 0.98) * exp(-abs(u.y - 0.88) * 5.0) * 0.18;
+	COLOR = vec4(mix(c, mix(vec3(0.92, 0.90, 0.98), c, 0.25), light), 1.0); }""",
+	"grimoire_ember": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.55; vec2 u = v / all;
+	vec3 bg_d = mix(vec3(0.09, 0.06, 0.045), vec3(0.18, 0.09, 0.04), pow(u.y, 1.3));
+	vec3 bg_l = mix(vec3(0.88, 0.81, 0.66), vec3(0.76, 0.65, 0.48), u.y);
+	vec2 q = vec2(v.x * 0.06, v.y * 0.06 + t * 2.4); vec2 qi = floor(q); vec2 qf = fract(q) - 0.5;
+	float soft_dot = smoothstep(0.24, 0.02, length(qf));
+	float emb = step(0.955, h(qi)) * soft_dot * (0.45 + 0.55 * sin(t * 6.0 + h(qi) * 20.0));
+	vec3 c = mix(bg_d, bg_l, light) + vec3(1.0, 0.68, 0.22) * emb * (1.0 - 0.5 * light);
+	COLOR = vec4(c, 1.0); }""",
+	"nouveau_glass": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.25; vec2 u = v / all;
+	float ray = 0.5 + 0.5 * sin(atan(u.y - 0.0, u.x - 0.5) * 14.0 + t);
+	vec3 l = mix(vec3(0.22, 0.52, 0.40), vec3(0.92, 0.84, 0.60), ray * 0.5 + u.y * 0.3);
+	vec3 d = mix(vec3(0.06, 0.18, 0.16), vec3(0.28, 0.20, 0.09), ray * 0.45 + u.y * 0.35);
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"ukiyoe_wave": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.35; vec2 u = v / all;
+	vec3 l = mix(vec3(0.95, 0.90, 0.78), vec3(0.84, 0.74, 0.60), u.y);
+	vec3 d = mix(vec3(0.08, 0.13, 0.24), vec3(0.16, 0.22, 0.34), u.y);
+	vec3 c = mix(d, l, light);
+	float sun = smoothstep(0.11, 0.105, length((u - vec2(0.82, 0.26)) * vec2(all.x / all.y, 1.0)));
+	c = mix(c, vec3(0.76, 0.24, 0.18), sun * 0.85);
+	float w = 0.86 + 0.03 * sin(u.x * 16.0 + t) + 0.015 * cos(u.x * 32.0 - t * 1.4);
+	c = mix(c, mix(vec3(0.12, 0.24, 0.42), vec3(0.16, 0.30, 0.50), light), step(w, u.y));
+	c = mix(c, vec3(0.96, 0.93, 0.86), smoothstep(0.014, 0.0, abs(u.y - w)) * 0.7);
+	COLOR = vec4(c, 1.0); }""",
+	"nord_snow": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.5; vec2 u = v / all;
+	vec3 c = mix(mix(vec3(0.15, 0.18, 0.24), vec3(0.22, 0.28, 0.36), u.y), mix(vec3(0.85, 0.89, 0.94), vec3(0.78, 0.84, 0.91), u.y), light);
+	vec2 q = vec2(v.x * 0.025 + sin(v.y * 0.01 + t) * 0.4, v.y * 0.025 - t * 1.6);
+	float fl = step(0.985, h(floor(q))) * smoothstep(0.32, 0.08, length(fract(q) - 0.5));
+	c = mix(c, vec3(0.95, 0.98, 1.0), fl * 0.65);
+	COLOR = vec4(c, 1.0); }""",
+	"candy_swirl": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.35; vec2 u = v / all;
+	float s = sin(u.x * 6.0 + u.y * 4.0 + t + sin(u.y * 5.0 - t) * 0.8) * 0.5 + 0.5;
+	vec3 l = mix(vec3(1.0, 0.78, 0.88), vec3(0.78, 0.96, 0.90), s);
+	vec3 d = mix(vec3(0.26, 0.12, 0.34), vec3(0.18, 0.28, 0.44), s);
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"voxel_sky": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.4; vec2 p = floor(v / 12.0); vec2 u = v / all;
+	float cl = step(0.64, h(vec2(floor((p.x + t * 2.0) / 5.0), floor(p.y / 2.0)))) * step(u.y, 0.45);
+	vec3 l = mix(mix(vec3(0.42, 0.68, 0.98), vec3(0.68, 0.85, 1.0), u.y), vec3(0.98, 0.99, 1.0), cl * 0.82);
+	float em = step(0.97, h(vec2(p.x, floor(p.y + t * 3.0))));
+	vec3 d = mix(vec3(0.09, 0.09, 0.12), vec3(0.20, 0.11, 0.09), u.y) + vec3(1.0, 0.48, 0.12) * em * 0.55;
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"radar_grid": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.9; vec2 u = v / all; vec2 q = (u - 0.5) * vec2(all.x / all.y, 1.0);
+	float ang = atan(q.y, q.x); float sweep = fract((ang + t) / 6.2832);
+	float beam = pow(sweep, 7.0) * 0.35;
+	float grid = max(smoothstep(0.95, 1.0, abs(cos(v.x * 0.06))), smoothstep(0.95, 1.0, abs(cos(v.y * 0.06))));
+	float ring = smoothstep(0.008, 0.0, abs(fract(length(q) * 3.2) - 0.5));
+	vec3 d = vec3(0.02, 0.06, 0.04) + vec3(0.22, 1.0, 0.52) * (grid * 0.12 + ring * 0.16 + beam);
+	vec3 l = vec3(0.84, 0.89, 0.84) + vec3(0.10, 0.45, 0.24) * (grid * 0.15 + beam * 0.4);
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"klimt_gold": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.35; vec2 u = v / all;
+	vec3 base_d = mix(vec3(0.085, 0.075, 0.065), vec3(0.11, 0.095, 0.078), smoothstep(0.0, 1.0, u.y));
+	vec3 base_l = mix(vec3(0.92, 0.88, 0.80), vec3(0.87, 0.82, 0.72), smoothstep(0.0, 1.0, u.y));
+	vec3 c = mix(base_d, base_l, light);
+	float sheen = smoothstep(0.45, 0.0, abs(u.x * 0.6 + u.y * 0.8 - (0.5 + 0.14 * sin(t))));
+	c += vec3(0.82, 0.68, 0.36) * sheen * mix(0.07, 0.045, light);
+	vec2 tile = floor(v / 56.0); vec2 tf = fract(v / 56.0);
+	float pick = h(tile);
+	float sq = step(0.89, pick) * step(0.16, tf.x) * step(tf.x, 0.42) * step(0.16, tf.y) * step(tf.y, 0.42);
+	float glint = 0.5 + 0.5 * sin(pick * 24.0 + t * 1.4);
+	c = mix(c, vec3(0.82, 0.68, 0.34), sq * (0.14 + 0.14 * glint));
+	float em = step(0.955, h(tile + 13.0)) * step(0.62, tf.x) * step(tf.x, 0.82) * step(0.62, tf.y) * step(tf.y, 0.82);
+	c = mix(c, vec3(0.18, 0.44, 0.34), em * 0.25);
+	COLOR = vec4(c, 1.0); }""",
+	"starry_swirl": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.45; vec2 u = v / all;
+	float w = sin(u.x * 9.0 + sin(u.y * 7.0 + t) * 1.4) + cos(u.y * 11.0 - sin(u.x * 6.0 - t * 0.8) * 1.5);
+	float band = 0.5 + 0.5 * sin(w * 2.4 + t * 0.5);
+	vec3 d = mix(vec3(0.05, 0.10, 0.26), vec3(0.18, 0.38, 0.68), band);
+	vec3 l = mix(vec3(0.70, 0.80, 0.96), vec3(0.92, 0.94, 0.98), band);
+	vec3 c = mix(d, l, light);
+	float r1 = length((u - vec2(0.86, 0.16)) * vec2(all.x / all.y, 1.0));
+	float halo = 0.5 + 0.5 * sin(r1 * 55.0 - t * 2.0);
+	c += vec3(1.0, 0.86, 0.32) * exp(-r1 * 4.5) * (0.45 + 0.25 * halo);
+	float r2 = length((u - vec2(0.18, 0.22)) * vec2(all.x / all.y, 1.0));
+	c += vec3(0.98, 0.90, 0.48) * exp(-r2 * 7.0) * 0.45;
+	COLOR = vec4(c, 1.0); }""",
+	"infinity_dots": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.35; vec2 u = v / all;
+	vec2 g = v / 52.0; vec2 gi = floor(g); vec2 gf = fract(g) - 0.5;
+	float edge_w = smoothstep(0.18, 0.58, max(abs(u.x - 0.5) * 1.15, abs(u.y - 0.5) * 1.25));
+	float r = (0.07 + 0.14 * edge_w) * (0.9 + 0.1 * sin(gi.x * 0.8 + gi.y * 0.6 + t));
+	float m = smoothstep(r + 0.03, r - 0.03, length(gf));
+	vec3 l = mix(vec3(0.95, 0.92, 0.87), vec3(0.78, 0.22, 0.19), m * 0.72);
+	vec3 d = mix(vec3(0.10, 0.07, 0.13), vec3(0.91, 0.62, 0.68), m * 0.55);
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"sacred_geometry": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { float t = TIME * anim * 0.2; vec2 u = v / all; vec2 q = (u - 0.5) * vec2(all.x / all.y, 1.0);
+	float r = length(q); float ring = smoothstep(0.012, 0.0, abs(fract(r * 5.0 - t * 0.2) - 0.5));
+	vec3 l = mix(vec3(0.95, 0.91, 0.84), vec3(0.76, 0.84, 0.94), smoothstep(0.0, 0.6, r));
+	l = mix(l, vec3(0.92, 0.58, 0.42), smoothstep(0.02, -0.02, q.x) * 0.18);
+	l += vec3(0.96, 0.84, 0.46) * ring * 0.35;
+	vec3 d = mix(vec3(0.11, 0.10, 0.19), vec3(0.24, 0.20, 0.38), smoothstep(0.0, 0.7, r)) + vec3(0.96, 0.72, 0.42) * ring * 0.28;
+	COLOR = vec4(mix(d, l, light), 1.0); }""",
+	"nighthawks": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+void vertex() { v = VERTEX + from; }
+void fragment() { vec2 u = v / all;
+	vec3 d = mix(vec3(0.075, 0.125, 0.13), vec3(0.105, 0.165, 0.165), u.y);
+	vec3 l = mix(vec3(0.90, 0.87, 0.80), vec3(0.84, 0.80, 0.72), u.y);
+	float sun = smoothstep(0.28, 0.0, abs((u.x * 0.7 + u.y * 0.55) - 0.44)) * smoothstep(0.0, 0.12, u.x);
+	d += vec3(0.90, 0.72, 0.40) * sun * 0.11;
+	l += vec3(0.96, 0.84, 0.54) * sun * 0.14;
+	COLOR = vec4(mix(d, l, light), 1.0); }"""
 }
 
 const More := preload("res://more_themes.gd")
@@ -108,7 +326,7 @@ static func font(id: String) -> Font:
 	return _fonts[id]
 
 
-static func sky_material(kind: String, light: bool, all: Vector2, from: Vector2) -> ShaderMaterial:
+static func sky_material(kind: String, light: bool, all: Vector2, from: Vector2, animate := true) -> ShaderMaterial:
 	if not _sky.has(kind):
 		var s := Shader.new()
 		s.code = SKY[kind]
@@ -118,6 +336,7 @@ static func sky_material(kind: String, light: bool, all: Vector2, from: Vector2)
 	m.set_shader_parameter("light", 1.0 if light else 0.0)
 	m.set_shader_parameter("all", all)
 	m.set_shader_parameter("from", from)
+	m.set_shader_parameter("anim", 1.0 if animate else 0.0)
 	return m
 
 
@@ -223,7 +442,31 @@ static func ground(pal: Dictionary) -> Color:
 		"tube": return Color.html("1c211d") if not light else Color.html("a9b5aa")
 		"console": return Color.html("1b1b20")
 		"forest": return tab
+		"grimoire": return Color.html("2a1d14") if not light else Color.html("dfd0b0")
+		"porthole": return Color.html("0a202c") if not light else Color.html("3d6878")
+		"outrun": return Color.html("1a0a2e") if not light else Color.html("e8d2f4")
+		"nouveau": return Color.html("182c24") if not light else Color.html("d8e3d0")
+		"radar": return Color.html("08140d") if not light else Color.html("cfdbd0")
+		"ukiyoe": return Color.html("182436") if not light else Color.html("ece2cc")
+		"aero": return Color.html("0b2538") if not light else Color.html("d8eef8")
+		"clockwork": return Color.html("221810") if not light else Color.html("d8c4a0")
+		"cosmos": return Color.html("090b1d") if not light else Color.html("dfe4f5")
+		"zine": return Color.html("1a191a") if not light else Color.html("f0ebe0")
+		"klimt": return Color.html("1d160c") if not light else Color.html("ebdeb4")
+		"vangogh": return Color.html("0d1834") if not light else Color.html("dce4f4")
+		"mondrian": return Color.html("141416") if not light else Color.html("faf8f2")
+		"kusama": return Color.html("150b20") if not light else Color.html("ffdc3a")
+		"hilma": return Color.html("1e1a2e") if not light else Color.html("f2e8d6")
+		"hopper": return Color.html("112222") if not light else Color.html("e6dbc2")
 	return tab
+
+
+# What shows behind the round corners of the page: the innermost ring of the frame, if it has one.
+static func corner_color(pal: Dictionary) -> Color:
+	var g := ground(pal)
+	match str(pal.get("frame", "")):
+		"tube": return g.darkened(0.55)
+	return g
 
 
 # ---------------------------------------------------------------- Around the page
@@ -368,9 +611,15 @@ static func paint_frame(ci: Control, pal: Dictionary, p: Rect2) -> void:
 			_fill(ci, s, p, g)
 			_ring(ci, p.grow(6), Color.html("ff8fc0") if light else Color.html("ff7ac0"), 7, 29)
 			_ring(ci, p.grow(4), Color(1, 1, 1, 0.55), 2, 27)
-			for i in 40:
-				var q := Vector2(fmod(i * 137.0 + 20.0, s.x), fmod(i * 71.0, s.y))
-				if not p.grow(12).has_point(q):
+			var spots: Array[Vector2] = []
+			for i in int(s.x / 58.0):
+				if t > 25.0:
+					spots.append(Vector2(30 + i * 58.0, (t - 12.0) * (0.35 + 0.3 * (i % 2))))
+				if b > 25.0:
+					spots.append(Vector2(50 + i * 58.0, s.y - (b - 12.0) * (0.35 + 0.3 * (i % 2))))
+			for i in spots.size():
+				var q := spots[i]
+				if true:
 					ci.draw_set_transform(q, i * 1.7)
 					_box(ci, Rect2(-5, -1.7, 10, 3.4), [Color.html("7fe0c8"), Color.html("ffd166"), Color.html("8ec5ff"), Color.WHITE][i % 4], 2)
 			ci.draw_set_transform(Vector2.ZERO)
@@ -480,6 +729,45 @@ static func paint_frame(ci: Control, pal: Dictionary, p: Rect2) -> void:
 			_console(ci, s, p, light)
 		"forest":
 			_forest(ci, s, p, pal, light)
+		"slate":
+			_ring(ci, p.grow(1.5), Color(acc, 0.35), 1.5, 14)
+			if b > 16:
+				var tog := Rect2(s.x - r - 64, p.end.y + 3, 56, b - 6)
+				_box(ci, tog, Color(tab, 0.65), 6, Color(line, 0.4), 1)
+				_in(ci, f, tog.get_center().x, tog.position.y, tog.size.y, "LIGHT" if not light else "DARK", 9, Color(txt, 0.8), 1)
+				hits.append([tog, "toggle_dark", "Toggle Light / Dark"])
+		"grimoire":
+			_grimoire(ci, s, p, pal, light, title)
+		"porthole":
+			_porthole(ci, s, p, pal, light, title)
+		"outrun":
+			_outrun(ci, s, p, pal, light, title)
+		"nouveau":
+			_nouveau(ci, s, p, pal, light, title)
+		"radar":
+			_radar(ci, s, p, pal, light, title)
+		"ukiyoe":
+			_ukiyoe(ci, s, p, pal, light, title)
+		"aero":
+			_aero(ci, s, p, pal, light, title)
+		"clockwork":
+			_clockwork(ci, s, p, pal, light, title)
+		"cosmos":
+			_cosmos(ci, s, p, pal, light, title)
+		"zine":
+			_zine(ci, s, p, pal, light, title)
+		"klimt":
+			_klimt(ci, s, p, pal, light, title)
+		"vangogh":
+			_vangogh(ci, s, p, pal, light, title)
+		"mondrian":
+			_mondrian(ci, s, p, pal, light, title)
+		"kusama":
+			_kusama(ci, s, p, pal, light, title)
+		"hilma":
+			_hilma(ci, s, p, pal, light, title)
+		"hopper":
+			_hopper(ci, s, p, pal, light, title)
 
 
 ## The parts of a frame that move while one writes and scrolls. Little enough to be drawn anew every time.
@@ -605,10 +893,14 @@ static func paint_live(ci: Control, pal: Dictionary, p: Rect2) -> void:
 			if b > 16 and s.x > 500:
 				var f := ci.get_theme_font("font", "Label")
 				_in(ci, f, 324, p.end.y, b, "Writing…" if live["writes"] else "Ready", 12, txt)
+				var zr := Rect2(s.x - 58, p.end.y, 48, b)
 				_in(ci, f, s.x - 10, p.end.y, b, "%d%%" % roundi(float(live["zoom"]) * 100.0), 12, txt, 2)
 				var z := Rect2(s.x - 160, p.end.y + b * 0.5 - 1, 96, 2)
 				ci.draw_rect(z, Color(txt, 0.35))
 				ci.draw_rect(Rect2(z.position.x + 96 * clampf(log(float(live["zoom"])) / log(8.0) * 0.5 + 0.5, 0, 1) - 2, z.position.y - 4, 5, 10), acc)
+				hits.append([Rect2(s.x - 180, p.end.y, 20, b), "zoom_out", "Zoom Out"])
+				hits.append([Rect2(s.x - 66, p.end.y, 16, b), "zoom_in", "Zoom In"])
+				hits.append([zr, "zoom_reset", "Reset Zoom"])
 		"forest":
 			if b > 34:
 				# A duck out for a walk, with its young
@@ -640,6 +932,153 @@ static func paint_live(ci: Control, pal: Dictionary, p: Rect2) -> void:
 					ci.draw_polyline(q, Color(1, 1, 1, 0.35), 2.0, true)
 		"editor":
 			pass
+		"grimoire":
+			# Subtle flickering candlelight glow beside left & right margins
+			var tt := float(live.get("t", 0.0))
+			for i in 2:
+				var cx := p.position.x * 0.5 if i == 0 else p.end.x + (s.x - p.end.x) * 0.5
+				var cy := p.position.y + 42.0
+				var fl := 0.86 + 0.14 * sin(tt * 5.2 + i * 2.1)
+				ci.draw_circle(Vector2(cx, cy), 14.0 * fl, Color(1.0, 0.72, 0.32, 0.16), true, -1.0, true)
+				ci.draw_circle(Vector2(cx, cy), 3.6 * fl, Color(1.0, 0.90, 0.56, 0.78), true, -1.0, true)
+		"porthole":
+			# Tiny bioluminescent jellyfish gliding softly across bottom margin + subtle sonar ring
+			var tt := float(live.get("t", 0.0))
+			var ping_age := tt - float(live.get("ping_t", -99.0))
+			if ping_age >= 0.0 and ping_age < 1.8:
+				var rr := 18.0 + ping_age * 160.0
+				var c0 := Vector2(s.x * 0.5, p.end.y + b * 0.5)
+				ci.draw_arc(c0, rr, 0, TAU, 48, Color(0.28, 0.96, 0.88, (1.0 - ping_age / 1.8) * 0.45), 1.8, true)
+			if b > 26:
+				for i in 2:
+					var jx := fposmod(s.x * (0.28 + i * 0.42) + tt * (9.0 + i * 4.0), s.x + 60.0) - 30.0
+					var jy := p.end.y + b * 0.52 + sin(tt * 1.4 + i * 2.2) * 5.0
+					var bell := 6.5 - i * 1.2 + sin(tt * 2.8 + i) * 1.2
+					ci.draw_arc(Vector2(jx, jy), bell, PI, TAU, 16, Color(0.35, 0.94, 0.88, 0.65), 1.8, true)
+					ci.draw_circle(Vector2(jx, jy - 1.5), bell * 0.72, Color(0.35, 0.94, 0.88, 0.16), true, -1.0, true)
+					for k in 3:
+						var tx_j := jx + (k - 1) * 3.2
+						ci.draw_line(Vector2(tx_j, jy), Vector2(tx_j + sin(tt * 3.0 + k + i) * 2.4, jy + 10.0), Color(0.35, 0.94, 0.88, 0.38), 1.0, true)
+		"outrun":
+			var tt := float(live.get("t", 0.0))
+			if b > 28:
+				for i in 12:
+					var bw := 6.0 + 14.0 * absf(sin(tt * 2.8 + i * 0.7 + ink * 0.02)) * (1.2 if bool(live["writes"]) else 0.7)
+					ci.draw_rect(Rect2(p.position.x + 12 + i * 10.0, s.y - 8 - bw, 6, bw), Color.html("ff3ea5").lerp(Color.html("2be8ff"), i / 11.0))
+		"radar":
+			var tt := float(live.get("t", 0.0))
+			var ping_age := tt - float(live.get("ping_t", -99.0))
+			if b > 28:
+				var sc := Vector2(p.position.x + 28, p.end.y + b * 0.5)
+				ci.draw_circle(sc, 19, Color(0.05, 0.14, 0.09, 0.85), true, -1.0, true)
+				ci.draw_arc(sc, 19, 0, TAU, 28, acc, 1.4, true)
+				ci.draw_line(sc, sc + Vector2.from_angle(tt * 2.2) * 18.0, acc, 2.0, true)
+				var bx := sc + Vector2.from_angle(1.1) * 11.0
+				ci.draw_circle(bx, 2.6, Color(acc, 0.5 + 0.5 * sin(tt * 5.0)), true, -1.0, true)
+			if ping_age >= 0.0 and ping_age < 1.5:
+				ci.draw_arc(pen, ping_age * 110.0, 0, TAU, 36, Color(acc, (1.0 - ping_age / 1.5) * 0.55), 2.0, true)
+		"nouveau":
+			# Tiny golden dragonfly drifting gently along bottom margin
+			var tt := float(live.get("t", 0.0))
+			if b > 22:
+				var df_x := fposmod(s.x * 0.18 + tt * 16.0, maxf(100.0, p.size.x)) + p.position.x
+				var df_y := p.end.y + b * 0.5 + sin(tt * 1.8) * 4.0
+				var wf := sin(tt * 18.0) * 3.0
+				var dg := Color("c6a664") if light else Color("d6b978")
+				ci.draw_line(Vector2(df_x - 8, df_y), Vector2(df_x + 4, df_y), dg, 1.4, true)
+				ci.draw_line(Vector2(df_x + 1, df_y), Vector2(df_x - 2, df_y - 6.0 - wf * 0.3), Color(dg, 0.55), 1.2, true)
+				ci.draw_line(Vector2(df_x + 1, df_y), Vector2(df_x - 2, df_y + 5.0 + wf * 0.3), Color(dg, 0.42), 1.1, true)
+				ci.draw_circle(Vector2(df_x + 4.5, df_y), 1.5, dg, true, -1.0, true)
+		"clockwork":
+			var ang := ink * 0.015 + float(live.get("t", 0.0)) * 0.22
+			var specs: Array = [
+				[Vector2(p.position.x + 14.0, p.position.y - 12.0), 11.0, 8, 1.0, Color.html("c89442")],
+				[Vector2(p.end.x - 14.0, p.position.y - 12.0), 11.0, 8, -1.0, Color.html("a86634")],
+				[Vector2(p.position.x + 16.0, p.end.y + 14.0), 14.0, 10, -0.8, Color.html("c89442")],
+				[Vector2(p.end.x - 16.0, p.end.y + 14.0), 14.0, 10, 0.8, Color.html("d8a246")]
+			]
+			for sp: Array in specs:
+				_gear(ci, sp[0], sp[1], sp[2], ang * float(sp[3]), sp[4])
+			# Quiet swinging brass pendulum at bottom-center
+			if b > 26:
+				var pivot := Vector2(s.x * 0.5, p.end.y + 2.0)
+				var swing := sin(float(live.get("t", 0.0)) * 2.1) * 0.58
+				var bob := pivot + Vector2(sin(swing) * 28.0, cos(swing) * (b - 14.0))
+				ci.draw_line(pivot, bob, Color.html("c89442"), 1.6, true)
+				ci.draw_circle(bob, 6.5, Color.html("d8a246"), true, -1.0, true)
+				ci.draw_arc(bob, 6.5, 0, TAU, 18, Color.html("4a3218"), 1.0, true)
+		"cosmos":
+			var tt := float(live.get("t", 0.0))
+			if b > 26:
+				var oc := Vector2(s.x * 0.5, p.end.y + b * 0.5)
+				for i in 3:
+					var rad := 10.0 + i * 7.0
+					var pl := oc + Vector2(cos(tt * (0.8 - i * 0.2) + i * 2.0) * rad * 2.4, sin(tt * (0.8 - i * 0.2) + i * 2.0) * rad * 0.65)
+					ci.draw_circle(pl, 3.0 - i * 0.4, [Color.html("ffe29a"), Color.html("7ac4ff"), Color.html("d88cff")][i], true, -1.0, true)
+		"ukiyoe":
+			# Two tiny white cranes gliding peacefully along bottom horizon
+			var tt := float(live.get("t", 0.0))
+			if b > 28:
+				var ink_c := Color.html("f6f0e4") if not light else Color.html("1e2836")
+				for i in 2:
+					var cx_u := fposmod(s.x * (0.25 + i * 0.14) + tt * (12.0 + i * 2.5), s.x + 80.0) - 40.0
+					var cy_u := p.end.y + 18.0 + i * 10.0 + sin(tt * 1.4 + i) * 3.0
+					var flap := sin(tt * 3.2 + i * 1.6) * 4.5
+					ci.draw_polyline(PackedVector2Array([Vector2(cx_u - 9, cy_u - flap), Vector2(cx_u, cy_u + 1.5), Vector2(cx_u + 9, cy_u - flap)]), ink_c, 1.6, true)
+		"aero":
+			var tt := float(live.get("t", 0.0))
+			if b > 24:
+				for i in 5:
+					var bx := fposmod(s.x * (0.1 + i * 0.2) + sin(tt * 0.7 + i) * 24.0, s.x)
+					var by := p.end.y + b * 0.5 + cos(tt * 1.1 + i * 1.7) * 6.0
+					ci.draw_circle(Vector2(bx, by), 7.0, Color(0.55, 0.92, 1.0, 0.28), true, -1.0, true)
+					ci.draw_arc(Vector2(bx, by), 7.0, 0, TAU, 18, Color(1, 1, 1, 0.6), 1.0, true)
+		"klimt":
+			# Soft twinkling gold dust specks near corners
+			var tt := float(live.get("t", 0.0))
+			for i in 5:
+				var sx := p.position.x + (i + 0.5) * p.size.x / 5.0
+				var sy := p.position.y - 12.0 if i % 2 == 0 else p.end.y + 12.0
+				var gl := 0.25 + 0.75 * absf(sin(tt * 1.1 + i * 1.7))
+				ci.draw_circle(Vector2(sx, sy), 1.6 + 1.0 * gl, Color(0.84, 0.70, 0.36, 0.42 * gl), true, -1.0, true)
+		"vangogh":
+			# Soft shimmering starlight halo dots
+			var tt := float(live.get("t", 0.0))
+			for i in 4:
+				var sc := Vector2(p.position.x + p.size.x * (0.18 + i * 0.22), p.position.y - 14.0)
+				var rr := 4.5 + 1.8 * sin(tt * 1.2 + i * 1.5)
+				ci.draw_arc(sc, rr, 0, TAU, 18, Color(0.90, 0.77, 0.38, 0.42), 1.1, true)
+		"kusama":
+			var tt := float(live.get("t", 0.0))
+			var wr := 1.0 if bool(live.get("writes", false)) else 0.35
+			for i in 4:
+				var rx_k := p.position.x + 28.0 + i * 24.0
+				var ry_k := p.end.y + b * 0.5
+				var dr := 2.4 + 2.0 * absf(sin(tt * 1.6 + i * 0.9)) * wr
+				ci.draw_circle(Vector2(rx_k, ry_k), dr, Color(acc, 0.45), true, -1.0, true)
+		"hilma":
+			# Twin opposing light/dark swans gliding softly along bottom margin
+			var tt := float(live.get("t", 0.0))
+			if b > 24:
+				var sc_x := s.x * 0.5
+				var sc_y := p.end.y + b * 0.56 + sin(tt * 0.9) * 2.0
+				var off := 36.0 + sin(tt * 0.5) * 14.0
+				# Dark swan (left, facing right)
+				ci.draw_circle(Vector2(sc_x - off, sc_y + 2), 6.0, Color("2c2638"), true, -1.0, true)
+				ci.draw_line(Vector2(sc_x - off + 4, sc_y + 1), Vector2(sc_x - off + 9, sc_y - 6), Color("2c2638"), 2.0, true)
+				# Light swan (right, facing left)
+				ci.draw_circle(Vector2(sc_x + off, sc_y + 2), 6.0, Color("f7f2e9"), true, -1.0, true)
+				ci.draw_line(Vector2(sc_x + off - 4, sc_y + 1), Vector2(sc_x + off - 9, sc_y - 6), Color("f7f2e9"), 2.0, true)
+		"hopper":
+			# Delicate rising steam wisps above the tiny windowsill mug
+			var tt := float(live.get("t", 0.0))
+			if b > 26:
+				for i in 2:
+					var sx := p.position.x + 42.0 + i * 6.0
+					var pts := PackedVector2Array()
+					for k in 5:
+						pts.append(Vector2(sx + sin(tt * 1.6 + k * 0.9 + i) * 2.5, p.end.y + b - 24.0 - k * 5.0))
+					ci.draw_polyline(pts, Color(1, 0.95, 0.84, 0.34), 1.3, true)
 
 
 ## Drawn over the edges of the page. It must not hide more than a little.
@@ -1125,6 +1564,15 @@ static func _window95(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light:
 		ci.draw_rect(Rect2(bar.position.x + i * bar.size.x / n, bar.position.y, bar.size.x / n + 1, bar.size.y), Color.html("000080").lerp(Color.html("1084d0"), i / float(n)) if light else Color.html("20205a").lerp(Color.html("4a6ac0"), i / float(n)))
 	ci.draw_texture_rect(UiIcons.get_icon("file_text", 16), Rect2(bar.position + Vector2(4, 2), Vector2(16, 16)), false)
 	_in(ci, font("Galmuri11Bold.ttf"), bar.position.x + 25, bar.position.y, bar.size.y, "%s - Notes" % title, 12, Color.WHITE, 0, bar.size.x * 0.6)
+	for i in 2:
+		var q := Rect2(bar.end.x - 20 - i * 19, bar.position.y + 2, 17, 17)
+		ci.draw_rect(q, gray)
+		ci.draw_rect(Rect2(q.position, Vector2(q.size.x, 1)), Color(1, 1, 1, 0.85))
+		ci.draw_rect(Rect2(q.position, Vector2(1, q.size.y)), Color(1, 1, 1, 0.85))
+		ci.draw_rect(Rect2(q.position.x, q.end.y - 1, q.size.x, 1), Color.html("0a0a0a"))
+		ci.draw_rect(Rect2(q.end.x - 1, q.position.y, 1, q.size.y), Color.html("0a0a0a"))
+		_in(ci, font("Galmuri11Bold.ttf"), q.get_center().x, q.position.y - 1, q.size.y, "×" if i == 0 else "≡", 11, Color.html("0a0a0a"), 1)
+		hits.append([q, "browse" if i == 0 else "settings", "Notes" if i == 0 else "Settings"])
 	ci.draw_rect(p.grow(1), gray.darkened(0.5), false, 1.0)
 
 
@@ -1197,9 +1645,21 @@ static func paint_rail(ci: Control, pal: Dictionary, where: String) -> void:
 	var acc := Color(pal["accent"], 1.0)
 	var txt := Color(pal["text"], 1.0)
 	var u := More.px()
-	var side := where in ["left", "right"]
+	var norm_where := where
+	if where == "binder_left":
+		norm_where = "left"
+	elif where == "binder_right":
+		norm_where = "right"
+	elif where in ["floating_top", "floating_bottom", "strip_ribbon"]:
+		if where == "strip_ribbon":
+			return
+		_box(ci, Rect2(Vector2.ZERO, s), Color(pal["tab_bg"], 0.90), mini(18, int(s.y * 0.45)), Color(acc, 0.72), 1.5, 8)
+		ci.draw_rect(Rect2(18, 2, maxf(0, s.x - 36), 1.5), Color(1, 1, 1, 0.35 if not light else 0.7))
+		return
+	var side := norm_where in ["left", "right"]
 	# The edge next to the page
-	var e := Rect2(s.x - 1, 0, 1, s.y) if where == "left" else (Rect2(0, 0, 1, s.y) if where == "right" else Rect2(0, 0, s.x, 1))
+	var e := Rect2(s.x - 1, 0, 1, s.y) if norm_where == "left" else (Rect2(0, 0, 1, s.y) if norm_where == "right" else Rect2(0, 0, s.x, 1))
+	where = norm_where
 	match str(pal.get("frame", "")):
 		"reader":
 			ci.draw_rect(Rect2(Vector2.ZERO, s), ground(pal))
@@ -1330,9 +1790,329 @@ static func paint_rail(ci: Control, pal: Dictionary, where: String) -> void:
 			var bark := {"a": Color.html("9a6d45") if light else Color.html("38281c"), "b": Color.html("b0804f") if light else Color.html("453222"), "c": Color.html("7d5533") if light else Color.html("2a1d14")}
 			More._tile(ci, "planks%s" % light, ["aaaabaaaaaaaaabaaaaaaaaa", "aabbbbaaaaaaabbbaaaaaaaa", "aaaaaaaaabbaaaaaaaabbaaa", "aaaaaaaaaaaaaaaaaaaaaaaa", "abbaaaaaaaaaaaaabbbbaaaa", "aaaaaaaabbbaaaaaaaaaaaaa", "aaaaaaaaaaaaaabaaaaaaaaa", "aaabbaaaaaaaaaaaaaaaabba", "aaaaaaaaaaabbaaaaaaaaaaa", "cccccccccccccccccccccccc"], bark, Rect2(Vector2.ZERO, s))
 			ci.draw_rect(Rect2(s.x - u, 0, u, s.y), Color(0, 0, 0, 0.5))
+		"grimoire", "clockwork":
+			ci.draw_rect(e, acc)
+			for i in ceili(s.y / 64.0):
+				ci.draw_circle(Vector2(s.x - 10 if where == "left" else 10, 32 + i * 64.0), 2.5, Color(acc, 0.65), true, -1.0, true)
+		"porthole", "aero":
+			ci.draw_rect(e, Color(acc, 0.65))
+		"outrun":
+			ci.draw_rect(e.grow_individual(1, 0, 1, 0), Color.html("ff3ea5"))
+		"ukiyoe":
+			ci.draw_rect(e, Color.html("a83226"))
+		"radar":
+			ci.draw_rect(e, Color(acc, 0.8))
+			for i in ceili(s.x / 20.0):
+				ci.draw_rect(Rect2(i * 20.0, 0, 1, 6), Color(acc, 0.35))
+		"zine":
+			for i in ceili(s.y / 14.0):
+				ci.draw_rect(Rect2(s.x - 4 if where == "left" else 0, i * 14.0, 4, 8), txt if i % 2 == 0 else acc)
 		_:
 			if side or where == "bottom":
 				ci.draw_rect(e, Color(line, 0.5))
+
+
+static func _gear(ci: CanvasItem, c: Vector2, r: float, teeth: int, ang: float, col: Color) -> void:
+	var p := PackedVector2Array()
+	for i in teeth * 4:
+		var a := ang + i * TAU / (teeth * 4.0)
+		var rr := r + (3.5 if (i % 4) in [1, 2] else 0.0)
+		p.append(c + Vector2.from_angle(a) * rr)
+	ci.draw_colored_polygon(p, col)
+	ci.draw_circle(c, r * 0.42, Color(0.08, 0.06, 0.04, 0.85), true, -1.0, true)
+	ci.draw_arc(c, r * 0.42, 0, TAU, 16, col.lightened(0.25), 1.4, true)
+
+
+static func _grimoire(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, _title: String) -> void:
+	# Clean leather & gilded hairline frame with crimson silk bookmark ribbon & quiet corner knotwork
+	var gold := Color.html("c99846") if light else Color.html("d8b264")
+	var bg := Color(0.12, 0.09, 0.06, 0.62) if not light else Color(0.88, 0.82, 0.70, 0.65)
+	_fill(ci, s, p, bg)
+	_ring(ci, p.grow(2), gold, 1.8, 10)
+	_ring(ci, p.grow(6), Color(gold, 0.36), 1.0, 12)
+	var knot := "<path d=\"M4 28V12A8 8 0 0 1 12 4H28\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.4\"/><circle cx=\"11\" cy=\"11\" r=\"2.4\" fill=\"%s\" fill-opacity=\".7\"/>" % [_hx(gold), _hx(gold)]
+	_svg(ci, "g_knot_tl%s" % light, Rect2(p.position - Vector2(6, 6), Vector2(30, 30)), 32, 32, knot)
+	var knot_br := "<path d=\"M28 4V20A8 8 0 0 1 20 28H4\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.4\"/><circle cx=\"21\" cy=\"21\" r=\"2.4\" fill=\"%s\" fill-opacity=\".7\"/>" % [_hx(gold), _hx(gold)]
+	_svg(ci, "g_knot_br%s" % light, Rect2(p.end - Vector2(24, 24), Vector2(30, 30)), 32, 32, knot_br)
+	# Crimson silk ribbon bookmark (click to save)
+	var rib_x := p.position.x + 26.0
+	var rib_r := Rect2(rib_x, 0, 14, p.position.y + 18)
+	ci.draw_colored_polygon([Vector2(rib_x, 0), Vector2(rib_x + 14, 0), Vector2(rib_x + 14, p.position.y + 18), Vector2(rib_x + 7, p.position.y + 11), Vector2(rib_x, p.position.y + 18)], Color.html("8c2426"))
+	hits.append([rib_r, "save", "Save Note"])
+	# Quiet bottom wax seal icon (toggle dark)
+	var b := s.y - p.end.y
+	if b > 26:
+		var seal_c := Vector2(p.end.x - 32.0, p.end.y + b * 0.5)
+		ci.draw_circle(seal_c, 11.0, Color.html("8c2426"), true, -1.0, true)
+		ci.draw_arc(seal_c, 8.2, 0, TAU, 18, Color(gold, 0.72), 1.0, true)
+		hits.append([Rect2(seal_c - Vector2(13, 13), Vector2(26, 26)), "toggle_dark", "Toggle Light / Dark"])
+
+
+static func _porthole(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, _title: String) -> void:
+	# Refined dark-teal bathysphere bezel with tiny brass rivets & clickable circular sonar dial
+	var acc := Color(pal["accent"], 1.0)
+	var hull := Color.html("18323e") if not light else Color.html("527886")
+	var brass := Color.html("c79a4b")
+	_ring(ci, p.grow(3), hull, 4.0, 42)
+	_ring(ci, p.grow(6), Color(brass, 0.65), 1.6, 45)
+	for i in 10:
+		var rx := p.position.x + (i + 0.5) * p.size.x / 10.0
+		ci.draw_circle(Vector2(rx, p.position.y - 8), 1.8, Color(brass, 0.68), true, -1.0, true)
+	var b := s.y - p.end.y
+	if b > 26:
+		var pg := Rect2(p.end.x - 42.0, p.end.y + b * 0.5 - 12.0, 24.0, 24.0)
+		ci.draw_arc(pg.get_center(), 10.0, 0, TAU, 24, Color(acc, 0.65), 1.4, true)
+		ci.draw_circle(pg.get_center(), 2.8, acc, true, -1.0, true)
+		hits.append([pg, "ping", "Send Sonar Ping"])
+
+
+static func _outrun(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, title: String) -> void:
+	var pink := Color.html("ff2e9c")
+	var cyan := Color.html("2be8ff")
+	for i in 3:
+		_cut_ring(ci, p.grow(2.0 + i * 2.0), 18, Color(pink if i == 0 else cyan, [0.95, 0.35, 0.15][i]), 2.0)
+	var b := s.y - p.end.y
+	if b > 24:
+		var f := font("Righteous.ttf")
+		_in(ci, f, s.x * 0.5, p.end.y, b, title.to_upper(), 15, Color.html("ffda6b") if not light else pink, 1, p.size.x * 0.4)
+		var fx_b := Rect2(p.end.x - 100, p.end.y + 9, 86, b - 18)
+		_box(ci, fx_b, Color(pink, 0.25), 4, cyan, 1)
+		_in(ci, f, fx_b.get_center().x, fx_b.position.y, fx_b.size.y, "VHS FX", 10, Color.WHITE if not light else Color.html("241038"), 1)
+		hits.append([fx_b, "fx_toggle", "Toggle Page Shader"])
+
+
+static func _nouveau(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Belle Époque: serene sage/alabaster mat, delicate golden aureole peeking at top, slender iris & poppy stems on sides
+	var gold := Color.html("c6a664") if light else Color.html("d6b978")
+	var sage := Color.html("7d967d") if light else Color.html("587a62")
+	var rose := Color.html("b4707c") if light else Color.html("c0808e")
+	_ring(ci, p.grow(2), gold, 1.8, 28)
+	_ring(ci, p.grow(6), Color(sage, 0.60), 1.2, 32)
+	if p.position.y > 26:
+		var hx := s.x * 0.5
+		var halo_svg := "<path d=\"M24 52A116 46 0 0 1 256 52\" fill=\"%s\" fill-opacity=\".14\" stroke=\"%s\" stroke-width=\"1.8\"/><path d=\"M46 52A94 34 0 0 1 234 52\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1\"/><circle cx=\"140\" cy=\"10\" r=\"3.2\" fill=\"%s\"/><circle cx=\"116\" cy=\"14\" r=\"1.8\" fill=\"%s\"/><circle cx=\"164\" cy=\"14\" r=\"1.8\" fill=\"%s\"/>" % [_hx(sage), _hx(gold), _hx(rose), _hx(gold), _hx(rose), _hx(rose)]
+		_svg(ci, "belle_halo%s" % light, Rect2(hx - 140, p.position.y - 46, 280, 52), 280, 52, halo_svg)
+	if p.position.x > 24:
+		var stem_svg := "<path d=\"M18 280C10 210 26 140 16 70C12 42 18 20 18 10\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.5\" stroke-linecap=\"round\"/><path d=\"M18 18C10 28 8 42 18 48C28 42 26 28 18 18Z\" fill=\"%s\" fill-opacity=\".55\" stroke=\"%s\" stroke-width=\"1\"/><path d=\"M16 128C6 118 4 104 14 96C20 108 20 120 16 128Z\" fill=\"%s\" fill-opacity=\".45\"/><path d=\"M18 214C28 202 30 186 20 176C14 188 14 202 18 214Z\" fill=\"%s\" fill-opacity=\".45\"/><circle cx=\"18\" cy=\"10\" r=\"3.5\" fill=\"%s\"/>" % [_hx(sage), _hx(rose), _hx(gold), _hx(sage), _hx(sage), _hx(gold)]
+		_svg(ci, "belle_stem%s" % light, Rect2(4, p.position.y + 18, 34, maxf(120.0, p.size.y - 36)), 36, 280, stem_svg)
+		_svg(ci, "belle_stem_r%s" % light, Rect2(p.end.x + 4, p.position.y + 18, 34, maxf(120.0, p.size.y - 36)), 36, 280, stem_svg)
+
+
+static func _radar(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, title: String) -> void:
+	var acc := Color(pal["accent"], 1.0)
+	_cut_ring(ci, p.grow(2), 14, acc, 2.0)
+	var b := s.y - p.end.y
+	if b > 26:
+		var f := font("Orbitron.ttf")
+		_in(ci, f, p.position.x + 62, p.end.y, b, "SECTOR %02d  ·  %s" % [int(info["at"]), title.to_upper()], 11, acc, 0, p.size.x * 0.5)
+		var ping := Rect2(p.end.x - 102, p.end.y + 9, 88, b - 18)
+		_box(ci, ping, Color(acc, 0.16), 2, acc, 1)
+		_in(ci, f, ping.get_center().x, ping.position.y, ping.size.y, "PING", 10, acc, 1)
+		hits.append([ping, "ping", "Radar Pulse"])
+
+
+static func _ukiyoe(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Edo Print: tranquil washi surround, curved wooden footbridge over rippling water, overhanging pine branch, quiet vermilion hanko seal
+	var red := Color.html("b43c2f")
+	var ink := Color.html("1e2836") if light else Color.html("d8d2c4")
+	var water := Color.html("2c4f74") if light else Color.html("243c5c")
+	var foam := Color.html("f6f0e4") if light else Color.html("8ea8c6")
+	_ring(ci, p.grow(2), Color(ink, 0.72), 1.6, 2)
+	_ring(ci, p.grow(6), Color(water, 0.36), 1.0, 2)
+	# Overhanging pine branch in top-left corner
+	var pine := "<path d=\"M0 8C34 10 64 22 92 14\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.2\" stroke-linecap=\"round\"/><path d=\"M38 14L26 26M38 14L38 28M38 14L50 24M74 17L62 28M74 17L76 30M74 17L88 26\" stroke=\"%s\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>" % [_hx(ink), _hx(Color("3c5c4a") if light else Color("587c68"))]
+	_svg(ci, "edo_pine%s" % light, Rect2(8, 2, 110, 38), 110, 38, pine)
+	var b := s.y - p.end.y
+	if b > 34:
+		var br_svg := "<path d=\"M0 54Q150 40 300 48T600 46T900 50V64H0Z\" fill=\"%s\" fill-opacity=\".75\"/><path d=\"M0 54Q150 40 300 48T600 46T900 50\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1.5\"/><path d=\"M520 50Q600 18 680 50\" fill=\"none\" stroke=\"%s\" stroke-width=\"3.2\"/><path d=\"M536 44V52M564 36V52M600 32V52M636 36V52M664 44V52\" stroke=\"%s\" stroke-width=\"1.8\"/>" % [_hx(water), _hx(foam), _hx(ink), _hx(ink)]
+		_svg(ci, "edo_bridge%s" % light, Rect2(0, p.end.y + 4, s.x, b - 4), 900, 64, br_svg)
+		# Quiet vermilion hanko seal (click to save)
+		var stamp := Rect2(p.position.x + 14, p.end.y + b * 0.5 - 15, 30, 30)
+		_box(ci, stamp, red, 2, Color.html("f6f0e4"), 1.0)
+		_in(ci, font("Cinzel.ttf"), stamp.get_center().x, stamp.position.y, stamp.size.y, "印", 14, Color.html("f6f0e4"), 1)
+		hits.append([stamp, "save", "Save Note (Hanko Seal)"])
+
+
+static func _aero(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, title: String) -> void:
+	_ring(ci, p.grow(2), Color(1, 1, 1, 0.85 if light else 0.45), 2.5, 26)
+	_ring(ci, p.grow(5), Color(0.25, 0.78, 1.0, 0.35), 2.0, 29)
+	var b := s.y - p.end.y
+	if b > 24:
+		var bar := Rect2(p.position.x + 18, p.end.y + 7, p.size.x - 36, b - 14)
+		_box(ci, bar, Color(1, 1, 1, 0.55 if light else 0.16), 14, Color(1, 1, 1, 0.65), 1)
+		_in(ci, font("Quicksand.ttf"), bar.get_center().x, bar.position.y, bar.size.y, "Aqua Studio  ·  %s" % title, 12, Color.html("0d3a5c") if light else Color.WHITE, 1, bar.size.x - 40)
+
+
+static func _clockwork(ci: Control, _s: Vector2, p: Rect2, _pal: Dictionary, _light: bool, _title: String) -> void:
+	# Clean walnut & brass bezel (interlocking gears + swinging pendulum drawn live in paint_live)
+	var brass := Color.html("c89442")
+	var copper := Color.html("9a5832")
+	_ring(ci, p.grow(2), brass, 2.2, 10)
+	_ring(ci, p.grow(6), Color(copper, 0.55), 1.2, 12)
+	for q: Vector2 in [p.position + Vector2(-4, -4), Vector2(p.end.x + 4, -4), p.position + Vector2(-4, p.size.y + 4), p.end + Vector2(4, 4)]:
+		_screw(ci, q, brass, 3.6)
+
+
+static func _klimt(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Gilded Salon: matte obsidian/linen surround, curving Tree of Life spiral branch along bottom, delicate side hairlines & gold corner squares
+	var gold := Color.html("c8a042") if light else Color.html("cfae5e")
+	var em := Color.html("245a46") if light else Color.html("2e6e56")
+	var lapis := Color.html("284060") if light else Color.html("426088")
+	_ring(ci, p.grow(2), gold, 1.8, 8)
+	_ring(ci, p.grow(6), Color(gold, 0.30), 0.9, 10)
+	# Subtle square gold-leaf corner accents
+	for q: Vector2 in [p.position - Vector2(10, 10), Vector2(p.end.x + 2, p.position.y - 10), Vector2(p.position.x - 10, p.end.y + 2), p.end + Vector2(2, 2)]:
+		ci.draw_rect(Rect2(q, Vector2(8, 8)), Color(gold, 0.85))
+		ci.draw_rect(Rect2(q + Vector2(2, 2), Vector2(4, 4)), Color(em, 0.72))
+	# Delicate Wiener Werkstätte hairline ticks on sides
+	if p.position.x > 20:
+		for i in 6:
+			var y := p.position.y + (i + 1) * p.size.y / 7.0
+			ci.draw_rect(Rect2(p.position.x - 16, y, 5, 5), Color(gold, 0.45 if i % 2 == 0 else 0.25))
+			ci.draw_rect(Rect2(p.end.x + 11, y, 5, 5), Color(gold, 0.25 if i % 2 == 0 else 0.45))
+	# Original curving golden Tree of Life spiral branch across bottom margin
+	var b := s.y - p.end.y
+	if b > 30:
+		var tree_svg := "<path d=\"M20 44Q160 22 300 38T580 30T880 42\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.8\" stroke-linecap=\"round\"/><path d=\"M160 30C156 10 176 8 178 20C180 28 168 30 168 22\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.5\"/><path d=\"M420 33C420 12 442 10 444 22C446 30 434 32 434 24\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.5\"/><path d=\"M680 32C678 12 700 10 702 22C704 30 692 32 692 24\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.5\"/><circle cx=\"172\" cy=\"22\" r=\"2.6\" fill=\"%s\"/><circle cx=\"438\" cy=\"24\" r=\"2.6\" fill=\"%s\"/><circle cx=\"696\" cy=\"24\" r=\"2.6\" fill=\"%s\"/>" % [_hx(gold), _hx(gold), _hx(gold), _hx(gold), _hx(em), _hx(lapis), _hx(em)]
+		_svg(ci, "klimt_tree%s" % light, Rect2(p.position.x, p.end.y + 4, p.size.x, b - 4), 900, 50, tree_svg)
+		# Tiny clickable gold/obsidian crescent toggle in right corner
+		var tg := Rect2(p.end.x - 32, p.end.y + b * 0.5 - 10, 20, 20)
+		ci.draw_circle(tg.get_center(), 7.5, gold, true, -1.0, true)
+		ci.draw_circle(tg.get_center() + Vector2(3, -1), 5.8, Color.html("1a1815") if not light else Color.html("f5efe2"), true, -1.0, true)
+		hits.append([tg, "toggle_dark", "Toggle Light / Dark"])
+
+
+static func _vangogh(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, _title: String) -> void:
+	# Provence: rolling golden wheatfields, swaying cypress silhouettes, tiny warm farmhouse window, quiet clickable crescent moon
+	var gold := Color.html("e6c462") if not light else Color.html("c89e3c")
+	var ink := Color.html("6c86b0") if not light else Color.html("424a5e")
+	var hill_1 := Color.html("2a3a4a") if not light else Color.html("c6ba8c")
+	var hill_2 := Color.html("1d2e28") if not light else Color.html("9e9c68")
+	var cyp := Color.html("14201c") if not light else Color.html("2e3c2e")
+	_ring(ci, p.grow(2), Color(ink, 0.72), 1.6, 18)
+	_ring(ci, p.grow(6), Color(gold, 0.34), 1.1, 22)
+	# Quiet crescent moon in upper right (click toggles day/night!)
+	var moon_c := Vector2(s.x - 28.0, 22.0)
+	ci.draw_circle(moon_c, 12.0, Color(gold, 0.16), true, -1.0, true)
+	ci.draw_circle(moon_c, 8.2, gold, true, -1.0, true)
+	ci.draw_circle(moon_c + Vector2(-3.5, -1.8), 6.4, Color(pal["browser_bg"], 0.96), true, -1.0, true)
+	hits.append([Rect2(moon_c - Vector2(14, 14), Vector2(28, 28)), "toggle_dark", "Toggle Light / Dark"])
+	var b := s.y - p.end.y
+	if b > 30:
+		var arles := "<path d=\"M0 44Q180 22 360 36T720 28T900 40V58H0Z\" fill=\"%s\"/><path d=\"M0 50Q220 34 450 44T900 38V58H0Z\" fill=\"%s\"/><path d=\"M94 46C90 32 96 18 98 6C102 18 106 32 102 46Z\" fill=\"%s\"/><path d=\"M114 48C111 36 116 26 118 18C121 26 125 36 122 48Z\" fill=\"%s\"/><rect x=\"648\" y=\"34\" width=\"18\" height=\"12\" fill=\"%s\"/><polygon points=\"645,34 657,26 669,34\" fill=\"%s\"/><rect x=\"655\" y=\"38\" width=\"4\" height=\"4\" fill=\"%s\"/>" % [_hx(hill_1), _hx(hill_2), _hx(cyp), _hx(cyp), _hx(cyp), _hx(hill_1), _hx(gold)]
+		_svg(ci, "provence_hills%s" % light, Rect2(0, p.end.y + 4, s.x, b - 4), 900, 58, arles)
+
+
+static func _mondrian(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Studio Grid: generous negative space, razor-sharp asymmetric black architectural rules, just 3 proportioned color blocks (clickable ink swatches)
+	var black := Color.html("181818") if light else Color.html("5a5a64")
+	var white := Color.html("faf9f5") if light else Color.html("18181a")
+	var red := Color.html("c82c24")
+	var blue := Color.html("244ea8")
+	var yel := Color.html("e8c230")
+	_fill(ci, s, p, white)
+	ci.draw_rect(p.grow(1), black, false, 2.5)
+	var b := s.y - p.end.y
+	if b > 22:
+		var r_red := Rect2(p.position.x, p.end.y + 2, 76, b - 2)
+		var r_yel := Rect2(p.end.x - 134, p.end.y + 2, 68, b - 2)
+		var r_blu := Rect2(p.end.x - 66, p.end.y + 2, 66, b - 2)
+		ci.draw_line(Vector2(0, p.end.y + 2), Vector2(s.x, p.end.y + 2), black, 2.0)
+		ci.draw_rect(r_red, red)
+		ci.draw_rect(r_red, black, false, 2.0)
+		ci.draw_rect(r_yel, yel)
+		ci.draw_rect(r_yel, black, false, 2.0)
+		ci.draw_rect(r_blu, blue)
+		ci.draw_rect(r_blu, black, false, 2.0)
+		hits.append([r_red, "color:c82c24", "Cadmium Red"])
+		hits.append([r_yel, "color:e8c230", "Cadmium Yellow"])
+		hits.append([r_blu, "color:244ea8", "Ultramarine Blue"])
+
+
+static func _kusama(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Infinity Net: quiet gallery mat with graceful organic clusters of multi-scale dots emerging from two opposite corners
+	var dot_c := Color.html("c83830") if light else Color.html("e89aa8")
+	var ink := Color.html("584e4a") if light else Color.html("74647e")
+	_ring(ci, p.grow(2), Color(ink, 0.55), 1.4, 26)
+	var tl_svg := "<g fill=\"%s\"><circle cx=\"14\" cy=\"14\" r=\"7\" fill-opacity=\".75\"/><circle cx=\"30\" cy=\"10\" r=\"4\" fill-opacity=\".55\"/><circle cx=\"10\" cy=\"32\" r=\"4.5\" fill-opacity=\".6\"/><circle cx=\"28\" cy=\"26\" r=\"2.8\" fill-opacity=\".4\"/><circle cx=\"46\" cy=\"12\" r=\"2\" fill-opacity=\".35\"/><circle cx=\"12\" cy=\"48\" r=\"2.2\" fill-opacity=\".35\"/></g>" % _hx(dot_c)
+	_svg(ci, "kusama_tl%s" % light, Rect2(p.position - Vector2(18, 18), Vector2(60, 60)), 60, 60, tl_svg)
+	var br_svg := "<g fill=\"%s\"><circle cx=\"46\" cy=\"46\" r=\"7.5\" fill-opacity=\".78\"/><circle cx=\"28\" cy=\"50\" r=\"4.2\" fill-opacity=\".55\"/><circle cx=\"50\" cy=\"28\" r=\"4.6\" fill-opacity=\".58\"/><circle cx=\"32\" cy=\"32\" r=\"2.8\" fill-opacity=\".4\"/><circle cx=\"16\" cy=\"48\" r=\"2\" fill-opacity=\".32\"/><circle cx=\"48\" cy=\"14\" r=\"2.2\" fill-opacity=\".32\"/></g>" % _hx(dot_c)
+	_svg(ci, "kusama_br%s" % light, Rect2(p.end - Vector2(42, 42), Vector2(60, 60)), 60, 60, br_svg)
+	var b := s.y - p.end.y
+	if b > 26:
+		var pulse_r := Rect2(p.end.x - 40, p.end.y + b * 0.5 - 12, 24, 24)
+		ci.draw_circle(pulse_r.get_center(), 8.0, Color(dot_c, 0.25), true, -1.0, true)
+		ci.draw_circle(pulse_r.get_center(), 4.2, dot_c, true, -1.0, true)
+		hits.append([pulse_r, "ping", "Dot Ripple"])
+
+
+static func _hilma(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Tempera Study: serene studio parchment with delicate pastel geometric shell & concentric diagram tucked at top/bottom
+	var blue := Color.html("4c78a8") if light else Color.html("6c98c8")
+	var coral := Color.html("d89878") if light else Color.html("e6a686")
+	var gold := Color.html("e8cf82")
+	_ring(ci, p.grow(2), Color(blue, 0.58), 1.4, 26)
+	_ring(ci, p.grow(6), Color(coral, 0.36), 1.0, 30)
+	if p.position.y > 22:
+		var top_arc := "<path d=\"M24 34A46 28 0 0 1 116 34\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".5\" stroke-width=\"1.2\"/><path d=\"M42 34A28 16 0 0 1 98 34\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".55\" stroke-width=\"1.2\"/><circle cx=\"70\" cy=\"10\" r=\"3.2\" fill=\"%s\" fill-opacity=\".85\"/>" % [_hx(blue), _hx(coral), _hx(gold)]
+		_svg(ci, "hilma_top%s" % light, Rect2(s.x * 0.5 - 70, p.position.y - 32, 140, 34), 140, 34, top_arc)
+	var b := s.y - p.end.y
+	if b > 24:
+		var vc := Vector2(s.x * 0.5, p.end.y + b * 0.5)
+		ci.draw_circle(vc + Vector2(-7, 0), 9.0, Color(blue, 0.65), true, -1.0, true)
+		ci.draw_circle(vc + Vector2(7, 0), 9.0, Color(coral, 0.65), true, -1.0, true)
+		ci.draw_circle(vc, 3.8, gold, true, -1.0, true)
+
+
+static func _hopper(ci: Control, s: Vector2, p: Rect2, _pal: Dictionary, light: bool, _title: String) -> void:
+	# Late Sun: quiet architectural light — warm diagonal trapezoid of late-afternoon sunlight, subtle window mullion, tiny coffee mug (click toggles day/night)
+	var amber := Color.html("e2b668")
+	var teal := Color.html("485c5a") if light else Color.html("56726e")
+	var sill := Color.html("dcd5c2") if light else Color.html("192626")
+	_ring(ci, p.grow(2), Color(teal, 0.72), 1.6, 6)
+	# Warm diagonal afternoon sunbeam along left margin
+	if p.position.x > 20:
+		var sun_poly := PackedVector2Array([Vector2(0, p.position.y + 40), Vector2(p.position.x, p.position.y + 90), Vector2(p.position.x, p.position.y + 210), Vector2(0, p.position.y + 160)])
+		ci.draw_colored_polygon(sun_poly, Color(amber, 0.16 if light else 0.11))
+		ci.draw_line(Vector2(p.position.x - 10, p.position.y), Vector2(p.position.x - 10, p.end.y), Color(teal, 0.35), 1.0)
+	var b := s.y - p.end.y
+	if b > 26:
+		ci.draw_rect(Rect2(0, p.end.y + 6, s.x, b - 6), sill)
+		ci.draw_rect(Rect2(0, p.end.y + 6, s.x, 1.5), Color(amber, 0.55))
+		# Tiny steaming coffee mug resting on windowsill (click toggles light/dark!)
+		var mug := Rect2(p.position.x + 36.0, p.end.y + b - 22.0, 18.0, 14.0)
+		_box(ci, mug, Color.html("f8f4ea") if not light else Color.html("202c2c"), 2)
+		ci.draw_arc(mug.position + Vector2(18, 7), 4.0, -PI * 0.5, PI * 0.5, 10, Color.html("f8f4ea") if not light else Color.html("202c2c"), 1.6, true)
+		hits.append([mug.grow(6), "toggle_dark", "Toggle Day / Night"])
+
+
+static func _cosmos(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, title: String) -> void:
+	var gold := Color.html("f0d28c") if not light else Color.html("5a4a8c")
+	_ring(ci, p.grow(2), Color(gold, 0.72), 1.6, 32)
+	var b := s.y - p.end.y
+	if b > 22:
+		var f := font("Cinzel.ttf")
+		_in(ci, f, p.position.x + 24, p.end.y, b, "RA %02d°  ·  %s" % [int(info["at"]) * 15, title.to_upper()], 11, gold, 0, p.size.x * 0.36)
+		_in(ci, f, p.end.x - 24, p.end.y, b, "%d / %d" % [int(info["at"]), int(info["count"])], 11, gold, 2)
+
+
+static func _zine(ci: Control, s: Vector2, p: Rect2, pal: Dictionary, light: bool, title: String) -> void:
+	var acc := Color(pal["accent"], 1.0)
+	var txt := Color(pal["text"], 1.0)
+	_fill(ci, s, p, Color.html("e8e2d5") if light else Color.html("19181b"))
+	ci.draw_rect(p.grow(3), txt, false, 3.0)
+	# Corner duct tape strips
+	for i in 2:
+		ci.draw_set_transform(Vector2(p.position.x + 10 if i == 0 else p.end.x - 10, p.position.y), -0.45 if i == 0 else 0.45)
+		ci.draw_rect(Rect2(-24, -7, 48, 14), Color(acc, 0.85))
+	ci.draw_set_transform(Vector2.ZERO)
+	var b := s.y - p.end.y
+	if b > 20:
+		_in(ci, font("Bangers.ttf"), p.position.x + 14, p.end.y, b, "ZINE #%02d // %s!" % [int(info["at"]), title.to_upper()], 18, acc, 0, p.size.x * 0.65)
+		var bt := Rect2(p.end.x - 92, p.end.y + 5, 84, b - 10)
+		_box(ci, bt, acc, 0, txt, 2)
+		_in(ci, font("Bangers.ttf"), bt.get_center().x, bt.position.y, bt.size.y, "TOGGLE FX", 13, Color.WHITE if light else Color.BLACK, 1)
+		hits.append([bt, "fx_toggle", "Toggle Photocopy FX"])
 
 
 ## The color behind the tabs where it is not the usual one, for text on it.
@@ -1344,8 +2124,14 @@ static func rail_ink(pal: Dictionary) -> Color:
 
 ## A box made for tabs on top, turned to where they are.
 static func turn(sb: StyleBoxFlat, where: String) -> void:
-	if where == "" or where == "top":
+	if where == "" or where == "top" or where in ["floating_top", "strip_ribbon", "corner_drawer"]:
 		return
+	if where == "floating_bottom":
+		where = "bottom"
+	elif where == "binder_left":
+		where = "left"
+	elif where == "binder_right":
+		where = "right"
 	var c := [sb.corner_radius_top_left, sb.corner_radius_top_right, sb.corner_radius_bottom_right, sb.corner_radius_bottom_left]
 	var w := [sb.border_width_left, sb.border_width_top, sb.border_width_right, sb.border_width_bottom]
 	var x := [sb.expand_margin_left, sb.expand_margin_top, sb.expand_margin_right, sb.expand_margin_bottom]

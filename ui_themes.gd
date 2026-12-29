@@ -178,7 +178,7 @@ static func with_accent(pal: Dictionary, hex: String) -> Dictionary:
 # ---------------------------------------------------------------- One's own look on top of the theme
 
 const Tuning := preload("res://tuning.gd")
-const BTN_LOOKS := ["", "flat", "outline", "pill", "chunky", "raised", "pop"]
+const BTN_LOOKS := ["", "flat", "outline", "pill", "chunky", "raised", "pop", "gilded", "arch", "gallery", "glass_orb", "sketch_ink", "riveted"]
 const TAB_LOOKS := ["", "box", "folder", "line", "marks", "pill"]
 const SURFACES := ["hud_bg", "bar_bg", "docked_bg", "tab_bg", "tab_active_bg", "tab_inactive_bg", "btn_bg", "btn_hover", "browser_bg", "sidebar_bg", "panel_bg", "card_bg"]
 
@@ -382,6 +382,67 @@ static func shape_button(sb: StyleBoxFlat, state: String, pal: Dictionary, bw: i
 			sb.shadow_offset = Vector2(2, 2)
 			sb.shadow_color = pal["shadow_color"]
 			return
+		"gilded":
+			var gold := Color(pal["accent"], 1.0)
+			sb.set_corner_radius_all(mini(rad, 5))
+			sb.set_border_width_all(0)
+			sb.border_width_bottom = 2 if state in ["hover", "pressed"] else 1
+			sb.border_width_left = 1
+			sb.border_width_right = 1
+			sb.border_color = Color(gold, 0.85 if state in ["hover", "pressed"] else 0.42)
+			sb.shadow_size = 0
+		"arch":
+			if not pal.has("btn_corners") and rad > 0:
+				var top_r := clampi(roundi(float(rad) * 1.15), 8, 16)
+				var bot_r := clampi(roundi(float(rad) * 0.38), 3, 7)
+				sb.corner_radius_top_left = top_r
+				sb.corner_radius_top_right = top_r
+				sb.corner_radius_bottom_right = bot_r
+				sb.corner_radius_bottom_left = bot_r
+			sb.set_border_width_all(1)
+			sb.border_color = Color(pal["accent"], 0.85) if state in ["hover", "pressed"] else Color(pal["border"], 0.52)
+			sb.shadow_size = 0 if down else 1
+			sb.shadow_offset = Vector2(0, 1)
+			sb.shadow_color = Color(0, 0, 0, 0.08 if bool(pal.get("is_light", false)) else 0.24)
+		"gallery":
+			sb.set_corner_radius_all(0)
+			sb.set_border_width_all(0)
+			if state == "hover":
+				sb.border_width_bottom = 1
+				sb.border_color = Color(pal["text"], 0.55)
+			elif down:
+				sb.border_width_bottom = 2
+				sb.border_color = Color(pal["accent"], 1.0)
+			else:
+				sb.bg_color = Color(sb.bg_color, sb.bg_color.a * 0.28)
+		"glass_orb":
+			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
+			sb.set_border_width_all(1)
+			var is_lt := bool(pal.get("is_light", false))
+			sb.border_color = Color(1, 1, 1, 0.82 if is_lt else 0.34) if state in ["hover", "pressed"] else Color(1, 1, 1, 0.55 if is_lt else 0.16)
+			sb.border_width_bottom = 1
+			sb.shadow_size = 2 if state in ["hover", "pressed"] else 1
+			sb.shadow_offset = Vector2(0, 1)
+			sb.shadow_color = Color(pal["accent"], 0.22) if state in ["hover", "pressed"] else Color(0, 0, 0, 0.10 if is_lt else 0.25)
+		"sketch_ink":
+			sb.set_corner_radius_all(maxi(2, mini(rad, 7)))
+			sb.set_border_width_all(1)
+			sb.border_width_bottom = 1 if down else 2
+			sb.border_color = Color(pal["border"], 0.85)
+			sb.shadow_size = 0 if down or state == "disabled" or sb.bg_color.a < 0.90 else 1
+			sb.shadow_offset = Vector2(2, 2)
+			sb.shadow_color = Color(pal["border"], 0.28 if bool(pal.get("is_light", false)) else 0.55)
+			return
+		"riveted":
+			var is_lt := bool(pal.get("is_light", false))
+			sb.set_corner_radius_all(mini(rad, 4))
+			sb.set_border_width_all(1)
+			sb.border_width_top = 1 if down else 2
+			sb.border_width_bottom = 2 if down else 1
+			sb.border_color = Color(pal["accent"], 0.9) if state in ["hover", "pressed"] else Color(pal["border"], 0.72)
+			sb.shadow_size = 0 if down else 1
+			sb.shadow_offset = Vector2(0, 1)
+			sb.shadow_color = Color(1, 1, 1, 0.38 if is_lt else 0.08)
 		_:
 			sb.set_border_width_all(bw)
 	if pal.has("btn_border_w"):
@@ -499,6 +560,60 @@ static func _shape_choice(sb: StyleBoxFlat, pal: Dictionary, hairlines: bool, ac
 			sb.bg_color = Color(acc, 0.16)
 			sb.border_color = acc
 			sb.set_border_width_all(2)
+		"gilded":
+			sb.set_corner_radius_all(mini(int(pal.get("btn_radius", 4)), 5))
+			sb.bg_color = base.lerp(acc, 0.18 if light else 0.24)
+			sb.set_border_width_all(1)
+			sb.border_width_bottom = 2
+			sb.border_color = Color(acc, 0.92)
+			sb.shadow_size = 4
+			sb.shadow_offset = Vector2.ZERO
+			sb.shadow_color = Color(acc, 0.18 if light else 0.28)
+		"arch":
+			var r_arch := int(pal.get("btn_radius", 12))
+			if not pal.has("btn_corners") and r_arch > 0:
+				var tr := clampi(roundi(float(r_arch) * 1.15), 8, 16)
+				var br := clampi(roundi(float(r_arch) * 0.38), 3, 7)
+				sb.corner_radius_top_left = tr
+				sb.corner_radius_top_right = tr
+				sb.corner_radius_bottom_right = br
+				sb.corner_radius_bottom_left = br
+			sb.bg_color = base.lerp(acc, 0.24 if light else 0.30)
+			sb.set_border_width_all(1)
+			sb.border_width_bottom = 2
+			sb.border_color = Color(acc, 0.88)
+		"gallery":
+			sb.set_corner_radius_all(0)
+			sb.bg_color = Color(acc, 0.12 if light else 0.18)
+			sb.set_border_width_all(0)
+			sb.border_width_left = 3 if not hairlines else 0
+			sb.border_width_bottom = 2 if hairlines else 0
+			sb.border_color = acc
+		"glass_orb":
+			sb.set_corner_radius_all(int(pal.get("pill_radius", 40)))
+			sb.bg_color = acc.lerp(Color.WHITE, 0.45) if light else acc.lerp(Color(pal["hud_bg"], 1.0), 0.38)
+			sb.set_border_width_all(1)
+			sb.border_color = Color(1, 1, 1, 0.88 if light else 0.45)
+			sb.shadow_size = 6
+			sb.shadow_offset = Vector2.ZERO
+			sb.shadow_color = Color(acc, 0.26 if light else 0.36)
+		"sketch_ink":
+			sb.set_corner_radius_all(maxi(2, mini(int(pal.get("btn_radius", 6)), 7)))
+			sb.bg_color = base.lerp(acc, 0.28 if light else 0.34)
+			sb.set_border_width_all(2)
+			sb.border_color = Color(pal["border"], 0.92)
+			sb.shadow_size = 1
+			sb.shadow_offset = Vector2(2, 2)
+			sb.shadow_color = Color(pal["border"], 0.30 if light else 0.55)
+		"riveted":
+			sb.set_corner_radius_all(mini(int(pal.get("btn_radius", 4)), 4))
+			sb.bg_color = Color(pal["hud_bg"], 1.0).darkened(0.08 if light else 0.28).lerp(acc, 0.22)
+			sb.set_border_width_all(1)
+			sb.border_width_left = 3
+			sb.border_color = acc
+			sb.shadow_size = 2
+			sb.shadow_offset = Vector2.ZERO
+			sb.shadow_color = Color(acc, 0.20)
 		_:
 			if light and str(pal.get("choice", "")) == "rim":
 				# A plain, slightly lighter box with a border in the accent color.
@@ -549,6 +664,57 @@ static func shape_tab(sb: StyleBoxFlat, pal: Dictionary, state: String) -> void:
 				sb.shadow_size = 7
 				sb.shadow_offset = Vector2.ZERO
 				sb.shadow_color = Color(acc, 0.32)
+			return
+		"gilded":
+			sb.set_corner_radius_all(mini(rad, 5))
+			sb.set_border_width_all(0)
+			sb.border_width_bottom = 2 if open else 1
+			sb.border_color = Color(pal["accent"], 0.95 if open else 0.28)
+			sb.bg_color = Color(pal["tab_active_bg"], 0.96) if open else Color(pal["tab_inactive_bg"], 0.55)
+			return
+		"arch":
+			if not pal.has("tab_corners") and rad > 0:
+				var ta := clampi(roundi(float(rad) * 1.15), 8, 16)
+				sb.corner_radius_top_left = ta
+				sb.corner_radius_top_right = ta
+				sb.corner_radius_bottom_left = 2
+				sb.corner_radius_bottom_right = 2
+			sb.set_border_width_all(1 if open else 0)
+			sb.border_width_bottom = 2 if open else 1
+			sb.border_color = Color(pal["accent"], 0.85 if open else 0.25)
+			return
+		"gallery":
+			sb.set_corner_radius_all(0)
+			sb.set_border_width_all(0)
+			sb.bg_color = Color(sb.bg_color, 0.0 if not open else 0.35)
+			if open:
+				sb.border_width_bottom = 2
+				sb.border_color = Color(pal["accent"], 1.0)
+			return
+		"glass_orb":
+			sb.set_corner_radius_all(int(40.0 * minf(1.0, Tuning.ui_round * Tuning.ui_round_tab)))
+			sb.set_border_width_all(1)
+			var is_lt := bool(pal.get("is_light", false))
+			sb.border_color = Color(1, 1, 1, 0.78 if is_lt else 0.38) if open else Color(1, 1, 1, 0.35 if is_lt else 0.12)
+			if open:
+				sb.shadow_size = 6
+				sb.shadow_offset = Vector2.ZERO
+				sb.shadow_color = Color(pal["accent"], 0.28)
+			return
+		"sketch_ink":
+			sb.set_corner_radius_all(maxi(2, mini(rad, 7)))
+			sb.set_border_width_all(1 if not open else 2)
+			sb.border_color = Color(pal["border"], 0.9 if open else 0.55)
+			if open:
+				sb.shadow_size = 1
+				sb.shadow_offset = Vector2(2, 2)
+				sb.shadow_color = Color(pal["border"], 0.25 if bool(pal.get("is_light", false)) else 0.5)
+			return
+		"riveted":
+			sb.set_corner_radius_all(mini(rad, 4))
+			sb.set_border_width_all(1)
+			sb.border_width_top = 2 if open else 1
+			sb.border_color = Color(pal["accent"], 0.9) if open else Color(pal["border"], 0.55)
 			return
 	match str(pal.get("tab_style", "")):
 		"folder":
@@ -663,7 +829,10 @@ static func paint_bar(ci: Control, pal: Dictionary) -> void:
 			ci.draw_rect(Rect2(0, h - 3, w, 3), line)
 			ci.draw_rect(Rect2(0, h - 3, w * 0.22, 3), acc)
 		"aurora":
-			ci.draw_texture_rect(pattern(pal), Rect2(0, -h * 0.6, w, h * 3.2), false)
+			# Where the sky lies behind the whole window, the bar only lets it through.
+			if not pal.has("sky"):
+				var img := pattern(pal)
+				ci.draw_texture_rect_region(img, Rect2(0, 0, w, h), Rect2(0, img.get_height() * 0.19, img.get_width(), img.get_height() * 0.31))
 			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(pal["border"], 0.3))
 		"cassette", "nes", "neon", "frost":
 			var kind: Array = {"cassette": ["cassette_rainbow", 4], "nes": ["nes_stripe", 4], "neon": ["neon_bar", 3], "frost": ["aurora_bar", 2]}[pal["bar"]]

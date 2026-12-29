@@ -1292,8 +1292,8 @@ func _draw_pages() -> void:
 		var cur := i == _current
 		_list.draw_rect(pr.grow(1.5), _acc() if cur else Color(_txt(), 0.4 if i == _hover else 0.18), false, 3.0 if cur else 1.0, true)
 		var t := str(img.pdf_page_index + 1)
-		var tw := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		_list.draw_string(font, Vector2(o.x + (_page_cell.x - tw) * 0.5, o.y + _page_cell.y - 6.0).round(), t, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(_txt(), 1.0 if cur else 0.6))
+		var tw := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x
+		_list.draw_string(font, Vector2(o.x + (_page_cell.x - tw) * 0.5, o.y + _page_cell.y - 6.0).round(), t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12), Color(_txt(), 1.0 if cur else 0.6))
 
 
 # Missing thumbnails come from the disk cache or are drawn in the background, two at a time.

@@ -86,7 +86,7 @@ func _draw() -> void:
 	draw_style_box(sb, Rect2(Vector2.ZERO, size))
 	var font := get_theme_font("font", "Label")
 	if _raw.size() < 2:
-		draw_string(font, Vector2(0, size.y * 0.5 + 5.0), "Write here with your pen", HORIZONTAL_ALIGNMENT_CENTER, size.x, 13, Color(txt, 0.55))
+		draw_string(font, Vector2(0, size.y * 0.5 + 5.0), "Write here with your pen", HORIZONTAL_ALIGNMENT_CENTER, size.x, UiIcons.whole_text(13), Color(txt, 0.55))
 		return
 	var top := 22.0
 	var high := size.y - top - 8.0
@@ -98,5 +98,5 @@ func _draw() -> void:
 		b.append(Vector2(x, top + high * (1.0 - PenDynamics.pen_pressure(_raw[i]))))
 	draw_polyline(a, Color(txt, 0.35), 1.5, true)
 	draw_polyline(b, acc, 2.5, true)
-	draw_string(font, Vector2(10, 16), "Pressed %d%%" % roundi(_raw[-1] * 100.0), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(txt, 0.6))
-	draw_string(font, Vector2(0, 16), "Counts as %d%%" % roundi(PenDynamics.pen_pressure(_raw[-1]) * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 10.0, 12, acc)
+	draw_string(font, Vector2(10, 16), "Pressed %d%%" % roundi(_raw[-1] * 100.0), HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12), Color(txt, 0.6))
+	draw_string(font, Vector2(0, 16), "Counts as %d%%" % roundi(PenDynamics.pen_pressure(_raw[-1]) * 100.0), HORIZONTAL_ALIGNMENT_RIGHT, size.x - 10.0, UiIcons.whole_text(12), acc)

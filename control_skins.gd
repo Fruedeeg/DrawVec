@@ -9,7 +9,9 @@ const Stage := preload("res://theme_stage.gd")
 const SIZES := {"rule": Vector2(40, 18), "crystal": Vector2(42, 20), "bamboo": Vector2(44, 20), "block": Vector2(44, 22), "pencil": Vector2(24, 22), "measure": Vector2(46, 20), "bang": Vector2(46, 24),
 	"shapes": Vector2(44, 22), "planet": Vector2(46, 24), "sun": Vector2(48, 25), "candy": Vector2(46, 25), "track": Vector2(18, 18), "fader": Vector2(42, 20), "chevron": Vector2(48, 18), "dots": Vector2(38, 18),
 	"laser": Vector2(44, 18), "pixels": Vector2(36, 20), "segments": Vector2(38, 18), "meter": Vector2(30, 26), "xp": Vector2(36, 22), "coffee": Vector2(28, 24), "tape": Vector2(42, 20), "text": Vector2(30, 18),
-	"track95": Vector2(18, 18), "vine": Vector2(40, 22), "glow": Vector2(44, 22), "ring": Vector2(40, 22)}
+	"track95": Vector2(18, 18), "vine": Vector2(40, 22), "glow": Vector2(44, 22), "ring": Vector2(40, 22),
+	"astrolabe": Vector2(44, 22), "valve": Vector2(44, 22), "synth": Vector2(46, 20), "filigree": Vector2(42, 22), "oscillo": Vector2(44, 20), "kintsugi": Vector2(42, 20), "aqua": Vector2(44, 22), "gear": Vector2(44, 22), "eclipse": Vector2(44, 22), "staple": Vector2(40, 20),
+	"klimt": Vector2(44, 22), "swirl": Vector2(44, 22), "destijl": Vector2(42, 20), "polka": Vector2(44, 22), "vesica": Vector2(44, 22), "diner": Vector2(44, 22)}
 
 
 static func mark(kind: String) -> Vector2:
@@ -340,6 +342,215 @@ static func slider(ci: CanvasItem, kind: String, x0: float, w: float, cy: float,
 			var tex := UiIcons.make_pixel_charm_icon("acorn", 22.0)
 			if tex != null:
 				ci.draw_texture_rect(tex, Rect2(roundf(x - 11), roundf(cy - 12), 22, 22), false, Color(1, 1, 1, a))
+		"astrolabe", "eclipse":
+			# Engraved brass meridian rail + lunar-phase orb knob waxing/waning with t
+			ci.draw_line(Vector2(x0, cy), Vector2(x0 + w, cy), Color(line, 0.55 * a), 1.0)
+			for i in 9:
+				var tx_e := x0 + w * i / 8.0
+				ci.draw_rect(Rect2(tx_e - 0.5, cy + (3.0 if i % 2 == 0 else 2.0), 1, 5.0 if i % 4 == 0 else 3.0), Color(acc, (0.6 if i % 4 == 0 else 0.3) * a))
+			_box(ci, Rect2(lo, cy - 1.5, hi - lo, 3), Color(acc, 0.85 * a), 1.5)
+			var r_e := 8.8 * k
+			var ce := Vector2(x, cy)
+			ci.draw_circle(ce, r_e + 1.5, Color(acc, 0.16 * a), true, -1.0, true)
+			ci.draw_circle(ce, r_e, Color("201812" if not light else "f4ecd8", a), true, -1.0, true)
+			ci.draw_arc(ce, r_e, 0, TAU, 24, Color(acc, 0.9 * a), 1.4, true)
+			# Waxing/waning crescent inner disc
+			var phase := (t - 0.5) * 2.0
+			ci.draw_circle(ce, r_e - 2.2, Color(acc, 0.95 * a), true, -1.0, true)
+			if absf(phase) < 0.96:
+				ci.draw_circle(ce + Vector2(phase * (r_e * 0.65), -0.6), r_e - 2.6, Color("14101c" if not light else "e8dfc8", a), true, -1.0, true)
+		"filigree":
+			# Botanical vine stem with tiny leaves + blooming lotus-bud knob
+			var vine_c := Color("7d967d", a) if light else Color("6c8f78", a)
+			var pts_f := PackedVector2Array()
+			for i in 25:
+				var f_t := i / 24.0
+				pts_f.append(Vector2(x0 + w * f_t, cy + sin(f_t * TAU * 1.5) * 1.6))
+			ci.draw_polyline(pts_f, Color(vine_c, 0.42 * a), 1.5, true)
+			for i in 5:
+				var lx := x0 + w * (0.14 + i * 0.18)
+				if lx >= lo and lx <= hi:
+					var ly := cy + sin((0.14 + i * 0.18) * TAU * 1.5) * 1.6
+					ci.draw_set_transform(Vector2(lx, ly), -0.8 if i % 2 == 0 else 0.8)
+					_leaf(ci, 5.2, Color(vine_c, 0.85 * a))
+					ci.draw_set_transform(Vector2.ZERO)
+			ci.draw_line(Vector2(lo, cy), Vector2(hi, cy), Color(vine_c, 0.9 * a), 2.2, true)
+			# Golden aureole ring + blooming rose/gold bud
+			var cf := Vector2(x, cy)
+			ci.draw_arc(cf, 10.5 * k, 0, TAU, 24, Color("c6a664", 0.55 * a), 1.0, true)
+			ci.draw_circle(cf, 8.0 * k, Color("c6a664", a), true, -1.0, true)
+			var petal := acc
+			for p_a: float in [-0.7, 0.0, 0.7]:
+				ci.draw_set_transform(cf + Vector2(0, 1.5), p_a)
+				ci.draw_colored_polygon(PackedVector2Array([Vector2(0, -7.2 * k), Vector2(3.0 * k, -1.0), Vector2(0, 2.5), Vector2(-3.0 * k, -1.0)]), Color(petal, a))
+				ci.draw_set_transform(Vector2.ZERO)
+			ci.draw_circle(cf + Vector2(0, -0.5), 2.2 * k, Color("f7f2e6", a), true, -1.0, true)
+		"kintsugi":
+			# Dark lacquer bar split by a luminous gold kintsugi crack + vermilion hanko stamp knob
+			_box(ci, Rect2(x0 - 2, cy - 4, w + 4, 8), Color("242228", a) if light else Color("0d131d", a), 2, Color(line, 0.45 * a), 1)
+			var k_pts := PackedVector2Array()
+			for i in 12:
+				var kt := i / 11.0
+				k_pts.append(Vector2(x0 + w * kt, cy + sin(kt * 11.0) * 1.8))
+			ci.draw_polyline(k_pts, Color("d8b25c", 0.45 * a), 1.2, true)
+			_box(ci, Rect2(lo - 2, cy - 4, hi - lo + 2, 8), Color(acc, 0.78 * a), 2)
+			if hi - lo > 12:
+				var f_pts := PackedVector2Array()
+				for i in 7:
+					var ft_k := i / 6.0
+					f_pts.append(Vector2(lerpf(lo, hi, ft_k), cy + sin(ft_k * 8.0 + 0.4) * 2.0))
+				ci.draw_polyline(f_pts, Color("e6c874", 0.92 * a), 1.5, true)
+			# Vermilion hanko seal square knob
+			var hanko_r := Rect2(x - 8.5 * k, cy - 8.5 * k, 17 * k, 17 * k)
+			_box(ci, hanko_r, Color("b43c2f", a), 3, Color("f4ede0", 0.85 * a), 1.2)
+			ci.draw_line(Vector2(x - 4 * k, cy - 2 * k), Vector2(x + 4 * k, cy - 2 * k), Color("f4ede0", 0.92 * a), 1.4)
+			ci.draw_line(Vector2(x, cy - 4.5 * k), Vector2(x, cy + 4.5 * k), Color("f4ede0", 0.92 * a), 1.4)
+			ci.draw_line(Vector2(x - 3 * k, cy + 2 * k), Vector2(x + 3 * k, cy + 2 * k), Color("f4ede0", 0.92 * a), 1.2)
+		"gear":
+			# Toothed brass rack + rotating toothed brass cog knob driven by t
+			_box(ci, Rect2(x0, cy - 2.5, w, 5), Color(line, 0.35 * a), 1)
+			for i in maxi(6, int(w / 10.0)):
+				var gx := x0 + i * 10.0
+				ci.draw_rect(Rect2(gx, cy - 5, 4, 2.5), Color(Color("9a7038"), 0.55 * a))
+			_box(ci, Rect2(lo, cy - 2.5, hi - lo, 5), Color("c89442", a), 1)
+			var cg := Vector2(x, cy)
+			var rot_g := t * TAU * 1.5
+			var teeth := 8
+			var g_pts := PackedVector2Array()
+			for i in teeth * 4:
+				var ang := rot_g + i * TAU / (teeth * 4.0)
+				var rad_g := (10.5 if i % 4 in [1, 2] else 7.6) * k
+				g_pts.append(cg + Vector2.from_angle(ang) * rad_g)
+			ci.draw_colored_polygon(g_pts, Color("d8a246", a))
+			g_pts.append(g_pts[0])
+			ci.draw_polyline(g_pts, Color("4a3218", 0.85 * a), 1.0, true)
+			ci.draw_circle(cg, 3.6 * k, Color("2c1d10", a), true, -1.0, true)
+			ci.draw_circle(cg, 1.5 * k, Color("f0ca78", a), true, -1.0, true)
+		"valve":
+			# Pressurized sight-glass tube with bioluminescent fill + 4-spoke rotating valve wheel
+			_box(ci, Rect2(x0 - 3, cy - 4, w + 6, 8), Color("0a1f28", 0.8 * a) if not light else Color("cfe6ee", a), 4, Color(line, 0.65 * a), 1)
+			_box(ci, Rect2(lo - 2, cy - 3, hi - lo + 2, 6), Color(acc, 0.85 * a), 3)
+			ci.draw_rect(Rect2(x0, cy - 2.4, w, 1.4), Color(1, 1, 1, 0.35 * a))
+			var cv := Vector2(x, cy)
+			var vrot := t * TAU
+			ci.draw_arc(cv, 9.2 * k, 0, TAU, 24, Color("c79a4b", a), 2.8, true)
+			for i in 4:
+				var sp := Vector2.from_angle(vrot + i * PI * 0.5)
+				ci.draw_line(cv - sp * 8.5 * k, cv + sp * 8.5 * k, Color("c79a4b", a), 1.8, true)
+			ci.draw_circle(cv, 3.0 * k, Color("102c36", a), true, -1.0, true)
+			ci.draw_circle(cv, 1.6 * k, Color(acc, a), true, -1.0, true)
+		"aqua":
+			# Glossy translucent Aqua capsule with white reflection + water-droplet orb
+			_box(ci, Rect2(x0 - 3, cy - 4.5, w + 6, 9), Color(acc, 0.16 * a), 4.5, Color(1, 1, 1, (0.65 if light else 0.25) * a), 1)
+			_box(ci, Rect2(lo - 2, cy - 4, hi - lo + 2, 8), Color(acc, 0.82 * a), 4)
+			ci.draw_rect(Rect2(x0 + 2, cy - 3, maxf(0.0, w - 4), 2), Color(1, 1, 1, (0.65 if light else 0.28) * a))
+			var ca := Vector2(x, cy)
+			ci.draw_circle(ca + Vector2(0, 1.2), 9.0 * k, Color(acc, 0.24 * a), true, -1.0, true)
+			ci.draw_circle(ca, 8.6 * k, Color(acc, 0.92 * a), true, -1.0, true)
+			ci.draw_arc(ca, 8.6 * k, 0, TAU, 24, Color(1, 1, 1, 0.82 * a), 1.2, true)
+			ci.draw_circle(ca + Vector2(-2.2, -3.2), 3.0 * k, Color(1, 1, 1, 0.72 * a), true, -1.0, true)
+		"oscillo":
+			# Live mini oscilloscope sine-wave scaling in amplitude with t + crosshair cursor
+			_box(ci, Rect2(x0 - 2, cy - 8, w + 4, 16), Color("07120c", 0.85 * a) if not light else Color("dde8de", a), 2, Color(line, 0.55 * a), 1)
+			var wpts := PackedVector2Array()
+			var amp := 1.2 + t * 5.2
+			for i in 33:
+				var ot := i / 32.0
+				wpts.append(Vector2(x0 + w * ot, cy + sin(ot * TAU * 3.0) * amp))
+			ci.draw_polyline(wpts, Color(acc, 0.88 * a), 1.5, true)
+			ci.draw_line(Vector2(x, cy - 10 * k), Vector2(x, cy + 10 * k), Color(acc, a), 1.6)
+			ci.draw_arc(Vector2(x, cy), 4.5 * k, 0, TAU, 16, Color(acc, 0.95 * a), 1.4, true)
+		"synth":
+			# Glowing stepped neon spectrum bars + slanted chrome fader
+			var n_s := maxi(8, int(w / 6.0))
+			for i in n_s:
+				var st := i / float(maxi(1, n_s - 1))
+				var bx := x0 + st * w - 2.0
+				var bh := 4.0 + 9.0 * (0.35 + 0.65 * sin(st * PI))
+				var on_s := bx + 2.0 >= lo and bx + 2.0 <= hi
+				var bar_c := acc.lerp(Color("2be8ff", a), st) if on_s else Color(txt, 0.16 * a)
+				ci.draw_rect(Rect2(bx, cy - bh * 0.5, 3.5, bh), bar_c)
+			ci.draw_colored_polygon(PackedVector2Array([Vector2(x - 3.5, cy - 10 * k), Vector2(x + 6, cy - 10 * k), Vector2(x + 3.5, cy + 10 * k), Vector2(x - 6, cy + 10 * k)]), hud)
+			ci.draw_polyline(PackedVector2Array([Vector2(x - 3.5, cy - 10 * k), Vector2(x + 6, cy - 10 * k), Vector2(x + 3.5, cy + 10 * k), Vector2(x - 6, cy + 10 * k), Vector2(x - 3.5, cy - 10 * k)]), Color("2be8ff", a), 1.5, true)
+			ci.draw_line(Vector2(x + 1.0, cy - 6), Vector2(x - 1.0, cy + 6), acc, 2.0, true)
+		"staple":
+			# Tape strip + bent metallic staple knob
+			_box(ci, Rect2(x0 - 3, cy - 4, w + 6, 8), Color(txt, 0.12 * a), 0, Color(line, 0.6 * a), 1)
+			ci.draw_rect(Rect2(lo, cy - 2, hi - lo, 4), Color(acc, 0.9 * a))
+			var sx := x - 6.0 * k
+			ci.draw_polyline(PackedVector2Array([Vector2(sx, cy + 6 * k), Vector2(sx, cy - 7 * k), Vector2(sx + 12 * k, cy - 7 * k), Vector2(sx + 12 * k, cy + 6 * k)]), txt, 2.6)
+			ci.draw_polyline(PackedVector2Array([Vector2(sx, cy + 6 * k), Vector2(sx, cy - 7 * k), Vector2(sx + 12 * k, cy - 7 * k), Vector2(sx + 12 * k, cy + 6 * k)]), Color(1, 1, 1, 0.6 * a), 1.0)
+		"klimt":
+			# Bronze rail with alternating black/gold Wiener Werkstätte mosaic ticks + gilded spiral medallion knob
+			ci.draw_rect(Rect2(x0, cy - 2.5, w, 5), Color(line, 0.32 * a))
+			var n_k := maxi(6, int(w / 9.0))
+			for i in n_k:
+				var kx_m := x0 + w * i / float(n_k)
+				var is_gold := i % 2 == 0
+				ci.draw_rect(Rect2(kx_m, cy - 2.5, w / float(n_k) - 1.2, 5), Color("cfae5e", 0.85 * a) if (is_gold and kx_m >= lo and kx_m <= hi) else (Color("1a1815", 0.65 * a) if kx_m >= lo and kx_m <= hi else Color(line, 0.18 * a)))
+			var ck := Vector2(x, cy)
+			ci.draw_circle(ck, 9.8 * k, Color("1a1815", a), true, -1.0, true)
+			ci.draw_arc(ck, 9.4 * k, 0, TAU, 24, Color("cfae5e", a), 1.8, true)
+			# Delicate golden spiral inside medallion
+			var sp_k := PackedVector2Array()
+			for i in 18:
+				var st_k := i / 17.0
+				var ang_k := st_k * TAU * 1.65
+				sp_k.append(ck + Vector2.from_angle(ang_k) * (st_k * 6.2 * k))
+			ci.draw_polyline(sp_k, Color("f0e0a8", a), 1.3, true)
+		"swirl":
+			# Rhythmic hand-drawn reed-pen dashed line + radiant golden sun/crescent knob
+			var s_seg := maxi(6, int(w / 9.0))
+			for i in s_seg:
+				var rx0 := x0 + i * (w / s_seg)
+				var rx1 := rx0 + (w / s_seg) * 0.62
+				var ry := cy + sin(i * 1.4) * 1.5
+				var on_r := rx0 >= lo - 2.0 and rx0 <= hi
+				ci.draw_line(Vector2(rx0, ry), Vector2(rx1, ry - 0.6), Color(acc, 0.92 * a) if on_r else Color(line, 0.35 * a), 2.2 if on_r else 1.4, true)
+			var cs := Vector2(x, cy)
+			ci.draw_arc(cs, 10.5 * k, 0.2, 2.2, 10, Color(acc, 0.45 * a), 1.4, true)
+			ci.draw_arc(cs, 10.5 * k, 3.3, 5.4, 10, Color(acc, 0.45 * a), 1.4, true)
+			ci.draw_circle(cs, 7.2 * k, Color("e6c462", a), true, -1.0, true)
+			ci.draw_arc(cs, 7.2 * k, 0, TAU, 20, Color(line, 0.72 * a), 1.2, true)
+		"destijl":
+			# Crisp black axis line + cadmium red fill + sharp square yellow knob with thick black frame
+			ci.draw_rect(Rect2(x0, cy - 1.5, w, 3), Color("181818", a) if light else Color("f4f2ec", 0.6 * a))
+			ci.draw_rect(Rect2(lo, cy - 3, hi - lo, 6), Color("c82c24", a))
+			ci.draw_rect(Rect2(x - 7.5 * k, cy - 7.5 * k, 15 * k, 15 * k), Color("e8c230", a))
+			ci.draw_rect(Rect2(x - 7.5 * k, cy - 7.5 * k, 15 * k, 15 * k), Color("181818", a), false, 2.0)
+			ci.draw_rect(Rect2(x - 7.5 * k, cy + 2.5 * k, 6 * k, 5 * k), Color("244ea8", a))
+		"polka":
+			# Track of smoothly growing organic dots + dotted sculptural orb knob
+			var n_p := maxi(7, int(w / 10.0))
+			for i in n_p + 1:
+				var pt_p := i / float(n_p)
+				var px_p := x0 + w * pt_p
+				var pr := 1.4 + 2.4 * pt_p
+				var on_p := px_p >= lo - 2.0 and px_p <= hi + 2.0
+				ci.draw_circle(Vector2(px_p, cy), pr, Color(acc, 0.92 * a) if on_p else Color(line, 0.25 * a), true, -1.0, true)
+			var cp := Vector2(x, cy)
+			ci.draw_circle(cp, 8.8 * k, acc, true, -1.0, true)
+			ci.draw_circle(cp + Vector2(-3.0 * k, -2.5 * k), 2.1 * k, Color(hud, a), true, -1.0, true)
+			ci.draw_circle(cp + Vector2(3.2 * k, -1.2 * k), 1.4 * k, Color(hud, a), true, -1.0, true)
+			ci.draw_circle(cp + Vector2(0.5 * k, 3.2 * k), 1.8 * k, Color(hud, a), true, -1.0, true)
+		"vesica":
+			# Double pastel hairline + two overlapping translucent vesica circles shifting with t
+			ci.draw_line(Vector2(x0, cy - 2.5), Vector2(x0 + w, cy - 2.5), Color(line, 0.28 * a), 1.0)
+			ci.draw_line(Vector2(x0, cy + 2.5), Vector2(x0 + w, cy + 2.5), Color(line, 0.28 * a), 1.0)
+			ci.draw_line(Vector2(lo, cy), Vector2(hi, cy), Color(acc, 0.65 * a), 2.0)
+			var spread := lerpf(4.8, 1.4, t)
+			ci.draw_circle(Vector2(x - spread, cy), 7.6 * k, Color("4c78a8", 0.62 * a), true, -1.0, true)
+			ci.draw_circle(Vector2(x + spread, cy), 7.6 * k, Color("d89878", 0.62 * a), true, -1.0, true)
+			ci.draw_circle(Vector2(x, cy), 3.0 * k, Color("e8cf82", 0.92 * a), true, -1.0, true)
+		"diner":
+			# Warm brass architectural rail + soft golden light cone + glowing lamp knob
+			ci.draw_rect(Rect2(x0, cy - 1.5, w, 3), Color(line, 0.45 * a))
+			var cone := PackedVector2Array([Vector2(x, cy - 10 * k), Vector2(x - 10, cy + 9), Vector2(x + 10, cy + 9)])
+			ci.draw_colored_polygon(cone, Color("e8b858", 0.16 * a))
+			ci.draw_rect(Rect2(lo, cy - 2, hi - lo, 4), Color("e2b668", 0.9 * a))
+			ci.draw_circle(Vector2(x, cy), 7.2 * k, Color("192626", a) if not light else Color("f8f4ea", a), true, -1.0, true)
+			ci.draw_arc(Vector2(x, cy), 7.2 * k, 0, TAU, 22, Color("e2b668", a), 1.8, true)
+			ci.draw_circle(Vector2(x, cy), 3.0 * k, Color("f6d896", a), true, -1.0, true)
 
 
 static func _leaf(ci: CanvasItem, r: float, col: Color) -> void:
@@ -411,6 +622,50 @@ static func field(ci: CanvasItem, kind: String, r: Rect2, pal: Dictionary, lit: 
 			ci.draw_rect(r, Color(acc, 0.26))
 			ci.draw_rect(Rect2(r.end.x - 2, r.position.y, 2, r.size.y), acc)
 			ci.draw_rect(Rect2(r.position.x, r.end.y - 2, r.size.x, 2), acc)
+		"klimt", "astrolabe", "eclipse":
+			ci.draw_rect(r, Color(acc, 0.30))
+			ci.draw_rect(Rect2(r.position.x, r.position.y, r.size.x, 1.5), Color(acc, 0.85))
+			ci.draw_rect(Rect2(r.position.x, r.end.y - 1.5, r.size.x, 1.5), Color(acc, 0.85))
+			ci.draw_rect(Rect2(r.end.x - 4, r.position.y, 4, r.size.y), acc)
+		"filigree", "vesica":
+			ci.draw_rect(r, Color(acc, 0.24))
+			ci.draw_rect(Rect2(r.position.x, r.end.y - 2, r.size.x, 2), Color(acc, 0.72))
+			ci.draw_circle(Vector2(maxf(r.position.x + 5, r.end.x - 6), r.get_center().y), 2.5, Color(acc, 0.85), true, -1.0, true)
+		"destijl":
+			ci.draw_rect(r, Color("c82c24", 0.35))
+			ci.draw_rect(Rect2(r.end.x - 5, r.position.y, 5, r.size.y), Color("e8c230"))
+			ci.draw_rect(Rect2(r.position.x, r.end.y - 2, r.size.x, 2), Color("181818"))
+		"kintsugi":
+			ci.draw_rect(r, Color(acc, 0.28))
+			ci.draw_line(Vector2(r.position.x, r.end.y - 2), Vector2(r.end.x, r.position.y + 2), Color("d8b25c", 0.55), 1.0)
+			ci.draw_rect(Rect2(r.end.x - 3, r.position.y, 3, r.size.y), Color("b43c2f"))
+		"swirl":
+			ci.draw_rect(r, Color(acc, 0.26))
+			var sp_f := PackedVector2Array()
+			var n_sf := maxi(2, int(r.size.x / 10.0))
+			for i in n_sf + 1:
+				sp_f.append(Vector2(lerpf(r.position.x, r.end.x, i / float(n_sf)), r.end.y - 2.5 + sin(i * 1.4) * 1.2))
+			ci.draw_polyline(sp_f, Color(acc, 0.82), 1.4, true)
+		"polka":
+			ci.draw_rect(r, Color(acc, 0.22))
+			var px_pf := all.position.x + 6.0
+			while px_pf < r.end.x - 2.0:
+				ci.draw_circle(Vector2(px_pf, r.get_center().y), 2.1, Color(acc, 0.65), true, -1.0, true)
+				px_pf += 10.0
+		"diner", "gear", "valve":
+			ci.draw_rect(r, Color(acc, 0.28))
+			ci.draw_rect(Rect2(r.end.x - 2.5, r.position.y, 2.5, r.size.y), acc)
+			ci.draw_rect(Rect2(r.position.x, r.position.y, r.size.x, 1.5), Color(acc, 0.55))
+		"aqua":
+			ci.draw_rect(r, Color(acc, 0.30))
+			ci.draw_rect(Rect2(r.position.x, r.position.y + 1, r.size.x, r.size.y * 0.4), Color(1, 1, 1, 0.28))
+			ci.draw_rect(Rect2(r.position.x, r.end.y - 1.5, r.size.x, 1.5), acc)
+		"oscillo", "synth":
+			ci.draw_rect(r, Color(acc, 0.24))
+			ci.draw_rect(Rect2(r.end.x - 2, r.position.y, 2, r.size.y), acc)
+		"staple":
+			ci.draw_rect(r, Color(acc, 0.34))
+			ci.draw_rect(Rect2(r.end.x - 3, r.position.y, 3, r.size.y), Color(pal["text"], 0.85))
 		_:
 			return false
 	return true
@@ -606,6 +861,104 @@ static func toggle(ci: CanvasItem, kind: String, r: Rect2, t: float, pal: Dictio
 		"text":
 			var ft := Stage.font("DepartureMono.otf")
 			ci.draw_string(ft, Vector2(r.position.x, c.y + 5), "[%s]" % ("X" if on else " "), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, acc if on else Color(txt, 0.75 * a))
+		"klimt":
+			# Golden mosaic eye-pill glowing emerald when ON
+			_box(ci, r, Color("1a1815", a).lerp(Color("2e6e56", a), t), h * 0.5, Color("cfae5e", a), 1.5)
+			var kx_k := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(kx_k, c.y), h * 0.36, Color("cfae5e", a), true, -1.0, true)
+			ci.draw_circle(Vector2(kx_k, c.y), h * 0.16, Color("1a1815", a).lerp(Color("48b88a", a), t), true, -1.0, true)
+		"filigree":
+			# Arched botanical brooch toggle
+			_box(ci, r, hud.lerp(Color("7d967d", 0.55 * a), t), h * 0.5, Color("c6a664", 0.85 * a), 1.3)
+			var kx_f := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_arc(Vector2(kx_f, c.y), h * 0.36, 0, TAU, 18, Color("c6a664", a), 1.2, true)
+			ci.draw_circle(Vector2(kx_f, c.y), h * 0.24, Color(acc, 0.9 * a) if on else Color(line, 0.5 * a), true, -1.0, true)
+		"swirl":
+			# Hand-inked sun/crescent switch
+			_box(ci, r, Color("182238", a).lerp(Color("e6c462", 0.38 * a), t) if not light else hud.lerp(Color("f2dfb0", a), t), h * 0.5, Color(line, 0.72 * a), 1.3)
+			var kx_s := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(kx_s, c.y), h * 0.33, Color("f0ede4", a).lerp(Color("e6c462", a), t), true, -1.0, true)
+			if t < 0.7:
+				ci.draw_circle(Vector2(kx_s + 3.0, c.y - 1.5), h * 0.24 * (1.0 - t), Color("182238", a) if not light else hud, true, -1.0, true)
+		"kintsugi":
+			# Sliding woodblock vermilion seal
+			_box(ci, r, Color("1b2434", a).lerp(Color("243854", a), t) if not light else hud.lerp(Color("e5dbc7", a), t), 2, Color(line, 0.65 * a), 1.2)
+			ci.draw_line(Vector2(r.position.x + 2, c.y + 1), Vector2(r.end.x - 2, c.y - 1), Color("d8b25c", 0.6 * a), 1.0)
+			var sx_k := lerpf(r.position.x + 2, r.end.x - h + 2, t)
+			_box(ci, Rect2(sx_k, r.position.y + 2, h - 4, h - 4), Color(line, 0.55 * a).lerp(Color("b43c2f", a), t), 2, Color("f4ede0", 0.7 * a), 1.0)
+		"destijl":
+			# Neoplasticist flipping color block
+			_box(ci, r, Color("faf9f5", a), 0, Color("181818", a), 2.0)
+			var dx_s := lerpf(r.position.x + 2, c.x, t)
+			ci.draw_rect(Rect2(dx_s, r.position.y + 2, r.size.x * 0.5 - 2, h - 4), Color("244ea8", a).lerp(Color("c82c24", a), t))
+			ci.draw_rect(Rect2(c.x - 1, r.position.y, 2, h), Color("181818", a))
+		"polka":
+			# Organic dotted pill whose dots expand when ON
+			_box(ci, r, hud.lerp(Color(acc, 0.25 * a), t), h * 0.5, Color(acc if on else line, 0.7 * a), 1.3)
+			for i in 4:
+				var px_pt := r.position.x + 7.0 + i * (r.size.x - 14.0) / 3.0
+				ci.draw_circle(Vector2(px_pt, c.y), lerpf(1.2, 2.8, t), Color(acc, 0.85 * a), true, -1.0, true)
+			var kx_p := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(kx_p, c.y), h * 0.34, acc if on else Color(txt, 0.6 * a), true, -1.0, true)
+		"vesica":
+			# Dual-hemisphere shifting disc
+			_box(ci, r, hud, h * 0.5, Color(line, 0.48 * a), 1.2)
+			var vx_1 := lerpf(r.position.x + h * 0.45, c.x - 2.0, t)
+			var vx_2 := lerpf(r.end.x - h * 0.45, c.x + 2.0, t)
+			ci.draw_circle(Vector2(vx_1, c.y), h * 0.32, Color("4c78a8", 0.78 * a), true, -1.0, true)
+			ci.draw_circle(Vector2(vx_2, c.y), h * 0.32, Color("d89878", 0.78 * a), true, -1.0, true)
+			if t > 0.4:
+				ci.draw_circle(c, h * 0.16 * t, Color("e8cf82", a), true, -1.0, true)
+		"diner":
+			# Architectural wall-switch with sunlit indicator
+			_box(ci, r, hud.lerp(Color("e2b668", 0.32 * a), t), 2, Color(line, 0.65 * a), 1.2)
+			var dx_d := lerpf(r.position.x + 2, r.end.x - h + 2, t)
+			_box(ci, Rect2(dx_d, r.position.y + 2, h - 4, h - 4), Color(line, 0.55 * a).lerp(Color("e2b668", a), t), 1)
+			if on:
+				ci.draw_circle(Vector2(dx_d + (h - 4) * 0.5, c.y), 2.5, Color("fff6da", a), true, -1.0, true)
+		"gear":
+			# Brass mechanical flip lever
+			_box(ci, r, hud.lerp(Color("9a5822", 0.45 * a), t), 3, Color("c89442", 0.8 * a), 1.4)
+			var gx_t := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(gx_t, c.y), h * 0.36, Color("d8a246", a), true, -1.0, true)
+			ci.draw_circle(Vector2(gx_t, c.y), h * 0.15, Color("2c1d10", a), true, -1.0, true)
+		"valve":
+			# Porthole latch
+			_box(ci, r, Color("0d202a", a).lerp(Color(acc, 0.38 * a), t), h * 0.5, Color("c79a4b", a), 1.8)
+			var vx_v := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_arc(Vector2(vx_v, c.y), h * 0.30, 0, TAU, 16, Color("c79a4b", a), 1.8, true)
+			ci.draw_circle(Vector2(vx_v, c.y), h * 0.15, Color(acc, 0.9 * a) if on else Color("1c4450", a), true, -1.0, true)
+		"aqua":
+			# Glowing Aqua gel pill
+			_box(ci, r, Color(txt, 0.14 * a).lerp(Color(acc, 0.80 * a), t), h * 0.5, Color(1, 1, 1, (0.78 if light else 0.35) * a), 1.2)
+			ci.draw_rect(Rect2(r.position.x + h * 0.45, r.position.y + 3, maxf(0.0, r.size.x - h * 0.9), 2.5), Color(1, 1, 1, 0.55 * a))
+			var ax_t := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(ax_t, c.y), h * 0.35, Color(1, 1, 1, 0.94 * a), true, -1.0, true)
+		"oscillo":
+			# Tactical guarded switch
+			_box(ci, r, Color("09160e", a).lerp(Color(acc, 0.25 * a), t) if not light else hud.lerp(Color(acc, 0.22 * a), t), 2, Color(acc if on else line, 0.85 * a), 1.4)
+			var ox_t := lerpf(r.position.x + 3, r.end.x - 14, t)
+			ci.draw_rect(Rect2(ox_t, r.position.y + 3, 11, h - 6), acc if on else Color(line, 0.65 * a))
+		"synth":
+			# Glowing synth pad
+			_box(ci, r, Color("140826", a).lerp(Color(acc, 0.38 * a), t), 3, Color("2be8ff", 0.85 * a) if on else Color(line, 0.45 * a), 1.4)
+			var sy_t := lerpf(r.position.x + 3, r.end.x - 17, t)
+			_box(ci, Rect2(sy_t, r.position.y + 3, 14, h - 6), Color("2be8ff", a) if on else Color(txt, 0.45 * a), 2)
+		"astrolabe", "eclipse":
+			# Sun/moon eclipse switch
+			_box(ci, r, Color("141022", a).lerp(Color(acc, 0.32 * a), t), h * 0.5, Color(acc, 0.82 * a), 1.4)
+			var ex_t := lerpf(r.position.x + h * 0.5, r.end.x - h * 0.5, t)
+			ci.draw_circle(Vector2(ex_t, c.y), h * 0.34, Color(acc, a), true, -1.0, true)
+			if t < 0.8:
+				ci.draw_circle(Vector2(ex_t + 3.0, c.y - 1.0), h * 0.28 * (1.0 - t), Color("141022", a), true, -1.0, true)
+		"staple":
+			# Stamped punk checkbox
+			_box(ci, r, hud.lerp(Color(acc, 0.85 * a), t), 0, txt, 1.8)
+			if on:
+				ci.draw_line(r.position + Vector2(6, 5), r.end - Vector2(6, 5), Color(hud, a), 2.2)
+				ci.draw_line(Vector2(r.end.x - 6, r.position.y + 5), Vector2(r.position.x + 6, r.end.y - 5), Color(hud, a), 2.2)
+			else:
+				ci.draw_rect(Rect2(r.position.x + 5, c.y - 1, r.size.x - 10, 2), Color(txt, 0.5 * a))
 		_:
 			return false
 	return true

@@ -87,6 +87,30 @@ Copyright 2012 The Press Start 2P Project Authors (cody@zone38.net), with Reserv
 == saira
 Copyright 2020 The Saira Project Authors (https://github.com/Omnibus-Type/Saira)
 
+== cinzel
+Copyright 2012 The Cinzel Project Authors (https://github.com/NDISCOVER/Cinzel)
+
+== orbitron
+Copyright 2018 The Orbitron Project Authors (https://github.com/theleagueof/orbitron)
+
+== playfairdisplay
+Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display)
+
+== caveat
+Copyright 2014 The Caveat Project Authors (https://github.com/googlefonts/caveat)
+
+== silkscreen
+Copyright 2001 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen)
+
+== righteous
+Copyright 2011 Astigmatic (AOETI) (https://github.com/googlefonts/righteous)
+
+== vt323
+Copyright 2011 The VT323 Project Authors (peter.hull@oikoi.com)
+
+== unifrakturmaguntia
+Copyright 2011 The UnifrakturMaguntia Project Authors (https://github.com/googlefonts/unifrakturmaguntia)
+
 (Galmuri 11 and 11 Bold as Galmuri 7. The Galmuri fonts, Tiny5, Monocraft, Michroma, Bangers and Saira are cut down to Latin, Greek and Cyrillic.)
 
 == math (KaTeX fonts, for formulas)

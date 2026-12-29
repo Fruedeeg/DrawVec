@@ -75,6 +75,70 @@ const LIST := {
 		{"btn_style": "bold", "bar": "shapes", "surface": "poster", "pattern": "shapes", "border_w": 2, "tab_style": "folder", "charm": "art/shapes"},
 		"f7f1e3 f2c230 f2c230 f7f1e3 f7d978 ffffff cfe0ff e2432a 15161a 15161a f2c230 f7f1e3 efe7d3 ffffff 15161a",
 		"1b1c22 1b1c22 2b55d4 1b1c22 1f3f9e 2a2c35 3b3e4a ff6a4d f7f1e3 f7f1e3 121317 1b1c22 16171c 282a33 f7f1e3", "e2432a 2b55d4 f2c230 15161a f7f1e3", "ff6a4d 4f7bff f2c230 f7f1e3 1b1c22"],
+	"grimoire": ["Illuminated Grimoire", "phosphor", "cinzel",
+		{"btn_style": "gilded", "bar": "gilded_rule", "surface": "clock_plate", "pattern": "newsprint", "border_w": 1, "hud_radius": 6, "btn_radius": 4, "tab_radius": 4, "tab_style": "line", "charm": "art/astrolabe", "shadow": 6},
+		"f5ead1 ebdbb7 decaa0 faf2de e4d3ae f0e1bf e8cc94 9b2c2c 7a5a32 2e1f14 e2d1b0 f1e4c6 e6d6b4 faf2df 2e1f14",
+		"261b13 1f160f 17100b 3d2b1c 221810 302217 4a3420 e8ba62 8c6a38 f5e6c8 140e09 1f160f 1a120c 302217 f5e6c8", "9b2c2c c99846 2b5b4c 4f3520", "e8ba62 c84b31 3da88c 6e4a2a"],
+	"abyss": ["Deep Abyss", "solar", "orbitron",
+		{"btn_style": "glass_orb", "bar": "aqua_line", "surface": "aqua_sheen", "pattern": "abyss_topo", "border_w": 1, "hud_radius": 18, "btn_radius": 14, "tab_radius": 14, "charm": "art/submarine", "shadow": 7},
+		"e2f4f8 d0eaf2 b2dae6 f0fbff c2e4ee d8f0f6 aee8ee 0e8c9e 2e6e7d 0d2a34 9dd4e2 d8f0f6 c6e6ee f4fdff 0d2a34",
+		"0d2834 0a202c 071822 144656 0c2c3a 123a48 1d586a 3ef0d8 2c7c8c d6fbf6 051219 0a202c 081a24 103442 d6fbf6", "0e8c9e c79a4b 1b5b70 4fe8d8", "3ef0d8 c79a4b 1c6880 7ef8ee"],
+	"outrun": ["Outrun 1984", "neon_glow", "righteous",
+		{"btn_style": "plate", "cut": true, "bar": "canopy", "surface": "chrome", "pattern": "skyline", "border_w": 2, "hud_radius": 10, "btn_radius": 6, "tab_radius": 8, "charm": "art/outrun_sun", "shadow": 8},
+		"fce8f6 f8d2ee f2b4e4 fff4fc f6c6ec fce0f4 ffd2e4 e0218a 5a1e6e 2d1042 e8b8e6 f8d8f2 f2c4ea fff6fc 2d1042",
+		"1d0c34 160828 110520 3b1462 200a38 2c104c 4a1b78 ff2e9c 2be8ff fff2fb 0c0318 160828 120622 260e42 fff2fb", "e0218a 0ea5c6 ffb02e 5a1e6e", "ff2e9c 2be8ff ffda4a 8a3ffc"],
+	"nouveau": ["Belle Époque", "phosphor", "playfair",
+		{"btn_style": "arch", "bar": "botanical_rule", "surface": "mucha_vine", "pattern": "mucha_botanical", "border_w": 1, "hud_radius": 18, "btn_radius": 14, "tab_radius": 14, "charm": "art/lotus", "shadow": 4},
+		"f7f2e6 f0eadb e3e0cf fcf9f1 e7e3d3 f4efe2 ecdfd4 9e4d5c 9a8860 322c24 e8e5d8 f5f0e4 ede8da fdfbf5 322c24",
+		"1c2520 161f1a 111814 28382f 19241e 212f27 33463c d6b978 827350 f2ece0 121915 17201b 141d18 223028 f2ece0", "7d967d c6a664 b4707c 9e4d5c", "d6b978 6c8f78 c0808e 9e4d5c"],
+	"radar": ["Tactical Radar", "tabler", "michroma",
+		{"btn_style": "riveted", "cut": true, "bar": "register", "surface": "crosses", "pattern": "crosses", "border_w": 1, "hud_radius": 4, "btn_radius": 2, "tab_radius": 2, "tab_style": "marks", "charm": "art/radar_scope", "shadow": 2},
+		"e2eae2 d4e0d4 c2d2c2 f0f6f0 cad8ca d8e4d8 c0d8c0 1c7a44 3e5c48 16281c bed0be dee8de cddaca f2f8f2 16281c",
+		"0d1b13 09140e 060f0a 183a26 0d2217 122c1e 1e4830 46f088 2c8c50 c8f8d8 050c08 09140e 07110c 11261a c8f8d8", "1c7a44 d97706 2f5b4a", "46f088 f59e0b 1f6a3c"],
+	"ukiyoe": ["Edo Print", "mingcute", "playfair",
+		{"btn_style": "gallery", "bar": "gallery_rule", "surface": "bokashi", "pattern": "edo_seigaiha", "border_w": 1, "hud_radius": 2, "btn_radius": 2, "tab_radius": 2, "tab_style": "line", "charm": "art/hanko", "shadow": 3},
+		"f6f0e4 efe6d5 e5dbc7 fbf7ee ebe2cf f2ead9 e8dbcb 1d4470 5c6878 1e2836 e9e0cf f4ede0 ebe2d2 fcf8f1 1e2836",
+		"152030 101926 0c131e 203148 142030 1b2a3e 283f5c d86246 7084a0 f2ebe0 0e1622 121c2b 101824 1c2c42 f2ebe0", "1d4470 b43c2f 5a82aa f6f0e4", "6e96be d86246 e2c06e f2ebe0"],
+	"aero": ["Frutiger Aero", "solar", "quicksand",
+		{"btn_style": "glass_orb", "bar": "aqua_line", "surface": "aqua_sheen", "pattern": "sky", "border_w": 1, "hud_radius": 22, "btn_radius": 18, "tab_radius": 18, "charm": "art/aero_orb", "shadow": 7},
+		"edf8ff dcf0fc c0e4fa f8fdff d0eafc e4f4ff c4f0d8 0a84dc 6ab2e0 0d3452 b8e2f8 ecf7ff d8eefe ffffff 0d3452",
+		"143046 102638 0b1c2c 225880 12344e 1a4668 286892 4ed4ff 6ac0ec e8f8ff 081622 102638 0c2030 183e5c e8f8ff", "0a84dc 42c46a 7ad8ff ffffff", "4ed4ff 5ce888 8ee4ff 1c527a"],
+	"clockwork": ["Brass Clockwork", "tabler", "cinzel",
+		{"btn_style": "riveted", "bar": "gilded_rule", "surface": "clock_plate", "pattern": "crosses", "border_w": 1, "hud_radius": 6, "btn_radius": 4, "tab_radius": 4, "charm": "art/gears", "shadow": 5},
+		"efe3cc e4d2b2 d2bc94 f8efe0 d8c49e e8d8b8 f0d49c 9a5822 6c4a24 2c1d10 cfb892 eae0ca dcc9a4 f8f0e0 2c1d10",
+		"2a1f16 221911 19120c 443220 261c13 36271a 523a24 d8a246 8c6430 f4e4c4 140e09 221911 1c140e 322418 f4e4c4", "9a5822 c89442 5c3c22", "d8a246 b86b35 f0ca78"],
+	"cosmos": ["Celestial Observatory", "neon_glow", "cinzel",
+		{"btn_style": "glass_orb", "bar": "gilded_rule", "surface": "dots", "pattern": "star_atlas", "border_w": 1, "hud_radius": 20, "btn_radius": 16, "tab_radius": 16, "charm": "art/orrery", "shadow": 7},
+		"eef0fa e0e4f4 ced4ec f8f9ff d8def2 e4e8f8 d8d0f8 5a48b8 8084b8 1e1f40 c6cce6 eaedf8 dadff2 fafbff 1e1f40",
+		"12162e 0d1024 090b1b 262c58 141838 1d2248 2f3670 f0d28c 5c64a8 f0f2ff 070916 0d1024 0a0d1e 1a1f42 f0f2ff", "5a48b8 d9a441 3e7ec4", "f0d28c 7ac4ff c084fc"],
+	"zine": ["Punk Zine", "remix", "bangers",
+		{"btn_style": "bold", "bar": "shapes", "surface": "poster", "pattern": "shapes", "border_w": 2, "hud_radius": 0, "btn_radius": 0, "tab_radius": 0, "tab_style": "folder", "charm": "art/bolt", "shadow": 4},
+		"f4efe6 e8e2d5 e0d8c8 ffffff ded5c4 f7f2e8 ffd83d e6007a 141414 141414 d8d0c0 f2ede4 e6ded0 ffffff 141414",
+		"1e1d20 18171a 121114 343238 222126 2b2930 48444e ff3ca8 f4efe6 f4efe6 0e0d10 18171a 141316 28262c f4efe6", "e6007a ffd83d 141414 00c2ff", "ff3ca8 ffe048 00e0ff f4efe6"],
+	"klimt": ["Gilded Salon", "mingcute", "cinzel",
+		{"btn_style": "gilded", "bar": "gilded_rule", "surface": "secession", "pattern": "secession_leaf", "border_w": 1, "hud_radius": 5, "btn_radius": 4, "tab_radius": 4, "charm": "art/klimt_eye", "shadow": 5},
+		"f5efe2 ece3ce e0d5ba fbf7ec e8dfc8 f2ebd8 e7d9b4 9e7624 726242 262016 e5dcc8 f3ece0 eae1ce fcf8f0 262016",
+		"1a1815 151311 100f0d 2c261d 191612 24201a 383024 cfae5e 746442 f0e8d4 11100e 161412 13110f 221e19 f0e8d4", "c8a042 245a46 284060 1c1812", "cfae5e 2e6e56 426088 12100e"],
+	"vangogh": ["Provence", "phosphor", "fraunces",
+		{"btn_style": "sketch_ink", "bar": "reed_rule", "surface": "reed_pen", "pattern": "reed_fields", "border_w": 1, "hud_radius": 10, "btn_radius": 6, "tab_radius": 6, "charm": "art/star_swirl", "shadow": 4},
+		"f4efe2 ebe3d0 dcd3bc fbf7ee e3dac4 f1e9d6 f2dfb0 2b5294 424a5e 1f2636 e2dac6 f2ebda e6dfd0 fcf9f2 1f2636",
+		"182238 131c2e 0f1626 24365c 17223a 1f2d4a 2d426c e6c462 6c86b0 f0ede4 101828 141e32 121b2d 1d2c4a f0ede4", "2b5294 c89e3c 6c8eb8 2b3c2c", "e6c462 5d88c4 f2e0a2 244032"],
+	"mondrian": ["Studio Grid", "remix", "grotesk",
+		{"btn_style": "gallery", "bar": "gallery_rule", "surface": "destijl_rule", "pattern": "mondrian_grid", "border_w": 1, "hud_radius": 0, "btn_radius": 0, "tab_radius": 0, "tab_style": "line", "charm": "art/destijl_box", "shadow": 0},
+		"faf9f5 f4f2ec faf9f5 faf9f5 f0eee6 faf9f5 f4e8c4 c82c24 222222 181818 f4f2ec faf9f5 f2f0ea ffffff 181818",
+		"18181a 141416 111113 28282d 1b1b1f 212126 303038 e6c438 4e4e56 f4f2ec 121214 161618 141416 1f1f24 f4f2ec", "c82c24 244ea8 e8c230 faf9f5", "d84438 4672d0 e6c438 18181a"],
+	"kusama": ["Infinity Net", "phosphor_fill", "fredoka",
+		{"btn_style": "arch", "bar": "gallery_rule", "surface": "infinity_net", "pattern": "kusama_nets", "border_w": 1, "hud_radius": 18, "btn_radius": 14, "tab_radius": 14, "charm": "art/pumpkin", "shadow": 4},
+		"f7f3ec f0eae0 e5ded2 fcfaf6 ebe4d8 f5f0e8 f7dfd8 c83830 584e4a 241e1c eee7dc f7f2ea efe8de fdfbf8 241e1c",
+		"1e1624 18111d 120d16 32223e 1c1424 281b32 3c294a e89aa8 74647e f4ede8 140e18 19121e 16101b 261b30 f4ede8", "c83830 241e1c d8a858 5c7e7a", "f0ece6 c83830 e89aa8 70607c"],
+	"hilma": ["Tempera Study", "solar", "literata",
+		{"btn_style": "arch", "bar": "botanical_rule", "surface": "sacred_arc", "pattern": "hilma_diagrams", "border_w": 1, "hud_radius": 20, "btn_radius": 15, "tab_radius": 15, "charm": "art/vesica", "shadow": 4},
+		"f7f2e9 f1e9dc e6dfeb fdfaf4 ece6ee f5efe8 f6e2d0 4c78a8 7c7288 2c2638 eae3d8 f6f0e6 eee7dd fdfbf7 2c2638",
+		"232032 1c1a29 151320 342e4c 211d30 2c2640 423a5e e8bc78 82789e f4eee6 161422 1d1a2a 191726 2b263e f4eee6", "4c78a8 d89878 c4a8c8 e8cf82", "6c98c8 e6a686 c4a2d2 e8cb78"],
+	"hopper": ["Late Sun", "classic_gray", "serif",
+		{"btn_style": "gallery", "bar": "gallery_rule", "surface": "sunbeam", "pattern": "hopper_blinds", "border_w": 1, "hud_radius": 2, "btn_radius": 2, "tab_radius": 2, "tab_style": "line", "charm": "art/diner_cup", "shadow": 4},
+		"f1ece0 e8e1d0 dcd5c2 f8f4ea e2dac6 ece5d4 f2deb0 964a32 485c5a 202c2c dfd8c4 eee8da e4dccb f9f6ee 202c2c",
+		"192626 142020 0f1818 273b3a 162424 1e2e2e 2c4240 e2b668 56726e f0e8d4 111b1b 162222 131d1d 1e2f2e f0e8d4", "2f5652 964a32 e0b868 586e74", "e2b668 ba6444 48706a f0e4c2"],
 }
 
 static var _built := {}
@@ -86,12 +150,12 @@ static func has(tid: String) -> bool:
 
 
 static func base(tid: String) -> Dictionary:
-	return _whole(tid, not tid in ["arcade", "matrix", "cutting", "future"])
+	return _whole(tid, not tid in ["arcade", "matrix", "cutting", "future", "abyss", "outrun", "radar", "cosmos", "clockwork", "grimoire", "klimt", "vangogh", "hopper"])
 
 
 ## The other half, dark or light
 static func variant(tid: String) -> Dictionary:
-	return _whole(tid, tid in ["arcade", "matrix", "cutting", "future"])
+	return _whole(tid, tid in ["arcade", "matrix", "cutting", "future", "abyss", "outrun", "radar", "cosmos", "clockwork", "grimoire", "klimt", "vangogh", "hopper"])
 
 
 static func _whole(tid: String, light: bool) -> Dictionary:
@@ -327,6 +391,27 @@ static func bar(ci: Control, pal: Dictionary) -> bool:
 				ci.draw_rect(Rect2(x, h - 11, 34, 5), Color(0.96, 0.96, 0.96) if light else Color(0.85, 0.88, 0.88))
 				ci.draw_rect(Rect2(x, h - 11, 10, 5), ink[i])
 				ci.draw_rect(Rect2(x, h - 7, 34, 1), Color(0, 0, 0, 0.2))
+		"gilded_rule":
+			ci.draw_rect(Rect2(0, h - 3, w, 1), Color(acc, 0.55))
+			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(line, 0.32))
+			for i in ceili(w / 96.0):
+				ci.draw_rect(Rect2(i * 96.0 + 18.0, h - 4, 4, 3), Color(acc, 0.65))
+		"botanical_rule":
+			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(acc, 0.38))
+			for i in ceili(w / 120.0):
+				ci.draw_circle(Vector2(i * 120.0 + 60.0, h - 1.5), 1.8, Color(acc, 0.55), true, -1.0, true)
+		"reed_rule":
+			var rpts := PackedVector2Array()
+			for i in ceili(w / 14.0) + 1:
+				rpts.append(Vector2(i * 14.0, h - 2.0 + sin(i * 1.1) * 1.0))
+			if rpts.size() >= 2:
+				ci.draw_polyline(rpts, Color(acc, 0.50), 1.2, true)
+		"gallery_rule":
+			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(line, 0.34))
+			ci.draw_rect(Rect2(0, h - 2, minf(56.0, w * 0.14), 2), Color(acc, 0.85))
+		"aqua_line":
+			_shade(ci, "aqline", [Color(1, 1, 1, 0.45 if light else 0.12), Color(acc, 0.18), Color(1, 1, 1, 0.0)], Rect2(0, 0, w, minf(h, 12.0)))
+			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(acc, 0.45))
 		_:
 			return false
 	return true
@@ -376,6 +461,9 @@ static func surface(ci: Control, pal: Dictionary, is_bar: bool, r: Rect2, much: 
 	var u := px()
 	var w := r.size.x
 	var h := r.size.y
+	# On the small bars in the corners these would only look like stray lines.
+	if is_bar and h < 70.0 and str(pal.get("surface", "")) in ["crosses", "crayon", "sprinkles", "hull", "chrome"]:
+		return true
 	match str(pal.get("surface", "")):
 		"frame":
 			_bevel(ci, r, u, win.lightened(0.5 if light else 0.18), win.darkened(0.16 if light else 0.28), much)
@@ -477,6 +565,85 @@ static func surface(ci: Control, pal: Dictionary, is_bar: bool, r: Rect2, much: 
 			var g := minf(h, 220.0)
 			ci.draw_colored_polygon([Vector2(w * 0.62, 1), Vector2(w * 0.78, 1), Vector2(w * 0.78 - g * 0.5, g - 1), Vector2(w * 0.62 - g * 0.5, g - 1)] if w * 0.62 > g * 0.5 else [Vector2(2, 1), Vector2(6, 1), Vector2(6, 4)], Color(0.86, 0.93, 0.97, a) if light else Color(1, 1, 1, a))
 			ci.draw_set_transform(Vector2.ZERO)
+		"secession":
+			# Restrained Wiener Werkstätte gilded corner brackets & top hairline
+			var ga := Color(acc, (0.55 if light else 0.65) * much)
+			ci.draw_rect(Rect2(r.position + Vector2(14, 0), Vector2(maxf(0.0, w - 28), 1.5)), ga)
+			ci.draw_rect(Rect2(r.position + Vector2(14, h - 1.5), Vector2(maxf(0.0, w - 28), 1.0)), Color(acc, 0.35 * much))
+			for p: Vector2 in [Vector2(4, 4), Vector2(w - 11, 4), Vector2(4, h - 11), Vector2(w - 11, h - 11)]:
+				ci.draw_rect(Rect2(r.position + p, Vector2(7, 7)), Color(acc, 0.14 * much))
+				ci.draw_rect(Rect2(r.position + p, Vector2(7, 7)), ga, false, 1.0)
+			if not is_bar:
+				ci.draw_rect(Rect2(r.end - Vector2(26, 20), Vector2(4, 4)), Color(ink[1], 0.55 * much))
+				ci.draw_rect(Rect2(r.end - Vector2(20, 20), Vector2(4, 4)), Color(acc, 0.55 * much))
+		"mucha_vine":
+			# Delicate lithograph inner corner arcs & top hairline
+			var va := Color(acc, 0.42 * much)
+			ci.draw_rect(Rect2(r.position + Vector2(18, 2), Vector2(maxf(0.0, w - 36), 1)), va)
+			ci.draw_circle(r.position + Vector2(w * 0.5, 2.5), 2.2, Color(acc, 0.62 * much), true, -1.0, true)
+			if not is_bar:
+				var s_m := _svg("mvine" + _hx(acc), 44, 44, "<path d=\"M2 42C2 18 18 2 42 2\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".36\" stroke-width=\"1.2\"/><path d=\"M6 42C6 22 22 6 42 6\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".18\" stroke-width=\"0.9\"/><circle cx=\"14\" cy=\"14\" r=\"2.2\" fill=\"%s\" fill-opacity=\".42\"/>" % [_hx(acc), _hx(acc), _hx(acc)])
+				if s_m != null:
+					ci.draw_texture_rect(s_m, Rect2(r.position + Vector2(4, 4), Vector2(30, 30)), false, Color(1, 1, 1, much))
+		"reed_pen":
+			# Whispered hand-drawn reed-pen double margin & subtle curved top stroke
+			var ra := Color(line, 0.36 * much)
+			ci.draw_rect(Rect2(r.position + Vector2(8, 3), Vector2(maxf(0.0, w - 16), 1)), ra)
+			if not is_bar:
+				var r_svg := _svg("rpen" + _hx(acc), 120, 12, "<path d=\"M2 6C24 2 44 10 68 5s32 1 50-1\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".28\" stroke-width=\"1.4\" stroke-linecap=\"round\"/>" % _hx(acc))
+				if r_svg != null:
+					ci.draw_texture_rect(r_svg, Rect2(r.position + Vector2(12, h - 12), Vector2(minf(120.0, w - 24), 10)), false, Color(1, 1, 1, much))
+		"sunbeam":
+			# Soft warm diagonal afternoon light wedge across top-right corner
+			var sa := (0.16 if light else 0.08) * much
+			var beam := PackedVector2Array([
+				r.position + Vector2(w * 0.48, 0),
+				r.position + Vector2(w * 0.88, 0),
+				r.position + Vector2(w * 0.62, minf(h, 150.0)),
+				r.position + Vector2(w * 0.24, minf(h, 150.0)),
+			])
+			ci.draw_colored_polygon(beam, Color(Color("f2c872"), sa))
+			ci.draw_rect(Rect2(r.position + Vector2(0, 0), Vector2(w, 1)), Color(line, 0.40 * much))
+			ci.draw_rect(Rect2(r.position + Vector2(0, 0), Vector2(minf(56.0, w * 0.25), 2)), Color(acc, 0.72 * much))
+		"bokashi":
+			# Gentle indigo/vermilion woodblock margin fade & crisp vermilion corner tick
+			_shade(ci, "bok" + _hx(acc) + str(light), [Color(acc, (0.09 if light else 0.16) * much), Color(acc, 0.0)], Rect2(r.position, Vector2(w, minf(h, 38.0))))
+			ci.draw_rect(Rect2(r.position + Vector2(0, 0), Vector2(w, 1)), Color(line, 0.35 * much))
+			ci.draw_rect(Rect2(r.position + Vector2(0, 0), Vector2(4, minf(h, 24.0))), Color(ink[1] if ink.size() > 1 else acc, 0.78 * much))
+		"infinity_net":
+			# Restrained cluster of multi-scale dots tucked in bottom-right corner
+			if not is_bar:
+				var da := _hx(acc)
+				var n_svg := _svg("inet" + da, 72, 48, "<g fill=\"%s\" fill-opacity=\".24\"><circle cx=\"62\" cy=\"38\" r=\"4.5\"/><circle cx=\"48\" cy=\"40\" r=\"3\"/><circle cx=\"56\" cy=\"26\" r=\"2.6\"/><circle cx=\"38\" cy=\"34\" r=\"1.8\"/><circle cx=\"64\" cy=\"18\" r=\"1.6\"/><circle cx=\"44\" cy=\"24\" r=\"1.2\"/><circle cx=\"28\" cy=\"41\" r=\"1.2\"/></g>" % da)
+				if n_svg != null:
+					ci.draw_texture_rect(n_svg, Rect2(r.end - Vector2(74, 50), Vector2(72, 48)), false, Color(1, 1, 1, much))
+			ci.draw_rect(Rect2(r.position + Vector2(18, 2), Vector2(maxf(0.0, w - 36), 1)), Color(acc, 0.28 * much))
+		"sacred_arc":
+			# Pastel concentric half-arcs along the top edge
+			var a_svg := _svg("sarc" + _hx(acc), 96, 26, "<path d=\"M8 26A40 40 0 0 1 88 26\" fill=\"none\" stroke=\"#4c78a8\" stroke-opacity=\".28\" stroke-width=\"1.2\"/><path d=\"M22 26A26 26 0 0 1 74 26\" fill=\"none\" stroke=\"#d89878\" stroke-opacity=\".32\" stroke-width=\"1.2\"/><circle cx=\"48\" cy=\"24\" r=\"4\" fill=\"#e8cf82\" fill-opacity=\".45\"/>")
+			if a_svg != null and w > 100.0:
+				ci.draw_texture_rect(a_svg, Rect2(Vector2(r.get_center().x - 48.0, r.position.y + 1), Vector2(96, 26)), false, Color(1, 1, 1, much))
+			ci.draw_rect(Rect2(r.position + Vector2(20, 0), Vector2(maxf(0.0, w - 40), 1)), Color(acc, 0.28 * much))
+		"destijl_rule":
+			# Razor-sharp architectural top hairline with tiny proportioned color ticks
+			ci.draw_rect(Rect2(r.position, Vector2(w, 1.5)), Color(line, 0.55 * much))
+			ci.draw_rect(Rect2(r.position, Vector2(minf(46.0, w * 0.16), 2.5)), Color(Color("c82c24"), 0.85 * much))
+			if w > 140.0:
+				ci.draw_rect(Rect2(r.position + Vector2(w * 0.65, 0), Vector2(18, 2.5)), Color(Color("e8c230"), 0.85 * much))
+				ci.draw_rect(Rect2(r.end.x - 28, r.position.y, 28, 2.5), Color(Color("244ea8"), 0.85 * much))
+		"aqua_sheen":
+			# Glossy liquid top catch-light capsule band
+			var rad_aq := float(pal.get("hud_radius", 16)) * 0.6
+			_shade(ci, "aqsh", [Color(1, 1, 1, (0.62 if light else 0.16) * much), Color(1, 1, 1, (0.08 if light else 0.02) * much), Color(acc, 0.0)], Rect2(r.position.x + rad_aq, r.position.y + 1, maxf(0.0, w - rad_aq * 2.0), minf(h * 0.42, 34.0)))
+			ci.draw_rect(Rect2(r.position + Vector2(rad_aq, 1), Vector2(maxf(0.0, w - rad_aq * 2.0), 1)), Color(1, 1, 1, (0.85 if light else 0.30) * much))
+		"clock_plate":
+			# Engraved brass bezel hairline & subtle corner rivets
+			var ba := Color(acc, (0.50 if light else 0.60) * much)
+			ci.draw_rect(Rect2(r.position + Vector2(8, 2), Vector2(maxf(0.0, w - 16), 1)), ba)
+			ci.draw_rect(Rect2(r.position + Vector2(8, h - 3), Vector2(maxf(0.0, w - 16), 1)), Color(line, 0.35 * much))
+			for p: Vector2 in [Vector2(7, 7), Vector2(w - 7, 7), Vector2(7, h - 7), Vector2(w - 7, h - 7)]:
+				ci.draw_circle(r.position + p, 1.8, ba, true, -1.0, true)
+				ci.draw_circle(r.position + p + Vector2(-0.5, -0.5), 0.7, Color(1, 1, 1, 0.45 * much), true, -1.0, true)
 		_:
 			return false
 	return true
@@ -621,6 +788,56 @@ static func pattern(pal: Dictionary) -> Texture2D:
 			w = 300.0
 			h = 220.0
 			s = "<g fill=\"none\" stroke-linecap=\"round\" stroke-opacity=\"%s\"><path d=\"M30 60c40-18 70 14 120-6\" stroke=\"%s\" stroke-width=\"9\"/><path d=\"M180 150c30 10 60-12 96 2\" stroke=\"%s\" stroke-width=\"12\"/><path d=\"M40 180c20-8 40 6 66-2\" stroke=\"%s\" stroke-width=\"7\"/></g>" % [".06" if light else ".07", _hx(ink[1]), _hx(ink[0]), _hx(ink[2])]
+		"secession_leaf":
+			w = 140.0
+			h = 140.0
+			var gx := _hx(pal["accent"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".08\" stroke-width=\"1\"><rect x=\"20\" y=\"20\" width=\"12\" height=\"12\"/><rect x=\"94\" y=\"88\" width=\"18\" height=\"18\"/><circle cx=\"70\" cy=\"70\" r=\"24\" stroke-opacity=\".06\"/><circle cx=\"70\" cy=\"70\" r=\"10\" stroke-opacity=\".05\"/><path d=\"M0 70h26M114 70h26M70 0v26M70 114v26\" stroke-opacity=\".05\"/></g>" % gx
+		"mucha_botanical":
+			w = 160.0
+			h = 160.0
+			var mx := _hx(pal["accent"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".075\" stroke-width=\"1.2\" stroke-linecap=\"round\"><path d=\"M20 140C40 100 60 80 80 40C100 80 120 100 140 140\"/><circle cx=\"80\" cy=\"32\" r=\"14\"/><path d=\"M80 46V120\"/><path d=\"M62 84C70 76 76 78 80 86C84 78 90 76 98 84\"/></g>" % mx
+		"reed_fields":
+			w = 180.0
+			h = 120.0
+			var rx := _hx(pal["text"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".07\" stroke-width=\"1.4\" stroke-linecap=\"round\"><path d=\"M10 22c20-6 36 6 58-2M92 34c22-8 42 4 68-4M24 68c28-10 52 8 82-2M118 82c18-6 36 4 54-2M18 104c24-4 44 6 70-4M104 16c10-2 20 2 32-1\"/></g>" % rx
+		"edo_seigaiha":
+			w = 100.0
+			h = 50.0
+			var ex := _hx(pal["text"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".075\" stroke-width=\"1\"><circle cx=\"50\" cy=\"50\" r=\"46\"/><circle cx=\"50\" cy=\"50\" r=\"34\"/><circle cx=\"50\" cy=\"50\" r=\"22\"/><circle cx=\"0\" cy=\"50\" r=\"46\"/><circle cx=\"0\" cy=\"50\" r=\"34\"/><circle cx=\"0\" cy=\"50\" r=\"22\"/><circle cx=\"100\" cy=\"50\" r=\"46\"/><circle cx=\"100\" cy=\"50\" r=\"34\"/><circle cx=\"100\" cy=\"50\" r=\"22\"/></g>" % ex
+		"hopper_blinds":
+			w = 160.0
+			h = 160.0
+			var hx_b := _hx(ink[2] if ink.size() > 2 else pal["accent"])
+			s = "<g fill=\"%s\" fill-opacity=\"%s\"><polygon points=\"0,0 70,0 160,110 160,160 110,160 0,30\"/></g><path d=\"M0 80h160\" stroke=\"%s\" stroke-opacity=\".04\" stroke-width=\"1\"/>" % [hx_b, ".055" if light else ".04", tx]
+		"hilma_diagrams":
+			w = 180.0
+			h = 180.0
+			var hfx := _hx(pal["text"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".065\" stroke-width=\"1\"><circle cx=\"90\" cy=\"90\" r=\"58\"/><circle cx=\"90\" cy=\"90\" r=\"34\"/><path d=\"M90 18v144M18 90h144\" stroke-opacity=\".04\"/><path d=\"M48 90A42 42 0 0 1 132 90\" stroke=\"#4c78a8\" stroke-opacity=\".08\" stroke-width=\"1.4\"/></g>" % hfx
+		"mondrian_grid":
+			w = 240.0
+			h = 240.0
+			var mgx := _hx(pal["border"])
+			s = "<path d=\"M72 0v240M0 164h240M192 0v164\" stroke=\"%s\" stroke-opacity=\".08\" stroke-width=\"1.5\"/><rect x=\"0\" y=\"164\" width=\"72\" height=\"76\" fill=\"#c82c24\" fill-opacity=\".045\"/><rect x=\"192\" y=\"0\" width=\"48\" height=\"52\" fill=\"#244ea8\" fill-opacity=\".045\"/>" % mgx
+		"kusama_nets":
+			w = 96.0
+			h = 96.0
+			var kx_p := _hx(pal["accent"])
+			s = "<g fill=\"%s\" fill-opacity=\".075\"><circle cx=\"18\" cy=\"22\" r=\"6\"/><circle cx=\"66\" cy=\"18\" r=\"3.5\"/><circle cx=\"84\" cy=\"42\" r=\"2\"/><circle cx=\"42\" cy=\"58\" r=\"4.5\"/><circle cx=\"14\" cy=\"76\" r=\"2.8\"/><circle cx=\"74\" cy=\"80\" r=\"5.2\"/></g>" % kx_p
+		"abyss_topo":
+			w = 200.0
+			h = 200.0
+			var ax := _hx(pal["accent"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".07\" stroke-width=\"1\"><ellipse cx=\"100\" cy=\"100\" rx=\"82\" ry=\"48\" transform=\"rotate(-12 100 100)\"/><ellipse cx=\"100\" cy=\"100\" rx=\"56\" ry=\"30\" transform=\"rotate(-12 100 100)\"/><ellipse cx=\"100\" cy=\"100\" rx=\"28\" ry=\"14\" transform=\"rotate(-12 100 100)\"/></g>" % ax
+		"star_atlas":
+			w = 200.0
+			h = 200.0
+			var stx := _hx(pal["accent"])
+			s = "<g fill=\"none\" stroke=\"%s\" stroke-opacity=\".07\" stroke-width=\"1\"><path d=\"M30 44L78 62L118 38L164 88M78 62L92 128L142 152\"/><circle cx=\"30\" cy=\"44\" r=\"2.2\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"78\" cy=\"62\" r=\"3\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"118\" cy=\"38\" r=\"2\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"164\" cy=\"88\" r=\"2.5\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"92\" cy=\"128\" r=\"2\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"142\" cy=\"152\" r=\"2.2\" fill=\"%s\" fill-opacity=\".18\"/><circle cx=\"100\" cy=\"100\" r=\"78\" stroke-opacity=\".035\"/></g>" % [stx, stx, stx, stx, stx, stx, stx]
 		_:
 			return null
 	var img := Image.new()
@@ -712,6 +929,38 @@ static func charm(pal: Dictionary, size_px: int) -> Texture2D:
 				var y: int = [12, 4, 10, 2][i]
 				s += "<rect x=\"%d\" y=\"%d\" width=\"10\" height=\"50\" rx=\"2.500\" fill=\"#f3f5f6\"/><rect x=\"%d\" y=\"%d\" width=\"10\" height=\"17\" rx=\"2.500\" fill=\"%s\"/><rect x=\"%d\" y=\"%d\" width=\"10\" height=\"3\" fill=\"#000\" fill-opacity=\".12\"/>" % [x, y, x, y, _hx(ink[i]), x, y + 17]
 			s += "<path d=\"M2 34h56l-4 24H6z\" fill=\"%s\"/><path d=\"M2 34h56\" stroke=\"#fff\" stroke-opacity=\".5\" stroke-width=\"2\"/>" % _hx(Color.html("9aa7af"))
+		"astrolabe":
+			s = "<circle cx=\"30\" cy=\"30\" r=\"24\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.4\"/><circle cx=\"30\" cy=\"30\" r=\"16\" fill=\"none\" stroke=\"%s\" stroke-width=\"1.6\"/><path d=\"M30 4v52M4 30h52M14 14l32 32M46 14L14 46\" stroke=\"%s\" stroke-width=\"1.3\"/><circle cx=\"30\" cy=\"30\" r=\"5\" fill=\"%s\"/>" % [acc, tx, acc, acc]
+		"submarine":
+			s = "<circle cx=\"30\" cy=\"30\" r=\"24\" fill=\"#1d3a46\" stroke=\"%s\" stroke-width=\"4\"/><circle cx=\"30\" cy=\"30\" r=\"17\" fill=\"#0d5c6c\"/><ellipse cx=\"24\" cy=\"23\" rx=\"7\" ry=\"4\" fill=\"#7ef8ee\" fill-opacity=\".45\"/><path d=\"M22 30h16M30 22v16\" stroke=\"#3ef0d8\" stroke-width=\"1.5\"/>" % "#c79a4b"
+		"outrun_sun":
+			s = "<circle cx=\"30\" cy=\"28\" r=\"22\" fill=\"#ff2e9c\"/><rect x=\"4\" y=\"28\" width=\"52\" height=\"4\" fill=\"#160828\"/><rect x=\"4\" y=\"36\" width=\"52\" height=\"3\" fill=\"#160828\"/><rect x=\"4\" y=\"43\" width=\"52\" height=\"2\" fill=\"#160828\"/><path d=\"M4 48h52M10 40l20 16M50 40L30 56\" stroke=\"#2be8ff\" stroke-width=\"2\"/>"
+		"lotus":
+			s = "<path d=\"M30 8c8 12 8 24 0 36-8-12-8-24 0-36z\" fill=\"%s\"/><path d=\"M12 24c12 4 18 12 18 22-10-2-18-10-18-22zM48 24c-12 4-18 12-18 22 10-2 18-10 18-22z\" fill=\"%s\"/><circle cx=\"30\" cy=\"42\" r=\"4\" fill=\"%s\"/>" % [acc, _hx(ink[0]), _hx(ink[1] if ink.size() > 1 else acc)]
+		"radar_scope":
+			s = "<circle cx=\"30\" cy=\"30\" r=\"25\" fill=\"#08180e\" stroke=\"%s\" stroke-width=\"2.2\"/><circle cx=\"30\" cy=\"30\" r=\"15\" fill=\"none\" stroke=\"%s\" stroke-opacity=\".45\"/><path d=\"M30 5v50M5 30h50\" stroke=\"%s\" stroke-opacity=\".35\"/><path d=\"M30 30L48 16\" stroke=\"%s\" stroke-width=\"2.5\"/><circle cx=\"40\" cy=\"22\" r=\"2.6\" fill=\"%s\"/>" % [acc, acc, acc, acc, acc]
+		"hanko":
+			s = "<rect x=\"8\" y=\"8\" width=\"44\" height=\"44\" rx=\"6\" fill=\"#b83226\" stroke=\"#f2e8d4\" stroke-width=\"2\"/><path d=\"M20 20h20M30 20v20M22 30h16\" stroke=\"#f2e8d4\" stroke-width=\"3\" stroke-linecap=\"round\"/>"
+		"aero_orb":
+			s = "<circle cx=\"30\" cy=\"30\" r=\"24\" fill=\"%s\"/><ellipse cx=\"30\" cy=\"18\" rx=\"15\" ry=\"8\" fill=\"#fff\" fill-opacity=\".55\"/><circle cx=\"30\" cy=\"30\" r=\"24\" fill=\"none\" stroke=\"#fff\" stroke-opacity=\".75\" stroke-width=\"2\"/>" % acc
+		"gears":
+			s = "<circle cx=\"23\" cy=\"33\" r=\"15\" fill=\"none\" stroke=\"#c89442\" stroke-width=\"6\" stroke-dasharray=\"5 3\"/><circle cx=\"42\" cy=\"20\" r=\"10\" fill=\"none\" stroke=\"#9a5822\" stroke-width=\"5\" stroke-dasharray=\"4 2.5\"/><circle cx=\"23\" cy=\"33\" r=\"5\" fill=\"#2c1d10\"/><circle cx=\"42\" cy=\"20\" r=\"3.5\" fill=\"#2c1d10\"/>"
+		"orrery":
+			s = "<ellipse cx=\"30\" cy=\"30\" rx=\"25\" ry=\"9\" transform=\"rotate(-18 30 30)\" fill=\"none\" stroke=\"%s\" stroke-width=\"2.2\"/><circle cx=\"30\" cy=\"30\" r=\"11\" fill=\"%s\"/><circle cx=\"49\" cy=\"23\" r=\"4\" fill=\"#7ac4ff\"/>" % [acc, acc]
+		"bolt":
+			s = "<rect x=\"4\" y=\"4\" width=\"52\" height=\"52\" fill=\"#141414\"/><path d=\"M34 6L12 34h16l-4 20 24-28H32z\" fill=\"%s\"/>" % acc
+		"klimt_eye":
+			s = "<rect x=\"4\" y=\"4\" width=\"52\" height=\"52\" rx=\"6\" fill=\"#1d160c\" stroke=\"#f0c44d\" stroke-width=\"3\"/><path d=\"M10 30c10-14 30-14 40 0-10 14-30 14-40 0z\" fill=\"#f0c44d\"/><circle cx=\"30\" cy=\"30\" r=\"7\" fill=\"#1d160c\"/><circle cx=\"30\" cy=\"30\" r=\"3\" fill=\"#2a7c5e\"/>"
+		"star_swirl":
+			s = "<circle cx=\"30\" cy=\"30\" r=\"26\" fill=\"#0d1834\"/><path d=\"M12 30c0-10 14-14 20-4s-2 18-10 14\" fill=\"none\" stroke=\"#5892e8\" stroke-width=\"4\" stroke-linecap=\"round\"/><circle cx=\"42\" cy=\"18\" r=\"7\" fill=\"#f6d052\"/>"
+		"destijl_box":
+			s = "<rect x=\"4\" y=\"4\" width=\"52\" height=\"52\" fill=\"#faf8f2\" stroke=\"#111\" stroke-width=\"4\"/><rect x=\"4\" y=\"4\" width=\"30\" height=\"30\" fill=\"#d42020\" stroke=\"#111\" stroke-width=\"3\"/><rect x=\"34\" y=\"34\" width=\"22\" height=\"22\" fill=\"#1c48b8\" stroke=\"#111\" stroke-width=\"3\"/><rect x=\"4\" y=\"34\" width=\"30\" height=\"22\" fill=\"#f5cf1e\" stroke=\"#111\" stroke-width=\"3\"/>"
+		"pumpkin":
+			s = "<ellipse cx=\"30\" cy=\"32\" rx=\"23\" ry=\"19\" fill=\"#ffdc3a\" stroke=\"#141414\" stroke-width=\"2.5\"/><circle cx=\"18\" cy=\"28\" r=\"3.6\" fill=\"#141414\"/><circle cx=\"30\" cy=\"24\" r=\"4.4\" fill=\"#141414\"/><circle cx=\"42\" cy=\"28\" r=\"3.6\" fill=\"#141414\"/><circle cx=\"23\" cy=\"38\" r=\"3\" fill=\"#141414\"/><circle cx=\"37\" cy=\"38\" r=\"3\" fill=\"#141414\"/><path d=\"M27 13l3-7 3 7\" fill=\"#141414\"/>"
+		"vesica":
+			s = "<circle cx=\"22\" cy=\"30\" r=\"18\" fill=\"#3e76b8\" fill-opacity=\".7\"/><circle cx=\"38\" cy=\"30\" r=\"18\" fill=\"#e8926a\" fill-opacity=\".7\"/><circle cx=\"30\" cy=\"30\" r=\"7\" fill=\"#f2d878\"/>"
+		"diner_cup":
+			s = "<rect x=\"4\" y=\"4\" width=\"52\" height=\"52\" rx=\"8\" fill=\"#112222\"/><rect x=\"14\" y=\"24\" width=\"26\" height=\"22\" rx=\"4\" fill=\"#f6ecd2\"/><path d=\"M40 28h5a5 5 0 0 1 0 10h-5\" fill=\"none\" stroke=\"#f6ecd2\" stroke-width=\"3\"/><path d=\"M22 18c0-4 4-4 4-8M31 18c0-4 4-4 4-8\" fill=\"none\" stroke=\"#f0b85c\" stroke-width=\"2.4\" stroke-linecap=\"round\"/>"
 		_:
 			return null
 	var img := Image.new()

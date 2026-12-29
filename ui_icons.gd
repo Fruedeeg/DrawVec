@@ -173,16 +173,20 @@ static var custom_mono_hex: String = ""  # Optional theme tint for monochrome pa
 static var dynamic_pen_color: Color = Color(0.22, 0.74, 0.97)
 static var dynamic_hl_color: Color = Color(0.98, 0.80, 0.08)
 
-const ICON_SET_IDS := ["-Symbolic", "lucide", "lucide_thin", "lucide_bold", "material", "phosphor", "phosphor_fill", "remix",
-	"-Color and Gray", "colorful_lucide", "classic_gray", "-Pixel", "pixel", "pixel_color"]
+const ICON_SET_IDS := ["-Symbolic", "lucide", "lucide_thin", "lucide_bold", "tabler", "material", "phosphor", "phosphor_fill", "solar", "mingcute", "remix",
+	"-Color and Stylized", "neon_glow", "colorful_lucide", "classic_gray", "-Pixel", "pixel", "pixel_color"]
 const ICON_SET_NAMES := {
 	"lucide": "Lucide",
 	"lucide_thin": "Lucide Thin",
 	"lucide_bold": "Lucide Bold",
+	"tabler": "Tabler",
 	"material": "Material",
 	"phosphor": "Phosphor",
 	"phosphor_fill": "Phosphor Solid",
+	"solar": "Solar Duotone",
+	"mingcute": "MingCute",
 	"remix": "Remix",
+	"neon_glow": "Neon Glow",
 	"classic_gray": "Classic Gray",
 	"colorful_lucide": "Lucide Color",
 	"pixel": "Pixelarticons",
@@ -190,14 +194,15 @@ const ICON_SET_NAMES := {
 }
 ## Who has to be named where the icons are used
 const CREDITS := {
-	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions."
+	"classic_gray": "Farm-Fresh Web Icons by FatCow Web Hosting, fatcow.com/free-icons, CC BY 3.0, with additions.",
+	"solar": "Solar Icons by 480 Design, CC BY 4.0, via Iconify."
 }
 ## Sets that are no longer there, and what comes closest
-const GONE := {"tabler": "lucide", "iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel",
+const GONE := {"iconoir": "lucide_thin", "fluent": "lucide", "streamline": "pixel", "pixel_solid": "pixel",
 	"poly": "colorful_lucide", "flat_color": "colorful_lucide", "plump": "phosphor_fill", "hand": "phosphor", "classic": "classic_gray", "silk": "pixel_color"}
 
 ## How strong the lines of a Lucide icon are when a set has none of its own for something
-const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5"}
+const STAND_IN := {"material": "2", "phosphor": "1.6", "phosphor_fill": "2.6", "remix": "2.5", "solar": "2", "mingcute": "2.4", "tabler": "1.8"}
 static var _sets := {}                   # what was read from icon_sets so far
 static var accent_hex := "#58a6f6"       # some sets take on the accent color
 
@@ -236,6 +241,8 @@ static func _from_sheet(set_id: String, icon_name: String, gray: bool) -> Image:
 				continue
 			if gray:
 				var g := c.get_luminance()
+				# On light buttons the pale grays would hardly show.
+				g = pow(g, 2.1) * 0.78 if light_ui_mode else g
 				c = Color(g, g, g, c.a)
 			if not light_ui_mode and c.v < 0.5 and c.s < 0.25:
 				var v := 0.92 - c.v * 0.5
@@ -482,6 +489,18 @@ static func _styled_svg(icon_name: String, raw_svg: String) -> String:
 		return raw_svg.replace("#ffffff", mono_hex)
 	if current_icon_set in ["lucide_thin", "lucide_bold"]:
 		return raw_svg.replace("#ffffff", mono_hex).replace("stroke-width=\"2\"", "stroke-width=\"%s\"" % ("1.35" if current_icon_set == "lucide_thin" else "2.8"))
+	if current_icon_set == "neon_glow":
+		var halo_hex := accent_hex if not accent_hex.is_empty() else mono_hex
+		var open_end := raw_svg.find(">")
+		var close_pos := raw_svg.rfind("</svg>")
+		if open_end > 0 and close_pos > open_end:
+			var head := raw_svg.substr(0, open_end + 1)
+			var inner := raw_svg.substr(open_end + 1, close_pos - open_end - 1)
+			var glow := inner.replace("#ffffff", halo_hex).replace("currentColor", halo_hex).replace("stroke-width=\"2\"", "stroke-width=\"4.6\"")
+			var core := inner.replace("#ffffff", mono_hex).replace("currentColor", mono_hex).replace("stroke-width=\"2\"", "stroke-width=\"1.7\"")
+			# Color and width of the lines stand on the outermost element, where the parts take them from.
+			return head + "<g opacity=\"0.34\" stroke=\"%s\" stroke-width=\"4.6\">" % halo_hex + glow + "</g><g stroke=\"%s\" stroke-width=\"1.7\">" % mono_hex + core + "</g></svg>"
+		return raw_svg.replace("#ffffff", halo_hex)
 	# colorful_lucide: dynamic tool-color-aware + tasteful (non-tool icons stay clean monochrome)
 	if icon_name in ["pen", "shape_line", "shape_arrow", "shape_rect", "shape_circle", "shape_triangle", "shape_curve", "dashed", "text"]:
 		var pen_hex := _contrast_safe_hex(dynamic_pen_color, light_ui_mode)
@@ -651,7 +670,7 @@ static func whole_text(wanted: int) -> int:
 		return wanted
 	var on := PixelIcon._density()
 	var fit := 0.7 * wanted * on / float(pixel_font[1])
-	if fit < 0.64:
+	if fit < (0.64 if on >= 1.5 else 0.5):
 		# A font with many pixels on a screen with few: there is no room for whole ones.
 		return maxi(6, roundi(float(pixel_font[0]) * fit / on))
 	# On a fine screen rather a little too large than half as large.
@@ -953,7 +972,7 @@ static func make_pixel_charm_icon(kind: String, size_px: float = 18.0) -> Textur
 	elif kind == "bauhaus_stamp":
 		base_w = 28.0
 		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"28\" height=\"16\" viewBox=\"0 0 28 16\">" \
-			+ "<rect x=\"1\" y=\"2\" width=\"11\" height=\"11\" fill=\"#111111\"/>" \
+			+ "<rect x=\"1\" y=\"2\" width=\"11\" height=\"11\" fill=\"#111111\" stroke=\"#d8d4cc\" stroke-width=\".9\"/>" \
 			+ "<circle cx=\"20\" cy=\"7.5\" r=\"5.5\" fill=\"#e63946\"/>" \
 			+ "</svg>"
 	elif kind == "neon_bar":

@@ -76,8 +76,8 @@ func setup(theme_def: Dictionary, wheel := 178.0) -> void:
 		if _look_hover and color.to_html(false) != before.to_html(false):
 			var f := _look.get_theme_font("font", "Label")
 			var txt_col := Color(0.08, 0.08, 0.1, 0.9) if before.get_luminance() > 0.5 else Color(1, 1, 1, 0.9)
-			var tw := f.get_string_size("Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
-			_look.draw_string(f, Vector2(half_w + maxf(2.0, (half_w - tw) * 0.5), _look.size.y * 0.5 + 4.0), "Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, txt_col)
+			var tw := f.get_string_size("Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(11)).x
+			_look.draw_string(f, Vector2(half_w + maxf(2.0, (half_w - tw) * 0.5), _look.size.y * 0.5 + 4.0), "Revert", HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(11), txt_col)
 	)
 	_look.gui_input.connect(func(ev: InputEvent):
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT and ev.position.x > _look.size.x * 0.5:
