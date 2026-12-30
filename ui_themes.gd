@@ -20,7 +20,7 @@ extends RefCounted
 const StickerLibrary := preload("res://sticker_library.gd")
 const More := preload("res://more_themes.gd")
 
-const IDS := ["blueprint", "paper", "comic", "desktop", "eink", "aurora"]
+const IDS := ["blueprint", "desktop", "eink", "aurora"]
 
 const DEFS := {
 	"blueprint": {
@@ -33,30 +33,6 @@ const DEFS := {
 		"btn_bg": Color(0.10, 0.27, 0.49, 0.55), "btn_hover": Color(0.16, 0.37, 0.63, 1.0),
 		"accent": Color(1.0, 0.82, 0.40, 1.0), "border": Color(0.80, 0.90, 1.0, 0.62), "text": Color(0.92, 0.96, 1.0, 1.0),
 		"browser_bg": Color(0.055, 0.175, 0.35, 1.0), "sidebar_bg": Color(0.07, 0.21, 0.40, 0.92), "panel_bg": Color(0.06, 0.19, 0.375, 0.72), "card_bg": Color(0.10, 0.27, 0.49, 0.95)
-	},
-
-	"paper": {
-		"name": "Paper & Ink", "is_light": true, "whimsy": "charm", "charm": "Arrows/Loop arrow",
-		"default_icon_set": "lucide", "default_font": "hand", "icon_hex": "#2b2b35",
-		"hud_radius": 10, "btn_radius": 7, "tab_radius": 8, "border_w": 2, "btn_style": "", "pattern": "dots", "bar": "pencil", "tab_style": "folder",
-		"hud_corners": [4, 18, 6, 15], "btn_corners": [10, 4, 12, 5],
-		"shadow_size": 1, "shadow_offset": Vector2(3, 4), "shadow_color": Color(0.17, 0.17, 0.21, 0.16),
-		"hud_bg": Color(1.0, 0.995, 0.97, 1.0), "docked_bg": Color(0.99, 0.98, 0.95, 1.0),
-		"tab_bg": Color(0.955, 0.935, 0.885, 1.0), "tab_active_bg": Color(1.0, 0.995, 0.97, 1.0), "tab_inactive_bg": Color(0.93, 0.905, 0.85, 1.0),
-		"btn_bg": Color(0.985, 0.97, 0.93, 1.0), "btn_hover": Color(1.0, 0.95, 0.70, 1.0),
-		"accent": Color(0.82, 0.29, 0.36, 1.0), "border": Color(0.17, 0.17, 0.21, 0.92), "text": Color(0.15, 0.15, 0.19, 1.0),
-		"browser_bg": Color(0.965, 0.945, 0.895, 1.0), "sidebar_bg": Color(1.0, 0.995, 0.97, 0.85), "panel_bg": Color(0.985, 0.97, 0.93, 0.55), "card_bg": Color(1.0, 0.995, 0.97, 1.0)
-	},
-	"comic": {
-		"name": "Comic Pop", "is_light": true, "whimsy": "charm", "charm": "Study/Attention",
-		"default_icon_set": "lucide_bold", "default_font": "comic", "icon_hex": "#141414",
-		"hud_radius": 9, "btn_radius": 7, "tab_radius": 7, "border_w": 3, "btn_style": "pop", "pattern": "halftone", "bar": "halftone", "surface": "halftone",
-		"shadow_size": 1, "shadow_offset": Vector2(4, 4), "shadow_color": Color(0.05, 0.05, 0.05, 1.0),
-		"hud_bg": Color(1.0, 0.985, 0.93, 1.0), "bar_bg": Color(1.0, 0.86, 0.24, 1.0), "docked_bg": Color(1.0, 0.86, 0.24, 1.0),
-		"tab_bg": Color(0.30, 0.78, 0.93, 1.0), "tab_active_bg": Color(1.0, 0.60, 0.74, 1.0), "tab_inactive_bg": Color(1.0, 1.0, 1.0, 1.0),
-		"btn_bg": Color(1.0, 1.0, 1.0, 1.0), "btn_hover": Color(0.76, 0.94, 1.0, 1.0),
-		"accent": Color(0.96, 0.20, 0.48, 1.0), "border": Color(0.05, 0.05, 0.05, 1.0), "text": Color(0.06, 0.06, 0.06, 1.0),
-		"browser_bg": Color(0.36, 0.80, 0.94, 1.0), "sidebar_bg": Color(1.0, 0.86, 0.24, 1.0), "panel_bg": Color(1.0, 0.985, 0.93, 0.93), "card_bg": Color(1.0, 1.0, 1.0, 1.0)
 	},
 	"desktop": {
 		"name": "Classic Desktop", "is_light": true, "whimsy": "charm", "charm": "Planner/Calendar",
@@ -101,23 +77,6 @@ const VARIANTS := {
 		"btn_bg": Color(1.0, 1.0, 1.0, 0.6), "btn_hover": Color(0.82, 0.89, 0.98, 1.0),
 		"accent": Color(0.86, 0.30, 0.16, 1.0), "border": Color(0.08, 0.27, 0.52, 0.7), "text": Color(0.06, 0.21, 0.42, 1.0),
 		"browser_bg": Color(0.905, 0.94, 0.985, 1.0), "sidebar_bg": Color(0.97, 0.982, 1.0, 0.92), "panel_bg": Color(0.94, 0.962, 0.99, 0.72), "card_bg": Color(1.0, 1.0, 1.0, 1.0)
-	},
-
-	"paper": {
-		"name": "Chalkboard", "is_light": false, "icon_hex": "#f2f0e6", "shadow_color": Color(0, 0, 0, 0.35),
-		"hud_bg": Color(0.155, 0.225, 0.20, 1.0), "docked_bg": Color(0.14, 0.21, 0.185, 1.0),
-		"tab_bg": Color(0.33, 0.225, 0.145, 1.0), "tab_active_bg": Color(0.20, 0.29, 0.255, 1.0), "tab_inactive_bg": Color(0.255, 0.175, 0.115, 1.0),
-		"btn_bg": Color(0.19, 0.27, 0.24, 1.0), "btn_hover": Color(0.27, 0.36, 0.32, 1.0),
-		"accent": Color(1.0, 0.86, 0.45, 1.0), "border": Color(0.93, 0.92, 0.86, 0.78), "text": Color(0.95, 0.94, 0.89, 1.0),
-		"browser_bg": Color(0.115, 0.175, 0.155, 1.0), "sidebar_bg": Color(0.155, 0.225, 0.20, 0.9), "panel_bg": Color(0.13, 0.195, 0.17, 0.6), "card_bg": Color(0.19, 0.27, 0.24, 1.0)
-	},
-	"comic": {
-		"is_light": false, "icon_hex": "#ffffff", "shadow_color": Color(0.10, 0.72, 0.92, 1.0),
-		"hud_bg": Color(0.135, 0.11, 0.30, 1.0), "bar_bg": Color(0.27, 0.15, 0.56, 1.0), "docked_bg": Color(0.27, 0.15, 0.56, 1.0),
-		"tab_bg": Color(0.10, 0.08, 0.23, 1.0), "tab_active_bg": Color(0.80, 0.15, 0.42, 1.0), "tab_inactive_bg": Color(0.20, 0.16, 0.44, 1.0),
-		"btn_bg": Color(0.20, 0.16, 0.44, 1.0), "btn_hover": Color(0.10, 0.42, 0.62, 1.0),
-		"accent": Color(1.0, 0.30, 0.58, 1.0), "border": Color(1.0, 1.0, 1.0, 1.0), "text": Color(1.0, 1.0, 1.0, 1.0),
-		"browser_bg": Color(0.09, 0.07, 0.22, 1.0), "sidebar_bg": Color(0.27, 0.15, 0.56, 1.0), "panel_bg": Color(0.135, 0.11, 0.30, 0.93), "card_bg": Color(0.20, 0.16, 0.44, 1.0)
 	},
 	"desktop": {
 		"is_light": false, "icon_hex": "#f0f0f0",
@@ -834,8 +793,8 @@ static func paint_bar(ci: Control, pal: Dictionary) -> void:
 				var img := pattern(pal)
 				ci.draw_texture_rect_region(img, Rect2(0, 0, w, h), Rect2(0, img.get_height() * 0.19, img.get_width(), img.get_height() * 0.31))
 			ci.draw_rect(Rect2(0, h - 1, w, 1), Color(pal["border"], 0.3))
-		"cassette", "nes", "neon", "frost":
-			var kind: Array = {"cassette": ["cassette_rainbow", 4], "nes": ["nes_stripe", 4], "neon": ["neon_bar", 3], "frost": ["aurora_bar", 2]}[pal["bar"]]
+		"nes", "neon", "frost":
+			var kind: Array = {"nes": ["nes_stripe", 4], "neon": ["neon_bar", 3], "frost": ["aurora_bar", 2]}[pal["bar"]]
 			ci.draw_texture_rect(UiIcons.make_pixel_charm_icon(kind[0], 120.0), Rect2(0, h - kind[1], w, kind[1]), false)
 		"forest":
 			var t := UiIcons.make_pixel_charm_icon("forest_panorama", 240.0)

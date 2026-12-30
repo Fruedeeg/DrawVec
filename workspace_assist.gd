@@ -5,6 +5,7 @@ extends Control
 
 signal zoom_reset_requested
 signal back_to_content_requested
+signal straighten_requested
 
 const Motion := preload("res://motion.gd")
 const Tuning := preload("res://tuning.gd")
@@ -16,6 +17,7 @@ var panel_style: StyleBox
 
 var _zoom_btn: Button
 var _back_btn: Button
+var _turn_btn: Button
 var _notice: PanelContainer
 var _notice_label: Label
 var _notice_action: Button
@@ -42,6 +44,8 @@ func _ready() -> void:
 
 	_zoom_btn = _make_pill("Back to 100%")
 	_zoom_btn.pressed.connect(func(): zoom_reset_requested.emit())
+	_turn_btn = _make_pill("Straighten the Page")
+	_turn_btn.pressed.connect(func(): straighten_requested.emit())
 	_back_btn = _make_pill("Go to the nearest content")
 	_back_btn.text = "Back to Content"
 	_back_btn.pressed.connect(func(): back_to_content_requested.emit())
@@ -99,6 +103,14 @@ func show_zoom(z: float) -> void:
 	_place()
 
 
+func show_turn(a: float) -> void:
+	var on := absf(a) > 0.001
+	_turn_btn.text = "%d°" % roundi(rad_to_deg(a))
+	if _turn_btn.visible != on:
+		_turn_btn.visible = on
+		_place()
+
+
 func set_off_content(off: bool) -> void:
 	off = off and Tuning.back_button > 0.5
 	if _back_btn.visible != off:
@@ -134,7 +146,7 @@ func hide_notice() -> void:
 
 func _place() -> void:
 	var y := size.y - EDGE - bottom_inset
-	for n: Control in [_zoom_btn, _back_btn, _notice]:
+	for n: Control in [_turn_btn, _zoom_btn, _back_btn, _notice]:
 		if n == null or not n.visible:
 			continue
 		n.reset_size()

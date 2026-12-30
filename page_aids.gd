@@ -78,14 +78,14 @@ func set_value(k: String, v: Variant) -> void:
 
 ## Puts everything that has no place yet into the middle of what one sees.
 func place(again := false) -> void:
-	var mid := c.to_world(c.size * 0.5)
+	var mid := c.to_world(c.view_px * 0.5)
 	if again or sym_at == Vector2.INF:
 		sym_at = mid
 		sym_deg = 90.0
 		guide_deg = 0.0
 		spots = []
 	tools.place(again)
-	var w := c.size.x / c.zoom
+	var w := c.view_px.x / c.zoom
 	if spots.is_empty() or _spots_for != int(value("guide")):
 		_spots_for = int(value("guide"))
 		match _spots_for:
@@ -284,7 +284,7 @@ var _len_n := 0
 
 func _tag(o: CanvasItem, f: Font, at: Vector2, text: String) -> void:
 	var w := f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x + 16.0
-	at = at.clamp(Vector2(4, 4), (c.size - Vector2(w + 4, 28)).max(Vector2(4, 4)))
+	at = at.clamp(Vector2(4, 4), (c.view_px - Vector2(w + 4, 28)).max(Vector2(4, 4)))
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color(0.1, 0.12, 0.16, 0.85)
 	sb.set_corner_radius_all(UiIcons.soft(6))
@@ -325,7 +325,7 @@ func _grip(o: CanvasItem, at: Vector2, col: Color) -> void:
 func _draw_symmetry(o: CanvasItem) -> void:
 	var acc := c._get_sel_accent(0.75)
 	var m := c.to_screen(sym_at)
-	var far := c.size.length() * 1.5
+	var far := c.view_px.length() * 1.5
 	var a := deg_to_rad(sym_deg)
 	var rays: Array[float] = []
 	match int(value("sym")):
@@ -349,7 +349,7 @@ func _draw_symmetry(o: CanvasItem) -> void:
 func _clip_ray(m: Vector2, d: Vector2, far: float) -> Array:
 	var t0 := 0.0
 	var t1 := far + m.length()
-	for e: Array in [[-d.x, m.x + 20.0], [d.x, c.size.x + 20.0 - m.x], [-d.y, m.y + 20.0], [d.y, c.size.y + 20.0 - m.y]]:
+	for e: Array in [[-d.x, m.x + 20.0], [d.x, c.view_px.x + 20.0 - m.x], [-d.y, m.y + 20.0], [d.y, c.view_px.y + 20.0 - m.y]]:
 		if absf(e[0]) < 0.00001:
 			if e[1] < 0.0:
 				return [0.0, -1.0]
@@ -377,8 +377,8 @@ func _draw_guides(o: CanvasItem) -> void:
 				var d := Vector2.from_angle(turns[k])
 				var n := d.orthogonal()
 				var gap := step if g == 1 else step * 0.8660254
-				var mid := c.size * 0.5
-				var half := c.size.length() * 0.5
+				var mid := c.view_px * 0.5
+				var half := c.view_px.length() * 0.5
 				var at := fposmod((zero - mid).dot(n), gap) - ceilf(half / gap) * gap
 				while at < half:
 					lines.append(mid + n * at - d * half)
@@ -386,14 +386,14 @@ func _draw_guides(o: CanvasItem) -> void:
 					at += gap
 				o.draw_multiline(lines, base if g == 2 or k == 0 else Color(base, al * 0.45), 1.0, true)
 			if g == 1:
-				_grip(o, c.size * 0.5 + Vector2.from_angle(turns[0]) * 120.0, Color(base, 0.9))
+				_grip(o, c.view_px * 0.5 + Vector2.from_angle(turns[0]) * 120.0, Color(base, 0.9))
 		3, 4, 5:
 			for k in spots.size():
 				var m := c.to_screen(spots[k])
 				var lines := PackedVector2Array()
 				for i in 48:
 					var d := Vector2.from_angle(TAU * i / 48.0)
-					var e := _clip_ray(m, d, c.size.length() * 2.0)
+					var e := _clip_ray(m, d, c.view_px.length() * 2.0)
 					if e[1] > e[0]:
 						lines.append(m + d * e[0])
 						lines.append(m + d * e[1])
@@ -408,7 +408,7 @@ func _draw_guides(o: CanvasItem) -> void:
 		6:
 			var m := c.to_screen(spots[0])
 			var r := step
-			var most := c.size.length() + maxf(0.0, m.distance_to(c.size * 0.5))
+			var most := c.view_px.length() + maxf(0.0, m.distance_to(c.view_px * 0.5))
 			var n := 0
 			while r < most and n < 90:
 				o.draw_arc(m, r, 0.0, TAU, clampi(int(r * 0.4), 24, 180), base, 1.0, true)
@@ -445,19 +445,19 @@ func _draw_guides(o: CanvasItem) -> void:
 			var y := fposmod(zero.y, gap * 4.0) - gap * 4.0
 			var thin := PackedVector2Array()
 			var bold := PackedVector2Array()
-			while y < c.size.y:
-				bold.append_array([Vector2(0, y), Vector2(c.size.x, y)])
+			while y < c.view_px.y:
+				bold.append_array([Vector2(0, y), Vector2(c.view_px.x, y)])
 				for up: float in [1.0, 2.0, -1.0]:
-					thin.append_array([Vector2(0, y - gap * up), Vector2(c.size.x, y - gap * up)])
+					thin.append_array([Vector2(0, y - gap * up), Vector2(c.view_px.x, y - gap * up)])
 				y += gap * 4.0
 			o.draw_multiline(thin, Color(base, al * 0.55), 1.0, true)
 			o.draw_multiline(bold, Color(base, minf(1.0, al * 1.6)), 1.4, true)
 			var d := Vector2.from_angle(-deg_to_rad(float(value("guide_slant"))))
 			var every := gap * 1.5 / maxf(absf(d.y), 0.2)
-			var x := fposmod(zero.x - zero.y * d.x / d.y, every) - every * ceilf(c.size.y * absf(d.x / d.y) / every + 1.0)
+			var x := fposmod(zero.x - zero.y * d.x / d.y, every) - every * ceilf(c.view_px.y * absf(d.x / d.y) / every + 1.0)
 			var slants := PackedVector2Array()
-			while x < c.size.x + c.size.y:
-				slants.append_array([Vector2(x, 0), Vector2(x + c.size.y * d.x / d.y, c.size.y)])
+			while x < c.view_px.x + c.view_px.y:
+				slants.append_array([Vector2(x, 0), Vector2(x + c.view_px.y * d.x / d.y, c.view_px.y)])
 				x += every
 			o.draw_multiline(slants, Color(base, al * 0.4), 1.0, true)
 			_grip(o, _reach(zero), Color(base, 0.95))
@@ -509,7 +509,7 @@ func _draw_spiral(o: CanvasItem, r: Rect2, flip_x: bool, flip_y: bool, strong: C
 
 # A handle that is off the screen waits at its edge.
 func _reach(p: Vector2) -> Vector2:
-	return p.clamp(Vector2(16, 16), c.size - Vector2(16, 16))
+	return p.clamp(Vector2(16, 16), c.view_px - Vector2(16, 16))
 
 
 # ---------------------------------------------------------------- Handles
@@ -526,7 +526,7 @@ func _handles() -> Array:
 		out.append(["sym", c.to_screen(sym_at)])
 		out.append(["sym_turn", c.to_screen(sym_at) - Vector2.from_angle(deg_to_rad(sym_deg)) * 90.0])
 	match int(value("guide")):
-		1: out.append(["guide_turn", c.size * 0.5 + Vector2.from_angle(deg_to_rad(guide_deg)) * 120.0])
+		1: out.append(["guide_turn", c.view_px * 0.5 + Vector2.from_angle(deg_to_rad(guide_deg)) * 120.0])
 		3, 4, 5, 6, 7, 8, 9:
 			for k in spots.size():
 				out.append(["spot%d" % k, _reach(c.to_screen(spots[k]))])
@@ -614,7 +614,7 @@ func _move(p: Vector2) -> void:
 	match _held:
 		"sym": sym_at = c.to_world(p)
 		"sym_turn": sym_deg = _snap_deg(rad_to_deg((c.to_screen(sym_at) - p).angle()))
-		"guide_turn": guide_deg = _snap_deg(rad_to_deg((p - c.size * 0.5).angle()))
+		"guide_turn": guide_deg = _snap_deg(rad_to_deg((p - c.view_px * 0.5).angle()))
 		_:
 			if _held.begins_with("spot"):
 				spots[int(_held.trim_prefix("spot"))] = c.to_world(p)
@@ -721,7 +721,7 @@ func use(what: String) -> void:
 			c._cancel_live_drawing()
 			c._clear_selection()
 			gauges = []
-			_spot_at = c.size * 0.5
+			_spot_at = c.view_px * 0.5
 		"pick":
 			c._cancel_live_drawing()
 			c._clear_selection()
@@ -1062,13 +1062,13 @@ func _draw_spot(o: CanvasItem) -> void:
 	var dark := Color(0, 0, 0, float(value("spot_dark")))
 	var r := float(value("spot_size"))
 	if int(value("spot_kind")) == 1:
-		o.draw_rect(Rect2(0, 0, c.size.x, maxf(0.0, _spot_at.y - r * 0.5)), dark)
-		o.draw_rect(Rect2(0, _spot_at.y + r * 0.5, c.size.x, maxf(0.0, c.size.y - _spot_at.y - r * 0.5)), dark)
+		o.draw_rect(Rect2(0, 0, c.view_px.x, maxf(0.0, _spot_at.y - r * 0.5)), dark)
+		o.draw_rect(Rect2(0, _spot_at.y + r * 0.5, c.view_px.x, maxf(0.0, c.view_px.y - _spot_at.y - r * 0.5)), dark)
 		return
 	var pts := PackedVector2Array()
 	var cols := PackedColorArray()
 	var idx := PackedInt32Array()
-	var far := c.size.length() + r
+	var far := c.view_px.length() + r
 	const N := 72
 	for i in N:
 		var d := Vector2.from_angle(TAU * i / N)

@@ -8,10 +8,13 @@ signal jumped                      # an entry was opened; the owner may close th
 signal pin_changed(on: bool)
 signal size_changed(sz: Vector2)   # after resizing by hand
 signal text_size_changed(sz: int)
+signal page_columns_changed(n: int)
+signal export_pages(pages: Array[NoteImage])
 
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
+const PageOrder := preload("res://page_order.gd")
 const SwatchRow := preload("res://swatch_row.gd")
 
 const TAB_PDF := "pdf"
@@ -83,9 +86,17 @@ var _resizing := 0                    # -1 left corner, 1 right corner
 var _resize_from := Rect2()
 var _resize_mouse := Vector2.ZERO
 
-var _pages: Array = []                # NoteImage per page
+var page_columns := 0                 # 0: as many as fit
+var _pages: Array[NoteImage] = []
+var _picked := {}                     # selected pages
+var _picking := false
+var _page_drag: Array[NoteImage] = [] # pages being moved
+var _page_at := -1                    # before which page they would go
+var _page_from := {}                  # where pages come from while they slide to their new place
+var _page_foot: HBoxContainer
+var _pick_foot: HBoxContainer
 var _page_tex: Dictionary = {}
-var _page_jobs: Dictionary = {}       # page index -> task id
+var _page_jobs: Dictionary = {}       # page -> task id
 var _page_done: Array = []
 var _page_mutex := Mutex.new()
 var _page_cols := 2
@@ -171,6 +182,7 @@ func _init() -> void:
 	_list = Control.new()
 	_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_list.mouse_filter = Control.MOUSE_FILTER_PASS   # the wheel still reaches the scroll area
+	_list.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	_list.draw.connect(_draw_list)
 	_list.gui_input.connect(_on_list_input)
 	_list.mouse_exited.connect(func(): _set_hover(-1))
@@ -217,6 +229,24 @@ func _init() -> void:
 	_btn_add = _foot_btn("plus", "Add This Spot", "Adds what's on screen", _add_here)
 	_btn_sel = _foot_btn("lasso", "Add Selection", "Uses the selection as the title", _add_selection)
 
+	_page_foot = HBoxContainer.new()
+	_page_foot.add_theme_constant_override("separation", 6)
+	v.add_child(_page_foot)
+	var add := _foot_btn("plus", "Add Page", "Adds a page after this one", func(): pass, _page_foot)
+	add.pressed.connect(func(): _ask_sheet(_current + 1, add.get_global_rect()))
+	_foot_btn("check", "Select", "Select pages to move, copy, export or delete them", func(): _set_picking(true), _page_foot)
+	var cols := _foot_btn("layout_grid", "", "Columns", func(): pass, _page_foot)
+	cols.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cols.custom_minimum_size.x = 44
+	cols.pressed.connect(func(): _ask_columns(cols.get_global_rect()))
+	_pick_foot = HBoxContainer.new()
+	_pick_foot.add_theme_constant_override("separation", 4)
+	v.add_child(_pick_foot)
+	for e: Array in [["select_all", "Select All", "all"], ["copy", "Copy", "copy"], ["drag_duplicate", "Duplicate", "dup"], ["share", "Export", "export"], ["trash", "Delete", "del"]]:
+		_foot_btn(e[0], "", e[1], func(): _pages_do(e[2], _picked_list()), _pick_foot)
+	var done := _foot_btn("", "Done", "", func(): _set_picking(false), _pick_foot)
+	done.custom_minimum_size.x = 64
+
 	_grips = HBoxContainer.new()
 	_grips.custom_minimum_size = Vector2(0, 14)
 	v.add_child(_grips)
@@ -259,15 +289,21 @@ func _head_btn(parent: Control, icon: String, tip: String, cb: Callable) -> Butt
 	return b
 
 
-func _foot_btn(icon: String, text: String, tip: String, cb: Callable) -> Button:
+func _foot_btn(icon: String, text: String, tip: String, cb: Callable, foot: HBoxContainer = null) -> Button:
 	var b := Button.new()
-	UiIcons.apply_centered(b, icon, 16.0, text, 14)
+	if icon == "":
+		b.text = text
+		b.add_theme_font_size_override("font_size", 14)
+	elif text == "":
+		UiIcons.apply_button_icon(b, icon, 17.0)
+	else:
+		UiIcons.apply_centered(b, icon, 16.0, text, 14)
 	b.focus_mode = Control.FOCUS_NONE
 	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	b.custom_minimum_size = Vector2(0, 40)
 	b.tooltip_text = tip
 	b.pressed.connect(cb)
-	_footer.add_child(b)
+	(foot if foot != null else _footer).add_child(b)
 	return b
 
 
@@ -351,6 +387,8 @@ func set_canvas(c: InkCanvas) -> void:
 		_cancel_drag()
 		_filter_color = ""
 		_page_tex.clear()
+		_page_from.clear()
+		_set_picking(false)
 		_sig = ""
 		_scroll.scroll_vertical = 0
 		tab = wanted_tab
@@ -364,6 +402,7 @@ func set_tab(t: String) -> void:
 	if t == tab:
 		return
 	_finish_rename(true)
+	_set_picking(false)
 	tab = t
 	_style_tabs()
 	_sig = ""
@@ -381,13 +420,13 @@ func refresh() -> void:
 	var stats := canvas.get_pdf_page_stats()
 	var pages := int(stats["count"])
 	(_tab_btns[TAB_PDF] as Button).visible = not pdf.is_empty()
-	(_tab_btns[TAB_PAGES] as Button).visible = pages > 1
-	_tabs.visible = not pdf.is_empty() or pages > 1
-	if (tab == TAB_PDF and pdf.is_empty()) or (tab == TAB_PAGES and pages <= 1):
+	(_tab_btns[TAB_PAGES] as Button).visible = pages > 0
+	_tabs.visible = not pdf.is_empty() or pages > 0
+	if (tab == TAB_PDF and pdf.is_empty()) or (tab == TAB_PAGES and pages == 0):
 		tab = TAB_MINE
 		_style_tabs()
 	_pdf_key = str(stats.get("pdf_path", ""))
-	var sig := "%d|%s|%d|%d|%d|%s" % [canvas.get_instance_id(), tab, canvas._custom_outline_ver, pdf.size(), pages, _pdf_key]
+	var sig := "%d|%s|%d|%d|%d|%d|%s" % [canvas.get_instance_id(), tab, canvas._custom_outline_ver, pdf.size(), pages, canvas._pages_ver, _pdf_key]
 	if sig != _sig:
 		var same_list := _sig.get_slice("|", 0) == sig.get_slice("|", 0) and _sig.get_slice("|", 1) == tab
 		_sig = sig
@@ -400,6 +439,7 @@ func refresh() -> void:
 	_btn_add.visible = tab == TAB_MINE
 	_btn_sel.visible = tab == TAB_MINE and canvas.has_outline_addable_selection()
 	_footer.visible = tab == TAB_MINE
+	_show_page_foot()
 	_btn_find.visible = tab != TAB_PAGES
 	_find.visible = _find.visible and tab != TAB_PAGES
 	update_current()
@@ -407,10 +447,14 @@ func refresh() -> void:
 
 func _load_pdf(items: Array) -> void:
 	_rows.clear()
+	var no := {}                      # where its pages are in the note by now
+	for img in canvas.pages_in_order():
+		if img.pdf_global_path == _pdf_key and not no.has(img.pdf_page_index):
+			no[img.pdf_page_index] = canvas.page_no(img)
 	for it: Dictionary in items:
 		var t := str(it.get("title", "")).strip_edges()
 		if t != "":
-			_rows.append({"i": _rows.size(), "title": t, "page": int(it.get("page", -1)), "depth": clampi(int(it.get("depth", 0)), 0, 6), "color": ""})
+			_rows.append({"i": _rows.size(), "title": t, "page": int(it.get("page", -1)), "no": int(no.get(int(it.get("page", -1)), 0 if not no.is_empty() else int(it.get("page", -1)) + 1)), "depth": clampi(int(it.get("depth", 0)), 0, 6), "color": ""})
 	_mark_parents()
 	if not _pdf_collapsed.has(_pdf_key):
 		var col := {}
@@ -435,9 +479,29 @@ func _load_mine() -> void:
 
 func _load_pages() -> void:
 	_rows.clear()
-	_pages = canvas._cached_pdf_pages.duplicate()
-	_pages.sort_custom(func(a: NoteImage, b: NoteImage) -> bool: return a.pdf_page_index < b.pdf_page_index)
-	_set_count(_pages.size(), "page", "pages")
+	var was := {}
+	for i in _pages.size():
+		was[_pages[i]] = _page_pos(i)
+	_pages = canvas.pages_in_order().duplicate()
+	_page_from.clear()
+	var there := {}
+	for i in _pages.size():
+		there[_pages[i]] = true
+		if Motion.enabled and not was.is_empty() and was.has(_pages[i]) and was[_pages[i]] != _page_pos(i):
+			_page_from[_pages[i]] = was[_pages[i]]
+	for img: NoteImage in _picked.keys():
+		if not there.has(img):
+			_picked.erase(img)
+	if not _page_from.is_empty():
+		set_process(true)
+	_count_pages()
+
+
+func _count_pages() -> void:
+	if _picking:
+		_count.text = "%d of %d selected" % [_picked.size(), _pages.size()]
+	else:
+		_set_count(_pages.size(), "page", "pages")
 
 
 func _set_count(n: int, one: String, many: String) -> void:
@@ -622,6 +686,21 @@ func _process(delta: float) -> void:
 	if not _page_jobs.is_empty():
 		busy = true
 		_collect_pages()
+	if not _page_drag.is_empty():
+		busy = true
+		_autoscroll(delta)
+	if not _page_from.is_empty():
+		busy = true
+		var kp := 1.0 - exp(-minf(delta, 0.05) * 16.0 * Motion.speed)
+		for i in _pages.size():
+			var img := _pages[i]
+			if _page_from.has(img):
+				var to := _page_pos(i)
+				var at: Vector2 = (_page_from[img] as Vector2).lerp(to, kp)
+				if at.distance_to(to) < 0.6:
+					_page_from.erase(img)
+				else:
+					_page_from[img] = at
 	_list.queue_redraw()
 	if not busy:
 		set_process(false)
@@ -709,8 +788,8 @@ func _draw_row(r: Dictionary, y: float, dx: float, a: float, font: Font, lifted 
 			_list.draw_texture(dots, Vector2(w - 31.0, cy - dots.get_height() * 0.5).round(), Color(1, 1, 1, (0.85 if i == _hover else 0.45) * a))
 		right = w - 38.0
 	var fs := text_size + (1 if depth == 0 else 0)
-	if int(r["page"]) >= 0:
-		var ps := str(int(r["page"]) + 1)
+	if int(r["page"]) >= 0 and int(r.get("no", 1)) > 0:
+		var ps := str(int(r.get("no", int(r["page"]) + 1)))
 		var pw := font.get_string_size(ps, HORIZONTAL_ALIGNMENT_LEFT, -1, text_size - 1).x
 		_list.draw_string(font, Vector2(right - pw, cy + _mid(font, text_size - 1)).round(), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, text_size - 1, Color(txt, 0.5 * a))
 		right -= pw + 10.0
@@ -749,10 +828,12 @@ func update_current() -> void:
 	if tab == TAB_MINE:
 		best = canvas.get_active_custom_outline_index()
 	else:
-		var cur := int(canvas.get_pdf_page_stats()["current"])
+		var st := canvas.get_pdf_page_stats()
+		var cur := int(st["current"])
 		if tab == TAB_PAGES:
 			best = cur - 1
 		else:
+			cur = int(st.get("index", cur - 1)) + 1
 			for r in _rows:
 				if int(r["page"]) >= 0 and int(r["page"]) + 1 <= cur:
 					best = r["i"]
@@ -834,6 +915,8 @@ func _on_list_input(ev: InputEvent) -> void:
 		var i := _row_at(ev.position)
 		if i >= 0 and tab == TAB_MINE:
 			_open_row_menu(i, Rect2(_list.global_position + ev.position, Vector2.ZERO))
+		elif i >= 0 and tab == TAB_PAGES:
+			_open_page_menu(i, Rect2(_list.global_position + ev.position, Vector2.ZERO))
 		_list.accept_event()
 	elif ev is InputEventMouseMotion:
 		if _down:
@@ -862,6 +945,12 @@ func _pointer_down(p: Vector2, by_touch: bool) -> void:
 	_press_touch = by_touch
 	_press_row = -1 if flying else _row_at(p)
 	_press_zone = "body"
+	if _press_row >= 0 and tab == TAB_PAGES:
+		var o := p - _page_pos(_press_row)
+		if o.y > _page_cell.y - 26.0 and o.x > _page_cell.x - 44.0:
+			_press_zone = "more"
+		else:
+			_hold.start()
 	if _press_row >= 0 and tab != TAB_PAGES:
 		var r := _rows[_press_row]
 		if tab == TAB_MINE and p.x > _list.size.x - 42.0:
@@ -874,6 +963,10 @@ func _pointer_down(p: Vector2, by_touch: bool) -> void:
 
 
 func _pointer_move(g: Vector2) -> void:
+	if not _page_drag.is_empty():
+		_drag_pos = g
+		_update_page_drop()
+		return
 	if _drag_from >= 0:
 		_drag_pos = g
 		_update_drop()
@@ -882,6 +975,10 @@ func _pointer_move(g: Vector2) -> void:
 		_touch.track(g)
 		return
 	if g.distance_to(_press_pos) < 8.0:
+		return
+	if not _press_touch and tab == TAB_PAGES and _press_row >= 0 and _press_zone == "body":
+		_begin_page_drag()
+		_pointer_move(g)
 		return
 	if not _press_touch and tab == TAB_MINE and _press_row >= 0 and _press_zone == "body" and not _filtering():
 		_begin_drag()        # with a mouse there is no need to hold first
@@ -902,6 +999,9 @@ func _pointer_up(p: Vector2) -> void:
 	if _drag_from >= 0:
 		_drop()
 		return
+	if not _page_drag.is_empty():
+		_drop_pages()
+		return
 	if _touch.is_scrolling():
 		_touch.release()
 		return
@@ -911,8 +1011,7 @@ func _pointer_up(p: Vector2) -> void:
 	if i < 0 or i != _row_at(p):
 		return
 	if tab == TAB_PAGES:
-		canvas.jump_to_pdf_page(i + 1)
-		jumped.emit()
+		_tap_page(i)
 		return
 	var r := _rows[i]
 	if _press_zone == "more":
@@ -925,8 +1024,8 @@ func _pointer_up(p: Vector2) -> void:
 		canvas.jump_to_custom_outline_entry(i)
 		jumped.emit()
 	elif int(r["page"]) >= 0:
-		canvas.jump_to_pdf_page(int(r["page"]) + 1)
-		jumped.emit()
+		if canvas.jump_to_page(canvas.page_of(_pdf_key, int(r["page"]))):
+			jumped.emit()
 
 
 # ---------------------------------------------------------------- Reordering
@@ -941,6 +1040,9 @@ func _block_len(i: int) -> int:
 func _on_hold() -> void:
 	if _down and _press_row >= 0 and tab == TAB_MINE and not _touch.is_scrolling():
 		_begin_drag()
+		Motion.buzz(12)
+	elif _down and _press_row >= 0 and tab == TAB_PAGES and not _touch.is_scrolling():
+		_begin_page_drag()
 		Motion.buzz(12)
 
 
@@ -1008,7 +1110,10 @@ func _autoscroll(delta: float) -> void:
 		v = _drag_pos.y - (r.end.y - 36.0)
 	if v != 0.0:
 		_scroll.scroll_vertical += roundi(clampf(v * 9.0, -700.0, 700.0) * delta)
-		_update_drop()
+		if tab == TAB_PAGES:
+			_update_page_drop()
+		else:
+			_update_drop()
 
 
 func _drop() -> void:
@@ -1034,6 +1139,7 @@ func _drop() -> void:
 
 func _cancel_drag() -> void:
 	_drag_from = -1
+	_page_drag = []
 	_down = false
 	_press_row = -1
 	_hold.stop()
@@ -1208,8 +1314,11 @@ func _open_more() -> void:
 	if tab == TAB_PDF:
 		items.append([])
 		items.append(["copy", "copy", "Copy to My Outline"])
-	if items.is_empty():
-		items.append(["close", "close", "Close"])
+	if tab == TAB_PAGES:
+		items = [["pick", "check", "Select Pages"], ["add", "plus", "Add Page..."]]
+		if not PageOrder.held.is_empty():
+			items.append(["paste", "paste", _paste_name()])
+		items.append(["cols", "layout_grid", "Columns..."])
 	var s := PopupSheet.open(get_parent_control(), _btn_more.get_global_rect(), pal, items)
 	s.chosen.connect(func(id: String):
 		match id:
@@ -1217,7 +1326,10 @@ func _open_more() -> void:
 			"fold": set_all_collapsed(true)
 			"bigger": text_size_changed.emit(mini(22, text_size + 1))
 			"smaller": text_size_changed.emit(maxi(10, text_size - 1))
-			"close": close_requested.emit()
+			"pick": _set_picking(true)
+			"add": _ask_sheet(_current + 1, _btn_more.get_global_rect())
+			"paste": _paste_pages(_current + 1)
+			"cols": _ask_columns(_btn_more.get_global_rect())
 			"copy": _copy_pdf_outline()
 			"sort":
 				var b := canvas.copy_custom_outline()
@@ -1238,8 +1350,9 @@ func _copy_pdf_outline() -> void:
 	var next: Array[Dictionary] = []
 	next.assign(before.duplicate(true))
 	var by_page := {}
-	for p: NoteImage in canvas._cached_pdf_pages:
-		by_page[p.pdf_page_index] = p.rect
+	for p: NoteImage in canvas.pages_in_order():
+		if p.pdf_global_path == _pdf_key:
+			by_page[p.pdf_page_index] = p.rect
 	for r in _rows:
 		if by_page.has(r["page"]):
 			var pr: Rect2 = by_page[r["page"]]
@@ -1257,13 +1370,13 @@ func _layout_pages() -> void:
 	_scroll.visible = true
 	_empty.visible = false
 	var w := maxf(120.0, _scroll.size.x - 10.0)
-	_page_cols = clampi(roundi(w / 150.0), 1, 8)
+	_page_cols = page_columns if page_columns > 0 else clampi(roundi(w / 150.0), 1, 8)
 	var cw := floorf((w - PAGE_GAP * (_page_cols - 1)) / _page_cols)
 	var ratio := 1.414
 	if not _pages.is_empty():
 		var r: Rect2 = (_pages[0] as NoteImage).rect
 		ratio = clampf(r.size.y / maxf(1.0, r.size.x), 0.4, 2.2)
-	_page_cell = Vector2(cw, roundf(cw * ratio) + 22.0)
+	_page_cell = Vector2(cw, roundf(cw * ratio) + 26.0)
 	_list.custom_minimum_size.y = ceilf(float(_pages.size()) / _page_cols) * (_page_cell.y + PAGE_GAP)
 	_list.queue_redraw()
 	_request_pages.call_deferred()
@@ -1276,24 +1389,356 @@ func _page_range() -> Vector2i:
 	return Vector2i(a, mini(b, _pages.size()))
 
 
+func _page_pos(i: int) -> Vector2:
+	return Vector2((i % _page_cols) * (_page_cell.x + PAGE_GAP), (i / _page_cols) * (_page_cell.y + PAGE_GAP))
+
+
 func _draw_pages() -> void:
 	var font := _list.get_theme_font("font", "Label")
 	var rg := _page_range()
 	for i in range(rg.x, rg.y):
-		var img: NoteImage = _pages[i]
-		var o := Vector2((i % _page_cols) * (_page_cell.x + PAGE_GAP), (i / _page_cols) * (_page_cell.y + PAGE_GAP))
-		var pr := Rect2(o, _page_cell - Vector2(0, 22)).grow(-3.0)
-		_list.draw_rect(pr, Color(0.97, 0.97, 0.97))
-		var tex: Texture2D = img.pdf_thumb if img.pdf_thumb != null else _page_tex.get(img.pdf_page_index)
-		if tex != null:
-			var ts := tex.get_size()
-			var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
-			_list.draw_texture_rect(tex, Rect2(pr.get_center() - ts * k * 0.5, ts * k), false)
-		var cur := i == _current
-		_list.draw_rect(pr.grow(1.5), _acc() if cur else Color(_txt(), 0.4 if i == _hover else 0.18), false, 3.0 if cur else 1.0, true)
-		var t := str(img.pdf_page_index + 1)
-		var tw := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12)).x
-		_list.draw_string(font, Vector2(o.x + (_page_cell.x - tw) * 0.5, o.y + _page_cell.y - 6.0).round(), t, HORIZONTAL_ALIGNMENT_LEFT, -1, UiIcons.whole_text(12), Color(_txt(), 1.0 if cur else 0.6))
+		_draw_page(i, _page_from.get(_pages[i], _page_pos(i)), font, 0.35 if _pages[i] in _page_drag else 1.0)
+	if _page_drag.is_empty():
+		return
+	# A line where the pages would go
+	if _page_at >= 0:
+		var g := PAGE_GAP * 0.5
+		var ends := _page_at > 0 and (_page_at >= _pages.size() or _page_at % _page_cols == 0 and _page_row_of_drop() < _page_at / _page_cols)
+		var o := _page_pos(_page_at - 1 if ends else _page_at)
+		if _page_cols == 1:
+			var y := maxf(2.0, o.y - g if not ends else o.y + _page_cell.y + g)
+			_list.draw_style_box(_box(_acc()), Rect2(o.x, y - 2.0, _page_cell.x, 4.0))
+		else:
+			var x := clampf(o.x - g if not ends else o.x + _page_cell.x + g, 2.0, _list.size.x - 2.0)
+			_list.draw_style_box(_box(_acc()), Rect2(x - 2.0, o.y, 4.0, _page_cell.y - 26.0))
+	# and the pages at the finger
+	var small := minf(1.0, 110.0 / _page_cell.x)
+	var sz := (_page_cell - Vector2(0, 26)) * small
+	var at := _drag_pos - _list.global_position - sz * 0.5
+	for k in range(mini(_page_drag.size(), 3) - 1, -1, -1):
+		var r := Rect2(at + Vector2(k, k) * 6.0, sz)
+		_list.draw_rect(r.grow(3.0), Color(0, 0, 0, 0.18))
+		_list.draw_rect(r, Color(0.97, 0.97, 0.97))
+		_draw_thumb(_page_drag[k], r)
+		_list.draw_rect(r, _acc(), false, 2.0, true)
+	if _page_drag.size() > 1:
+		var t := str(_page_drag.size())
+		var c := at + Vector2(sz.x, 0)
+		_list.draw_circle(c, 13.0, _acc(), true, -1.0, true)
+		var fs := UiIcons.whole_text(13)
+		var tw := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		_list.draw_string(font, c + Vector2(-tw * 0.5, _mid(font, fs)), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, _on_acc())
+
+
+func _on_acc() -> Color:
+	return Color.BLACK if _acc().get_luminance() > 0.45 else Color.WHITE
+
+
+func _draw_thumb(img: NoteImage, pr: Rect2, a := 1.0) -> void:
+	var tex: Texture2D = img.pdf_thumb if img.pdf_thumb != null else _page_tex.get(_page_key(img))
+	if tex == null and not img.is_pdf_page:
+		tex = img.texture
+	if tex != null:
+		var ts := tex.get_size()
+		var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
+		_list.draw_texture_rect(tex, Rect2(pr.get_center() - ts * k * 0.5, ts * k), false, Color(1, 1, 1, a))
+
+
+func _draw_page(i: int, o: Vector2, font: Font, a: float) -> void:
+	var img := _pages[i]
+	var pr := Rect2(o, _page_cell - Vector2(0, 26)).grow(-3.0)
+	_list.draw_rect(pr, Color(0.97, 0.97, 0.97, a))
+	_draw_thumb(img, pr, a)
+	var cur := i == _current
+	var on := _picked.has(img)
+	if on:
+		_list.draw_rect(pr, Color(_acc(), 0.14 * a))
+	var lit := on or cur and not _picking
+	_list.draw_rect(pr.grow(1.5), Color(_acc(), a) if lit else Color(_txt(), (0.4 if i == _hover else 0.18) * a), false, 3.0 if lit else 1.0, true)
+	if _picking:
+		var c := pr.position + Vector2(17, 17)
+		_list.draw_circle(c, 11.0, _acc() if on else Color(0, 0, 0, 0.28), true, -1.0, true)
+		_list.draw_circle(c, 11.0, _on_acc() if on else Color(1, 1, 1, 0.9), false, 1.6, true)
+		if on:
+			_list.draw_polyline([c + Vector2(-4.5, 0.2), c + Vector2(-1.3, 3.6), c + Vector2(4.8, -3.4)], _on_acc(), 2.2, true)
+	var fs := UiIcons.whole_text(12)
+	var t := str(i + 1)
+	var tw := font.get_string_size(t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+	var ty := o.y + _page_cell.y - 13.0
+	_list.draw_string(font, Vector2(o.x + (_page_cell.x - tw) * 0.5, ty + _mid(font, fs)).round(), t, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(_txt(), (1.0 if cur else 0.6) * a))
+	if not _picking:
+		var dots := UiIcons.get_icon("more_horizontal", 17.0)
+		_list.draw_texture(dots, Vector2(o.x + _page_cell.x - 25.0, ty - dots.get_height() * 0.5).round(), Color(1, 1, 1, 0.85 if i == _hover else 0.45))
+
+
+static func _page_key(img: NoteImage) -> String:
+	return "%d|%s" % [img.pdf_page_index, img.pdf_global_path]
+
+
+# ---------------------------------------------------------------- Selecting and moving pages
+
+func _show_page_foot() -> void:
+	_page_foot.visible = tab == TAB_PAGES and not _picking
+	_pick_foot.visible = tab == TAB_PAGES and _picking
+	for i in range(1, _pick_foot.get_child_count() - 1):
+		var b: Button = _pick_foot.get_child(i)
+		b.disabled = _picked.is_empty()
+		b.modulate.a = 0.4 if b.disabled else 1.0
+
+
+func _set_picking(on: bool) -> void:
+	if not on:
+		_picked.clear()
+	if _picking == on:
+		return
+	_picking = on
+	_show_page_foot()
+	if tab == TAB_PAGES:
+		_count_pages()
+	_list.queue_redraw()
+
+
+func _picked_list() -> Array[NoteImage]:
+	var out: Array[NoteImage] = []
+	for img in _pages:
+		if _picked.has(img):
+			out.append(img)
+	return out
+
+
+var _last_pick := -1
+
+
+func _pick(i: int, on: bool) -> void:
+	if on:
+		_picked[_pages[i]] = true
+	else:
+		_picked.erase(_pages[i])
+
+
+func _tap_page(i: int) -> void:
+	if _press_zone == "more" and not _picking:
+		_open_page_menu(i, Rect2(_list.global_position + _page_pos(i) + _page_cell - Vector2(36, 26), Vector2(30, 24)))
+		return
+	var ctrl := Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)
+	var shift := Input.is_key_pressed(KEY_SHIFT)
+	if not _picking and not ctrl and not shift:
+		canvas.jump_to_page(_pages[i])
+		jumped.emit()
+		return
+	if shift:
+		var from := _last_pick if _last_pick >= 0 and _last_pick < _pages.size() else maxi(0, _current)
+		for k in range(mini(from, i), maxi(from, i) + 1):
+			_pick(k, true)
+	else:
+		_pick(i, not _picked.has(_pages[i]))
+	_last_pick = i
+	_set_picking(true)
+	_show_page_foot()
+	_count_pages()
+	_list.queue_redraw()
+
+
+func _begin_page_drag() -> void:
+	_hold.stop()
+	var img := _pages[_press_row]
+	_page_drag = _picked_list()
+	if not _picked.has(img):
+		_page_drag.assign([img])
+	_drag_pos = _press_pos
+	_page_at = -1
+	set_process(true)
+	_list.queue_redraw()
+
+
+func _page_row_of_drop() -> int:
+	return clampi(int((_drag_pos.y - _list.global_position.y) / (_page_cell.y + PAGE_GAP)), 0, maxi(0, ceili(float(_pages.size()) / _page_cols) - 1))
+
+
+func _update_page_drop() -> void:
+	var p := _drag_pos - _list.global_position
+	if _drag_pos.distance_to(_press_pos) < 8.0:
+		_page_at = -1
+	elif _page_cols == 1:
+		_page_at = clampi(roundi(p.y / (_page_cell.y + PAGE_GAP)), 0, _pages.size())
+	else:
+		_page_at = clampi(_page_row_of_drop() * _page_cols + clampi(roundi(p.x / (_page_cell.x + PAGE_GAP)), 0, _page_cols), 0, _pages.size())
+	_list.queue_redraw()
+
+
+func _drop_pages() -> void:
+	var what := _page_drag
+	var at := _page_at
+	var row := _press_row
+	_page_drag = []
+	_press_row = -1
+	_list.queue_redraw()
+	if at < 0:
+		if row >= 0 and row < _pages.size():
+			_open_page_menu(row, Rect2(_press_pos, Vector2.ZERO))       # held without moving
+		return
+	var to := at
+	for i in at:
+		if _pages[i] in what:
+			to -= 1
+	var rest: Array[NoteImage] = []
+	rest.assign(_pages.filter(func(p: NoteImage) -> bool: return not p in what))
+	var next := rest.slice(0, to)
+	next.append_array(what)
+	next.append_array(rest.slice(to))
+	if next == _pages:
+		return
+	if PageOrder.put(canvas, what, to):
+		refresh()
+		_said("Moved" if what.size() == 1 else "%d pages moved" % what.size())
+
+
+func _said(what: String) -> void:
+	if assist == null or canvas.undo_stack.is_empty():
+		return
+	var c := canvas
+	var step: Dictionary = c.undo_stack[-1]
+	assist.notify_user(what, "Undo", func():
+		if is_instance_valid(c) and not c.undo_stack.is_empty() and is_same(c.undo_stack[-1], step):
+			c.undo()
+	)
+
+
+func _open_page_menu(i: int, anchor: Rect2) -> void:
+	var what := _picked_list()
+	if not _picked.has(_pages[i]):
+		what.assign([_pages[i]])
+	var items: Array = []
+	if not _picking:
+		items.append(["pick", "check", "Select"])
+	items.append(["copy", "copy", "Copy"])
+	if what.size() < _pages.size():
+		items.append(["cut", "scissors", "Cut"])
+	if not PageOrder.held.is_empty():
+		items.append(["paste", "paste", _paste_name() + " After"])
+	items.append(["dup", "drag_duplicate", "Duplicate"])
+	items.append([])
+	if i == 0:
+		items.append(["before", "plus", "Add Page Before..."])
+	items.append(["after", "plus", "Add Page After..."])
+	items.append(["export", "share", "Export..."])
+	if what.size() < _pages.size():
+		items.append([])
+		items.append(["!del", "trash", "Delete"])
+	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, [], "", "Page %d" % (i + 1) if what.size() == 1 else "%d Pages" % what.size())
+	s.chosen.connect(func(id: String):
+		if i >= _pages.size():
+			return
+		match id:
+			"pick":
+				_pick(i, true)
+				_last_pick = i
+				_set_picking(true)
+				_show_page_foot()
+				_count_pages()
+			"paste": _paste_pages(i + 1)
+			"before": _ask_sheet(i, anchor)
+			"after": _ask_sheet(i + 1, anchor)
+			_: _pages_do(id, what)
+	)
+
+
+func _pages_do(id: String, what: Array[NoteImage]) -> void:
+	if id == "all":
+		var all := _picked.size() == _pages.size()
+		_picked.clear()
+		if not all:
+			for img in _pages:
+				_picked[img] = true
+		_show_page_foot()
+		_count_pages()
+		_list.queue_redraw()
+		return
+	if what.is_empty():
+		return
+	var n := "" if what.size() == 1 else "%d pages " % what.size()
+	match id:
+		"copy":
+			PageOrder.copy(canvas, what)
+			_set_picking(false)
+			if assist != null:
+				assist.notify_user("Page copied" if n == "" else n + "copied")
+		"cut", "del":
+			if what.size() >= _pages.size():
+				if assist != null:
+					assist.notify_user("One page has to stay")
+				return
+			if id == "cut":
+				PageOrder.copy(canvas, what)
+			if PageOrder.remove(canvas, what):
+				_set_picking(false)
+				refresh()
+				_said("Page deleted" if n == "" and id == "del" else n + "deleted" if id == "del" else "Page cut" if n == "" else n + "cut")
+		"dup":
+			var got := PageOrder.duplicate_pages(canvas, what)
+			_set_picking(false)
+			refresh()
+			_reveal_page(got)
+			_said("Page duplicated" if n == "" else n + "duplicated")
+		"export":
+			export_pages.emit(what)
+			_set_picking(false)
+
+
+func _paste_name() -> String:
+	return "Paste Page" if PageOrder.held.size() == 1 else "Paste %d Pages" % PageOrder.held.size()
+
+
+func _paste_pages(at: int) -> void:
+	var got := PageOrder.paste(canvas, at)
+	refresh()
+	_reveal_page(got)
+	if not got.is_empty():
+		_said("Page pasted" if got.size() == 1 else "%d pages pasted" % got.size())
+
+
+func _ask_sheet(at: int, anchor: Rect2) -> void:
+	var items: Array = []
+	for e: Array in PageOrder.PAPERS:
+		items.append([e[0], {"blank": "shape_rect", "lined": "list", "grid": "grid_large", "dots": "grip"}[e[0]], e[1]])
+	if not PageOrder.held.is_empty():
+		items.append_array([[], ["paste", "paste", _paste_name()]])
+	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, [], "", "Add Page")
+	s.chosen.connect(func(id: String):
+		if id == "paste":
+			_paste_pages(at)
+			return
+		var img := PageOrder.add_sheet(canvas, at, id)
+		if img == null:
+			return
+		refresh()
+		canvas.jump_to_page(img)
+		_reveal_page([img] as Array[NoteImage])
+	)
+
+
+func _reveal_page(list: Array[NoteImage]) -> void:
+	if list.is_empty():
+		return
+	var i := _pages.find(list[0])
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var y := _page_pos(maxi(0, i)).y
+	if y < _scroll.scroll_vertical or y + _page_cell.y > _scroll.scroll_vertical + _scroll.size.y:
+		_scroll.scroll_vertical = roundi(y - (_scroll.size.y - _page_cell.y) * 0.4)
+
+
+func _ask_columns(anchor: Rect2) -> void:
+	var items: Array = []
+	for e: Array in [[1, "One Column"], [2, "Two Columns"], [3, "Three Columns"], [4, "Four Columns"], [0, "Automatic"]]:
+		items.append([str(e[0]), "check" if e[0] == page_columns else "blank", e[1]])
+	var s := PopupSheet.open(get_parent_control(), anchor, pal, items)
+	s.chosen.connect(func(id: String):
+		page_columns = int(id)
+		page_columns_changed.emit(page_columns)
+		_layout(false)
+		reveal_current()
+	)
 
 
 # Missing thumbnails come from the disk cache or are drawn in the background, two at a time.
@@ -1304,16 +1749,17 @@ func _request_pages() -> void:
 	for i in range(rg.x, rg.y):
 		if _page_jobs.size() >= 2:
 			break
-		var img: NoteImage = _pages[i]
+		var img := _pages[i]
 		var pi := img.pdf_page_index
-		if img.pdf_thumb != null or _page_tex.has(pi) or _page_jobs.has(pi) or img.pdf_global_path == "":
+		var key := _page_key(img)
+		if img.pdf_thumb != null or _page_tex.has(key) or _page_jobs.has(key) or img.pdf_global_path == "":
 			continue
 		var path := img.pdf_global_path
 		var owner_id := canvas.get_instance_id()
-		_page_jobs[pi] = WorkerThreadPool.add_task(func():
+		_page_jobs[key] = WorkerThreadPool.add_task(func():
 			var im := PDFImporter.load_or_render_thumb_image(path, pi)
 			_page_mutex.lock()
-			_page_done.append([owner_id, pi, im])
+			_page_done.append([owner_id, key, im])
 			_page_mutex.unlock()
 		)
 	if not _page_jobs.is_empty():

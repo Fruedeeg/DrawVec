@@ -77,7 +77,7 @@ func warm() -> void:
 	)
 	if not _jobs.is_empty():
 		return
-	var view := Rect2(c.origin, c.size / maxf(c.zoom, 0.01))
+	var view := Rect2(c.origin, c.view_px / maxf(c.zoom, 0.01))
 	var todo: Array = []
 	for img: NoteImage in pages():
 		if _readable(img) and img.rect.intersects(view) and not PDFText.known(img.pdf_global_path, img.pdf_page_index):
@@ -453,7 +453,7 @@ func _at_edge() -> void:
 		_let_go()
 		return
 	var top := 70.0
-	var by := minf(0.0, _at.y - top) + maxf(0.0, _at.y - (c.size.y - 50.0))
+	var by := minf(0.0, _at.y - top) + maxf(0.0, _at.y - (c.view_px.y - 50.0))
 	if absf(by) < 1.0:
 		return
 	c.origin.y += clampf(by, -60.0, 60.0) * 9.0 * c.get_process_delta_time() / maxf(c.zoom, 0.01)
@@ -606,6 +606,7 @@ func place_bar() -> void:
 	for r in rects():
 		var s := Rect2(c.to_screen(r.position), r.size * c.zoom)
 		box = s if not box.has_area() else box.merge(s)
+	box = c.glass_rect(box)
 	_bar.visible = box.intersects(Rect2(Vector2.ZERO, c.size))
 	var m := _bar.get_combined_minimum_size()
 	if _bar.size != m:
@@ -947,7 +948,7 @@ func _along(pts: PackedVector2Array) -> Array:
 # ---------------------------------------------------------------- Drawing
 
 func draw(on_what: CanvasItem) -> void:
-	var view := Rect2(Vector2.ZERO, c.size)
+	var view := Rect2(Vector2.ZERO, c.view_px)
 	for i in hits.size():
 		var h: Array = hits[i]
 		for r: Rect2 in h[1]:

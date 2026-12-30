@@ -36,6 +36,7 @@ static func open(canvas: Control, what: NoteImage) -> void:
 	var size_all := what.rect.size / what.crop.size
 	v._keep = Rect2(-what.rect.size * 0.5, what.rect.size)
 	v._all = Rect2(v._keep.position - what.crop.position * size_all, size_all)
+	canvas.straighten()
 	canvas.add_child(v)
 
 

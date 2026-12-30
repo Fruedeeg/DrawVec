@@ -463,8 +463,8 @@ func refresh(moving := false) -> void:
 	scale = Vector2.ONE
 	position = Vector2(c.ink_shown.position.x, 0.0)
 	_stale = false
-	var logical := Vector2i(c.size.max(Vector2.ONE).round())
-	var phys: Vector2i = c._get_physical_canvas_size(c.size.max(Vector2.ONE))
+	var logical := Vector2i(c.view_px.max(Vector2.ONE).round())
+	var phys: Vector2i = c._get_physical_canvas_size(c.view_px.max(Vector2.ONE))
 	var shown_n := 0
 	for g: Dictionary in groups:
 		shown_n += int(g["shown"])
@@ -548,7 +548,7 @@ func _carry() -> bool:
 		if g["shown"]:
 			work += g["entries"].size()
 	var full: bool = work > 500 or _draw_usec > 5000.0 or c._carries_ink()
-	var gone := absf(at.x) / c.size.x + absf(at.y) / c.size.y + absf(k - 1.0)
+	var gone: float = absf(at.x) / c.view_px.x + absf(at.y) / c.view_px.y + absf(k - 1.0)
 	if not full or c.move_mode == 0 or Time.get_ticks_msec() - _drawn_msec > (110 if gone > 0.12 else 400) or k < 0.5 or k > 2.0 or gone > 0.8:
 		return false
 	scale = Vector2(k, k)
@@ -750,4 +750,4 @@ func sync_live() -> void:
 	# being moved is held above everything.
 	var above: bool = c.live_ink_shown.get_index() > get_index()
 	if above == drawn:
-		c.move_child(self, c.live_ink_shown.get_index() if drawn else c.ink_shown.get_index() + 1)
+		get_parent().move_child(self, c.live_ink_shown.get_index() if drawn else c.ink_shown.get_index() + 1)

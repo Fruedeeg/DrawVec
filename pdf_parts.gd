@@ -80,6 +80,8 @@ static func drop(path: String) -> void:
 ## Removes copies that were left behind. mine: also those of this app, when it closes
 static func tidy(mine := false) -> void:
 	var dir := OS.get_user_data_dir().path_join(".pdf_parts")
+	if not DirAccess.dir_exists_absolute(dir):
+		return
 	for f in DirAccess.get_files_at(dir):
 		if mine or f.get_basename().get_slice("_", 0) != str(OS.get_process_id()):
 			DirAccess.remove_absolute(dir.path_join(f))

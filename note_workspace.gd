@@ -417,22 +417,20 @@ const PenLooks := preload("res://pen_looks.gd")
 const PenTrail := preload("res://pen_trail.gd")
 const UiSounds := preload("res://ui_sounds.gd")
 const UI_THEME_IDS := ["midnight", "eink", "nord", "aurora", "matcha", "brutalist",
-	"nouveau", "klimt", "vangogh", "mondrian", "kusama", "hilma", "ukiyoe", "hopper", "moebius",
-	"paper", "edition", "blueprint", "comic", "poster", "grimoire", "clockwork", "cosmos", "zine",
-	"story", "candy", "aero",
-	"office", "cutting", "future", "matrix", "cassette", "cyberpunk", "outrun", "radar", "abyss",
+	"ukiyoe", "hilma", "moebius", "poster", "blueprint",
+	"office", "matrix", "future", "cassette", "cyberpunk", "outrun",
 	"sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]
 ## How the settings sort them
 const UI_THEME_GROUPS := [
 	["", ["midnight", "eink", "nord", "aurora", "matcha", "brutalist"]],
-	["Master Artists", ["nouveau", "klimt", "vangogh", "mondrian", "kusama", "hilma", "ukiyoe", "hopper", "moebius"]],
-	["Paper and Print", ["paper", "edition", "blueprint", "comic", "poster", "grimoire", "clockwork", "cosmos", "zine"]],
-	["Playful and Glossy", ["story", "candy", "aero"]],
-	["Worlds and Machines", ["office", "cutting", "future", "matrix", "cassette", "cyberpunk", "outrun", "radar", "abyss"]],
+	["Art and Print", ["ukiyoe", "hilma", "moebius", "poster", "blueprint"]],
+	["Worlds and Machines", ["office", "matrix", "future", "cassette", "cyberpunk", "outrun"]],
 	["Pixel", ["sprite", "pocket", "arcade", "blocks", "cafe", "deck", "terminal", "desktop", "retro_8bitdo", "pixel_cute"]]
 ]
 ## Themes and fonts that are no longer there, and what comes closest
-const GONE_THEMES := {"clay": "candy", "report": "paper", "board": "midnight", "hangar": "future"}
+const GONE_THEMES := {"clay": "aurora", "report": "eink", "board": "midnight", "hangar": "future", "paper": "ukiyoe", "edition": "eink", "comic": "poster", "story": "pixel_cute", "candy": "aurora", "cutting": "office",
+	"grimoire": "hilma", "abyss": "nord", "nouveau": "hilma", "radar": "terminal", "aero": "aurora", "clockwork": "cassette", "cosmos": "midnight", "zine": "brutalist", "klimt": "hilma", "vangogh": "moebius", "mondrian": "poster",
+	"kusama": "aurora", "hopper": "moebius"}
 const GONE_FONTS := {"galmuri9": "galmuri11", "pixel": "departure", "jersey15": "jersey", "geist_pixel": "geist_mono"}
 const UI_THEME_DEFS := {
 	"midnight": {
@@ -495,37 +493,6 @@ const UI_THEME_DEFS := {
 		"sidebar_bg": Color(0.96, 0.945, 0.91, 1.0),
 		"panel_bg": Color(0.94, 0.925, 0.89, 1.0),
 		"card_bg": Color(0.99, 0.98, 0.96, 1.0)
-	},
-	"cassette": {
-		"name": "Cassette Futurism",
-		"bar": "cassette",
-		"tab_style": "folder",
-		"is_light": true,
-		"whimsy": "cassette",
-		"default_icon_set": "lucide",
-		"default_font": "mono",
-		"icon_hex": "#1e1c18",
-		"hud_radius": 2,
-		"btn_radius": 2,
-		"tab_radius": 2,
-		"border_w": 2,
-		"shadow_size": 2,
-		"shadow_offset": Vector2(2, 2),
-		"shadow_color": Color(0.14, 0.13, 0.10, 0.35),
-		"hud_bg": Color(0.905, 0.878, 0.822, 0.99),
-		"docked_bg": Color(0.885, 0.858, 0.798, 1.0),
-		"tab_bg": Color(0.835, 0.805, 0.742, 1.0),
-		"tab_active_bg": Color(0.955, 0.935, 0.892, 1.0),
-		"tab_inactive_bg": Color(0.81, 0.78, 0.718, 0.96),
-		"btn_bg": Color(0.935, 0.912, 0.865, 1.0),
-		"btn_hover": Color(0.96, 0.83, 0.72, 1.0),
-		"accent": Color(0.91, 0.35, 0.05, 1.0),
-		"border": Color(0.20, 0.185, 0.155, 0.88),
-		"text": Color(0.12, 0.11, 0.095, 1.0),
-		"browser_bg": Color(0.855, 0.828, 0.77, 1.0),
-		"sidebar_bg": Color(0.90, 0.875, 0.82, 1.0),
-		"panel_bg": Color(0.88, 0.855, 0.80, 1.0),
-		"card_bg": Color(0.95, 0.93, 0.885, 1.0)
 	},
 	"retro_8bitdo": {
 		"name": "8-Bit Console",
@@ -752,25 +719,6 @@ const UI_THEME_VARIANT_OVERRIDES := {
 		"sidebar_bg": Color(0.10, 0.10, 0.11, 1.0),
 		"panel_bg": Color(0.085, 0.085, 0.095, 1.0),
 		"card_bg": Color(0.13, 0.13, 0.145, 1.0)
-	},
-	"cassette": {
-		"is_light": false,
-		"icon_hex": "#f0e6d2",
-		"shadow_color": Color(0.0, 0.0, 0.0, 0.65),
-		"hud_bg": Color(0.13, 0.122, 0.108, 0.99),
-		"docked_bg": Color(0.11, 0.104, 0.092, 1.0),
-		"tab_bg": Color(0.09, 0.084, 0.074, 1.0),
-		"tab_active_bg": Color(0.22, 0.20, 0.175, 1.0),
-		"tab_inactive_bg": Color(0.14, 0.13, 0.115, 0.96),
-		"btn_bg": Color(0.18, 0.168, 0.148, 1.0),
-		"btn_hover": Color(0.32, 0.21, 0.12, 1.0),
-		"accent": Color(0.98, 0.44, 0.12, 1.0),
-		"border": Color(0.76, 0.70, 0.58, 0.65),
-		"text": Color(0.94, 0.90, 0.82, 1.0),
-		"browser_bg": Color(0.095, 0.09, 0.08, 1.0),
-		"sidebar_bg": Color(0.13, 0.122, 0.108, 1.0),
-		"panel_bg": Color(0.115, 0.108, 0.095, 1.0),
-		"card_bg": Color(0.165, 0.155, 0.138, 1.0)
 	},
 	"retro_8bitdo": {
 		"is_light": false,
@@ -1434,6 +1382,8 @@ func _get_default_settings() -> Dictionary:
 		"ui_theme": "midnight",
 		"ui_dark_mode": true,
 		"theme_parts": {},
+		"theme_parts_v": 2,
+		"clean_mode": false,
 		"theme_alive": true,
 		"theme_palette": true,
 		"theme_seen": true,
@@ -1479,9 +1429,21 @@ func _get_default_settings() -> Dictionary:
 		"palm_rejection_ms": 400,
 		"touch_hold_menu_delay": 0.28,
 		"finger_draw_mode": (OS.get_name() in ["Android", "iOS"] or (OS.get_name() == "Web" and DisplayServer.is_touchscreen_available())),
+		"canvas_turn": false,
 		"gesture_tap2": "undo",
 		"gesture_tap3": "redo",
 		"gesture_tap4": "",
+		"gesture_tap5": "",
+		"gesture_drag3_h": "size",
+		"gesture_drag3_v": "",
+		"gesture_drag4_h": "",
+		"gesture_drag4_v": "",
+		"gesture_drag5_h": "",
+		"gesture_drag5_v": "",
+		"gesture_rest2": "",
+		"gesture_rest3": "",
+		"gesture_rest4": "",
+		"gesture_drag_gain": 1.0,
 		"gesture_double": "",
 		"pen_curves": {},
 		"gesture_hold": "menu",
@@ -2005,7 +1967,7 @@ func _follow_pen(delta: float) -> void:
 	var writes: bool = c.live != null or c.live_erasing
 	var moved := false
 	if writes:
-		var p: Vector2 = c.global_position + c.cursor_pos
+		var p: Vector2 = c.glass_global(c.cursor_pos)
 		if _pen_was != Vector2.INF:
 			var far := _pen_was.distance_to(p)
 			Stage.live["ink"] = float(Stage.live["ink"]) + minf(far, 400.0)
@@ -2021,7 +1983,7 @@ func _follow_pen(delta: float) -> void:
 		_sounds.writes(0.0)
 		moved = true
 	elif Stage.live_parts and c.cursor_inside and str(_get_active_theme_def().get("frame", "")) in ["scales", "sheet"]:
-		var p: Vector2 = c.global_position + c.cursor_pos - _stage.global_position
+		var p: Vector2 = c.glass_global(c.cursor_pos) - _stage.global_position
 		moved = p.distance_to(Stage.live.get("pen", Vector2.INF)) > 1.0
 		Stage.live["pen"] = p
 	if _origin_was != c.origin or _zoom_was != c.zoom:
@@ -2168,6 +2130,7 @@ static var GESTURE_ACTIONS := [
 	["switch_eraser", "Toggle Eraser"], ["switch_previous", "Previous Tool"], ["show_color_palette", "Colors"],
 	["select", "Lasso"], ["paste", "Paste"], ["sticker", "Stickers"], ["outline", "Outline"],
 	["tip_left", "Turn Tip Left"], ["tip_right", "Turn Tip Right"], ["layer_up", "Layer Above"], ["layer_down", "Layer Below"], ["layer_new", "New Layer"], ["layer_pick", "Find Layer by Tapping"],
+	["turn_reset", "Straighten the Page"], ["turn_left", "Turn Page Left"], ["turn_right", "Turn Page Right"], ["clean", "Clean Mode"],
 	["zoom_lock", "Lock Zoom"], ["finger", "Toggle Finger Drawing"], ["dark", "Toggle Dark Page"], ["zoom", "Zoom to 100%"]
 ] + ToolBox.listed(false)
 
@@ -2180,22 +2143,157 @@ func _run_gesture(action: String, c: InkCanvas, at: Vector2) -> void:
 			_sync_windows()
 		"gauged": _sync_windows()
 		"menu": c._show_page_menu(at)
+		"turn_reset": c.animate_turn(0.0)
+		"turn_left": c.animate_turn(snappedf(c.turned(), PI / 12.0) - PI / 12.0)
+		"turn_right": c.animate_turn(snappedf(c.turned(), PI / 12.0) + PI / 12.0)
+		"clean": set_clean(not is_clean())
 		"dark":
 			_apply_global_setting("dark_mode", not c.dark_mode)
 			workspace_settings["dark_mode"] = c.dark_mode
 			_sync_toolbar()
 		"quick_menu", "undo", "switch_eraser", "switch_previous", "show_color_palette":
-			_run_pencil_action(action, c.global_position + at)
+			_run_pencil_action(action, c.glass_global(at))
 		_:
 			if action.begins_with("tool:"):
 				toggle_tool_window(action.substr(5))
 			elif action.begins_with("set:"):
 				open_tool_settings(action.substr(4))
 			else:
-				_quick_at = c.global_position + at
+				_quick_at = c.glass_global(at)
 				_on_quick_action(action)
 
 
+const DragHud := preload("res://drag_hud.gd")
+var _drag_hud: DragHud
+var _drag_from := 0.0                    # the value a drag with several fingers began with
+var _drag_steps := 0
+## Pixels per step for what goes in steps
+const DRAG_STEPS := {"undo": 40.0, "color": 48.0, "preset": 56.0, "tip": 30.0, "layer": 56.0, "tab": 110.0, "page": 90.0}
+
+
+# Three or more fingers drag over the page. phase: 0 begins, 1 goes on, 2 ends. px: how far, right and up count up.
+func _on_finger_drag(c: InkCanvas, what: String, phase: int, px: float, lp: Vector2) -> void:
+	if _drag_hud == null:
+		_drag_hud = DragHud.new()
+		canvas_area.add_child(_drag_hud)
+	_drag_hud.pal = _get_active_theme_def()
+	canvas_area.move_child(_drag_hud, -1)
+	var at := c.global_position + lp - canvas_area.global_position
+	px *= clampf(float(workspace_settings.get("gesture_drag_gain", 1.0)), 0.2, 4.0)
+	if phase == 0:
+		if get_active_canvas() != c:
+			_activate_tab(canvases.find(c))
+		_hide_all_popups()
+		_drag_steps = 0
+	if DRAG_STEPS.has(what):
+		var n := int(px / float(DRAG_STEPS[what]))
+		while _drag_steps != n:
+			var way := signi(n - _drag_steps)
+			_drag_steps += way
+			_finger_step(c, what, way, at)
+			Motion.buzz(6)
+		if phase == 2:
+			_drag_hud.done()
+		return
+	match what:
+		"size":
+			var spec := _get_tool_size_spec(c)
+			if phase == 0:
+				_drag_from = maxf(_get_current_tool_size(c), maxf(float(spec["min"]), 0.4))
+			var v := clampf(_drag_from * exp(px * 0.006), float(spec["min"]), float(spec["max"]))
+			v = snappedf(v, float(spec["step"]))
+			if phase > 0 and not is_equal_approx(v, _get_current_tool_size(c)):
+				_popup_mode = ""
+				_on_tool_setting("_size", v)
+			var ring := -1.0
+			var ink := c._safe_color(c.highlighter_color_index if c._is_highlighter_tool() else c.color_index)
+			if c.current_tool == InkCanvas.Tool.ERASER:
+				ring = v * (c.zoom if Tuning.eraser_on_page > 0.5 else 1.0)
+				ink = Color(1, 1, 1, 0.35)
+			elif str(spec["label"]) != "Text":
+				ring = v * c.zoom * (1.0 if c.current_tool == InkCanvas.Tool.HULL_HIGHLIGHTER else 0.5)
+			if c._is_highlighter_tool():
+				ink.a = 0.5
+			_drag_hud.show_value(_format_size_num(v), at, ring, Color(_seen(ink), ink.a))
+		"opacity":
+			var marks := c._is_highlighter_tool()
+			var hull := c.current_tool == InkCanvas.Tool.HULL_HIGHLIGHTER
+			if not marks and c.current_tool != InkCanvas.Tool.PEN:
+				return
+			if phase == 0:
+				_drag_from = (c.hull_highlighter_opacity if hull else c.highlighter_opacity) if marks else InkBrush.value(c.pen_look, "opacity")
+			var v := clampf(snappedf(_drag_from + px * 0.0025, 0.02), 0.04, 1.0)
+			if phase > 0:
+				if marks:
+					_on_tool_setting("hull_highlighter_opacity" if hull else "highlighter_opacity", v)
+				else:
+					_on_tool_setting("pen_look", InkBrush.tidy(c.pen_look.merged({"opacity": v}, true)))
+			_drag_hud.show_value("%d%%" % roundi(v * 100.0), at, 26.0, Color(_seen(c._safe_color(c.highlighter_color_index if marks else c.color_index)), v))
+		"zoom":
+			if phase == 0:
+				_drag_from = c.zoom
+			c.zoom_to(_drag_from * exp(px * 0.005), c.to_view(lp))
+			_drag_hud.show_value("%d%%" % roundi(c.zoom * 100.0), at)
+		"scroll":
+			if phase == 0:
+				_drag_from = 0.0
+			c.pan_by_pixels(Vector2(0, (px - _drag_from) * 6.0))
+			_drag_from = px
+		"turn":
+			if phase == 0:
+				_drag_from = c.turned()
+			c.turn_to(_drag_from + deg_to_rad(px * 0.35), lp)
+			_drag_hud.show_value("%d°" % roundi(rad_to_deg(c.turned())), at)
+	if phase == 2:
+		_drag_hud.done()
+		_sync_toolbar()
+
+
+func _finger_step(c: InkCanvas, what: String, way: int, at: Vector2) -> void:
+	match what:
+		"undo":
+			if way > 0:
+				c.redo()
+			else:
+				c.undo()
+			_drag_hud.show_value("Redo" if way > 0 else "Undo", at)
+		"color":
+			if palette_colors.is_empty():
+				return
+			c.set_active_color_index(posmod(c.get_active_color_index() + way, palette_colors.size()))
+			_sync_toolbar()
+			_drag_hud.show_value("Color %d" % (c.get_active_color_index() + 1), at, 22.0, _seen(palette_colors[c.get_active_color_index()]))
+		"preset":
+			var all := _get_active_presets(c)
+			if all.is_empty():
+				return
+			var grp := _get_active_preset_group(c)
+			var i := clampi(int(_active_preset_indices.get(grp, 0)) + way, 0, all.size() - 1)
+			_active_preset_indices[grp] = i
+			_apply_size_preset(i)
+			_drag_hud.show_value("Size %s" % _format_size_num(all[i]), at)
+		"tip": _turn_tip(15.0 * way)
+		"layer":
+			c.step_layer(way)
+			_drag_hud.show_value(str(c.get_active_layer()["name"]), at)
+		"tab":
+			if canvases.size() > 1:
+				_activate_tab(posmod(canvases.find(c) + way, canvases.size()))
+				_drag_hud.show_value(get_active_canvas().current_note, at)
+		"page":
+			var st := c.get_pdf_page_stats()
+			if int(st["count"]) > 0:
+				# While the page still moves there, the next step counts from where it is going.
+				_drag_page = clampi((int(st["current"]) if Time.get_ticks_msec() - _drag_page_msec > 900 else _drag_page) + way, 1, int(st["count"]))
+				_drag_page_msec = Time.get_ticks_msec()
+				c.jump_to_pdf_page(_drag_page)
+				_drag_hud.show_value("%d / %d" % [_drag_page, st["count"]], at)
+			else:
+				c.animate_view_to(c.origin + Vector2(0, way * c.size.y * 0.8 / c.zoom), c.zoom)
+
+
+var _drag_page := 1
+var _drag_page_msec := 0
 var _quick_at := Vector2.ZERO            # where on the screen the last quick action was asked for
 const QuickMenu := preload("res://quick_menu.gd")
 var _quick_menu: QuickMenu
@@ -2360,12 +2458,12 @@ func _on_quick_action(id: String) -> void:
 	match id:
 		"undo": c.undo()
 		"redo": c.redo()
-		"paste": c.paste(c.to_world(_quick_at - c.global_position))
+		"paste": c.paste(c.to_world(c.from_global(_quick_at)))
 		"select_all":
 			c._set_tool(InkCanvas.Tool.LASSO_SELECT)
 			c.select_all_items()
 		"sticker": _on_sticker_button.call_deferred()
-		"image": _open_insert_image_dialog(c.to_world(_quick_at - c.global_position))
+		"image": _open_insert_image_dialog(c.to_world(c.from_global(_quick_at)))
 		"outline": btn_pdf_outline.pressed.emit.call_deferred()
 		"layers":
 			if btn_layers != null and btn_layers.visible:
@@ -2551,7 +2649,7 @@ func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Varian
 	var idx := canvases.find(target)
 	if idx != -1 and idx != active_tab_idx:
 		_activate_tab(idx)
-	var drop_world: Vector2 = target.to_world(gpos - target.global_position) if target.get_global_rect().has_point(gpos) else target.to_world(target.size * 0.5)
+	var drop_world: Vector2 = target.to_world(target.from_global(gpos)) if target.get_global_rect().has_point(gpos) else target.to_world(target.view_px * 0.5)
 	target.handle_dropped_entries(remaining, drop_world)
 
 
@@ -3206,6 +3304,11 @@ func _setup_assist() -> void:
 	_assist.panel_style = _make_hud_style(10, 12, 6)
 	_assist.zoom_shown = bool(workspace_settings.get("show_zoom", false))
 	canvas_area.add_child(_assist)
+	_assist.straighten_requested.connect(func():
+		var tc := get_active_canvas()
+		if tc != null:
+			tc.animate_turn(0.0)
+	)
 	_assist.zoom_reset_requested.connect(func():
 		var c := get_active_canvas()
 		if c != null:
@@ -3249,12 +3352,18 @@ func _connect_canvas_assist(c: InkCanvas) -> void:
 		if c == get_active_canvas():
 			_assist.set_off_content(off)
 	)
+	c.menu_edit_requested.connect(edit_page_menu)
 	c.gesture_requested.connect(func(a: String, lp: Vector2): _run_gesture(a, c, lp))
+	c.turned_changed.connect(func(a: float):
+		if c == get_active_canvas():
+			_assist.show_turn(a)
+	)
+	c.finger_dragged.connect(func(what: String, phase: int, px: float, lp: Vector2): _on_finger_drag(c, what, phase, px, lp))
 	c.pen_down.connect(_on_pen_down)
 	c.tool_done.connect(func(what: String) -> void:
 		if Tuning.now("back_" + what) > 0.5 and _prev_tool != c.current_tool:
 			_run_pencil_action.call_deferred("switch_previous", Vector2.ZERO))
-	c.quick_menu_requested.connect(func(lp: Vector2): _toggle_quick_menu(c.global_position + lp))
+	c.quick_menu_requested.connect(func(lp: Vector2): _toggle_quick_menu(c.glass_global(lp)))
 	c.shortcut_help_requested.connect(func(): _toggle_shortcut_sheet())
 	c.tab_step_requested.connect(func(dir: int):
 		if canvases.size() > 1:
@@ -3289,7 +3398,7 @@ func _toggle_shortcut_sheet() -> void:
 # Something chosen with the keyboard.
 func _on_shortcut_action(id: String, c: InkCanvas) -> void:
 	match id:
-		"last_tool": _run_pencil_action("switch_previous", c.global_position + c.cursor_pos)
+		"last_tool": _run_pencil_action("switch_previous", c.glass_global(c.cursor_pos))
 		"dark": _run_gesture("dark", c, c.cursor_pos)
 		_:
 			if id.begins_with("preset:"):
@@ -3297,7 +3406,7 @@ func _on_shortcut_action(id: String, c: InkCanvas) -> void:
 					_hide_all_popups()
 					_activate_tool_preset(id.substr(7))
 			else:
-				_quick_at = c.global_position + c.cursor_pos
+				_quick_at = c.glass_global(c.cursor_pos)
 				_on_quick_action(id)
 
 
@@ -3559,6 +3668,9 @@ func _setup_outline_panel() -> void:
 		workspace_settings["outline_popup_h"] = sz.y
 	)
 	pdf_outline_popup.text_size_changed.connect(_apply_outline_font_size)
+	pdf_outline_popup.page_columns = int(workspace_settings.get("outline_page_cols", 0))
+	pdf_outline_popup.page_columns_changed.connect(func(n: int): workspace_settings["outline_page_cols"] = n)
+	pdf_outline_popup.export_pages.connect(_open_export_pdf_file_dialog)
 	_style_lazy_popup(pdf_outline_popup)
 	pdf_outline_popup.apply_look(_get_active_theme_def(), int(workspace_settings.get("outline_font_size", 13)))
 
@@ -7241,7 +7353,9 @@ func _get_active_theme_def() -> Dictionary:
 	var decor := bool(workspace_settings.get("theme_decorations", true))
 	var own_tabs := bool(workspace_settings.get("theme_tabs", true))
 	var parts: Dictionary = theme_parts()
-	var key := "%s:%d:%s:%s:%s:%s:%d" % [tid, 1 if dark else 0, hex, decor, own_tabs, parts.hash(), Tuning.version]
+	var bare := is_clean()
+	decor = decor and not bare
+	var key := "%s:%d:%s:%s:%s:%s:%d:%s" % [tid, 1 if dark else 0, hex, decor, own_tabs, parts.hash(), Tuning.version, bare]
 	if _cached_theme_key != key or _cached_theme_def.is_empty():
 		_cached_theme_key = key
 		_cached_theme_def = UiThemes.with_accent(_theme_variant(tid, dark), hex)
@@ -7254,6 +7368,12 @@ func _get_active_theme_def() -> Dictionary:
 			_cached_theme_def.erase("tab_style")
 		_cached_theme_def = UiThemes.tuned(_cached_theme_def)
 		var look := Parts.of(tid, parts)
+		if bare:
+			# Colors, letters and icons of the theme, and nothing else
+			look = {"tabs": parts.get("tabs", "top")}
+			_cached_theme_def = _cached_theme_def.duplicate()
+			_cached_theme_def["whimsy"] = ""
+			_cached_theme_def["pattern"] = ""
 		if not decor:
 			for k in ["frame", "room", "round", "cut", "sky"]:
 				look.erase(k)
@@ -7270,6 +7390,39 @@ func _get_active_theme_def() -> Dictionary:
 func theme_parts() -> Dictionary:
 	var d: Variant = workspace_settings.get("theme_parts")
 	return d if d is Dictionary else {}
+
+
+## Nothing but the page and the tools: no frames, effects, pictures and moving things.
+func is_clean() -> bool:
+	return bool(workspace_settings.get("clean_mode", false))
+
+
+func set_clean(on: bool) -> void:
+	workspace_settings["clean_mode"] = on
+	_dock_for_theme(str(workspace_settings.get("ui_theme", "midnight")))
+	show_look()
+
+
+## Where the parts come from: "" from the theme in use, "none", a theme, or "mixed".
+func parts_from() -> String:
+	var d := theme_parts()
+	var fx := str(workspace_settings.get("page_effect", "theme"))
+	if d.is_empty() and fx == "theme":
+		return ""
+	for tid: String in ["none"] + UI_THEME_IDS:
+		if d == Parts.whole(tid) and fx == Parts.effect(tid):
+			return tid
+	return "mixed"
+
+
+## All parts at once, see parts_from().
+func take_parts(from: String) -> void:
+	if from == "mixed":
+		return
+	workspace_settings["theme_parts"] = {} if from == "" else Parts.whole(from)
+	workspace_settings["page_effect"] = "theme" if from == "" else Parts.effect(from)
+	_dock_for_theme(str(workspace_settings.get("ui_theme", "midnight")))
+	show_look()
 
 
 ## Takes a part from another theme, "none" for none, "" for that of the theme in use.
@@ -8336,9 +8489,11 @@ func _position_color_popup(anchor: Control) -> void:
 		return
 	var target_global := Rect2()
 	if c._is_editing_text() and c.text_editor != null:
-		target_global = c.text_editor.get_global_rect()
+		target_global = c.glass_rect(Rect2(c.text_editor.position, c.text_editor.size))
+		target_global.position += c.global_position
 	elif c._has_selection():
 		var sr := c._get_selection_screen_rect()
+		sr = c.glass_rect(sr)
 		target_global = Rect2(c.global_position + sr.position, sr.size)
 	if target_global.size.x <= 0.0 or target_global.size.y <= 0.0:
 		return
@@ -9485,6 +9640,9 @@ func _apply_global_setting(key: String, val) -> void:
 	for c in canvases:
 		if c == null:
 			continue
+		if c.fingers.KEYS.has(key):
+			c.fingers.chosen[key] = str(val)
+			continue
 		match key:
 			"use_pressure": c.use_pressure = bool(val)
 			"min_pressure_scale": c.min_pressure_scale = float(val)
@@ -9590,6 +9748,11 @@ func _apply_global_setting(key: String, val) -> void:
 			"gesture_tap2": c.tap2_action = str(val)
 			"gesture_tap3": c.tap3_action = str(val)
 			"gesture_tap4": c.tap4_action = str(val)
+			"gesture_tap5": c.tap5_action = str(val)
+			"canvas_turn":
+				c.can_turn = bool(val)
+				if not c.can_turn:
+					c.animate_turn(0.0)
 			"gesture_double": c.double_action = str(val)
 			"gesture_hold": c.hold_action = str(val)
 			"writing_hand": c.left_handed = str(val) == "left"
@@ -9701,6 +9864,10 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.tap2_action = str(s.get("gesture_tap2", "undo"))
 	c.tap3_action = str(s.get("gesture_tap3", "redo"))
 	c.tap4_action = str(s.get("gesture_tap4", ""))
+	c.tap5_action = str(s.get("gesture_tap5", ""))
+	c.can_turn = bool(s.get("canvas_turn", false))
+	for k: String in c.fingers.KEYS:
+		c.fingers.chosen[k] = str(s.get(k, c.fingers.KEYS[k]))
 	c.double_action = str(s.get("gesture_double", ""))
 	c.hold_action = str(s.get("gesture_hold", "menu"))
 	c.left_handed = str(s.get("writing_hand", "right")) == "left"
@@ -10187,13 +10354,7 @@ func _apply_theme_decorations_only() -> void:
 
 func _update_settings_decorations(whimsy: String) -> void:
 	if _settings_accent_bar != null:
-		if whimsy == "cassette":
-			_settings_accent_bar.custom_minimum_size = Vector2(0, 4)
-			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
-			_settings_accent_bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
-			_settings_accent_bar.visible = true
-		elif whimsy == "retro_8bitdo":
+		if whimsy == "retro_8bitdo":
 			_settings_accent_bar.custom_minimum_size = Vector2(0, 5)
 			_settings_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			_settings_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
@@ -10237,13 +10398,6 @@ func _update_settings_decorations(whimsy: String) -> void:
 			tr.texture = UiIcons.make_pixel_charm_icon("nes_controller", 36.0)
 			tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			tr.custom_minimum_size = Vector2(36, 18)
-			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			_settings_charm_box.add_child(tr)
-			_settings_charm_box.visible = true
-		elif whimsy == "cassette":
-			var tr := TextureRect.new()
-			tr.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 28.0)
-			tr.custom_minimum_size = Vector2(28, 18)
 			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			_settings_charm_box.add_child(tr)
 			_settings_charm_box.visible = true
@@ -10911,7 +11065,7 @@ func _rebuild_theme_canvas_badge(pal: Dictionary) -> void:
 	_theme_canvas_badge_box.add_child(row)
 
 	# Asked of the theme itself: without the other decorations, pal has no ruler.
-	if str(_theme_base(str(workspace_settings.get("ui_theme", "midnight"))).get("bar", "")) == "ruler":
+	if str(_theme_base(str(workspace_settings.get("ui_theme", "midnight"))).get("bar", "")) == "ruler" and not is_clean():
 		_theme_canvas_badge_box.remove_child(row)
 		row.queue_free()
 		_title_block = _make_title_block(pal)
@@ -10956,25 +11110,6 @@ func _rebuild_theme_canvas_badge(pal: Dictionary) -> void:
 			tr.custom_minimum_size = Vector2(18, 18)
 			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			row.add_child(tr)
-	elif whimsy == "cassette":
-		var tp := TextureRect.new()
-		tp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		tp.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 34.0)
-		tp.custom_minimum_size = Vector2(34, 20)
-		tp.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		row.add_child(tp)
-		var lb := Label.new()
-		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		lb.text = "C-90"
-		lb.add_theme_font_size_override("font_size", 11)
-		row.add_child(lb)
-		var bar := TextureRect.new()
-		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
-		bar.custom_minimum_size = Vector2(0, 4)
-		bar.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-		bar.stretch_mode = TextureRect.STRETCH_SCALE
-		_theme_canvas_badge_box.add_child(bar)
 	elif whimsy == "terminal":
 		var lb := Label.new()
 		lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -11607,7 +11742,7 @@ func set_theme_palette(on: bool) -> void:
 
 # Some themes have a place of their own for the toolbar. Afterwards it goes back to where it was.
 func _dock_for_theme(tid: String) -> void:
-	var want := str(Stage.of(tid).get("dock", "")) if not theme_parts().has("tabs") else ""
+	var want := str(Stage.of(tid).get("dock", "")) if not theme_parts().has("tabs") and not is_clean() else ""
 	var kept: Variant = workspace_settings.get("dock_before")
 	if want == "":
 		if kept is Dictionary:
@@ -11669,6 +11804,8 @@ func _place_tabs() -> void:
 		if tab_panel.get_parent() != _root_box:
 			_detach_node(tab_panel)
 			_root_box.add_child(tab_panel)
+		# While it floats it may lie below other things. Left like that, the sky would cover it.
+		tab_panel.z_index = 0
 		tab_panel.visible = true
 		_root_box.vertical = not side
 		_root_box.move_child(tab_panel, 0 if want in ["top", "left", "binder_left"] else 1)
@@ -11802,9 +11939,7 @@ func _layout_floating_tabs() -> void:
 	var pal := _get_active_theme_def()
 	var m := Stage.room(pal, _stage.size, float(workspace_settings.get("theme_frame", 1.0)))
 	if tabs_at == "corner_drawer":
-		var popup_up_d := settings_popup != null and settings_popup.visible
 		if _tab_drawer_bar != null and _tab_drawer_bar.visible:
-			_tab_drawer_bar.z_index = -1 if popup_up_d else 2
 			_tab_drawer_bar.reset_size()
 			var bw := _tab_drawer_bar.get_combined_minimum_size().x
 			_tab_drawer_bar.position = Vector2(m[0] + 10.0, maxf(8.0, m[1] + 6.0))
@@ -11834,10 +11969,9 @@ func _layout_floating_tabs() -> void:
 	elif tabs_at == "strip_ribbon":
 		tab_panel.position = Vector2((_stage.size.x - w) * 0.5, maxf(0.0, m[1] - 2.0))
 	tab_panel.size = Vector2(w, h)
-	var popup_up := settings_popup != null and settings_popup.visible
-	tab_panel.z_index = -1 if popup_up else 2
-	if not popup_up:
-		tab_panel.move_to_front()
+	# Above the page, below the settings
+	tab_panel.z_index = 2
+	tab_panel.move_to_front()
 
 
 func _bottom_safe_inset() -> float:
@@ -11982,7 +12116,7 @@ func _sync_page_effect() -> void:
 		kind = str(Stage.of(tid).get("fx", "")) if _cached_tier() > 0 else ""
 	var c := get_active_canvas()
 	var pal := _get_active_theme_def()
-	if PageEffects.paused or c == null:
+	if PageEffects.paused or c == null or is_clean():
 		kind = ""
 	if kind == "none":
 		kind = ""
@@ -12394,10 +12528,14 @@ func _open_export_pdf_popup() -> void:
 		export_pdf_popup.visible = true
 
 
-func _open_export_pdf_file_dialog() -> void:
+var _export_only: Array[NoteImage] = []   # just these pages of the note
+
+
+func _open_export_pdf_file_dialog(only: Array[NoteImage] = []) -> void:
 	var c := get_active_canvas()
 	if c == null:
 		return
+	_export_only = only.duplicate()
 	if export_pdf_dialog == null:
 		export_pdf_dialog = FileDialog.new()
 		export_pdf_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
@@ -12419,6 +12557,8 @@ func _open_export_pdf_file_dialog() -> void:
 		)
 		add_child(export_pdf_dialog)
 	var raw_name := (c.current_note if not c.current_note.is_empty() else "note")
+	if not only.is_empty():
+		raw_name += " Page %d" % c.page_no(only[0]) if only.size() == 1 else " Pages"
 	var safe_name := raw_name.replace("/", "_").replace("\\", "_").replace(":", "_") + ".pdf"
 	var default_name := safe_name
 	if OS.get_name() == "iOS":
@@ -14755,6 +14895,8 @@ func _activate_tab(idx: int) -> void:
 
 
 func _sync_assist_to_tab() -> void:
+	if _assist != null and get_active_canvas() != null:
+		_assist.show_turn(get_active_canvas().turned())
 	_sync_history_buttons()
 	var c := get_active_canvas()
 	_assist.set_off_content(c != null and c.is_off_content())
@@ -15592,9 +15734,9 @@ func _scroll_together() -> void:
 		if is_equal_approx(_scroll_pair[2], c.zoom):
 			o.origin += (c.origin - (_scroll_pair[1] as Vector2)) * c.zoom / o.zoom
 		else:
-			var mid := o.origin + o.size * 0.5 / o.zoom
+			var mid := o.origin + o.view_px * 0.5 / o.zoom
 			o.zoom = clampf(o.zoom * c.zoom / float(_scroll_pair[2]), Tuning.zoom_min, Tuning.zoom_max)
-			o.origin = mid - o.size * 0.5 / o.zoom
+			o.origin = mid - o.view_px * 0.5 / o.zoom
 		o._refresh_navigation()
 	_scroll_pair = [c, c.origin, c.zoom]
 
@@ -15874,11 +16016,58 @@ func _on_insert_requested(kind: String, at: Vector2) -> void:
 	match kind:
 		"image": _open_insert_image_dialog(at)
 		"sticker": _open_stamp_popup(at)
-		"edit_menu": open_settings_at("Touch", "What the Menu Offers")
 		_:
 			var c := get_active_canvas()
 			if c != null:
 				_run_gesture(kind, c, c.to_screen(at))
+
+
+## Changes the menu of the page right where it was.
+func edit_page_menu(where: Rect2) -> void:
+	var host := Control.new()
+	host.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	host.z_index = 120
+	var p := PanelContainer.new()
+	p.add_theme_stylebox_override("panel", preload("res://popup_sheet.gd").panel_box(_get_active_theme_def()))
+	host.add_child(p)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	v.custom_minimum_size.x = 330
+	p.add_child(v)
+	var head := HBoxContainer.new()
+	v.add_child(head)
+	var l := Label.new()
+	l.text = "Edit Menu"
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(l)
+	var ok := Button.new()
+	ok.text = "Done"
+	ok.focus_mode = Control.FOCUS_NONE
+	ok.custom_minimum_size = Vector2(72, 38 if UiIcons.touch_ui() else 32)
+	head.add_child(ok)
+	var sc := ScrollContainer.new()
+	sc.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	v.add_child(sc)
+	var rows := VBoxContainer.new()
+	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	rows.add_theme_constant_override("separation", 6)
+	sc.add_child(rows)
+	_settings_pages.menu_rows(rows)
+	add_child(host)
+	_fit_all(host)
+	var place := func():
+		sc.custom_minimum_size.y = minf(rows.get_combined_minimum_size().y, host.size.y - 120.0)
+		p.reset_size()
+		p.position = (where.position - host.global_position).clamp(Vector2(8, 8), (host.size - p.get_combined_minimum_size() - Vector2(8, 8)).max(Vector2(8, 8)))
+	rows.minimum_size_changed.connect(place, CONNECT_DEFERRED)
+	place.call_deferred()
+	ok.pressed.connect(host.queue_free)
+	host.gui_input.connect(func(ev: InputEvent):
+		if (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed:
+			host.queue_free()
+	)
+	Motion.set_origin(p, where.get_center())
+	Motion.pop_in(p)
 
 
 ## What touching and holding the page offers. Everything the quick menu knows can be in there.
@@ -16385,6 +16574,11 @@ func _load_workspace() -> void:
 			for k: String in ["pdf_deep_tiles_enabled", "pdf_max_zoom_scale"]:
 				workspace_settings[k] = _get_default_settings()[k]
 		var chosen := Parts.clean(workspace_settings.get("theme_parts"))
+		if int(st_in.get("theme_parts_v", 0)) < 2:
+			# The themes were redone. Everyone starts with what a theme brings, and parts chosen before would hide that.
+			chosen = {}
+			workspace_settings["page_effect"] = "theme"
+			workspace_settings["theme_parts_v"] = 2
 		if workspace_settings.get("theme_layout", true) == false:
 			chosen["frame"] = "none"
 			chosen["tabs"] = "top"
@@ -16689,8 +16883,15 @@ func _export_open_pdf(c: InkCanvas, path: String) -> Dictionary:
 	_busy_begin("Exporting PDF")
 	var opts := _get_export_pdf_options()
 	opts["tick"] = busy.tick
+	var only := _export_only.filter(func(p: NoteImage) -> bool: return p in c.images)
+	_export_only = []
+	if not only.is_empty():
+		opts["page_range"] = ""
+		opts["areas"] = only.map(func(p: NoteImage) -> Rect2: return c.margins.around(p.rect))
 	var res: Dictionary = await _get_pdf_exporter_script().export_canvas_to_pdf(c, path, opts)
 	busy.finish()
+	if not only.is_empty() and str(res.get("error", "")) != "cancelled":
+		_assist.notify_user("%d page%s exported" % [only.size(), "" if only.size() == 1 else "s"] if bool(res.get("ok", false)) else "Export failed")
 	return res
 
 
@@ -17853,7 +18054,7 @@ func _place_sticker(st: Dictionary, global_pos: Vector2) -> void:
 		for cv in canvases:
 			if cv.visible and cv.get_global_rect().has_point(global_pos):
 				c = cv
-	var at := c.get_viewport_center_world() if global_pos == Vector2.INF else c.to_world(global_pos - c.global_position)
+	var at := c.get_viewport_center_world() if global_pos == Vector2.INF else c.to_world(c.from_global(global_pos))
 	if global_pos == Vector2.INF and _sticker_at is Vector2:
 		at = _sticker_at
 	_hide_all_popups()

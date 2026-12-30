@@ -4554,13 +4554,7 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 		_forest_moss_bg.stretch_mode = TextureRect.STRETCH_SCALE if UiThemes.pattern_fills(pal) else TextureRect.STRETCH_TILE
 		_forest_moss_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	if _theme_accent_bar != null:
-		if whimsy == "cassette":
-			_theme_accent_bar.custom_minimum_size = Vector2(0, 5)
-			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
-			_theme_accent_bar.texture = UiIcons.make_pixel_charm_icon("cassette_rainbow", 120.0)
-			_theme_accent_bar.visible = true
-		elif whimsy == "retro_8bitdo":
+		if whimsy == "retro_8bitdo":
 			_theme_accent_bar.custom_minimum_size = Vector2(0, 6)
 			_theme_accent_bar.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			_theme_accent_bar.stretch_mode = TextureRect.STRETCH_SCALE
@@ -4650,13 +4644,6 @@ func apply_decorations_only(pal: Dictionary, show_decorations: bool = true) -> v
 			tr.texture = UiIcons.make_pixel_charm_icon("nes_controller", 40.0)
 			tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 			tr.custom_minimum_size = Vector2(40, 20)
-			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			_theme_charm_box.add_child(tr)
-			_theme_charm_box.visible = true
-		elif whimsy == "cassette":
-			var tr := TextureRect.new()
-			tr.texture = UiIcons.make_pixel_charm_icon("cassette_tape", 32.0)
-			tr.custom_minimum_size = Vector2(32, 20)
 			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			_theme_charm_box.add_child(tr)
 			_theme_charm_box.visible = true

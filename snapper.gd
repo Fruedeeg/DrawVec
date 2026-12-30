@@ -48,7 +48,7 @@ func gather(drag: int, skip := {}) -> void:
 	_y_to.clear()
 	_pts.clear()
 	_edges = []
-	var view := Rect2(c.origin, c.size / maxf(c.zoom, 0.01)).grow(20.0)
+	var view := Rect2(c.origin, c.view_px / maxf(c.zoom, 0.01)).grow(20.0)
 	var n := 0
 	if Tuning.snap_things > 0.5:
 		for it: Object in c.draw_order:

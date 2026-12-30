@@ -936,9 +936,6 @@ static func make_pixel_charm_icon(kind: String, size_px: float = 18.0) -> Textur
 			+ "<rect x=\"190\" y=\"4\" width=\"10\" height=\"4\" fill=\"#c97b3a\"/><rect x=\"188\" y=\"8\" width=\"14\" height=\"5\" fill=\"#a35c29\"/><rect x=\"194\" y=\"13\" width=\"2\" height=\"4\" fill=\"#5c3a21\"/>" \
 			+ "<rect x=\"214\" y=\"11\" width=\"6\" height=\"3\" fill=\"#d95b26\"/><rect x=\"212\" y=\"10\" width=\"3\" height=\"2\" fill=\"#d95b26\"/><rect x=\"219\" y=\"12\" width=\"3\" height=\"2\" fill=\"#fff3d6\"/><rect x=\"215\" y=\"14\" width=\"1\" height=\"3\" fill=\"#4a2f1d\"/><rect x=\"218\" y=\"14\" width=\"1\" height=\"3\" fill=\"#4a2f1d\"/>" \
 			+ "</svg>"
-	elif kind == "cassette_rainbow":
-		base_w = 120.0
-		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"5\" viewBox=\"0 0 120 5\"><rect x=\"0\" y=\"0\" width=\"24\" height=\"5\" fill=\"#e63946\"/><rect x=\"24\" y=\"0\" width=\"24\" height=\"5\" fill=\"#f77f00\"/><rect x=\"48\" y=\"0\" width=\"24\" height=\"5\" fill=\"#fcbf49\"/><rect x=\"72\" y=\"0\" width=\"24\" height=\"5\" fill=\"#2a9d8f\"/><rect x=\"96\" y=\"0\" width=\"24\" height=\"5\" fill=\"#264653\"/></svg>"
 	elif kind == "nes_stripe":
 		base_w = 120.0
 		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"6\" viewBox=\"0 0 120 6\"><rect x=\"0\" y=\"0\" width=\"120\" height=\"2\" fill=\"#26262a\"/><rect x=\"0\" y=\"2\" width=\"120\" height=\"3\" fill=\"#d92626\"/><rect x=\"0\" y=\"5\" width=\"120\" height=\"1\" fill=\"#26262a\"/></svg>"
@@ -951,16 +948,6 @@ static func make_pixel_charm_icon(kind: String, size_px: float = 18.0) -> Textur
 			+ "<rect x=\"18\" y=\"13\" width=\"4\" height=\"2\" fill=\"#8b8b94\"/><rect x=\"23\" y=\"13\" width=\"4\" height=\"2\" fill=\"#8b8b94\"/>" \
 			+ "<rect x=\"29\" y=\"9\" width=\"4\" height=\"4\" fill=\"#d92626\"/><rect x=\"35\" y=\"9\" width=\"4\" height=\"4\" fill=\"#d92626\"/>" \
 			+ "<rect x=\"19\" y=\"6\" width=\"2\" height=\"2\" fill=\"#ef4444\"/>" \
-			+ "</svg>"
-	elif kind == "cassette_tape":
-		base_w = 36.0
-		svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"36\" height=\"22\" viewBox=\"0 0 36 22\">" \
-			+ "<rect x=\"1\" y=\"1\" width=\"34\" height=\"20\" rx=\"2\" fill=\"#2c2a26\" stroke=\"#1a1917\" stroke-width=\"1.5\"/>" \
-			+ "<rect x=\"3\" y=\"3\" width=\"30\" height=\"9\" fill=\"#f3eee4\"/>" \
-			+ "<rect x=\"3\" y=\"3\" width=\"30\" height=\"2\" fill=\"#e63946\"/>" \
-			+ "<rect x=\"3\" y=\"5\" width=\"30\" height=\"2\" fill=\"#f77f00\"/>" \
-			+ "<rect x=\"9\" y=\"13\" width=\"18\" height=\"5\" rx=\"2\" fill=\"#45423c\"/>" \
-			+ "<circle cx=\"13\" cy=\"15.5\" r=\"2\" fill=\"#f3eee4\"/><circle cx=\"23\" cy=\"15.5\" r=\"2\" fill=\"#f3eee4\"/>" \
 			+ "</svg>"
 	elif kind == "matcha_cup":
 		base_w = 24.0

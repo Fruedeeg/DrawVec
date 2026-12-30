@@ -13,6 +13,9 @@ const TouchScroll := preload("res://touch_scroll.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const Tuning := preload("res://tuning.gd")
 
+var on_hold := Callable()                # called when the sheet itself is touched and held
+var _hold_at := Vector2.INF
+var _hold_no := 0
 var asks := false                       # deleting wants a second tap: notes and folders
 var _closing := false
 var _scroll: ScrollContainer
@@ -176,6 +179,15 @@ func _place() -> void:
 	position = p.clamp(Vector2(8, 8), (area - sz - Vector2(8, 8)).max(Vector2(8, 8)))
 
 
+func _on_held(no: int) -> void:
+	if no != _hold_no or _hold_at == Vector2.INF or _closing:
+		return
+	Motion.buzz(12)
+	var where := get_global_rect()
+	close()
+	on_hold.call(where)
+
+
 func close() -> void:
 	if _closing:
 		return
@@ -191,6 +203,16 @@ func _input(ev: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	var down: bool = (ev is InputEventMouseButton or ev is InputEventScreenTouch) and ev.pressed
+	if on_hold.is_valid() and not _closing:
+		if down and get_global_rect().has_point(ev.position):
+			if _hold_at == Vector2.INF:
+				_hold_at = ev.position
+				_hold_no += 1
+				get_tree().create_timer(0.45).timeout.connect(_on_held.bind(_hold_no))
+		elif (ev is InputEventMouseButton or ev is InputEventScreenTouch) and not ev.pressed:
+			_hold_at = Vector2.INF
+		elif (ev is InputEventMouseMotion or ev is InputEventScreenDrag) and _hold_at != Vector2.INF and ev.position.distance_to(_hold_at) > 12.0:
+			_hold_at = Vector2.INF
 	if down and not _closing and not get_global_rect().has_point(ev.position):
 		_closing = true
 		visible = false

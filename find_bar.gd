@@ -208,12 +208,12 @@ func _go() -> void:
 	var r: Rect2 = h[1][0] if not h[1].is_empty() else Rect2()
 	if h[0] is NoteImage:
 		r = c.text_pick._on_note(h[0], r)
-	var see := Rect2(c.origin, c.size / c.zoom).grow_individual(-20.0 / c.zoom, -130.0 / c.zoom, -20.0 / c.zoom, -60.0 / c.zoom)
+	var see := Rect2(c.origin, c.view_px / c.zoom).grow_individual(-20.0 / c.zoom, -130.0 / c.zoom, -20.0 / c.zoom, -60.0 / c.zoom)
 	if see.encloses(r):
 		return
 	var to: Vector2 = c.origin
 	if r.position.x < see.position.x or r.end.x > see.end.x:
-		to.x = r.get_center().x - c.size.x * 0.5 / c.zoom
+		to.x = r.get_center().x - c.view_px.x * 0.5 / c.zoom
 	if r.position.y < see.position.y or r.end.y > see.end.y:
-		to.y = r.get_center().y - c.size.y * 0.4 / c.zoom
+		to.y = r.get_center().y - c.view_px.y * 0.4 / c.zoom
 	c.animate_view_to(to, c.zoom)

@@ -45,13 +45,13 @@ func place(again := false) -> void:
 		if not on(k):
 			continue
 		if again or not at.has(k):
-			at[k] = c.to_world(c.size * Vector2(0.5, 0.62 if k == "ruler" else 0.52) + Vector2(18, 18) * n)
+			at[k] = c.to_world(c.view_px * Vector2(0.5, 0.62 if k == "ruler" else 0.52) + Vector2(18, 18) * n)
 			deg[k] = 0.0
 			match k:
-				"compass": radius = minf(c.size.x, c.size.y) * 0.17 / c.zoom
+				"compass": radius = minf(c.view_px.x, c.view_px.y) * 0.17 / c.zoom
 				"curve":
-					ell = Vector2(0.17, 0.1) * minf(c.size.x, c.size.y) / c.zoom
-					var w := minf(c.size.x * 0.6, 520.0) / c.zoom
+					ell = Vector2(0.17, 0.1) * minf(c.view_px.x, c.view_px.y) / c.zoom
+					var w := minf(c.view_px.x * 0.6, 520.0) / c.zoom
 					bend = PackedVector2Array()
 					for i in 5:
 						bend.append(at[k] + Vector2(w * (i / 4.0 - 0.5), w * [0.0, -0.1, 0.0, 0.1, 0.0][i]))
@@ -60,7 +60,7 @@ func place(again := false) -> void:
 
 ## Brings one that was just taken out to where it can be seen.
 func bring(k: String) -> void:
-	if at.has(k) and not Rect2(Vector2.ZERO, c.size).grow(-40.0).has_point(c.to_screen(at[k])):
+	if at.has(k) and not Rect2(Vector2.ZERO, c.view_px).grow(-40.0).has_point(c.to_screen(at[k])):
 		at.erase(k)
 
 

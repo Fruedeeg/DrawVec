@@ -262,23 +262,14 @@ func segment(box: VBoxContainer, text: String, options: Array, now: Callable, on
 # Every part of a theme on its own: from the theme in use, from another one, or none.
 func _parts_card(p: VBoxContainer) -> void:
 	var c := card(p, "Theme Parts")
-	hint(c, "Keep what the theme brings, or take any part from another one.")
-	var top := HBoxContainer.new()
-	top.add_theme_constant_override("separation", 6)
-	c.add_child(top)
-	for e: Array in [["dice", "Surprise Me", _mix_theme], ["rotate_ccw", "As in the Theme", func():
-		ws.workspace_settings["theme_parts"] = {}
-		ws.workspace_settings["page_effect"] = "theme"
-		ws.restyle_look()
-		sync()]]:
-		var b := Button.new()
-		b.focus_mode = Control.FOCUS_NONE
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		UiIcons.apply_button_icon(b, e[0], 15.0, e[1])
-		b.pressed.connect(e[2])
-		top.add_child(b)
+	hint(c, "As in the Theme changes along with every theme you choose.")
+	var from := [["", "As in the Theme"], ["none", "None"], ["mixed", "Mixed"]]
+	for tid: String in ws.UI_THEME_IDS:
+		from.append([tid, str(ws._theme_base(tid)["name"])])
+	choice(c, "All Parts", from, func() -> String: return ws.parts_from(), func(k: String): ws.take_parts(k))
+	button(c, "Surprise Me", _mix_theme, "dice")
 	var part := func(name: String, key: String, names: Dictionary, none := true) -> void:
-		var list := [["", "From the Theme"]]
+		var list := [["", "As in the Theme"]]
 		if none:
 			list.append(["none", "None"])
 		for k: String in names:
@@ -358,7 +349,7 @@ func _mix_theme() -> void:
 
 
 func _effects() -> Array:
-	var out := [["theme", "From the Theme"], ["none", "None"]]
+	var out := [["theme", "As in the Theme"], ["none", "None"]]
 	for k: String in ws.PageEffects.KINDS:
 		out.append([k, ws.PageEffects.NAMES[k]])
 	return out
@@ -454,6 +445,7 @@ func _appearance(p: VBoxContainer) -> void:
 			ws.workspace_settings["ui_dark_auto"] = m == "auto"
 			ws._set_ui_dark(DisplayServer.is_dark_mode() if m == "auto" else m == "dark")
 	)
+	toggle(t, "Clean Mode", func() -> bool: return ws.is_clean(), func(on: bool): ws.set_clean(on), "Only colors, font, and icons of the theme: no frames, effects, pictures, or trails")
 	_own_tiles(t)
 	_own_row(t, true)
 	_own_head(t)
@@ -665,6 +657,12 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 			wave.append(Vector2(br.position.x + 3 + i * (br.size.x - 6) / 18.0, wy + 2.5 * sin(i * 1.15)))
 		b.draw_polyline(wave, inked, 1.6, true)
 		for i in n:
+			var cr := Rect2(x + i * (side + 4.0), br.get_center().y - side * 0.5, side, side)
+			if side < 9.0:
+				# Too small for the shapes of buttons: their corners would turn into long lines.
+				if side > 1.0:
+					b.draw_circle(cr.get_center(), side * 0.5, Color(pal["accent"], 1.0) if i == 0 else Color(pal["text"], 0.55), true, -1.0, true)
+				continue
 			var cell := UiIcons.smooth_stylebox(StyleBoxFlat.new())
 			cell.bg_color = pal["btn_bg"]
 			cell.border_color = pal["border"]
@@ -675,7 +673,6 @@ func _theme_tile(tid: String, own_id := "") -> Button:
 				UiThemes.shape_choice(cell, pal)
 				if str(pal.get("btn_style", "")) == "pill":
 					cell.set_corner_radius_all(int(side * 0.5))
-			var cr := Rect2(x + i * (side + 4.0), br.get_center().y - side * 0.5, side, side)
 			b.draw_style_box(cell, cr)
 			if i > 0:
 				var tc := Color(pal["text"], 0.85)
@@ -978,13 +975,8 @@ func snap_rows(at: VBoxContainer) -> void:
 
 
 # What can be picked up with a finger, and what the menus offer when it stays down
-func _finger_cards(p: VBoxContainer) -> void:
-	var f := card(p, "A Finger Tap Selects")
-	for k: String in ["tap_shapes", "tap_images", "tap_marks", "tap_texts", "tap_strokes"]:
-		tune(f, k)
-	hint(f, "While the pen or another tool is in use. The lasso always picks up everything.")
-	var m := card(p, "What the Menu Offers")
-	hint(m, "Touch and hold the page with nothing selected.")
+## The rows for changing what holding the page offers: here and in a window of their own.
+func menu_rows(m: VBoxContainer) -> void:
 	var list := VBoxContainer.new()
 	list.add_theme_constant_override("separation", 2)
 	m.add_child(list)
@@ -1037,6 +1029,16 @@ func _finger_cards(p: VBoxContainer) -> void:
 		fill[0].call()
 	)
 	fill[0].call()
+
+
+func _finger_cards(p: VBoxContainer) -> void:
+	var f := card(p, "A Finger Tap Selects")
+	for k: String in ["tap_shapes", "tap_images", "tap_marks", "tap_texts", "tap_strokes"]:
+		tune(f, k)
+	hint(f, "While the pen or another tool is in use. The lasso always picks up everything.")
+	var m := card(p, "What the Menu Offers")
+	hint(m, "Touch and hold the page with nothing selected. Hold the menu itself to change it right there.")
+	menu_rows(m)
 	var sm := card(p, "Menu of a Selection")
 	tune(sm, "hold_list")
 	hint(sm, "Touch and hold a selection. What it offers can be changed under Appearance > Edit Toolbar > Touch.")
@@ -1069,7 +1071,11 @@ func _writing(p: VBoxContainer) -> void:
 	var g := card(p, "Gestures")
 	var g_last_mode := [""]
 	var g_opts: Array = []
-	for e in [["Two-Finger Tap", "gesture_tap2", "undo"], ["Three-Finger Tap", "gesture_tap3", "redo"], ["Four-Finger Tap", "gesture_tap4", ""], ["Double Tap", "gesture_double", ""], ["Touch and Hold", "gesture_hold", "menu"]]:
+	for e in [["-Tap"], ["Two Fingers", "gesture_tap2", "undo"], ["Three Fingers", "gesture_tap3", "redo"], ["Four Fingers", "gesture_tap4", ""], ["Five Fingers", "gesture_tap5", ""], ["One Finger, Twice", "gesture_double", ""],
+			["-Press and Hold"], ["One Finger", "gesture_hold", "menu"], ["Two Fingers", "gesture_rest2", ""], ["Three Fingers", "gesture_rest3", ""], ["Four Fingers", "gesture_rest4", ""]]:
+		if str(e[0]).begins_with("-"):
+			_small_head(g, str(e[0]).substr(1))
+			continue
 		var gr := row(g, e[0])
 		var go := OptionButton.new()
 		go.focus_mode = Control.FOCUS_NONE
@@ -1100,8 +1106,19 @@ func _writing(p: VBoxContainer) -> void:
 					go.select(i)
 					break
 	)
+	_small_head(g, "Drag")
+	for n: Array in [["Three", 3], ["Four", 4], ["Five", 5]]:
+		for way: Array in [["Sideways", "h"], ["Up and Down", "v"]]:
+			var dk := "gesture_drag%d_%s" % [n[1], way[1]]
+			var dr := choice(g, "%s Fingers %s" % [n[0], way[0]], _c().fingers.DRAGS, func() -> String: return str(_v(dk, _c().fingers.KEYS[dk])), func(v: String): put(dk, v))
+			dr.set_meta("search", "gesture drag swipe fingers size tool %s" % way[0])
+	own(g, "Drag Speed", "gesture_drag_gain", 1.0, 0.3, 3.0, 0.1, func(v: float) -> String: return "%.1fx" % v)
+	if OS.get_name() == "iOS":
+		hint(g, "The iPad uses four and five fingers itself to switch apps. Turn that off in its settings under Multitasking & Gestures.")
+	_small_head(g, "Feel")
 	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v, _usual_of("touch_hold_menu_delay"))
 	_finger_cards(p)
+	key_toggle(g, "Rotate the Page", "canvas_turn", false, "Turn two fingers" + (", or Alt and the mouse wheel" if _desktop() else "") + ". Tap the angle at the bottom to straighten the page again.")
 	tune(g, "zoom_lock")
 	key_toggle(g, "Momentum Scrolling", "pan_inertia_enabled", true)
 	key_toggle(g, "Lock Scroll Direction", "vertical_scroll_lock_enabled", true, "Vertical swipes don't drift sideways")

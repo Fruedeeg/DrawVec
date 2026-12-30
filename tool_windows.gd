@@ -701,7 +701,7 @@ func _place_graph() -> void:
 		texts.append(n)
 	if _made.fit_text != "" and _g["data_mode"]:
 		texts.append(NoteText.create(Vector2(float(_g["size"]) * 0.06, -6.0), _made.fit_text, clampf(float(_g["size"]) / 32.0, 11.0, 22.0), Color(0.12, 0.14, 0.18)))
-	c.insert_items(_made.strokes, texts, c.to_world(Vector2(c.size.x * 0.4, c.size.y * 0.5)) - Vector2(float(_g["size"]), float(_g["size"]) * 0.66) * 0.5)
+	c.insert_items(_made.strokes, texts, c.to_world(Vector2(c.view_px.x * 0.4, c.view_px.y * 0.5)) - Vector2(float(_g["size"]), float(_g["size"]) * 0.66) * 0.5)
 	_plot()
 
 
@@ -816,7 +816,7 @@ func _calc() -> void:
 		var c := _c()
 		var n := NoteText.create(Vector2.ZERO, t, c.text_size, c._safe_color(c.color_index))
 		var list: Array[NoteText] = [n]
-		c.insert_items([], list, c.to_world(Vector2(c.size.x * 0.4, c.size.y * 0.5)) - n.size * 0.5)
+		c.insert_items([], list, c.to_world(Vector2(c.view_px.x * 0.4, c.view_px.y * 0.5)) - n.size * 0.5)
 	, "text")
 	visibility_changed.connect(func():
 		if visible and not DisplayServer.is_touchscreen_available():
@@ -1387,7 +1387,7 @@ func _text_to_page(t: String) -> void:
 	var c := _c()
 	var n := NoteText.create(Vector2.ZERO, t, c.text_size, c._safe_color(c.color_index))
 	var list: Array[NoteText] = [n]
-	c.insert_items([], list, c.to_world(Vector2(c.size.x * 0.4, c.size.y * 0.5)) - n.size * 0.5)
+	c.insert_items([], list, c.to_world(Vector2(c.view_px.x * 0.4, c.view_px.y * 0.5)) - n.size * 0.5)
 
 
 # ---------------------------------------------------------------- Random

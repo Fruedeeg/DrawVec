@@ -176,6 +176,8 @@ var cursor_style := 0              # 0: the shape of the brush, 1: a circle, 2: 
 var tap2_action := "undo"
 var tap3_action := "redo"
 var tap4_action := ""
+var tap5_action := ""
+var fingers := preload("res://finger_drag.gd").new()    # drags and rests with several fingers
 var hold_action := "menu"
 var left_handed := false                  # menus open away from the writing hand
 @export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords", "grid"
@@ -212,6 +214,7 @@ var left_handed := false                  # menus open away from the writing han
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
 const PdfLinks := preload("res://pdf_links.gd")
+const PageOrder := preload("res://page_order.gd")
 const PdfLook := preload("res://pdf_look.gd")
 const PdfParts := preload("res://pdf_parts.gd")
 signal link_followed(was: Vector2, z: float)   # the view before, to go back to
@@ -707,7 +710,6 @@ var gesture_initial_dist := 0.0
 var gesture_initial_zoom := 1.0
 var gesture_initial_mid := Vector2.ZERO
 var gesture_initial_origin := Vector2.ZERO
-var gesture_initial_world_center := Vector2.ZERO
 var _touch_gesture_max_fingers := 0
 var _touch_gesture_start_msec := 0
 var _touch_gesture_start_pos: Dictionary = {}
@@ -927,7 +929,9 @@ signal off_content_changed(off: bool)
 signal items_deleted(count: int)
 signal shortcut_help_requested
 signal quick_menu_requested(local_pos: Vector2)
+signal menu_edit_requested(where: Rect2)
 signal gesture_requested(action: String, local_pos: Vector2)
+signal finger_dragged(what: String, phase: int, px: float, local_pos: Vector2)
 signal tab_step_requested(dir: int)
 signal tab_close_requested
 signal drag_duplicate_moved_global(src_canvas: InkCanvas, global_pos: Vector2)
@@ -968,6 +972,12 @@ func _ready() -> void:
 	_touch_hold_timer.wait_time = touch_hold_menu_delay
 	_touch_hold_timer.timeout.connect(_on_touch_hold_timeout)
 	add_child(_touch_hold_timer)
+	fingers.dragged.connect(func(what: String, phase: int, px: float, at: Vector2): finger_dragged.emit(what, phase, px, at))
+	fingers.rested.connect(func(what: String, at: Vector2):
+		Motion.buzz(12)
+		_stop_pan_inertia(true)
+		_run_tap(what, to_view(at))
+	)
 
 	_resize_debounce_timer = Timer.new()
 	_resize_debounce_timer.one_shot = true
@@ -1138,6 +1148,11 @@ void fragment() {
 	# Dedicated CanvasGroup with Multiply blend mode so highlighters have
 	# zero overlap dots at joins and keep black ink/PDF text razor-sharp
 
+	_turner = Control.new()
+	_turner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_turner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_turner)
+
 	shown = TextureRect.new()
 	shown.texture = viewport.get_texture()
 	shown.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -1145,11 +1160,11 @@ void fragment() {
 	shown.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(shown)
+	_turner.add_child(shown)
 
 	_sel_live_base_node = Node2D.new()
 	_sel_live_base_node.visible = false
-	add_child(_sel_live_base_node)
+	_turner.add_child(_sel_live_base_node)
 
 	_sel_live_bg_node = Node2D.new()
 	_sel_live_base_node.add_child(_sel_live_bg_node)
@@ -1330,7 +1345,7 @@ void fragment() {
 	hl_composite.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hl_composite.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	hl_composite.visible = false
-	add_child(hl_composite)
+	_turner.add_child(hl_composite)
 	
 	ink_viewport = SubViewport.new()
 	ink_viewport.transparent_bg = true
@@ -1431,10 +1446,10 @@ void fragment() {
 	_ink_dark_mat = ShaderMaterial.new()
 	_ink_dark_mat.shader = _shared_ink_dark_shader
 	ink_shown.material = _ink_light_mat
-	add_child(ink_shown)
+	_turner.add_child(ink_shown)
 	_stack = LayerStack.new(self)
 	_stack.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(_stack)
+	_turner.add_child(_stack)
 	_ensure_layers_valid()
 	_steps = InkSteps.new(self)
 	RenderingServer.frame_post_draw.connect(_on_frame_shown)
@@ -1486,11 +1501,11 @@ void fragment() {
 	_sel_light_mat.shader = _shared_ink_light_shader
 	_sel_dark_mat = ShaderMaterial.new()
 	_sel_dark_mat.shader = _shared_ink_dark_shader
-	add_child(live_ink_shown)
+	_turner.add_child(live_ink_shown)
 
 	_sel_live_node = Node2D.new()
 	_sel_live_node.visible = false
-	add_child(_sel_live_node)
+	_turner.add_child(_sel_live_node)
 
 	_sel_live_ink_node = Node2D.new()
 	_sel_live_ink_node.draw.connect(_draw_sel_live_ink)
@@ -1503,7 +1518,7 @@ void fragment() {
 	
 	overlay = Node2D.new()
 	overlay.draw.connect(_draw_overlay)
-	add_child(overlay)
+	_turner.add_child(overlay)
 
 	# Setup NotesManager if not set in editor
 	if notes_manager == null:
@@ -1907,6 +1922,10 @@ func _get_physical_canvas_size(logical_s: Vector2) -> Vector2i:
 
 
 func _on_canvas_resized() -> void:
+	if _turned != 0.0:
+		_set_view_turn(_turned, false)
+		_refresh()
+		return
 	if _live_resizing:
 		_sync_live_resize_offset()
 		return
@@ -1943,7 +1962,7 @@ func _render_origin() -> Vector2:
 
 
 func set_live_resizing(active: bool, max_extent: Vector2 = Vector2.ZERO, anchor_right: bool = false) -> void:
-	if _live_resizing == active:
+	if _live_resizing == active or active and _turned != 0.0:
 		return
 	_live_resizing = active
 	_flat_invalidate()
@@ -2016,8 +2035,8 @@ func _update_viewport_size() -> void:
 func _commit_viewport_resize() -> void:
 	if viewport == null or _tab_hibernated:
 		return
-	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
-	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var s := Vector2i(maxi(1, roundi(view_px.x)), maxi(1, roundi(view_px.y)))
+	var phys := _get_physical_canvas_size(view_px.max(Vector2.ONE))
 	var target_base_vp := Vector2i(mini(8192, phys.x), mini(8192, phys.y))
 	var target_ink_vp := _ink_size()
 	if viewport.size != target_base_vp:
@@ -2048,7 +2067,7 @@ func _commit_viewport_resize() -> void:
 	
 
 func _tell_ink_scale() -> void:
-	var by := float(ink_viewport.size.x) / maxf(1.0, float(_get_physical_canvas_size(size.max(Vector2.ONE)).x))
+	var by := float(ink_viewport.size.x) / maxf(1.0, float(_get_physical_canvas_size(view_px.max(Vector2.ONE)).x))
 	for m: ShaderMaterial in [_ink_light_mat, _ink_dark_mat]:
 		if m != null:
 			m.set_shader_parameter("ss_factor", by)
@@ -2508,7 +2527,41 @@ func _send_pdf_look() -> void:
 var _img_lists_stale := false
 
 
+## The PDF pages the way they are read: from top to bottom, next to each other from left to right.
+func pages_in_order() -> Array[NoteImage]:
+	_ensure_render_batches()
+	if _pages_sorted.is_empty() and not _cached_pdf_pages.is_empty():
+		_pages_sorted = _cached_pdf_pages.duplicate()
+		var fine := true
+		for i in range(1, _pages_sorted.size()):
+			if not _reads_before(_pages_sorted[i - 1], _pages_sorted[i]):
+				fine = false
+				break
+		if not fine:
+			_pages_sorted.sort_custom(_reads_before)
+		_page_nos.clear()
+		for i in _pages_sorted.size():
+			_page_nos[_pages_sorted[i]] = i + 1
+	return _pages_sorted
+
+
+static func _reads_before(a: NoteImage, b: NoteImage) -> bool:
+	return a.rect.position.y < b.rect.position.y if absf(a.rect.position.y - b.rect.position.y) > 1.0 else a.rect.position.x < b.rect.position.x
+
+
+## The number of a page, counted from the first one in the note
+func page_no(img: NoteImage) -> int:
+	pages_in_order()
+	return int(_page_nos.get(img, img.pdf_page_index + 1))
+
+
+var _pages_sorted: Array[NoteImage] = []
+var _page_nos := {}
+var _pages_ver := 0                      # goes up when pages are moved, added or removed
+
+
 func _split_ordered_images() -> void:
+	_pages_sorted = []
 	_img_lists_stale = false
 	_cached_pdf_pages.clear()
 	_cached_non_pdf_images.clear()
@@ -2566,7 +2619,7 @@ func _update_grid_shader() -> void:
 	_grid_mat.set_shader_parameter("line_scale", grid_line_scale)
 	_grid_mat.set_shader_parameter("view_origin", _render_origin())
 	_grid_mat.set_shader_parameter("view_zoom", zoom)
-	var view_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else size
+	var view_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else view_px
 	_grid_mat.set_shader_parameter("view_size", view_sz.max(Vector2.ONE))
 
 
@@ -2786,7 +2839,7 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 		if live_ink_viewport != null:
 			live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		return
-	var cur_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else (size if (size.x > 1.0 and size.y > 1.0) else get_viewport_rect().size)
+	var cur_sz := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else (view_px if (view_px.x > 1.0 and view_px.y > 1.0) else get_viewport_rect().size)
 	var phys := _get_physical_canvas_size(cur_sz.max(Vector2.ONE))
 	phys = Vector2i(mini(4096, maxi(2, phys.x)), mini(4096, maxi(2, phys.y)))
 	var log_s := Vector2i(maxi(1, roundi(cur_sz.x)), maxi(1, roundi(cur_sz.y)))
@@ -3003,7 +3056,7 @@ func _flat_keep(area: Rect2) -> void:
 		_flat_invalidate()
 		return
 	if area.has_area():
-		var at := Rect2((area.position - _render_origin()) * zoom, area.size * zoom).grow(3.0).intersection(Rect2(Vector2.ZERO, size))
+		var at := Rect2((area.position - _render_origin()) * zoom, area.size * zoom).grow(3.0).intersection(Rect2(Vector2.ZERO, view_px))
 		if at.has_area() and not _flat_spot.encloses(at):
 			# In steps, so that it doesn't change with every move of the pen.
 			at = Rect2(at.position.snapped(Vector2(32, 32)) - Vector2(32, 32), Vector2.ZERO).expand(at.end.snapped(Vector2(32, 32)) + Vector2(32, 32))
@@ -3128,7 +3181,7 @@ func _end_nav_quality() -> void:
 
 # The size of a sharp ink picture of the screen.
 func _ink_size() -> Vector2i:
-	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var phys := _get_physical_canvas_size(view_px.max(Vector2.ONE))
 	var win := get_window()
 	var win_scale := win.content_scale_factor if win != null else 1.0
 	var ss := float(supersample)
@@ -3192,7 +3245,7 @@ var _watch_work := 0.0
 func _ink_work(ss := -1.0) -> float:
 	if ink_viewport == null:
 		return 0.0
-	var phys := _get_physical_canvas_size(size.max(Vector2.ONE))
+	var phys := _get_physical_canvas_size(view_px.max(Vector2.ONE))
 	var px := Vector2(_ink_size()) if ss < 0.0 else Vector2(phys) * ss
 	return _paint_layers * px.x * px.y / 1e6
 
@@ -3250,7 +3303,7 @@ func _ask_ink_in(area: Rect2) -> bool:
 
 # Takes over a picture that was drawn in pieces.
 func _show_sheet(job: Dictionary, put: Array) -> void:
-	var s := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
+	var s := Vector2i(maxi(1, roundi(view_px.x)), maxi(1, roundi(view_px.y)))
 	var kept := _ink_area
 	if ink_viewport.size != job["px"]:
 		ink_viewport.size = job["px"]
@@ -3351,7 +3404,7 @@ func _add_to_ink(list: Array[Stroke]) -> bool:
 		_show_put([])
 	_steps.far_old = true
 	var area := list[0].bounds
-	var screen := maxf(size.x * size.y, 1.0)
+	var screen := maxf(view_px.x * view_px.y, 1.0)
 	for s in list:
 		_ink_add.append(s)
 		area = area.merge(s.bounds)
@@ -3666,7 +3719,7 @@ func _hold_stroke(s: Stroke, mask: int) -> bool:
 		return false
 	if _held_mode(s) < 0:
 		return false
-	var screen := maxf(size.x * size.y, 1.0)
+	var screen := maxf(view_px.x * view_px.y, 1.0)
 	_held_layers += s.ink_area() * zoom * zoom / screen
 	_held_verts += s.cached_tris.size()
 	_held.append(s)
@@ -3786,7 +3839,7 @@ func go_to_nearest_content() -> void:
 
 func _center_view_on(world_p: Vector2, z := 0.0) -> void:
 	var nz := z if z > 0.0 else zoom
-	animate_view_to(world_p - size * 0.5 / nz, nz)
+	animate_view_to(world_p - view_px * 0.5 / nz, nz)
 
 
 func fit_content() -> void:
@@ -3807,13 +3860,13 @@ func fit_content() -> void:
 
 func set_zoom_centered(z: float) -> void:
 	var nz := clampf(z, 0.02, 90.0)
-	_center_view_on(origin + size * 0.5 / zoom, nz)
+	_center_view_on(origin + view_px * 0.5 / zoom, nz)
 	zoom_shown.emit(nz)
 
 
 func pan_by_pixels(d: Vector2) -> void:
 	_stop_pan_inertia(true)
-	origin += d / zoom
+	origin += d.rotated(-_turned) / zoom
 	_refresh_navigation()
 
 
@@ -3883,9 +3936,9 @@ func _setup_flat_layer() -> void:
 	_flat_shown.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_flat_shown.visible = false
 	_flat_shown.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(_flat_shown)
+	_turner.add_child(_flat_shown)
 	# Below the layers it stands for, which may still show a spot of their own on it.
-	move_child(_flat_shown, shown.get_index())
+	_turner.move_child(_flat_shown, shown.get_index())
 	_flat_timer = Timer.new()
 	_flat_timer.one_shot = true
 	_flat_timer.wait_time = Tuning.rest_ms * 0.001
@@ -3934,10 +3987,10 @@ func _bake_flat_layer() -> void:
 			_flat_vp.add_child(n)
 			_flat_parts.append(n)
 		_flat_shown.texture = _flat_vp.get_texture()
-	var logical := Vector2i(maxi(1, roundi(size.x)), maxi(1, roundi(size.y)))
+	var logical := Vector2i(maxi(1, roundi(view_px.x)), maxi(1, roundi(view_px.y)))
 	# With all the pixels of the screen, so that it looks no softer than the layers do.
 	var win := get_window()
-	var phys := Vector2i((size.max(Vector2.ONE) * (win.content_scale_factor if win != null else 1.0)).round())
+	var phys := Vector2i((view_px.max(Vector2.ONE) * (win.content_scale_factor if win != null else 1.0)).round())
 	if _flat_vp.size != phys:
 		_flat_vp.size = phys
 	if _flat_vp.size_2d_override != logical:
@@ -3945,7 +3998,7 @@ func _bake_flat_layer() -> void:
 	var srcs: Array[Control] = [shown, hl_composite, ink_shown]
 	for i in 3:
 		var n := _flat_parts[i]
-		n.size = size
+		n.size = view_px
 		n.visible = srcs[i].visible
 		n.material = srcs[i].material
 		if n is TextureRect:
@@ -4873,7 +4926,7 @@ func _visible_world_rect() -> Rect2:
 	if _live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0:
 		sz = _live_resize_extent
 	else:
-		sz = size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
+		sz = view_px if view_px.x > 0.0 and view_px.y > 0.0 else get_viewport_rect().size
 	return Rect2(_render_origin(), sz / zoom)
 	
 func _on_view_changed() -> void:
@@ -5199,6 +5252,7 @@ func cancel_all_active_inputs() -> void:
 			_finger_draw_touch_idx = -1
 	_cancel_live_drawing()
 	_cancel_touch_hold()
+	fingers.cancel()
 	active_touches.clear()
 	touch_last_seen.clear()
 	_touch_gesture_start_pos.clear()
@@ -5448,7 +5502,7 @@ func _is_note_taller_than_wide() -> bool:
 
 
 func _filter_pan_delta(delta_screen: Vector2) -> Vector2:
-	if not vertical_scroll_lock_enabled or delta_screen == Vector2.ZERO:
+	if not vertical_scroll_lock_enabled or delta_screen == Vector2.ZERO or _turned != 0.0:
 		return delta_screen
 	if not _is_note_taller_than_wide():
 		return delta_screen
@@ -5471,7 +5525,7 @@ func get_pdf_page_stats() -> Dictionary:
 	var pdfs := _cached_pdf_pages
 	if pdfs.is_empty():
 		return {"count": 0, "current": 0, "pdf_path": ""}
-	var view_center := origin + (size * 0.5) / maxf(0.01, zoom)
+	var view_center := origin + (view_px * 0.5) / maxf(0.01, zoom)
 	var best_img: NoteImage = pdfs[0]
 	var best_dist := INF
 	if _pdf_pages_y_sorted:
@@ -5492,12 +5546,20 @@ func get_pdf_page_stats() -> Dictionary:
 			if d < best_dist:
 				best_dist = d
 				best_img = p
+	if PageOrder.is_sheet(best_img):
+		# An empty page that was put in: what counts is the PDF around it.
+		var all := pages_in_order()
+		var at := all.find(best_img)
+		for d in range(1, all.size()):
+			var o: NoteImage = all[at - d] if at - d >= 0 and not PageOrder.is_sheet(all[at - d]) else all[mini(at + d, all.size() - 1)]
+			if not PageOrder.is_sheet(o):
+				return {"count": pdfs.size(), "current": at + 1, "pdf_path": ProjectSettings.globalize_path(o.pdf_global_path if o.pdf_global_path != "" else _get_note_base_dir() + "/" + o.rel_path), "index": o.pdf_page_index}
 	var gp := ""
 	if best_img.pdf_global_path != "":
 		gp = ProjectSettings.globalize_path(best_img.pdf_global_path)
 	elif best_img.rel_path != "":
 		gp = ProjectSettings.globalize_path(_get_note_base_dir() + "/" + best_img.rel_path)
-	return {"count": pdfs.size(), "current": best_img.pdf_page_index + 1, "pdf_path": gp}
+	return {"count": pdfs.size(), "current": page_no(best_img), "pdf_path": gp, "index": best_img.pdf_page_index}
 
 
 func get_pdf_outline() -> Array:
@@ -5508,24 +5570,24 @@ func get_pdf_outline() -> Array:
 	return PDFImporter.get_outline(gp)
 
 
+## The page of a PDF, wherever it is in the note by now, or null
+func page_of(path: String, index: int) -> NoteImage:
+	for img in pages_in_order():
+		if img.pdf_page_index == index and (img.pdf_global_path == path or path == "" or img.pdf_global_path == "" and not PageOrder.is_sheet(img)):
+			return img
+	return null
+
+
 func jump_to_pdf_page(page_num_1based: int) -> bool:
-	var pdfs: Array[NoteImage] = []
-	for img in images:
-		if img.is_pdf_document_page():
-			pdfs.append(img)
-	if pdfs.is_empty():
-		return false
-	pdfs.sort_custom(func(a: NoteImage, b: NoteImage) -> bool: return a.pdf_page_index < b.pdf_page_index)
-	var target_idx := clampi(page_num_1based - 1, 0, pdfs.size() - 1)
-	var target: NoteImage = null
-	for p in pdfs:
-		if p.pdf_page_index == target_idx:
-			target = p
-			break
+	var pdfs := pages_in_order()
+	return not pdfs.is_empty() and jump_to_page(pdfs[clampi(page_num_1based - 1, 0, pdfs.size() - 1)])
+
+
+func jump_to_page(target: NoteImage) -> bool:
 	if target == null:
-		target = pdfs[target_idx]
+		return false
 	var z := maxf(0.05, zoom)
-	animate_view_to(Vector2(target.rect.get_center().x - (size.x * 0.5) / z, target.rect.position.y - 16.0 / z), zoom)
+	animate_view_to(Vector2(target.rect.get_center().x - (view_px.x * 0.5) / z, target.rect.position.y - 16.0 / z), zoom)
 	_check_emit_pdf_view_changed()
 	pdf_view_changed.emit()
 	return true
@@ -5773,8 +5835,8 @@ func add_selection_to_custom_outline(depth: int = 0, color_hex: String = "") -> 
 		title = "Image %d" % (custom_outline.size() + 1)
 		target_rect = selection_rect if selection_rect.size != Vector2.ZERO else selected_images[0].get_bounds()
 	var z := maxf(0.05, zoom)
-	var vw := size.x if size.x > 1.0 else 1280.0
-	var vh := size.y if size.y > 1.0 else 800.0
+	var vw := view_px.x if view_px.x > 1.0 else 1280.0
+	var vh := view_px.y if view_px.y > 1.0 else 800.0
 	var cx := target_rect.get_center().x if target_rect.size != Vector2.ZERO else (origin.x + (vw * 0.5) / z)
 	var cy := target_rect.get_center().y if target_rect.size != Vector2.ZERO else (origin.y + (vh * 0.5) / z)
 	var top_y := target_rect.position.y if target_rect.size != Vector2.ZERO else (origin.y + (vh * CUSTOM_OUTLINE_TOP_FRAC) / z)
@@ -5821,7 +5883,7 @@ func _outline_slot_for(top_y: float) -> Dictionary:
 
 func add_outline_entry_here(entry_title := "") -> int:
 	var z := maxf(0.05, zoom)
-	var slot := _outline_slot_for(origin.y + (size.y * CUSTOM_OUTLINE_TOP_FRAC) / z)
+	var slot := _outline_slot_for(origin.y + (view_px.y * CUSTOM_OUTLINE_TOP_FRAC) / z)
 	return add_custom_outline_entry(entry_title, slot["depth"], slot["at"])
 
 
@@ -5862,8 +5924,8 @@ func add_custom_outline_entry(title: String = "", depth: int = 0, at_idx: int = 
 	if clean.is_empty():
 		clean = "Section %d" % (custom_outline.size() + 1)
 	var z := maxf(0.05, zoom)
-	var vw := size.x if size.x > 1.0 else 1280.0
-	var vh := size.y if size.y > 1.0 else 800.0
+	var vw := view_px.x if view_px.x > 1.0 else 1280.0
+	var vh := view_px.y if view_px.y > 1.0 else 800.0
 	var entry := {
 		"title": clean,
 		"cx": origin.x + (vw * 0.5) / z,
@@ -6015,11 +6077,11 @@ func get_pdf_page_at_world_y(world_y: float) -> int:
 			continue
 		var r := img.get_bounds()
 		if world_y >= r.position.y - 20.0 and world_y <= r.end.y + 20.0:
-			return img.pdf_page_index + 1
+			return page_no(img)
 		var dist := minf(absf(world_y - r.position.y), absf(world_y - r.end.y))
 		if dist < best_dist:
 			best_dist = dist
-			best_page = img.pdf_page_index + 1
+			best_page = page_no(img)
 	return best_page
 
 
@@ -6056,8 +6118,8 @@ func update_custom_outline_entry_pos(idx: int) -> void:
 	if idx < 0 or idx >= custom_outline.size():
 		return
 	var z := maxf(0.05, zoom)
-	var vw := size.x if size.x > 1.0 else 1280.0
-	var vh := size.y if size.y > 1.0 else 800.0
+	var vw := view_px.x if view_px.x > 1.0 else 1280.0
+	var vh := view_px.y if view_px.y > 1.0 else 800.0
 	if has_outline_addable_selection():
 		var target_rect := Rect2()
 		if _is_editing_text() and text_editor != null and text_editor.has_text_selection():
@@ -6097,8 +6159,8 @@ func jump_to_custom_outline_entry(idx: int) -> bool:
 		return false
 	var it: Dictionary = custom_outline[idx]
 	var z := maxf(0.05, zoom)
-	var vw := size.x if size.x > 1.0 else 1280.0
-	var vh := size.y if size.y > 1.0 else 800.0
+	var vw := view_px.x if view_px.x > 1.0 else 1280.0
+	var vh := view_px.y if view_px.y > 1.0 else 800.0
 	var cx := float(it.get("cx", 0.0))
 	var top_y := float(it.get("top_y", it.get("cy", 0.0)))
 	var r_var: Variant = it.get("rect", null)
@@ -6119,7 +6181,7 @@ func get_active_custom_outline_index() -> int:
 	if custom_outline.is_empty():
 		return -1
 	var z := maxf(0.05, zoom)
-	var vh := size.y if size.y > 1.0 else 800.0
+	var vh := view_px.y if view_px.y > 1.0 else 800.0
 	var ref_y := origin.y + (vh * 0.30) / z
 	var tol := 40.0 / z
 	var best_above := -1
@@ -6156,11 +6218,11 @@ var MENU_BTN := Vector2(42, 42) if UiIcons.touch_ui() else Vector2(32, 30)
 # device that already struggles with panning the view simply jumps.
 func animate_view_to(new_origin: Vector2, new_zoom: float) -> void:
 	_stop_pan_inertia(true)
-	var mid0 := origin + size * 0.5 / zoom
-	var mid1 := new_origin + size * 0.5 / new_zoom
+	var mid0 := origin + view_px * 0.5 / zoom
+	var mid1 := new_origin + view_px * 0.5 / new_zoom
 	var z0 := zoom
-	var far := mid0.distance_to(mid1) * minf(z0, new_zoom) > size.length() * 6.0
-	if not Motion.enabled or _nav_is_slow or far or not is_visible_in_tree() or size.x < 2.0:
+	var far := mid0.distance_to(mid1) * minf(z0, new_zoom) > view_px.length() * 6.0
+	if not Motion.enabled or _nav_is_slow or far or not is_visible_in_tree() or view_px.x < 2.0:
 		origin = new_origin
 		zoom = new_zoom
 		_refresh()
@@ -6170,7 +6232,7 @@ func animate_view_to(new_origin: Vector2, new_zoom: float) -> void:
 		zoom = z0 * pow(new_zoom / z0, t)
 		# Moves on screen at an even pace even while the zoom changes.
 		var k := t if is_equal_approx(z0, new_zoom) else (1.0 / z0 - 1.0 / zoom) / (1.0 / z0 - 1.0 / new_zoom)
-		origin = mid0.lerp(mid1, k) - size * 0.5 / zoom
+		origin = mid0.lerp(mid1, k) - view_px * 0.5 / zoom
 		_refresh_navigation()
 	, 0.0, 1.0, 0.3).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
 	_cam_tween.tween_callback(func():
@@ -6533,6 +6595,170 @@ func _process(delta: float) -> void:
 		
 # ---------------------------------------------------------------- Coordinates & Helper
 
+# ---------------------------------------------------------------- Turning the page
+
+## The page can lie at an angle. Everything the canvas works with stays upright: places "on the screen" are
+## places on a picture that is large enough to fill the window at any angle and gets turned as a whole.
+## Input is turned back where it comes in (_as_view), menus are placed with to_glass().
+var _turner: Control
+var _turned := 0.0
+var _view := Vector2.ZERO
+var can_turn := false                    # two fingers may turn the page
+var view_px: Vector2:                    # the size of that picture
+	get:
+		return size if _turned == 0.0 else _view
+signal turned_changed(angle: float)
+var _turn_timer: Timer
+var _glass_at := {}                      # finger: where it really is
+var _pinch_angle := 0.0
+var _pinch_turn := 0.0
+var _pinch_world := Vector2.ZERO
+var _pinch_turns := false
+const TURN_FROM := 0.14                  # this far two fingers have to turn before the page follows
+
+
+func turned() -> float:
+	return _turned
+
+
+## From a place in the canvas to one on the upright picture.
+func to_view(p: Vector2) -> Vector2:
+	return p if _turned == 0.0 else (p - size * 0.5).rotated(-_turned) + _view * 0.5
+
+
+## And back.
+func to_glass(p: Vector2) -> Vector2:
+	return p if _turned == 0.0 else (p - _view * 0.5).rotated(_turned) + size * 0.5
+
+
+func glass_global(p: Vector2) -> Vector2:
+	return global_position + to_glass(p)
+
+
+func from_global(p: Vector2) -> Vector2:
+	return to_view(p - global_position)
+
+
+## The upright box around something on the picture.
+func glass_rect(r: Rect2) -> Rect2:
+	if _turned == 0.0:
+		return r
+	var out := Rect2(to_glass(r.position), Vector2.ZERO)
+	for p: Vector2 in [r.end, Vector2(r.end.x, r.position.y), Vector2(r.position.x, r.end.y)]:
+		out = out.expand(to_glass(p))
+	return out
+
+
+func _as_view(event: InputEvent) -> InputEvent:
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_glass_at[event.index] = event.position
+	if _turned == 0.0:
+		return event
+	var out := event.xformed_by(Transform2D(-_turned, Vector2.ZERO) * Transform2D(0.0, -size * 0.5))
+	if "position" in out:
+		out.position += _view * 0.5
+	if "tilt" in out:
+		out.tilt = event.tilt.rotated(-_turned)
+	if out is InputEventPanGesture:
+		out.delta = event.delta.rotated(-_turned)
+	return out
+
+
+# keep_mid: the middle of the window stays where it is. busy: in the middle of a turn, with room for any angle, so
+# that the pictures don't need a new size each time.
+func _set_view_turn(angle: float, busy: bool) -> void:
+	var mid := origin + view_px * 0.5 / zoom
+	var was := view_px
+	angle = wrapf(angle, -PI, PI)
+	_turned = 0.0 if absf(angle) < 0.001 else angle
+	if _turned == 0.0:
+		_turner.pivot_offset = Vector2.ZERO
+		_turner.rotation = 0.0
+		_turner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	else:
+		var c := absf(cos(_turned))
+		var s := absf(sin(_turned))
+		_view = (Vector2.ONE * size.length()).ceil() if busy else Vector2(size.x * c + size.y * s, size.x * s + size.y * c).ceil()
+		# On whole pixels, so that a page that stands on its side or its head stays sharp
+		_view += Vector2(fposmod(_view.x - size.x, 2.0), fposmod(_view.y - size.y, 2.0)) if not busy else Vector2.ZERO
+		_turner.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		_turner.size = _view
+		_turner.position = (size - _view) * 0.5
+		_turner.pivot_offset = _view * 0.5
+		_turner.rotation = _turned
+	origin = mid - view_px * 0.5 / zoom
+	if view_px != was:
+		_flat_invalidate()
+		_commit_viewport_resize()
+
+
+## Turns the page to an angle around a place in the canvas. The usual directions catch it.
+func turn_to(angle: float, at := Vector2.INF, catch := 0.06) -> void:
+	if at == Vector2.INF:
+		at = size * 0.5
+	var stays := to_world(to_view(at))
+	var straight := snappedf(angle, PI * 0.5)
+	if absf(angle - straight) < catch:
+		if absf(angle_difference(_turned, straight)) > 0.001:
+			Motion.buzz(8)
+		angle = straight
+	_set_view_turn(angle, true)
+	origin += stays - to_world(to_view(at))
+	_after_turn()
+
+
+func _after_turn() -> void:
+	if _turn_timer == null:
+		_turn_timer = Timer.new()
+		_turn_timer.one_shot = true
+		_turn_timer.wait_time = 0.3
+		_turn_timer.timeout.connect(func():
+			if _turned != 0.0:
+				_set_view_turn(_turned, false)
+				_refresh()
+				_update_selection_menu()
+		)
+		add_child(_turn_timer)
+	_turn_timer.start()
+	_refresh_navigation()
+	if _is_editing_text():
+		_sync_text_editor_layout()
+		_update_text_format_menu()
+	_update_selection_menu()
+	overlay.queue_redraw()
+	turned_changed.emit(_turned)
+
+
+func straighten() -> void:
+	if _turned != 0.0:
+		_set_view_turn(0.0, false)
+		turned_changed.emit(0.0)
+
+
+func zoom_to(z: float, at: Vector2) -> void:
+	_stop_pan_inertia(true)
+	var stays := to_world(at)
+	zoom = clampf(z, Tuning.zoom_min, Tuning.zoom_max)
+	origin += stays - to_world(at)
+	_refresh_navigation()
+
+
+## Glides to an angle.
+func animate_turn(angle: float) -> void:
+	if not Motion.enabled:
+		turn_to(angle)
+		return
+	var from := _turned
+	var by := angle_difference(from, angle)
+	var t := create_tween()
+	t.tween_method(func(k: float): turn_to(from + by * k, Vector2.INF, 0.0), 0.0, 1.0, 0.22).set_ease(Tween.EASE_OUT).set_trans(Tween.TRANS_CUBIC)
+
+
+# The place that will be kept when the page lies straight again, as after opening the note anew
+func _straight_origin() -> Vector2:
+	return origin if _turned == 0.0 else origin + (_view - size) * 0.5 / zoom
+
+
 func to_world(p: Vector2) -> Vector2:
 	return p / zoom + origin
 
@@ -6678,11 +6904,11 @@ func _update_stroke_kinematics(raw_screen: Vector2, tilt_vec: Vector2) -> void:
 		_stroke_curvature = lerpf(_stroke_curvature, 0.0, 0.15)
 	var eff_tilt := tilt_vec
 	if eff_tilt == Vector2.ZERO and IOSBridge.pencil_active and IOSBridge.pencil_tilt != Vector2.ZERO:
-		eff_tilt = IOSBridge.pencil_tilt
+		eff_tilt = IOSBridge.pencil_tilt.rotated(-_turned)
 	if eff_tilt != Vector2.ZERO:
 		_stroke_tilt = _stroke_tilt.lerp(eff_tilt, 0.4) if _stroke_tilt != Vector2.ZERO else eff_tilt
 	if IOSBridge.pencil_active and IOSBridge.pencil_has_roll:
-		_stroke_roll = lerp_angle(_stroke_roll, IOSBridge.pencil_roll, 0.45) if _stroke_has_roll else IOSBridge.pencil_roll
+		_stroke_roll = lerp_angle(_stroke_roll, IOSBridge.pencil_roll - _turned, 0.45) if _stroke_has_roll else IOSBridge.pencil_roll - _turned
 		_stroke_has_roll = true
 	var unsure := _aim_new
 	_note_hold(eff_tilt, _stroke_roll, _stroke_has_roll, 0.3)
@@ -7387,6 +7613,7 @@ func _clear_canvas_for_new_note() -> void:
 	_custom_outline_ver = 0
 	_last_reported_custom_outline_idx = -1
 	_reset_layers_default()
+	straighten()
 	origin = Vector2.ZERO
 	zoom = Tuning.new_zoom
 	_content_dirty = true
@@ -7471,7 +7698,7 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		"version": 4,
 		"notebook": current_notebook,
 		"title": current_note,
-		"view_origin": origin,
+		"view_origin": _straight_origin(),
 		"view_zoom": zoom,
 		"view_size": (size if size.x > 1.0 and size.y > 1.0 else Vector2(1280.0, 800.0)),
 		"items": items_out,
@@ -7659,7 +7886,7 @@ func save_notes(async_write: bool = false) -> void:
 	if not _is_content_dirty() and FileAccess.file_exists(path) and not notes_manager._has_pending_write(path):
 		if origin != _last_saved_origin or not is_equal_approx(zoom, _last_saved_zoom):
 			var vsz := size if size.x > 1.0 and size.y > 1.0 else Vector2(1280.0, 800.0)
-			notes_manager.set_note_view(current_notebook, current_note, origin, zoom, vsz)
+			notes_manager.set_note_view(current_notebook, current_note, _straight_origin(), zoom, vsz)
 			_last_saved_origin = origin
 			_last_saved_zoom = zoom
 		if _autosave_unannounced:
@@ -8128,7 +8355,7 @@ func _input(event: InputEvent) -> void:
 				if not drag_duplicate_active:
 					get_viewport().set_input_as_handled()
 					return
-			var wp := to_world(gpos - global_position)
+			var wp := to_world(from_global(gpos))
 			selection_move_offset = _snapped_move(wp - selection_drag_start)
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
@@ -8153,7 +8380,7 @@ func _input(event: InputEvent) -> void:
 				if not drag_duplicate_active:
 					get_viewport().set_input_as_handled()
 					return
-			var wp := to_world(event.position - global_position)
+			var wp := to_world(from_global(event.position))
 			selection_move_offset = _snapped_move(wp - selection_drag_start)
 			selection_transform = Transform2D.IDENTITY.translated(selection_move_offset)
 			selection_rect.position = selection_initial_rect.position + selection_move_offset
@@ -8192,14 +8419,14 @@ func _input(event: InputEvent) -> void:
 		if not event.pressed or event.is_canceled():
 			if _stylus_touch_idx != -1 and event.index == _stylus_touch_idx:
 				last_pen_time_msec = Time.get_ticks_msec()
-				_end_stylus_touch(event.position - global_position)
+				_end_stylus_touch(from_global(event.position))
 				_stylus_touch_idx = -1
 				get_viewport().set_input_as_handled()
 				return
 			if _finger_drawing and event.index == _finger_draw_touch_idx and (event.is_canceled() or not get_global_rect().has_point(event.position)):
 				active_touches.erase(event.index)
 				touch_last_seen.erase(event.index)
-				_finish_finger_draw_at(event.position - global_position)
+				_finish_finger_draw_at(from_global(event.position))
 				if active_touches.is_empty():
 					_finger_gesture_lock = false
 				get_viewport().set_input_as_handled()
@@ -8229,6 +8456,7 @@ static func note_pressure(raw: float) -> void:
 
 
 func _gui_input(event: InputEvent) -> void:
+	event = _as_view(event)
 	if event is InputEventMouseMotion or event is InputEventScreenDrag:
 		note_pressure(event.pressure)
 	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION:
@@ -8474,7 +8702,7 @@ func _stamp_input(ev: InputEvent) -> bool:
 			return false
 		_stamp_first = null
 		_stamp_at = Vector2.INF
-		if not ev.is_canceled() and Rect2(Vector2.ZERO, size).has_point(ev.position):
+		if not ev.is_canceled() and Rect2(Vector2.ZERO, view_px).has_point(ev.position):
 			stamp_placed.emit(to_world(ev.position))
 		overlay.queue_redraw()
 		return true
@@ -8517,7 +8745,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			var stale_stylus := false
 			if e.pressed and not e.is_canceled() and IOSBridge.is_available():
 				var ios_age := (Time.get_ticks_msec() - IOSBridge.pencil_last_msec) if IOSBridge.pencil_last_msec > 0 else 999999
-				if IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size) or (not IOSBridge.pencil_active and ios_age > 120 and ios_age < 2000):
+				if IOSBridge.is_pencil_touch_near(glass_global(e.position), get_viewport_rect().size) or (not IOSBridge.pencil_active and ios_age > 120 and ios_age < 2000):
 					stale_stylus = true
 			if stale_stylus:
 				force_end_stuck_stylus()
@@ -8535,7 +8763,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 
 	if e.pressed and not e.is_canceled() and IOSBridge.is_available():
 		var vp_sz := get_viewport_rect().size
-		if IOSBridge.is_pencil_touch_near(global_position + e.position, vp_sz):
+		if IOSBridge.is_pencil_touch_near(glass_global(e.position), vp_sz):
 			last_pen_time_msec = Time.get_ticks_msec()
 			_cancel_touch_hold()
 			_snap_modifier_touches.clear()
@@ -8583,7 +8811,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		return
 	if e.pressed and not e.is_canceled() and OS.get_name() == "iOS":
 		var vp_h := get_viewport_rect().size.y
-		var gy := global_position.y + e.position.y
+		var gy := glass_global(e.position).y
 		if vp_h > 100.0 and gy >= vp_h - IOS_BOTTOM_EDGE_IGNORE_PX:
 			_ignored_edge_touches[e.index] = true
 			return
@@ -8592,6 +8820,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		if _finger_drawing or live != null:
 			_cancel_live_drawing()
 		_cancel_touch_hold()
+		fingers.cancel()
 		active_touches.clear()
 		touch_last_seen.clear()
 		_touch_gesture_max_fingers = 0
@@ -8614,6 +8843,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 		if active_touches.size() == 1:
 			_touch_gesture_max_fingers = 1
 			_touch_gesture_start_msec = Time.get_ticks_msec()
+			fingers.cancel()
 			_touch_gesture_start_pos.clear()
 			_touch_gesture_moved = false
 			_touch_hold_fired = false
@@ -8758,14 +8988,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				selection_orig_texts_data.clear()
 				_end_selection_live_proxy()
 				_refresh()
-			var keys = active_touches.keys()
-			var p1: Vector2 = active_touches[keys[0]]
-			var p2: Vector2 = active_touches[keys[1]]
-			gesture_initial_dist = maxf(10.0, p1.distance_to(p2))
-			gesture_initial_zoom = zoom
-			gesture_initial_mid = (p1 + p2) * 0.5
-			gesture_initial_origin = origin
-			gesture_initial_world_center = to_world(gesture_initial_mid)
+			_finger_landed()
+			_begin_pinch()
 	else:
 		_cancel_touch_hold()
 		var was_dragging := single_touch_dragging
@@ -8773,6 +8997,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_touch_gesture_moved = true
 		active_touches.erase(e.index)
 		touch_last_seen.erase(e.index)
+		if _finger_left():
+			return
 
 		if _touch_hold_fired:
 			if active_touches.is_empty():
@@ -8826,7 +9052,7 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 					origin = _stylus_pre_pan_origin
 					_refresh_navigation()
 				return
-			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else (tap3_action if max_f == 3 else tap4_action), e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap([tap2_action, tap3_action, tap4_action, tap5_action][clampi(max_f, 2, 5) - 2], e.position):
 				return
 			if max_f <= 1 and not was_dragging and e.position.distance_to(single_touch_start_pos) <= Tuning.drag_start:
 				_handle_touch_tap(e.position)
@@ -8836,18 +9062,113 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				_reset_pan_samples()
 
 		if active_touches.size() >= 2:
-			var keys = active_touches.keys()
-			var p1: Vector2 = active_touches[keys[0]]
-			var p2: Vector2 = active_touches[keys[1]]
-			gesture_initial_dist = maxf(10.0, p1.distance_to(p2))
-			gesture_initial_zoom = zoom
-			gesture_initial_mid = (p1 + p2) * 0.5
-			gesture_initial_origin = origin
-			gesture_initial_world_center = to_world(gesture_initial_mid)
+			_begin_pinch()
 		else:
 			gesture_initial_dist = 0.0
 
 	_refresh()
+
+
+# Where the first two fingers really are, whatever the page does below them
+func _two_fingers() -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i: Variant in active_touches.keys().slice(0, 2):
+		out.append(_glass_at.get(i, to_glass(active_touches[i])))
+	return out
+
+
+# Two fingers move, zoom and, where that is on, turn the page.
+func _pinch_moved() -> void:
+	if gesture_initial_dist <= 1.0:
+		return
+	var g := _two_fingers()
+	var dist := maxf(10.0, g[0].distance_to(g[1]))
+	var mid := (g[0] + g[1]) * 0.5
+	if absf(dist - gesture_initial_dist) > 8.0 or mid.distance_to(gesture_initial_mid) > 10.0:
+		_touch_gesture_moved = true
+	zoom = _pinched(gesture_initial_zoom, dist / gesture_initial_dist)
+	if can_turn and dist > 70.0:
+		var by := angle_difference(_pinch_angle, (g[1] - g[0]).angle())
+		if not _pinch_turns and absf(by) > TURN_FROM:
+			_pinch_turns = true
+			_touch_gesture_moved = true
+			_pinch_angle += TURN_FROM * signf(by)
+			by -= TURN_FROM * signf(by)
+		if _pinch_turns:
+			var to := _pinch_turn + by
+			var straight := snappedf(to, PI * 0.5)
+			if absf(to - straight) < 0.07:
+				if absf(angle_difference(_turned, straight)) > 0.001:
+					Motion.buzz(8)
+				to = straight
+			_set_view_turn(to, true)
+			for i: Variant in active_touches:
+				if _glass_at.has(i):
+					active_touches[i] = to_view(_glass_at[i])
+	origin = _pinch_world - to_view(mid) / zoom
+	_stop_pan_inertia(true)
+	if _pinch_turns:
+		_after_turn()
+	else:
+		_refresh_navigation()
+
+
+# Two fingers start to move the page. Each time a finger comes or goes it starts anew.
+func _begin_pinch() -> void:
+	var g := _two_fingers()
+	var p1 := g[0]
+	var p2 := g[1]
+	_pinch_angle = (p2 - p1).angle()
+	_pinch_turn = _turned
+	_pinch_turns = false
+	gesture_initial_dist = maxf(10.0, p1.distance_to(p2))
+	gesture_initial_zoom = zoom
+	gesture_initial_mid = (p1 + p2) * 0.5
+	gesture_initial_origin = origin
+	_pinch_world = to_world(to_view(gesture_initial_mid))
+
+
+# One more finger landed. Fingers never land at once, so what the first two did in between is taken back.
+func _finger_landed() -> void:
+	var n := active_touches.size()
+	if n >= 3 and gesture_initial_dist > 1.0 and Time.get_ticks_msec() - _touch_gesture_start_msec < 350:
+		zoom = gesture_initial_zoom
+		origin = gesture_initial_origin
+		_refresh_navigation()
+	var mid := Vector2.ZERO
+	for p: Vector2 in active_touches.values():
+		mid += p / n
+	fingers.down(n, to_glass(mid), get_tree(), touch_hold_menu_delay + 0.1)
+
+
+# True when a gesture with several fingers keeps the movement for itself.
+func _fingers_took(e: InputEventScreenDrag) -> bool:
+	var was_free := fingers._free
+	if fingers.moved(e.relative.rotated(_turned)):
+		if fingers.kind != "":
+			_touch_gesture_moved = true
+			_cancel_live_drawing()
+		return true
+	if fingers._free and not was_free and active_touches.size() >= 2:
+		_begin_pinch()
+	return false
+
+
+# A finger left. True while the gesture still has the others.
+func _finger_left() -> bool:
+	if not fingers.up(active_touches.size()):
+		return false
+	gesture_initial_dist = 0.0
+	if active_touches.is_empty():
+		_touch_gesture_max_fingers = 0
+		_touch_gesture_start_pos.clear()
+		_touch_gesture_moved = false
+		_touch_hold_fired = false
+		_finger_drawing = false
+		_finger_erase_pending = false
+		_finger_gesture_lock = false
+		_reset_pan_samples()
+	return true
 
 
 func _handle_screen_drag(e: InputEventScreenDrag) -> void:
@@ -8871,7 +9192,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 	if _ignored_edge_touches.has(e.index) or _snap_modifier_touches.has(e.index):
 		return
 
-	var is_screen_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(global_position + e.position, get_viewport_rect().size))
+	var is_screen_stylus := e.pen_inverted or (e.tilt.length_squared() > 0.0001) or (IOSBridge.is_available() and IOSBridge.is_pencil_touch_near(glass_global(e.position), get_viewport_rect().size))
 	if not is_screen_stylus and OS.get_name() != "Android":
 		is_screen_stylus = _is_pen_pressure(e.pressure)
 	elif not is_screen_stylus and OS.get_name() == "Android":
@@ -8932,6 +9253,8 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 
 	if _touch_hold_fired:
 		return     # the menu is open; the finger that opened it is still resting there
+	if _touch_gesture_max_fingers >= 2 and _fingers_took(e):
+		return
 	if finger_draw_mode or current_tool == Tool.SCREENSHOT or screenshot_drag_active:
 		_handle_finger_draw_drag(e)
 		return
@@ -8971,19 +9294,7 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		touch_drag_handle = -1
 		_cancel_live_drawing()
 
-		var keys = active_touches.keys()
-		var p1: Vector2 = active_touches[keys[0]]
-		var p2: Vector2 = active_touches[keys[1]]
-		var current_dist := maxf(10.0, p1.distance_to(p2))
-		var current_mid := (p1 + p2) * 0.5
-
-		if gesture_initial_dist > 1.0:
-			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
-				_touch_gesture_moved = true
-			zoom = _pinched(gesture_initial_zoom, current_dist / gesture_initial_dist)
-			origin = gesture_initial_world_center - current_mid / zoom
-			_stop_pan_inertia(true)
-			_refresh_navigation()
+		_pinch_moved()
 
 
 func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
@@ -8993,6 +9304,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 		if active_touches.size() == 1:
 			_touch_gesture_max_fingers = 1
 			_touch_gesture_start_msec = Time.get_ticks_msec()
+			fingers.cancel()
 			_touch_gesture_start_pos.clear()
 			_touch_gesture_moved = false
 			_touch_hold_fired = false
@@ -9085,14 +9397,8 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				selection_orig_images_data.clear()
 				selection_orig_texts_data.clear()
 				_end_selection_live_proxy()
-			var keys = active_touches.keys()
-			var p1: Vector2 = active_touches[keys[0]]
-			var p2: Vector2 = active_touches[keys[1]]
-			gesture_initial_dist = maxf(10.0, p1.distance_to(p2))
-			gesture_initial_zoom = zoom
-			gesture_initial_mid = (p1 + p2) * 0.5
-			gesture_initial_origin = origin
-			gesture_initial_world_center = to_world(gesture_initial_mid)
+			_finger_landed()
+			_begin_pinch()
 			_refresh()
 	else:
 		_cancel_touch_hold()
@@ -9100,6 +9406,8 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_touch_gesture_moved = true
 		active_touches.erase(e.index)
 		touch_last_seen.erase(e.index)
+		if _finger_left():
+			return
 
 		if _touch_hold_fired:
 			if active_touches.is_empty():
@@ -9123,17 +9431,10 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
 			_reset_pan_samples()
-			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap(tap2_action if max_f == 2 else (tap3_action if max_f == 3 else tap4_action), e.position):
+			if max_f >= 2 and not moved and elapsed <= Tuning.tap_ms and _run_tap([tap2_action, tap3_action, tap4_action, tap5_action][clampi(max_f, 2, 5) - 2], e.position):
 				return
 		elif active_touches.size() >= 2:
-			var keys = active_touches.keys()
-			var p1: Vector2 = active_touches[keys[0]]
-			var p2: Vector2 = active_touches[keys[1]]
-			gesture_initial_dist = maxf(10.0, p1.distance_to(p2))
-			gesture_initial_zoom = zoom
-			gesture_initial_mid = (p1 + p2) * 0.5
-			gesture_initial_origin = origin
-			gesture_initial_world_center = to_world(gesture_initial_mid)
+			_begin_pinch()
 		else:
 			gesture_initial_dist = 0.0
 
@@ -9185,19 +9486,7 @@ func _handle_finger_draw_drag(e: InputEventScreenDrag) -> void:
 		_finger_gesture_lock = true
 		_cancel_live_drawing()
 
-		var keys = active_touches.keys()
-		var p1: Vector2 = active_touches[keys[0]]
-		var p2: Vector2 = active_touches[keys[1]]
-		var current_dist := maxf(10.0, p1.distance_to(p2))
-		var current_mid := (p1 + p2) * 0.5
-
-		if gesture_initial_dist > 1.0:
-			if absf(current_dist - gesture_initial_dist) > 8.0 or current_mid.distance_to(gesture_initial_mid) > 10.0:
-				_touch_gesture_moved = true
-			zoom = _pinched(gesture_initial_zoom, current_dist / gesture_initial_dist)
-			origin = gesture_initial_world_center - current_mid / zoom
-			_stop_pan_inertia(true)
-			_refresh_navigation()
+		_pinch_moved()
 
 
 # With another tool in hand, what a finger selected can still be moved, turned and resized by the pen.
@@ -9688,7 +9977,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 	items.append_array(red)
 	if items.is_empty():
 		return
-	var s := preload("res://popup_sheet.gd").open(self, Rect2(global_position + screen_p, Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
+	var s := preload("res://popup_sheet.gd").open(self, Rect2(glass_global(screen_p), Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
 	s.chosen.connect(run_selection_action.bind(at))
 
 
@@ -9722,11 +10011,14 @@ func _show_page_menu(screen_p: Vector2) -> void:
 			_:
 				if page_menu_names.has(id):
 					items.append([id, page_menu_names[id][0], page_menu_names[id][1]])
-	items.append([])
-	items.append(["edit_menu", "settings", "Edit This Menu..."])
-	var s := preload("res://popup_sheet.gd").open(self, Rect2(global_position + screen_p, Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
+	if items.is_empty():
+		# With nothing in it there would be nothing to hold on to for changing that.
+		items.append(["edit_menu", "settings", "Edit This Menu..."])
+	var s := preload("res://popup_sheet.gd").open(self, Rect2(glass_global(screen_p), Vector2.ZERO), _cached_ui_theme_pal, items, [], "", "", null, 1 if left_handed else -1)
+	s.on_hold = func(where: Rect2): menu_edit_requested.emit(where)
 	s.chosen.connect(func(id: String):
 		match id:
+			"edit_menu": menu_edit_requested.emit(Rect2(glass_global(screen_p), Vector2.ZERO))
 			"paste": paste_selection(at)
 			"paste_sys": paste_clipboard_image(at)
 			"all": select_all_items()
@@ -9845,6 +10137,7 @@ func _show_touch_context_menu(screen_p: Vector2) -> void:
 		m_sz = touch_context_menu.get_combined_minimum_size()
 	# Above the finger, and on the side the hand isn't on.
 	var lean := 0.78 if not left_handed else 0.22
+	screen_p = to_glass(screen_p)
 	var px := clampf(screen_p.x - m_sz.x * lean, 10.0, maxf(10.0, size.x - m_sz.x - 10.0))
 	var py := screen_p.y - m_sz.y - 16.0
 	if py < 10.0:
@@ -10023,10 +10316,13 @@ func _on_button(e: InputEventMouseButton) -> void:
 
 
 func _wheel(e: InputEventMouseButton, dir: float) -> void:
+	if e.alt_pressed and can_turn:
+		turn_to(_turned + deg_to_rad(5.0) * dir, to_glass(e.position), 0.03)
+		return
 	if e.is_command_or_control_pressed() != (Tuning.wheel_zooms > 0.5 and not e.shift_pressed):
 		_zoom_at(e.position, zoom_step_factor if dir > 0.0 else 1.0 / maxf(1.01, zoom_step_factor))
 	elif e.shift_pressed:
-		origin.x -= dir * Tuning.wheel_px / zoom
+		origin -= Vector2(dir * Tuning.wheel_px, 0).rotated(-_turned) / zoom
 		_refresh_navigation()
 	else:
 		origin.y -= dir * Tuning.wheel_px / zoom
@@ -12417,7 +12713,7 @@ func _open_text_editor(caret_world_pos: Vector2 = Vector2.INF) -> void:
 	text_editor.paper_color = paper_color
 	text_editor.dark_mode = dark_mode
 	_sync_text_editor_theme()
-	text_editor.widest = size.x / maxf(zoom, 0.01) * 0.9
+	text_editor.widest = view_px.x / maxf(zoom, 0.01) * 0.9
 	text_editor.begin_edit(editing_text, zoom, caret_world_pos)
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	_sync_text_editor_layout()
@@ -12433,7 +12729,7 @@ func _sync_text_editor_layout() -> void:
 	text_editor.paper_color = paper_color
 	var scr := to_screen(editing_text.position)
 	text_editor.position = scr - text_editor.pad
-	text_editor.size = text_editor.get_preferred_screen_size(size)
+	text_editor.size = text_editor.get_preferred_screen_size(view_px)
 	text_editor.queue_redraw()
 
 
@@ -13507,7 +13803,7 @@ func _is_in_selection_rotate_zone(screen_p: Vector2) -> bool:
 	if not _has_selection():
 		return false
 	var wp := to_world(screen_p)
-	var max_view_zone := maxf(16.0, minf(size.x, size.y) * 0.18)
+	var max_view_zone := maxf(16.0, minf(view_px.x, view_px.y) * 0.18)
 	var zone := clampf(rotate_zone_px * zoom, 6.0, max_view_zone)
 	var sh := _get_selected_editable_shape()
 	if sh != null:
@@ -15627,7 +15923,7 @@ func _start_drag_duplicate(start_global_pos: Vector2 = Vector2.INF) -> void:
 
 	drag_duplicate_active = true
 	selection_drag_mode = 1
-	var local_p := (start_global_pos - global_position) if start_global_pos != Vector2.INF else get_local_mouse_position()
+	var local_p := from_global(start_global_pos) if start_global_pos != Vector2.INF else to_view(get_local_mouse_position())
 	var wp := to_world(local_p)
 	selection_drag_start = wp
 	selection_initial_rect = selection_rect
@@ -15838,7 +16134,7 @@ func accept_drag_duplicate_payload(payload: Dictionary, global_pos: Vector2) -> 
 	var re_mask := _reattach_detached_selected_strokes()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
-	var wp := to_world(global_pos - global_position)
+	var wp := to_world(from_global(global_pos))
 	var payload_rect: Rect2 = payload.get("rect", Rect2())
 	var delta := wp - payload_rect.get_center()
 	var cross_note: bool = str(payload.get("source", "")) != _note_key()
@@ -16548,7 +16844,7 @@ func paste_selection(override_world_center: Variant = null) -> void:
 	if override_world_center != null and override_world_center is Vector2:
 		target_center = override_world_center
 	elif cross_note:
-		var view_center := to_world(size * 0.5)
+		var view_center := to_world(view_px * 0.5)
 		target_center = view_center + Vector2.ONE * Tuning.copy_shift * float(paste_count - 1) / zoom
 	elif cursor_inside:
 		target_center = to_world(cursor_pos)
@@ -17228,7 +17524,7 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 		elif DisplayServer.clipboard_get() != "":
 			clip_text = DisplayServer.clipboard_get().strip_edges()
 		if clip_text.begins_with("data:"):
-			var wpos_data: Vector2 = override_world_center if (override_world_center != null and override_world_center is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
+			var wpos_data: Vector2 = override_world_center if (override_world_center != null and override_world_center is Vector2) else to_world(cursor_pos if cursor_inside else view_px * 0.5)
 			if _import_data_uri(clip_text, wpos_data):
 				return
 		var local_clip := _uri_to_local_path(clip_text)
@@ -17238,7 +17534,7 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 			if img == null or img.is_empty():
 				img = Image.load_from_file(local_clip)
 
-	var dst_world: Vector2 = override_world_center if (override_world_center != null and override_world_center is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
+	var dst_world: Vector2 = override_world_center if (override_world_center != null and override_world_center is Vector2) else to_world(cursor_pos if cursor_inside else view_px * 0.5)
 	if img != null and not img.is_empty():
 		_add_image(img, dst_world)
 	elif not clip_text.is_empty():
@@ -17249,11 +17545,11 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 			txt_item.fine = true
 			txt_item.set_runs(got["runs"])
 		# Long lines are wrapped, and the text moves left when it would stick out of the screen.
-		var most := minf(text_size * 38.0, maxf(size.x / zoom * 0.9, text_size * 8.0))
+		var most := minf(text_size * 38.0, maxf(view_px.x / zoom * 0.9, text_size * 8.0))
 		if txt_item.size.x > most:
 			txt_item.max_width = most
 			txt_item.recalculate_size()
-		var view_right := to_world(size).x - 16.0 / zoom
+		var view_right := to_world(view_px).x - 16.0 / zoom
 		if txt_item.position.x + txt_item.size.x > view_right:
 			txt_item.position.x = maxf(to_world(Vector2(16.0, 0.0)).x, view_right - txt_item.size.x)
 		txt_item.layer_id = _open_layer_id()
@@ -17749,12 +18045,12 @@ func import_image_files(img_paths: PackedStringArray, override_world_pos: Varian
 			valid_decoded.append(entry)
 	if valid_decoded.is_empty():
 		return
-	var target_w: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
+	var target_w: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else view_px * 0.5)
 	_commit_added_images_batch(valid_decoded, target_w)
 
 
 func handle_dropped_entries(files: PackedStringArray, override_world_pos: Variant = null) -> void:
-	var base_world: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else size * 0.5)
+	var base_world: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else view_px * 0.5)
 	var raw_image_jobs: Array = []
 	var pdf_paths: Array[String] = []
 	var remote_urls: Array[String] = []
@@ -17838,7 +18134,7 @@ func _layout_pdf_group(pages: Array[NoteImage], start_y: float, center_x: float)
 			aspect = p.rect.size.y / p.rect.size.x
 		heights.append(target_w * aspect)
 
-	if not pdf_dual_page:
+	if not pdf_dual_page or pages.size() == 1:
 		for i in range(pages.size()):
 			var h := heights[i]
 			cur_y += h * m.z
@@ -18042,7 +18338,7 @@ func reflow_pdf_pages(record_undo: bool = true, only_margins := false) -> void:
 			things.append([img, _pdf_page_for(groups, img.get_bounds())])
 	for txt in texts:
 		things.append([txt, _pdf_page_for(groups, txt.get_bounds())])
-	var see := origin + size * 0.5 / maxf(0.001, zoom)
+	var see := origin + view_px * 0.5 / maxf(0.001, zoom)
 	var see_page := _pdf_page_for(groups, Rect2(see, Vector2.ZERO), false)
 	var marks: Array = []
 	for e in custom_outline:
@@ -18090,7 +18386,7 @@ func reflow_pdf_pages(record_undo: bool = true, only_margins := false) -> void:
 		var m := [t[0], p0, p1, float(pg["k"])]
 		_move_with_page(m, false)
 		moved.append(m)
-	origin = (see_page["to"] as Rect2).position + (see - (see_page["from"] as Rect2).position) * float(see_page["k"]) - size * 0.5 / maxf(0.001, zoom)
+	origin = (see_page["to"] as Rect2).position + (see - (see_page["from"] as Rect2).position) * float(see_page["k"]) - view_px * 0.5 / maxf(0.001, zoom)
 
 	if record_undo:
 		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved, "margins": [margins_before if margins_before.size() == _margins_were.size() else _margins_were, _margins_were]})
@@ -18224,12 +18520,9 @@ func _pdf_page_for(groups: Array[Dictionary], what: Rect2, note_reach := true) -
 	return pg
 
 
-func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
-	var pages: Array[Dictionary] = g["pages"]
+# Room between two rows that is more than usual goes with the page that something was written under.
+func _note_extras(g: Dictionary) -> void:
 	var rows: Array = g["rows"]
-	var target := clampf(pdf_page_width, 300.0, 2000.0)
-	var row_gap := clampf(pdf_page_gap, 0.0, 200.0)
-	var col_gap := clampf(pdf_column_gap, 0.0, 200.0)
 	for i in rows.size() - 1:
 		var extra := float(g["tops"][i + 1]) - _row_end(rows[i]) - float(g["gap"]) - _margin_between(rows, i)
 		if extra > 1.0:
@@ -18240,13 +18533,31 @@ func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
 				if pg["reach"] > float(g["gap"]):
 					pg["extra"] = extra
 			at["extra"] = extra
-	var center: float = (pages[0]["from"] as Rect2).get_center().x
+
+
+# g with "two" in it: the pages were put in another order (see page_order.gd) and keep their size.
+func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
+	var pages: Array[Dictionary] = g["pages"]
+	var rows: Array = g["rows"]
+	var same := g.has("two")
+	var two: bool = g.get("two", pdf_dual_page) and pages.size() > 1
+	var cover: bool = g.get("cover", pdf_cover_alone) and pages.size() > 1
+	var target: float = g["usual"] if same else clampf(pdf_page_width, 300.0, 2000.0)
+	var row_gap: float = g["gap"] if same else clampf(pdf_page_gap, 0.0, 200.0)
+	var col_gap := clampf(pdf_column_gap, 0.0, 200.0)
+	if not same:
+		_note_extras(g)
+	var center: float = (rows[0][0]["from"] as Rect2).get_center().x
 	for row: Array in rows:
 		if row.size() > 1:
 			center = (row[0]["from"] as Rect2).end.x + col_gap * 0.5
 			break
 	for pg in pages:
 		var r: Rect2 = pg["from"]
+		if same:
+			pg["k"] = target * float(pg["rel"]) / maxf(1.0, r.size.x)
+			pg["to"] = Rect2(Vector2.ZERO, r.size * float(pg["k"]))
+			continue
 		# much wider or narrower pages stay so
 		var rel := r.size.x / float(g["usual"])
 		if absf(rel - 1.0) < 0.25:
@@ -18263,10 +18574,10 @@ func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
 		var left := pages[i]
 		var a: Rect2 = left["to"]
 		var h := a.size.y * (1.0 + want.w) + float(left["extra"]) * float(left["k"])
-		var pair := pdf_dual_page and not (i == 0 and pdf_cover_alone and pages.size() > 1) and i + 1 < pages.size()
+		var pair := two and not (i == 0 and cover) and i + 1 < pages.size()
 		if i > 0:
 			y += want.z * (maxf(a.size.y, (pages[i + 1]["to"] as Rect2).size.y) if pair else a.size.y)
-		if not pdf_dual_page or (i == 0 and pdf_cover_alone and pages.size() > 1):
+		if not two or (i == 0 and cover):
 			a.position = Vector2(center - a.size.x * 0.5, y)
 			i += 1
 		else:
@@ -18457,30 +18768,30 @@ func _cancel_vspace_drag() -> void:
 
 
 func _begin_screenshot_drag(screen_p: Vector2) -> void:
-	var clamped := screen_p.clamp(Vector2.ZERO, size)
+	var clamped := screen_p.clamp(Vector2.ZERO, view_px)
 	screenshot_drag_active = true
 	screenshot_start_screen = clamped
 	screenshot_cur_screen = clamped
 
 
 func _update_screenshot_drag(screen_p: Vector2) -> void:
-	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, size)
+	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, view_px)
 	overlay.queue_redraw()
 
 
 func _end_screenshot_drag(screen_p: Vector2) -> void:
-	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, size)
+	screenshot_cur_screen = screen_p.clamp(Vector2.ZERO, view_px)
 	screenshot_drag_active = false
 	overlay.queue_redraw()
-	var sel_pos := screenshot_start_screen.min(screenshot_cur_screen).floor().clamp(Vector2.ZERO, size)
-	var sel_end := screenshot_start_screen.max(screenshot_cur_screen).ceil().clamp(Vector2.ZERO, size)
+	var sel_pos := screenshot_start_screen.min(screenshot_cur_screen).floor().clamp(Vector2.ZERO, view_px)
+	var sel_end := screenshot_start_screen.max(screenshot_cur_screen).ceil().clamp(Vector2.ZERO, view_px)
 	var sel_r := Rect2(sel_pos, sel_end - sel_pos)
 	if sel_r.size.x < 8.0 or sel_r.size.y < 8.0 or _screenshot_capturing:
 		return
 	var more := sel_r
 	if Tuning.snap_more > 0.5:
 		var room := maxf(sel_r.size.x, sel_r.size.y) * Tuning.snap_room
-		more = sel_r.grow(room).intersection(Rect2(Vector2.ZERO, size))
+		more = sel_r.grow(room).intersection(Rect2(Vector2.ZERO, view_px))
 		more = Rect2(more.position.ceil(), more.end.floor() - more.position.ceil())
 	if shot_shares:
 		shot_shares = false
@@ -18538,8 +18849,8 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 ## What the screen shows in `sel_r`, put together from the layers of the page in a viewport of its own.
 ## It is there once a frame was drawn.
 func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
-	var sx := float(viewport.size.x) / maxf(1.0, size.x)
-	var sy := float(viewport.size.y) / maxf(1.0, size.y)
+	var sx := float(viewport.size.x) / maxf(1.0, view_px.x)
+	var sy := float(viewport.size.y) / maxf(1.0, view_px.y)
 	var raw_w := maxf(2.0, sel_r.size.x * sx)
 	var raw_h := maxf(2.0, sel_r.size.y * sy)
 	var max_cap_side := 1536.0 if (OS.get_name() == "iOS" or OS.get_name() == "Android") else 2048.0
@@ -18567,12 +18878,12 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 		cap_grid_mat.set_shader_parameter("line_scale", grid_line_scale)
 		cap_grid_mat.set_shader_parameter("view_origin", _render_origin())
 		cap_grid_mat.set_shader_parameter("view_zoom", zoom)
-		cap_grid_mat.set_shader_parameter("view_size", size.max(Vector2.ONE))
+		cap_grid_mat.set_shader_parameter("view_size", view_px.max(Vector2.ONE))
 		var cap_grid := ColorRect.new()
 		cap_grid.color = Color.WHITE
 		cap_grid.material = cap_grid_mat
 		cap_grid.position = -sel_r.position
-		cap_grid.size = size
+		cap_grid.size = view_px
 		cap_vp.add_child(cap_grid)
 
 		if margins.any():
@@ -18600,7 +18911,7 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 		cap_base.stretch_mode = TextureRect.STRETCH_SCALE
 		cap_base.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		cap_base.position = -sel_r.position
-		cap_base.size = size
+		cap_base.size = view_px
 		cap_vp.add_child(cap_base)
 
 	if hl_composite != null and hl_composite.visible:
@@ -18608,7 +18919,7 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 		cap_hl.color = Color.WHITE
 		cap_hl.material = _build_light_mode_hl_material() if dark_mode else hl_composite.material
 		cap_hl.position = -sel_r.position
-		cap_hl.size = size
+		cap_hl.size = view_px
 		cap_vp.add_child(cap_hl)
 
 	if ink_shown != null and ink_viewport != null:
@@ -18619,14 +18930,14 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 		cap_ink.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		cap_ink.material = _ink_light_mat
 		cap_ink.position = -sel_r.position
-		cap_ink.size = size
+		cap_ink.size = view_px
 		cap_vp.add_child(cap_ink)
 	return cap_vp
 
 
 ## A part of the page as a picture, taken from the screen. Null if it can't be had.
 func picture_from_screen(world: Rect2) -> Image:
-	if viewport == null or size.x <= 1.0:
+	if viewport == null or view_px.x <= 1.0:
 		return null
 	if _ink_rough:
 		_chunk_force_sync = true
@@ -18663,7 +18974,7 @@ func picture_from_screen(world: Rect2) -> Image:
 
 ## How many pixels of the screen one unit of the page has.
 func sharpness() -> float:
-	return zoom * float(viewport.size.x) / maxf(1.0, size.x) if viewport != null else zoom
+	return zoom * float(viewport.size.x) / maxf(1.0, view_px.x) if viewport != null else zoom
 
 
 # Takes `sel_r` of the screen, but shows only `shown` of it.
@@ -18674,7 +18985,7 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 		_refresh()
 		await RenderingServer.frame_post_draw
 		_chunk_force_sync = false
-	if viewport == null or size.x <= 1.0 or size.y <= 1.0:
+	if viewport == null or view_px.x <= 1.0 or view_px.y <= 1.0:
 		return
 	_screenshot_capturing = true
 	var world_rect := Rect2(to_world(sel_r.position), sel_r.size / zoom)
@@ -19342,6 +19653,9 @@ func undo() -> void:
 				s.rebuild_shape_geometry(-1.0, false)
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
+		"page_order":
+			PageOrder.turn_back(self, a, true)
+			need_full_rebuild = true
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["old_rect"]
@@ -19655,6 +19969,9 @@ func redo() -> void:
 				s.rebuild_shape_geometry(-1.0, false)
 				mask |= _mark_stroke_chunk_dirty(s)
 			_recalculate_selection_bounds()
+		"page_order":
+			PageOrder.turn_back(self, a, false)
+			need_full_rebuild = true
 		"pdf_layout":
 			for item in a["images"]:
 				item["image"].rect = item["new_rect"]
@@ -19966,6 +20283,7 @@ func _ensure_render_batches() -> void:
 	_mid_hl_strokes.clear()
 	_top_hl_strokes.clear()
 	_ordered_images.clear()
+	_pages_sorted = []
 	_cached_pdf_pages.clear()
 	_cached_non_pdf_images.clear()
 	_pdf_pages_y_sorted = true
@@ -20457,7 +20775,7 @@ func _plan_ink() -> void:
 	_glaze_on(plan["glazed"])
 	if plan["glazed"]:
 		# Its edges come soft from the shader, so it gets by with the pixels of the screen.
-		var least := Vector2i(_get_physical_canvas_size(size.max(Vector2.ONE)))
+		var least := Vector2i(_get_physical_canvas_size(view_px.max(Vector2.ONE)))
 		var want := Vector2i(mini(ink_viewport.size.x, least.x), mini(ink_viewport.size.y, least.y))
 		if _glaze_viewport.size != want:
 			_glaze_viewport.size = want
@@ -20801,7 +21119,7 @@ func _draw_plan_part(on: Node2D, entries: Array, is_last: bool, view: Rect2, at_
 
 
 func _ensure_hl_pool_slot(slot: int) -> void:
-	var target_logical := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else size
+	var target_logical := _live_resize_extent if (_live_resizing and _live_resize_extent.x > 1.0 and _live_resize_extent.y > 1.0) else view_px
 	var slot_s := Vector2i(maxi(1, roundi(target_logical.x)), maxi(1, roundi(target_logical.y)))
 	var slot_phys := _get_physical_canvas_size(target_logical.max(Vector2.ONE))
 	var target_hl := Vector2i(mini(4096, slot_phys.x), mini(4096, slot_phys.y))
@@ -21137,7 +21455,7 @@ func _draw_page_numbers(f: Font, box: StyleBox, col: Color, view: Rect2) -> void
 	var soft := 11.0 * k / fsz
 	var dm := _get_badge_digit_metrics(f, fsz)
 	var place := roundi(Tuning.pn_place)
-	var screen := Rect2(Vector2.ZERO, size)
+	var screen := Rect2(Vector2.ZERO, view_px)
 	for i in range(rng.x, rng.y):
 		var img: NoteImage = _cached_pdf_pages[i]
 		if img.rect.size.x * zoom < 64.0:
@@ -21145,7 +21463,7 @@ func _draw_page_numbers(f: Font, box: StyleBox, col: Color, view: Rect2) -> void
 		var on := margins.around(img.rect) if in_margin and is_zero_approx(img.rotation) else img.rect
 		if not view.intersects(on):
 			continue
-		var t := str(img.pdf_page_index + 1)
+		var t := str(page_no(img))
 		var key := "%d:%d:%s" % [f.get_instance_id(), fsz, t]
 		if not _pdf_badge_size_cache.has(key):
 			if _pdf_badge_size_cache.size() > 256:
@@ -21187,10 +21505,10 @@ func _draw_overlay() -> void:
 	if text_pick.has() or lasso_active or not text_pick.hits.is_empty():
 		text_pick.draw(overlay)
 		text_pick.place_bar()
-	if _last_pdf_stats_origin != origin or _last_pdf_stats_zoom != zoom or _last_pdf_stats_size != size or _last_pdf_stats_img_count != images.size():
+	if _last_pdf_stats_origin != origin or _last_pdf_stats_zoom != zoom or _last_pdf_stats_size != view_px or _last_pdf_stats_img_count != images.size():
 		_last_pdf_stats_origin = origin
 		_last_pdf_stats_zoom = zoom
-		_last_pdf_stats_size = size
+		_last_pdf_stats_size = view_px
 		_last_pdf_stats_img_count = images.size()
 		_check_emit_pdf_view_changed()
 	# Subtle page number badge at bottom-right of each visible PDF page
@@ -21216,18 +21534,18 @@ func _draw_overlay() -> void:
 			for r_i in range(r0, r1 + 1):
 				var sy := (float(r_i) * pg_h - ro_pg.y) * zoom
 				var dx := start_dx
-				while dx < size.x:
+				while dx < view_px.x:
 					var x0 := maxf(0.0, dx)
-					var x1 := minf(size.x, dx + dash_len)
+					var x1 := minf(view_px.x, dx + dash_len)
 					if x1 > x0:
 						overlay.draw_line(Vector2(x0, sy), Vector2(x1, sy), guide_col, 1.0, true)
 					dx += dash_period
 			for c_i in range(c0, c1 + 1):
 				var sx := (float(c_i) * pg_w - ro_pg.x) * zoom
 				var dy := start_dy
-				while dy < size.y:
+				while dy < view_px.y:
 					var y0 := maxf(0.0, dy)
-					var y1 := minf(size.y, dy + dash_len)
+					var y1 := minf(view_px.y, dy + dash_len)
 					if y1 > y0:
 						overlay.draw_line(Vector2(sx, y0), Vector2(sx, y1), guide_col, 1.0, true)
 					dy += dash_period
@@ -21331,16 +21649,16 @@ func _draw_overlay() -> void:
 			overlay.draw_rect(drag_r, _get_sel_accent(0.85), false, 1.5)
 
 	if screenshot_drag_active:
-		var sel_r := Rect2(screenshot_start_screen.min(screenshot_cur_screen), (screenshot_cur_screen - screenshot_start_screen).abs()).intersection(Rect2(Vector2.ZERO, size))
+		var sel_r := Rect2(screenshot_start_screen.min(screenshot_cur_screen), (screenshot_cur_screen - screenshot_start_screen).abs()).intersection(Rect2(Vector2.ZERO, view_px))
 		var dim_col := Color(0.0, 0.0, 0.0, 0.28)
 		if sel_r.position.y > 0.0:
-			overlay.draw_rect(Rect2(0.0, 0.0, size.x, sel_r.position.y), dim_col, true)
-		if sel_r.end.y < size.y:
-			overlay.draw_rect(Rect2(0.0, sel_r.end.y, size.x, size.y - sel_r.end.y), dim_col, true)
+			overlay.draw_rect(Rect2(0.0, 0.0, view_px.x, sel_r.position.y), dim_col, true)
+		if sel_r.end.y < view_px.y:
+			overlay.draw_rect(Rect2(0.0, sel_r.end.y, view_px.x, view_px.y - sel_r.end.y), dim_col, true)
 		if sel_r.position.x > 0.0 and sel_r.size.y > 0.0:
 			overlay.draw_rect(Rect2(0.0, sel_r.position.y, sel_r.position.x, sel_r.size.y), dim_col, true)
-		if sel_r.end.x < size.x and sel_r.size.y > 0.0:
-			overlay.draw_rect(Rect2(sel_r.end.x, sel_r.position.y, size.x - sel_r.end.x, sel_r.size.y), dim_col, true)
+		if sel_r.end.x < view_px.x and sel_r.size.y > 0.0:
+			overlay.draw_rect(Rect2(sel_r.end.x, sel_r.position.y, view_px.x - sel_r.end.x, sel_r.size.y), dim_col, true)
 		if sel_r.size.x > 1.0 and sel_r.size.y > 1.0:
 			overlay.draw_rect(sel_r, _get_sel_accent(0.95), false, 2.0)
 			var hf := _get_sel_handle_fill()
@@ -21359,7 +21677,7 @@ func _draw_overlay() -> void:
 			if f_dim != null and sel_r.size.x >= 8.0 and sel_r.size.y >= 8.0:
 				var d_txt := "%d × %d" % [roundi(sel_r.size.x), roundi(sel_r.size.y)]
 				var tsz := f_dim.get_string_size(d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-				var lp := Vector2(clampf(sel_r.end.x - tsz.x - 10.0, 6.0, maxf(6.0, size.x - tsz.x - 14.0)), clampf(sel_r.end.y + 18.0, 18.0, maxf(18.0, size.y - 8.0)))
+				var lp := Vector2(clampf(sel_r.end.x - tsz.x - 10.0, 6.0, maxf(6.0, view_px.x - tsz.x - 14.0)), clampf(sel_r.end.y + 18.0, 18.0, maxf(18.0, view_px.y - 8.0)))
 				overlay.draw_rect(Rect2(lp.x - 4.0, lp.y - 12.0, tsz.x + 8.0, 16.0), Color(0.08, 0.10, 0.14, 0.82), true)
 				overlay.draw_string(f_dim, lp, d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.95))
 
@@ -21393,15 +21711,15 @@ func _draw_overlay() -> void:
 		var band_col := _get_sel_accent(0.14) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.14)
 		var line_col := _get_sel_accent(0.85) if dy_w >= 0.0 else Color(0.92, 0.45, 0.22, 0.85)
 		if band_h > 0.5:
-			overlay.draw_rect(Rect2(0.0, top_y, size.x, band_h), band_col, true)
-		overlay.draw_line(Vector2(0.0, y0_s), Vector2(size.x, y0_s), Color(line_col.r, line_col.g, line_col.b, 0.45), 1.5, true)
-		overlay.draw_line(Vector2(0.0, y1_s), Vector2(size.x, y1_s), line_col, 2.0, true)
+			overlay.draw_rect(Rect2(0.0, top_y, view_px.x, band_h), band_col, true)
+		overlay.draw_line(Vector2(0.0, y0_s), Vector2(view_px.x, y0_s), Color(line_col.r, line_col.g, line_col.b, 0.45), 1.5, true)
+		overlay.draw_line(Vector2(0.0, y1_s), Vector2(view_px.x, y1_s), line_col, 2.0, true)
 		var f_vs := ThemeDB.fallback_font
 		if f_vs != null:
 			var v_txt := ("%+d px" % roundi(dy_w)) if dy_w >= 0.0 else ("%d px" % roundi(dy_w))
 			var tsz := f_vs.get_string_size(v_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11)
-			var bx := clampf(cursor_pos.x + 14.0, 8.0, maxf(8.0, size.x - tsz.x - 16.0))
-			var by := clampf(y1_s - 8.0, 18.0, maxf(18.0, size.y - 8.0))
+			var bx := clampf(cursor_pos.x + 14.0, 8.0, maxf(8.0, view_px.x - tsz.x - 16.0))
+			var by := clampf(y1_s - 8.0, 18.0, maxf(18.0, view_px.y - 8.0))
 			overlay.draw_rect(Rect2(bx - 5.0, by - 12.0, tsz.x + 10.0, 17.0), Color(0.08, 0.10, 0.14, 0.85), true)
 			overlay.draw_string(f_vs, Vector2(bx, by), v_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(1, 1, 1, 0.95))
 
@@ -21620,8 +21938,8 @@ func _draw_overlay() -> void:
 			if not vspace_active:
 				var gc := _get_sel_accent(0.45)
 				var dash_x := 0.0
-				while dash_x < size.x:
-					overlay.draw_line(Vector2(dash_x, cursor_pos.y), Vector2(minf(size.x, dash_x + 8.0), cursor_pos.y), gc, 1.2, true)
+				while dash_x < view_px.x:
+					overlay.draw_line(Vector2(dash_x, cursor_pos.y), Vector2(minf(view_px.x, dash_x + 8.0), cursor_pos.y), gc, 1.2, true)
 					dash_x += 14.0
 				var ac := _get_sel_accent(0.92)
 				overlay.draw_line(cursor_pos + Vector2(0, -10.0), cursor_pos + Vector2(0, 10.0), ac, 1.6, true)
@@ -21827,7 +22145,7 @@ func _update_text_format_menu() -> void:
 	if menu_size.x <= 1.0:
 		menu_size = text_format_menu.get_combined_minimum_size()
 
-	var ed_rect := Rect2(text_editor.position, text_editor.size)
+	var ed_rect := glass_rect(Rect2(text_editor.position, text_editor.size))
 	var px := ed_rect.position.x + (ed_rect.size.x - menu_size.x) * 0.5
 	var py := ed_rect.position.y - menu_size.y - 8.0
 	if py < 8.0:
@@ -22127,16 +22445,18 @@ func _update_selection_menu() -> void:
 
 	selection_menu.reset_size()
 	
-	var sr := _get_selection_screen_rect()
+	var flat := _get_selection_screen_rect()
+	var sr := glass_rect(flat)
 	var handle_pts: Array[Vector2] = []
 	var sh_m := _get_selected_editable_shape()
 	if sh_m != null:
 		var sh_handles := _get_shape_handles_screen(sh_m)
 		for hp in sh_handles:
+			hp = to_glass(hp)
 			handle_pts.append(hp)
 			sr = sr.expand(hp)
 	else:
-		var rot_pt := Vector2(sr.position.x + sr.size.x + 28.0, sr.position.y + sr.size.y * 0.5)
+		var rot_pt := to_glass(Vector2(flat.end.x + 28.0, flat.get_center().y))
 		handle_pts.append(rot_pt)
 		sr = sr.expand(rot_pt)
 	var avoid_sr := sr.grow(10.0)
@@ -22970,7 +23290,7 @@ func _setup_gui() -> void:
 	text_editor.selection_changed.connect(_on_text_editor_selection_changed)
 	text_editor.commit_requested.connect(_commit_text_edit)
 	_sync_text_editor_theme()
-	add_child(text_editor)
+	_turner.add_child(text_editor)
 
 	# Floating formatting popup while editing text (Bold, Italic, Underline, Strike, Size)
 	text_format_menu = PanelContainer.new()
@@ -24333,11 +24653,11 @@ func _position_sel_color_popup(mode: String, anchor_btn: Control) -> void:
 	var target_rect := Rect2()
 	var menu_rect := Rect2()
 	if mode == "text" and _is_editing_text() and text_editor != null:
-		target_rect = Rect2(text_editor.position, text_editor.size)
+		target_rect = glass_rect(Rect2(text_editor.position, text_editor.size))
 		if text_format_menu != null and text_format_menu.visible:
 			menu_rect = Rect2(text_format_menu.position, text_format_menu.size)
 	elif _has_selection():
-		target_rect = _get_selection_screen_rect()
+		target_rect = glass_rect(_get_selection_screen_rect())
 		if mode == "selection" and selection_menu != null and selection_menu.visible:
 			menu_rect = Rect2(selection_menu.position, selection_menu.size)
 
@@ -24458,7 +24778,7 @@ func _position_tf_font_popup(anchor_btn: Control) -> void:
 	var target_rect := Rect2()
 	var menu_rect := Rect2()
 	if _is_editing_text() and text_editor != null:
-		target_rect = Rect2(text_editor.position, text_editor.size)
+		target_rect = glass_rect(Rect2(text_editor.position, text_editor.size))
 		if text_format_menu != null and text_format_menu.visible:
 			menu_rect = Rect2(text_format_menu.position, text_format_menu.size)
 
@@ -24539,7 +24859,7 @@ func _change_selected_grid(new_rows: int, new_cols: int) -> void:
 
 
 func get_viewport_center_world() -> Vector2:
-	return origin + (size * 0.5) / maxf(0.05, zoom)
+	return origin + (view_px * 0.5) / maxf(0.05, zoom)
 
 
 ## Everything that is selected, in stacking order, as a sticker.
@@ -24567,7 +24887,7 @@ func insert_sticker(st: Dictionary, world_center: Vector2, keep_selected := true
 	if c["strokes"].is_empty() and c["images"].is_empty() and c["texts"].is_empty():
 		return false
 	# Original size, unless it would be larger than the screen or too small to grab.
-	var room := size * 0.7 / zoom
+	var room := view_px * 0.7 / zoom
 	var f := minf(1.0, minf(room.x / maxf(1.0, r.size.x), room.y / maxf(1.0, r.size.y)))
 	if maxf(r.size.x, r.size.y) * f * zoom < 48.0:
 		f = 48.0 / zoom / maxf(1.0, maxf(r.size.x, r.size.y))

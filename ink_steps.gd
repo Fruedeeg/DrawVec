@@ -82,7 +82,7 @@ func follow() -> void:
 		return
 	var area: Rect2 = c._pick_ink_area()
 	# As sharp as it can be within a few frames.
-	var px := Vector2(c._get_physical_canvas_size(c.size.max(Vector2.ONE))) * area.size / view.size
+	var px := Vector2(c._get_physical_canvas_size(c.view_px.max(Vector2.ONE))) * area.size / view.size
 	var ss := clampf(sqrt(_budget() * 7.0 * 1e6 / maxf(c._paint_layers * px.x * px.y, 1.0)), 0.5, minf(1.0, float(c.supersample)))
 	ss = minf(ss, 3072.0 / maxf(px.x, px.y))
 	start("page", area, Vector2i((px * ss).round()), false)
@@ -137,7 +137,7 @@ func start(kind: String, area: Rect2, px: Vector2i, exact: bool, fix := Rect2())
 	stop()
 	if _tile.is_empty():
 		_build()
-	var least: Vector2i = c._get_physical_canvas_size(c.size.max(Vector2.ONE))
+	var least: Vector2i = c._get_physical_canvas_size(c.view_px.max(Vector2.ONE))
 	var fixes := fix.has_area()
 	var gpx := Vector2i(mini(px.x, least.x), mini(px.y, least.y)) if kind == "page" else px
 	if fixes and c._ink_glazed:
@@ -512,7 +512,7 @@ func _on_rest() -> void:
 	var view: Rect2 = c._visible_world_rect()
 	if (far_old or not far_on or not far_area.encloses(view.grow_individual(view.size.x * 0.4, view.size.y * 0.4, view.size.x * 0.4, view.size.y * 0.4))) \
 			and not c._batches_dirty and c._carries_ink():
-		var px := Vector2(c._get_physical_canvas_size(c.size.max(Vector2.ONE)))
+		var px := Vector2(c._get_physical_canvas_size(c.view_px.max(Vector2.ONE)))
 		start("far", view.grow_individual(view.size.x * FAR, view.size.y * FAR, view.size.x * FAR, view.size.y * FAR), Vector2i((px * minf(0.5 if c.low_ram_mode else 0.75, 2048.0 / maxf(px.x, px.y))).round()), false)
 		_rest.start(4.0)
 	else:
