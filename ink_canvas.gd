@@ -62,7 +62,7 @@ signal layer_blocked(reason: String)
 @export var dark_mode: bool = false
 @export var dark_mode_invert_images: bool = false
 @export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
-var pdf_look := {"paper": 0.085, "colors": 1.0, "photos": true, "photo_light": 0.9, "ink": 0.15}
+var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15}
 @export var brush_size := 2.5:
 	set(v):
 		if is_equal_approx(brush_size, v):
@@ -2482,7 +2482,7 @@ func set_dark_pdf_contrast(val: float) -> void:
 		_refresh()
 
 
-## How PDF pages look: "paper", "colors", "photos", "photo_light" in dark mode, "ink" in light mode
+## How PDF pages look: "paper", "text", "colors", "photos", "photo_light" in dark mode, "ink" in light mode, "clean" in both
 func set_pdf_look(what: String, val: Variant) -> void:
 	if pdf_look.get(what) == val:
 		return
@@ -2496,6 +2496,7 @@ func _send_pdf_look() -> void:
 		return
 	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
 	_pdf_dark_mat.set_shader_parameter("paper", float(pdf_look["paper"]))
+	_pdf_dark_mat.set_shader_parameter("text", float(pdf_look["text"]))
 	_pdf_dark_mat.set_shader_parameter("colors", float(pdf_look["colors"]))
 	_pdf_dark_mat.set_shader_parameter("photo_light", float(pdf_look["photo_light"]))
 	_pdf_light_mat.set_shader_parameter("ink", float(pdf_look["ink"]))
@@ -20082,22 +20083,25 @@ func _draw_bg_highlights() -> void:
 				bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
 
 
-# The photos of a page keep their colors. page: where its picture was drawn, part: which part of it that is
+# Photos keep their colors and the paper of scans gets white. page: where its picture was drawn, part: which part of it that is
 func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect2, part := Rect2(0, 0, 1, 1)) -> void:
-	if not img.is_pdf_page or not (pdf_look["photos"] if dark_mode else float(pdf_look["ink"]) > 0.0):
+	if not img.is_pdf_page:
 		return
-	var keep: Variant = PdfLook.kept(img.pdf_global_path, img.pdf_page_index)
-	if keep == null:
+	var list: Variant = PdfLook.kept(img.pdf_global_path, img.pdf_page_index)
+	if list == null:
 		return
+	var photos: bool = pdf_look["photos"] if dark_mode else float(pdf_look["ink"]) > 0.0
 	var ts := tex.get_size()
-	for k: Rect2 in keep:
-		var on := k.intersection(part)
+	for k: Array in list:
+		if not (photos if (k[1] as Color).r > 1.5 else pdf_look["clean"]):
+			continue
+		var on := (k[0] as Rect2).intersection(part)
 		if not on.has_area():
 			continue
 		var a := ((on.position - part.position) / part.size * ts).round()
 		var b := ((on.end - part.position) / part.size * ts).round()
 		if b.x > a.x and b.y > a.y:
-			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), PdfLook.KEEP)
+			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), k[1])
 
 
 # Returns where it was drawn

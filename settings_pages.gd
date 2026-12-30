@@ -1297,10 +1297,12 @@ func _pdf(p: VBoxContainer) -> void:
 	tune(tx, "lasso_text")
 	tune(tx, "hl_text")
 	_pdf_slider(tx, "Text Strength in Light Mode", "ink", 0.0, 1.0, 0.05)
+	key_toggle(tx, "White Paper for Scans", "pdf_clean", true, "Gray or yellow paper gets as clean as the page around it")
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
 
 	var k := card(p, "PDFs in Dark Mode")
 	slider(k, "Text Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v, _usual_of("dark_pdf_contrast"))
+	_pdf_slider(k, "Text Brightness", "text", 0.6, 1.0, 0.01)
 	_pdf_slider(k, "Page Brightness", "paper", 0.0, 0.3, 0.005)
 	_pdf_slider(k, "Color Strength", "colors", 0.0, 1.5, 0.05)
 	key_toggle(k, "Keep Colors of Photos", "pdf_photos", true)

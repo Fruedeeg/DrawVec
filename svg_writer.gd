@@ -36,7 +36,7 @@ func _bytes(id: int) -> PackedByteArray:
 	var o: Dictionary = _objs[id - 1]
 	var b: PackedByteArray = o["stream"]
 	if "/FlateDecode" in str(o["dict"]) and not b.is_empty():
-		return b.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE)
+		return PDFImporter.unpack(b)
 	return b
 
 

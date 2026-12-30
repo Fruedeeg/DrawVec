@@ -1286,6 +1286,8 @@ func _get_default_settings() -> Dictionary:
 		"dark_mode_invert_images": false,
 		"dark_pdf_contrast": 1.55,
 		"pdf_paper": 0.085,
+		"pdf_text": 0.91,
+		"pdf_clean": true,
 		"pdf_colors": 1.0,
 		"pdf_photos": true,
 		"pdf_photo_light": 0.9,
@@ -9559,7 +9561,7 @@ func _apply_global_setting(key: String, val) -> void:
 				_sync_ios_status_bar()
 			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
-			"pdf_paper", "pdf_colors", "pdf_photos", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
+			"pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -9672,9 +9674,10 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.set_dark_mode(bool(s.get("dark_mode", false)))
 	c.set_dark_mode_invert_images(bool(s.get("dark_mode_invert_images", false)))
 	c.set_dark_pdf_contrast(float(s.get("dark_pdf_contrast", 1.55)))
-	for k: Array in [["paper", 0.085], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
+	for k: Array in [["paper", 0.085], ["text", 0.91], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
 		c.set_pdf_look(k[0], float(s.get("pdf_" + str(k[0]), k[1])))
-	c.set_pdf_look("photos", bool(s.get("pdf_photos", true)))
+	for k: String in ["photos", "clean"]:
+		c.set_pdf_look(k, bool(s.get("pdf_" + k, true)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))
@@ -13393,7 +13396,7 @@ func _paste_pen() -> void:
 	var t := DisplayServer.clipboard_get().strip_edges()
 	var st: Variant = null
 	if t.begins_with(PEN_TEXT) and t.length() < 1500000:
-		var raw := Marshalls.base64_to_raw(t.substr(PEN_TEXT.length())).decompress_dynamic(4000000, FileAccess.COMPRESSION_DEFLATE)
+		var raw := PDFImporter.unpack(Marshalls.base64_to_raw(t.substr(PEN_TEXT.length())), 4000000)
 		st = JSON.parse_string(raw.get_string_from_utf8())
 	if c == null or not st is Dictionary:
 		_assist.notify_user("No pen in the clipboard")

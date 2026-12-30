@@ -819,6 +819,27 @@ static func _find_ascii_in_bytes(buf: PackedByteArray, needle_str: String, from_
 	return -1
 
 
+## Unpacks a part of a file. Not with decompress_dynamic: that never comes to an end when a single byte
+## follows the data, and many PDFs have a line break there. This one also saves what it can of damaged data.
+static func unpack(raw: PackedByteArray, most := 64 << 20) -> PackedByteArray:
+	var out := PackedByteArray()
+	var z := StreamPeerGZIP.new()
+	if raw.is_empty() or z.start_decompression(true, 1 << 17) != OK:
+		return out
+	var at := 0
+	while at < raw.size() and out.size() < most:
+		var put: Array = z.put_partial_data(raw.slice(at, at + (1 << 14)))
+		if put[0] != OK:
+			break
+		at += int(put[1])
+		var ready := z.get_available_bytes()
+		if ready > 0:
+			out.append_array(z.get_data(ready)[1])
+		elif int(put[1]) == 0:
+			break
+	return out
+
+
 static func _load_xref_chain(ctx: Dictionary, offset: int, visited: Dictionary) -> void:
 	if offset < 0 or offset >= int(ctx["file_len"]) or visited.has(offset):
 		return
@@ -927,7 +948,7 @@ static func _parse_xref_stream(ctx: Dictionary, offset: int, visited: Dictionary
 	f.seek(abs_s)
 	var stream_bytes := f.get_buffer(mini(length_val, file_len - abs_s))
 	if hdr_txt.find("/FlateDecode") != -1:
-		stream_bytes = stream_bytes.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE)
+		stream_bytes = unpack(stream_bytes)
 	if stream_bytes.is_empty():
 		return
 
@@ -1134,7 +1155,7 @@ static func _load_objstm_by_num(ctx: Dictionary, stm_obj_num: int) -> void:
 	f.seek(abs_s)
 	var raw_stm := f.get_buffer(mini(length_val, file_len - abs_s))
 	if hdr_txt.find("/FlateDecode") != -1:
-		raw_stm = raw_stm.decompress_dynamic(-1, FileAccess.COMPRESSION_DEFLATE)
+		raw_stm = unpack(raw_stm)
 	if raw_stm.size() < first_off:
 		return
 	var header_part := _bytes_to_safe_ascii(raw_stm.slice(0, first_off)).strip_edges()
