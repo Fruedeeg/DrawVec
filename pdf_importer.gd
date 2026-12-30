@@ -349,6 +349,7 @@ static func _words_unlocked(global_path: String, page_index: int) -> Array:
 static func close_doc(global_path: String) -> void:
 	if load("res://pdf_parts.gd").copy_of(global_path) != "":
 		WorkerThreadPool.add_task(load("res://pdf_parts.gd").drop.bind(global_path))
+	load("res://pdf_twins.gd").forget(global_path)
 	_pdf_mutex.lock()
 	_docs.erase(global_path)
 	_forget_parts(global_path)
@@ -372,6 +373,8 @@ static func close_docs_under(global_dir_prefix: String) -> void:
 		_docs.erase(k)
 		_forget_parts(k)
 	_pdf_mutex.unlock()
+	for k in matched:
+		load("res://pdf_twins.gd").forget(k)
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
 		for k in matched:
 			IOSBridge.pdf_close(k)
@@ -1369,6 +1372,9 @@ static func _load_objstm_by_num(ctx: Dictionary, stm_obj_num: int) -> void:
 			ti += 1
 	var cache: Dictionary = ctx["obj_cache"]
 	for i in range(pair_nums.size()):
+		var where: Array = xref.get(pair_nums[i], [])
+		if where.size() > 1 and (int(where[0]) != 2 or int(where[1]) != stm_obj_num):
+			continue    # out of date: the newest table says it is somewhere else
 		var o_start := first_off + pair_offs[i]
 		var o_end := (first_off + pair_offs[i + 1]) if (i + 1 < pair_nums.size()) else raw_stm.size()
 		if o_start >= 0 and o_end > o_start and o_end <= raw_stm.size():

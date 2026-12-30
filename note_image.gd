@@ -30,6 +30,14 @@ var pdf_tile_uv_rect: Rect2 = Rect2()
 var pdf_tile_scale: float = 0.0
 var pdf_last_used_msec: int = 0
 var pdf_mem_bytes: int = 0
+# The same for its dark twin, see pdf_twins.gd. Its textures are shown as they are.
+var dark_thumb: Texture2D
+var dark_tex: Texture2D
+var dark_scale := 0.0
+var dark_tile: Texture2D
+var dark_tile_uv := Rect2()
+var dark_tile_scale := 0.0
+var dark_stamp := 0        # the look they were made for
 static var _pdf_placeholder_tex: ImageTexture = null
 
 
@@ -115,6 +123,22 @@ func clear_pdf_tile() -> void:
 	pdf_tile_tex = null
 	pdf_tile_uv_rect = Rect2()
 	pdf_tile_scale = 0.0
+
+
+func clear_dark_tile() -> void:
+	dark_tile = null
+	dark_tile_uv = Rect2()
+	dark_tile_scale = 0.0
+
+
+## thumb: the small one too
+func clear_dark(thumb := true) -> void:
+	dark_tex = null
+	dark_scale = 0.0
+	clear_dark_tile()
+	if thumb:
+		dark_thumb = null
+		dark_stamp = 0
 
 
 func get_pdf_group_key() -> String:

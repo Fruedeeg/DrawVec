@@ -13,6 +13,7 @@ signal export_pages(pages: Array[NoteImage])
 
 const PdfLook := preload("res://pdf_look.gd")
 const PdfParts := preload("res://pdf_parts.gd")
+const PdfTwins := preload("res://pdf_twins.gd")
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
@@ -99,6 +100,7 @@ var _page_from := {}                  # where pages come from while they slide t
 var _page_foot: HBoxContainer
 var _pick_foot: HBoxContainer
 var _page_tex: Dictionary = {}
+var _twin_tex: Dictionary = {}           # the same for dark twins, see pdf_twins.gd
 var _page_jobs: Dictionary = {}       # page -> task id
 var _page_done: Array = []
 var _page_mutex := Mutex.new()
@@ -400,6 +402,7 @@ func set_canvas(c: InkCanvas) -> void:
 		_cancel_drag()
 		_filter_color = ""
 		_page_tex.clear()
+		_twin_tex.clear()
 		_page_from.clear()
 		_set_picking(false)
 		_sig = ""
@@ -1469,6 +1472,20 @@ func _draw_dark_pages() -> void:
 		var pr := Rect2(_page_from.get(img, _page_pos(i)), _page_cell - Vector2(0, 26)).grow(-3.0)
 		_dark_pages.draw_rect(pr, Color.WHITE)     # the shader makes it dark
 		var tex: Texture2D = _page_tex.get(_page_key(img))
+		if img.dark_look != NoteImage.Look.KEEP:
+			# Its dark twin: from the page itself, or made for this list. One of another look only when there is nothing else.
+			var twin: Texture2D = _twin_tex.get(_page_key(img))
+			var fresh: bool = twin != null and twin.get_meta("twin") == canvas._look_new
+			if not fresh and img.dark_thumb != null and canvas._is_fresh(img):
+				twin = img.dark_thumb
+				fresh = true
+			if not fresh and _page_jobs.is_empty() and img.pdf_global_path != "":
+				_request_pages.call_deferred()
+			if fresh or twin != null and _thumb_tex(img) == null:
+				var tw := twin.get_size()
+				var fit := minf(pr.size.x / tw.x, pr.size.y / tw.y)
+				canvas._draw_page(_dark_pages, img, twin, Rect2(pr.get_center() - tw * fit * 0.5, tw * fit), tw.x * fit, Rect2(0, 0, 1, 1), true)
+				continue
 		if _page_jobs.is_empty() and (tex == null or not tex.has_meta("dark")) and img.pdf_global_path != "":
 			_request_pages.call_deferred()
 		if tex == null:
@@ -1804,13 +1821,26 @@ func _request_pages() -> void:
 		if _page_jobs.has(key) or img.pdf_global_path == "":
 			continue
 		if dark:
-			if _page_tex.has(key) and (_page_tex[key] == null or _page_tex[key].has_meta("dark")):
+			var none: bool = img.dark_look == NoteImage.Look.KEEP or PdfTwins.known(img.pdf_global_path, pi, canvas._dark_stamp) is bool
+			if none and _page_tex.has(key) and (_page_tex[key] == null or _page_tex[key].has_meta("dark")):
+				continue
+			if not none and (canvas._dark_stamp != canvas._look_new or canvas._is_fresh(img) and img.dark_thumb != null or _twin_tex.has(key) and _twin_tex[key].get_meta("twin") == canvas._look_new):
 				continue
 		elif img.pdf_thumb != null or _page_tex.has(key):
 			continue
 		var path := img.pdf_global_path
 		var owner_id := canvas.get_instance_id()
+		var look := canvas._dark_look
+		var stamp := canvas._dark_stamp
+		var own := img.dark_look == NoteImage.Look.KEEP
 		_page_jobs[key] = WorkerThreadPool.add_task(func():
+			if dark and not own:
+				var pic := PdfTwins.preview(path, pi, look, stamp)
+				if not pic.is_empty():
+					_page_mutex.lock()
+					_page_done.append([owner_id, key, PdfTwins.texture(pic, true), stamp, {}])
+					_page_mutex.unlock()
+					return
 			var im := PDFImporter.load_or_render_thumb_image(path, pi)
 			var over := {}
 			if dark and im != null and not im.is_empty():
@@ -1839,6 +1869,12 @@ func _collect_pages() -> void:
 			continue
 		if _page_tex.size() > 160:
 			_page_tex.clear()
+		if _twin_tex.size() > 160:
+			_twin_tex.clear()
+		if d[2] is ImageTexture:
+			_twin_tex[d[1]] = d[2]
+			d[2].set_meta("twin", d[3])
+			continue
 		var tex: ImageTexture = NoteImage.make_mipmapped_texture(d[2]) if d[2] != null and not (d[2] as Image).is_empty() else null
 		_page_tex[d[1]] = tex
 		if tex != null and d[3]:

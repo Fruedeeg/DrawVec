@@ -7,6 +7,7 @@ extends RefCounted
 
 const PdfLook := preload("res://pdf_look.gd")
 const PictureLook := preload("res://picture_look.gd")
+const PdfTwins := preload("res://pdf_twins.gd")
 const SMALLER := 4.0
 
 const CODE := """
@@ -97,6 +98,10 @@ func light_at(at: Vector2) -> float:
 			continue
 		if not img.is_pdf_page:
 			return PictureLook.light_at(img.texture, q)
+		if img.dark_look != NoteImage.Look.KEEP:
+			var l := PdfTwins.light_at(img.pdf_global_path, img.pdf_page_index, _c._dark_stamp, q)
+			if not is_nan(l):
+				return l if l >= 0.0 else -1.0
 		var v := PdfLook.light_at(img.pdf_global_path, img.pdf_page_index, q)
 		if v >= 0.0 or img.dark_look == NoteImage.Look.KEEP:
 			return absf(v) if absf(v) > 0.001 else 0.95
@@ -149,12 +154,19 @@ func _has(img: NoteImage) -> bool:
 		return _c.picture_list(img).is_empty() and PictureLook.is_solid(img.texture)
 	if img.dark_look == NoteImage.Look.KEEP:
 		return true
+	var s := PdfTwins.shade(img.pdf_global_path, img.pdf_page_index, _c._dark_stamp)
+	if s != null:
+		return s.any
 	if not _c.pdf_look["photos"]:
 		return false
 	if img.texture.has_meta("photos"):
 		return true
 	var list: Variant = PdfLook.kept(img.pdf_global_path, img.pdf_page_index)
 	return list is Array and list.any(func(k: Array) -> bool: return (k[1] as Color).r > 1.5 and (k[1] as Color).r < 5.5 or k[1] == PdfLook.LIT and k[4] < 0.3 and k[4] > 0.2)
+
+
+func _has_shade(img: NoteImage) -> bool:
+	return PdfTwins.shade(img.pdf_global_path, img.pdf_page_index, _c._dark_stamp) != null
 
 
 func _draw() -> void:
@@ -166,6 +178,8 @@ func _draw() -> void:
 		var r := Rect2(-img.rect.size * 0.5, img.rect.size)
 		if img.is_pdf_page and img.dark_look == NoteImage.Look.KEEP:
 			_node.draw_texture_rect(img.texture, r, false, PdfLook.KEEP)
+		elif img.is_pdf_page and _has_shade(img):
+			_node.draw_texture_rect(PdfTwins.shade(img.pdf_global_path, img.pdf_page_index, _c._dark_stamp).mask, r, false)
 		elif img.is_pdf_page:
 			_c._draw_pdf_photos(_node, img, img.texture, r)
 		else:

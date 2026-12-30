@@ -2669,6 +2669,7 @@ func _exit_tree() -> void:
 	NoteText.clear_static_caches()
 	load("res://pdf_parts.gd").tidy(true)
 	PDFImporter.clear_static_caches()
+	load("res://pdf_dark.gd").tidy(true)
 	for sec_entry in _dropdown_sections:
 		var margin: MarginContainer = sec_entry["margin"]
 		if is_instance_valid(margin) and margin.get_parent() == null:

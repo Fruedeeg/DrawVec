@@ -27,6 +27,8 @@ const FileBox := preload("res://file_box.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
 const PictureLook := preload("res://picture_look.gd")
+const PdfLook := preload("res://pdf_look.gd")
+const PdfTwins := preload("res://pdf_twins.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
 const PREVIEW_W := 360
 const PREVIEW_H := 480
@@ -1556,6 +1558,7 @@ func delete_folder(folder_path: String) -> bool:
 		if ks.begins_with(prefix):
 			var note_p := "%s/%s.json" % [notebooks_root, ks]
 			_preview_cache.erase(note_p)
+			_forget_dark_preview(note_p)
 			var disk_c := "%s/%s.png" % [pdir, note_p.md5_text()]
 			if FileAccess.file_exists(disk_c):
 				DirAccess.remove_absolute(disk_c)
@@ -2735,6 +2738,7 @@ func _relocate_preview(old_note_p: String, new_note_p: String) -> void:
 			cached["mtime"] = int(FileAccess.get_modified_time(new_note_p))
 		_preview_cache[new_note_p] = cached
 	var pdir := _previews_dir()
+	_forget_dark_preview(old_note_p)
 	var old_disk := "%s/%s.png" % [pdir, old_note_p.md5_text()]
 	var new_disk := "%s/%s.png" % [pdir, new_note_p.md5_text()]
 	if FileAccess.file_exists(old_disk):
@@ -2785,6 +2789,7 @@ func request_card_preview(folder: String, title: String, card: _NoteCard, defer_
 func invalidate_preview(folder: String, title: String) -> void:
 	var note_p := get_note_path(folder, title)
 	_preview_cache.erase(note_p)
+	_forget_dark_preview(note_p)
 	var disk_cache := "%s/%s.png" % [_previews_dir(), note_p.md5_text()]
 	if FileAccess.file_exists(disk_cache):
 		DirAccess.remove_absolute(disk_cache)
@@ -2853,7 +2858,8 @@ func _evict_preview_cache_if_needed() -> void:
 		ci += 1
 
 
-func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}, files_at := "") -> Image:
+# dark: how the pages of the note look in dark mode {"look", "stamp"}. Null: one of them has no dark twin.
+func _render_note_preview_image(note_path: String, w: int, h: int, view_override: Dictionary = {}, files_at := "", dark := {}) -> Image:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	var paper := Color(0.985, 0.985, 0.975, 1.0)
 	if not FileAccess.file_exists(note_path):
@@ -2891,6 +2897,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 	elif d.has("paper_color"):
 		paper = Color.html(str(d.get("paper_color")))
 		paper.a = 1.0
+	if not dark.is_empty() and paper.get_luminance() > 0.45:
+		paper = InkCanvas.dark_adapt_color(paper)
 	img.fill(paper)
 
 	# Draw subtle background pattern
@@ -3183,7 +3191,12 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		if rel_p != "":
 			var gp := ProjectSettings.globalize_path(base_dir + "/" + rel_p)
 			if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
-				if PDFImporter.is_pdfium_available() and FileAccess.file_exists(gp):
+				if not dark.is_empty() and int(idata.get("look", 0)) != NoteImage.Look.KEEP:
+					var pic := PdfTwins.preview(gp, int(idata.get("page", idata.get("pdf_page", 0))), dark["look"], dark["stamp"]) if FileAccess.file_exists(gp) else {}
+					if pic.is_empty() or not pic["rest"].is_empty():
+						return null
+					loaded_img = pic["img"]
+				elif PDFImporter.is_pdfium_available() and FileAccess.file_exists(gp):
 					loaded_img = PDFImporter.load_or_render_thumb_image(gp, int(idata.get("page", idata.get("pdf_page", 0))))
 			elif FileAccess.file_exists(gp):
 				loaded_img = Image.load_from_file(gp)
@@ -3275,7 +3288,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					rad[k] = s_ws[o + k] * scale * 0.5
 				var flg := s_flags[si]
 				if (flg & 1) != 0:
-					_preview_highlight(ink, pts, rad, s_cols[si], s_ops[si], (flg & 2) != 0)
+					_preview_highlight(ink, pts, rad, s_cols[si], s_ops[si], (flg & 2) != 0, not dark.is_empty())
 					continue
 				var fa := 0.0
 				var tcol := s_cols[si]
@@ -3287,7 +3300,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 						ts.read_tones(ex)
 						tcol = ts.mean_color()
 					fa = 0.0 if str(ex.get("st", "")) == "coords" else float(ex.get("fa", 0.0))
-				_preview_ink(ink, pts, rad, tcol, fa)
+				_preview_ink(ink, pts, rad, tcol if dark.is_empty() else InkCanvas.dark_adapt_color(tcol), fa)
 		else:
 			var src := ink_dicts if pass_i == 1 else hl_dicts
 			var src_b := legacy_ink_bounds if pass_i == 1 else legacy_hl_bounds
@@ -3302,9 +3315,10 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 					continue
 				if pass_i == 1:
 					var fa := 0.0 if str(sdata.get("shape", "")) == "coords" else float(sdata.get("fa", 0.0))
-					_preview_ink(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#111111")))), fa)
+					var icol := Color.html(str(sdata.get("color", sdata.get("col", "#111111"))))
+					_preview_ink(ink, pr[0], pr[1], icol if dark.is_empty() else InkCanvas.dark_adapt_color(icol), fa)
 				else:
-					_preview_highlight(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#facc15")))), float(sdata.get("op", 0.48)), bool(sdata.get("hull", false)))
+					_preview_highlight(ink, pr[0], pr[1], Color.html(str(sdata.get("color", sdata.get("col", "#facc15")))), float(sdata.get("op", 0.48)), bool(sdata.get("hull", false)), not dark.is_empty())
 	ink.flush()
 
 	# 3. Typed text, one soft bar per word.
@@ -3319,7 +3333,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		var tr := Rect2(tpos, Vector2(80.0 * fsz, lines.size() * line_h))
 		if has_clip and not tr.intersects(clip_rect):
 			continue
-		ink.set_ink(Color(Color.html(str(tdata.get("color", "#1a1a1a"))), 1.0), 0.62)
+		var wcol := Color.html(str(tdata.get("color", "#1a1a1a")))
+		ink.set_ink(Color(wcol if dark.is_empty() else InkCanvas.dark_adapt_color(wcol), 1.0), 0.62)
 		var thick := maxf(0.6, fsz * scale * 0.17)
 		for li in mini(40, lines.size()):
 			var x := tpos.x
@@ -3342,12 +3357,109 @@ func _preview_ink(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Ar
 	ink.line(pts, rad)
 
 
-func _preview_highlight(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, op: float, hull: bool) -> void:
-	ink.set_ink(Color(col, 1.0), clampf(op, 0.08, 0.95), true)
+func _preview_highlight(ink: PreviewInk, pts: PackedVector2Array, rad: PackedFloat32Array, col: Color, op: float, hull: bool, dark := false) -> void:
+	ink.set_ink(Color(col, 1.0), clampf(op, 0.08, 0.95) * (0.6 if dark else 1.0), not dark)
 	if hull:
 		ink.polygon(pts)
 	else:
 		ink.line(pts, rad)
+
+
+# ---------------------------------------------------------------- Previews of dark pages
+
+# Notes with PDF pages get a second preview, with the dark twins of the pages (pdf_twins.gd). Until it is there, and for
+# all other notes, a shader turns the light one dark.
+var _dark_look := {}
+var _dark_stamp := 0
+var _dark_jobs: Array[String] = []
+var _dark_busy := ""
+
+
+func set_dark_look(look: Dictionary, stamp: int) -> void:
+	if stamp == _dark_stamp:
+		return
+	_dark_look = look
+	_dark_stamp = stamp
+	if dark_pages and is_inside_tree():
+		get_tree().call_group("note_previews", "queue_redraw")
+
+
+## The dark preview of a note, or null as long as there is none.
+func dark_preview(note_p: String) -> Texture2D:
+	var entry: Dictionary = _preview_cache.get(note_p, {})
+	if entry.is_empty() or _dark_stamp == 0:
+		return null
+	if entry.get("dark_stamp", 0) == _dark_stamp:
+		return entry["dark"]
+	if note_p != _dark_busy and not _dark_jobs.has(note_p):
+		_dark_jobs.append(note_p)
+		_next_dark.call_deferred()
+	return null
+
+
+# One at a time, and only when the light ones are done.
+func _next_dark() -> void:
+	if _dark_busy != "" or _dark_jobs.is_empty():
+		return
+	if not visible or not dark_pages:
+		_dark_jobs.clear()
+		return
+	if not _preview_job_queue.is_empty() or not _preview_inflight.is_empty():
+		get_tree().create_timer(0.2).timeout.connect(_next_dark, CONNECT_ONE_SHOT)
+		return
+	var note_p: String = _dark_jobs.pop_front()
+	if not _preview_cache.has(note_p):
+		_next_dark.call_deferred()
+		return
+	_dark_busy = note_p
+	var view := _get_note_view_for_path(note_p)
+	var look := _dark_look
+	var stamp := _dark_stamp
+	var entry: Dictionary = _preview_cache[note_p]
+	var place := _dark_preview_place(note_p)
+	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+		var at := maxi(int(FileAccess.get_modified_time(note_p)), int(view.get("ts", 0)))
+		var img: Image = null
+		var f := FileAccess.open(place, FileAccess.READ)
+		var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
+		if got is Array and got.size() == 3 and got[0] == stamp and got[1] == at:
+			if not got[2].is_empty():
+				img = Image.new()
+				if img.load_webp_from_buffer(got[2]) != OK:
+					img = null
+		else:
+			img = _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H, view, "", {"look": look, "stamp": stamp}) if _has_pdf(note_p) else null
+			f = FileAccess.open(place, FileAccess.WRITE)
+			if f != null:
+				f.store_var([stamp, at, img.save_webp_to_buffer() if img != null else PackedByteArray()])
+				f.close()
+		if img != null:
+			img.generate_mipmaps()
+		var tex: ImageTexture = ImageTexture.create_from_image(img) if img != null else null
+		(func():
+			_dark_busy = ""
+			entry["dark"] = tex
+			entry["dark_stamp"] = stamp
+			if is_inside_tree():
+				get_tree().call_group("note_previews", "queue_redraw")
+				_next_dark()
+		).call_deferred()
+	))
+
+
+# Whether a note has PDF pages at all. Without any there is nothing to do.
+static func _has_pdf(note_p: String) -> bool:
+	return DirAccess.dir_exists_absolute(note_p.get_base_dir()) and FileAccess.get_file_as_string(note_p).contains("\"is_pdf\":true")
+
+
+func _dark_preview_place(note_p: String) -> String:
+	return "%s/%s.dark" % [_previews_dir(), note_p.md5_text()]
+
+
+func _forget_dark_preview(note_p: String) -> void:
+	var place := _dark_preview_place(note_p)
+	if FileAccess.file_exists(place):
+		DirAccess.remove_absolute(place)
 
 
 # ---------------------------------------------------------------- UI Construction
@@ -6691,7 +6803,11 @@ class _NoteCard:
 	func _draw_dark() -> void:
 		var tex := _thumb.texture
 		var list: Variant = null
-		if manager.dark_pages and tex != null and tex != manager._get_preview_placeholder():
+		var dark: Texture2D = manager.dark_preview(manager.get_note_path(folder_path, note_title)) if manager.dark_pages and tex != null and tex != manager._get_preview_placeholder() else null
+		if dark != null:
+			tex = dark
+			list = [[PictureLook.ALL, PdfLook.READY]]
+		elif manager.dark_pages and tex != null and tex != manager._get_preview_placeholder():
 			list = PictureLook.of(tex, _dark.queue_redraw)
 		var on: bool = list is Array and not list.is_empty()
 		_thumb.self_modulate.a = 0.0 if on else 1.0

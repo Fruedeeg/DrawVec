@@ -2,6 +2,7 @@ extends Node
 ## Turns notes and whole folders into files: an editable ZIP, PDFs or images. Works through
 ## them one by one, a frame at a time, so the progress card keeps moving and can be cancelled.
 
+const PdfTwins := preload("res://pdf_twins.gd")
 const Busy := preload("res://busy_view.gd")
 
 var notes: NotesManager
@@ -269,6 +270,10 @@ func _take(r: Rect2, k: float) -> Image:
 	_canvas.zoom = z
 	_canvas.origin = r.position
 	for im in _canvas.images:
+		if im.is_pdf_page and im.pdf_global_path != "" and _canvas.dark_mode and im.dark_look != NoteImage.Look.KEEP and r.intersects(im.get_bounds()):
+			var want := clampf(im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x), 0.5, 4.0)
+			if quick and im.dark_stamp == _canvas._dark_stamp and im.dark_scale >= 0.9 * want or await _dark_page(im, want):
+				continue
 		if im.is_pdf_page and quick and im.pdf_tex_scale >= 0.9 * minf(4.0, im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x)):
 			continue
 		if im.is_pdf_page and im.pdf_global_path != "" and r.intersects(im.get_bounds()) and PDFImporter.is_pdfium_available():
@@ -287,6 +292,26 @@ func _take(r: Rect2, k: float) -> Image:
 	var img := _host.get_texture().get_image()
 	_host.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	return img
+
+
+# The dark twin of a page, if it has one. It is made on a worker thread.
+func _dark_page(im: NoteImage, scale: float) -> bool:
+	var path := im.pdf_global_path
+	var page := im.pdf_page_index
+	var look := _canvas._dark_look
+	var stamp := _canvas._dark_stamp
+	var got: Array = []
+	var task := WorkerThreadPool.add_task(func(): got.append(PdfTwins.texture(PdfTwins.whole(path, page, scale, look, stamp), true)))
+	while not WorkerThreadPool.is_task_completed(task):
+		await get_tree().process_frame
+	WorkerThreadPool.wait_for_task_completion(task)
+	if got.is_empty() or got[0] == null:
+		return false
+	im.clear_dark()
+	im.dark_stamp = stamp
+	im.dark_tex = got[0]
+	im.dark_scale = scale
+	return true
 
 
 func _cut_out(white: Image, black: Image) -> Image:
