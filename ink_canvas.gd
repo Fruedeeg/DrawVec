@@ -62,6 +62,7 @@ signal layer_blocked(reason: String)
 @export var dark_mode: bool = false
 @export var dark_mode_invert_images: bool = false
 @export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
+var pdf_look := {"paper": 0.085, "colors": 1.0, "photos": true, "photo_light": 0.9, "ink": 0.15}
 @export var brush_size := 2.5:
 	set(v):
 		if is_equal_approx(brush_size, v):
@@ -211,6 +212,7 @@ var left_handed := false                  # menus open away from the writing han
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
 const PdfLinks := preload("res://pdf_links.gd")
+const PdfLook := preload("res://pdf_look.gd")
 signal link_followed(was: Vector2, z: float)   # the view before, to go back to
 const Snapper := preload("res://snapper.gd")
 var snapper := Snapper.new()
@@ -1068,116 +1070,19 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 }
 """
 
-	const DARK_ADAPT_PDF_GLSL := """
-vec3 _dark_adapt_pdf_rgb(vec3 rgb, float gamma_exp) {
-	float cmax = max(rgb.r, max(rgb.g, rgb.b));
-	float cmin = min(rgb.r, min(rgb.g, rgb.b));
-	float d = cmax - cmin;
-	float l = 0.5 * (cmax + cmin);
-	float l_inv = pow(clamp(1.0 - l, 0.0, 1.0), gamma_exp);
-	float l_dark = mix(0.085, 0.945, l_inv);
-	if (d <= 0.0001) {
-		return vec3(l_dark);
-	}
-	float h = 0.0;
-	if (cmax == rgb.r) {
-		h = (rgb.g - rgb.b) / d + (rgb.g < rgb.b ? 6.0 : 0.0);
-	} else if (cmax == rgb.g) {
-		h = (rgb.b - rgb.r) / d + 2.0;
-	} else {
-		h = (rgb.r - rgb.g) / d + 4.0;
-	}
-	h /= 6.0;
-	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
-	l_dark = min(0.945, l_dark + lift);
-	return _hsl_to_rgb_c(h, d, l_dark);
-}
-"""
-
-	const PDF_CRISP_SAMPLE_GLSL := """
-	vec2 _pdf_tex_sz = max(vec2(1.0), vec2(textureSize(TEXTURE, 0)));
-	vec4 _pdf_sample;
-	if (fast_mode > 0.5) {
-		_pdf_sample = texture(TEXTURE, UV);
-	} else {
-		vec2 _pdf_dx = dFdx(UV);
-		vec2 _pdf_dy = dFdy(UV);
-		float _pdf_footprint = max(length(_pdf_dx * _pdf_tex_sz), length(_pdf_dy * _pdf_tex_sz));
-		if (_pdf_footprint <= 1.18) {
-			_pdf_sample = textureLod(TEXTURE, UV, 0.0);
-		} else if (_pdf_footprint <= 2.2) {
-			float _pdf_spread = clamp((_pdf_footprint - 1.0) / _pdf_footprint, 0.0, 0.5) * 0.5;
-			vec2 _pdf_ox = _pdf_dx * _pdf_spread;
-			vec2 _pdf_oy = _pdf_dy * _pdf_spread;
-			_pdf_sample = 0.25 * (
-				textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
-			);
-		} else {
-			float _pdf_t = clamp((_pdf_footprint - 2.2) / 0.8, 0.0, 1.0);
-			vec2 _pdf_ox = _pdf_dx * 0.25;
-			vec2 _pdf_oy = _pdf_dy * 0.25;
-			vec4 _pdf_ss = 0.25 * (
-				textureLod(TEXTURE, UV - _pdf_ox - _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV + _pdf_ox - _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV - _pdf_ox + _pdf_oy, 0.0) +
-				textureLod(TEXTURE, UV + _pdf_ox + _pdf_oy, 0.0)
-			);
-			_pdf_sample = mix(_pdf_ss, texture(TEXTURE, UV), _pdf_t);
-		}
-	}
-"""
-
 	if _shared_pdf_light_shader == null:
 		_shared_pdf_light_shader = Shader.new()
-		_shared_pdf_light_shader.code = "shader_type canvas_item;\nuniform float fast_mode = 0.0;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + "\tCOLOR = _pdf_sample * _v_mod;\n}\n"
+		_shared_pdf_light_shader.code = PdfLook.light_code()
 	_pdf_light_mat = ShaderMaterial.new()
 	_pdf_light_mat.shader = _shared_pdf_light_shader
-	_pdf_light_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
-
 	if _shared_pdf_dark_shader == null:
 		_shared_pdf_dark_shader = Shader.new()
-		_shared_pdf_dark_shader.code = "shader_type canvas_item;\nuniform float fast_mode = 0.0;\nuniform float dark_pdf_contrast = 1.55;\nvarying vec4 _v_mod;\nvoid vertex() {\n\t_v_mod = COLOR;\n}\n" + DARK_ADAPT_GLSL + DARK_ADAPT_PDF_GLSL + "\nvoid fragment() {\n" + PDF_CRISP_SAMPLE_GLSL + """
-	vec4 tex = _pdf_sample * _v_mod;
-	if (fast_mode > 0.5) {
-		COLOR = vec4(_dark_adapt_pdf_rgb(tex.rgb, mix(1.0, dark_pdf_contrast, 0.55)), tex.a);
-	} else {
-		vec2 _px = vec2(1.0 / _pdf_tex_sz.x, 0.0);
-		vec3 _lc = textureLod(TEXTURE, UV - _px, 0.0).rgb * _v_mod.rgb;
-		vec3 _rc = textureLod(TEXTURE, UV + _px, 0.0).rgb * _v_mod.rgb;
-		vec3 _cc = tex.rgb;
-		float _lum_c = dot(_cc, vec3(0.299, 0.587, 0.114));
-		float _lum_l = dot(_lc, vec3(0.299, 0.587, 0.114));
-		float _lum_r = dot(_rc, vec3(0.299, 0.587, 0.114));
-		float _rb_c = _cc.r - _cc.b;
-		float _rb_l = _lc.r - _lc.b;
-		float _rb_r = _rc.r - _rc.b;
-		float _mono_ok = (((_cc.r + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.b) || (_cc.b + 0.03 >= _cc.g && _cc.g + 0.03 >= _cc.r)) ? 1.0 : 0.0);
-		float _grad = _lum_l - _lum_r;
-		float _sgn = (_rb_c >= 0.0) ? 1.0 : -1.0;
-		float _same_sign = (_grad * _rb_c > 0.0) ? 1.0 : 0.0;
-		float _nb_same_chroma = max(_rb_l * _sgn, _rb_r * _sgn);
-		float _edge_str = smoothstep(0.05, 0.18, abs(_grad));
-		float _nb_neutral = 1.0 - smoothstep(0.08, 0.22, _nb_same_chroma);
-		float _c_chroma = max(_cc.r, max(_cc.g, _cc.b)) - min(_cc.r, min(_cc.g, _cc.b));
-		float _already_gray = 1.0 - smoothstep(0.06, 0.20, _c_chroma);
-		vec3 _avg3 = (_lc + _cc + _rc) * (1.0 / 3.0);
-		float _avg_chroma = max(_avg3.r, max(_avg3.g, _avg3.b)) - min(_avg3.r, min(_avg3.g, _avg3.b));
-		float _local_gray = 1.0 - smoothstep(0.06, 0.15, _avg_chroma);
-		float _is_lcd_fringe = clamp(max(_already_gray, _local_gray) + _mono_ok * _same_sign * _edge_str * _nb_neutral, 0.0, 1.0);
-		float _inv_l = pow(clamp(1.0 - _lum_c, 0.0, 1.0), dark_pdf_contrast);
-		vec3 _gray_dark = vec3(mix(0.085, 0.945, _inv_l));
-		vec3 _col_dark = _dark_adapt_pdf_rgb(_cc, mix(1.0, dark_pdf_contrast, 0.55));
-		COLOR = vec4(mix(_col_dark, _gray_dark, _is_lcd_fringe), tex.a);
-	}
-}
-"""
+		_shared_pdf_dark_shader.code = PdfLook.dark_code()
 	_pdf_dark_mat = ShaderMaterial.new()
 	_pdf_dark_mat.shader = _shared_pdf_dark_shader
-	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
-	_pdf_dark_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
+	for mat: ShaderMaterial in [_pdf_light_mat, _pdf_dark_mat]:
+		mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
+	_send_pdf_look()
 
 	if _shared_dark_adapt_shader == null:
 		_shared_dark_adapt_shader = Shader.new()
@@ -2572,10 +2477,28 @@ func set_dark_mode_invert_images(enabled: bool) -> void:
 
 func set_dark_pdf_contrast(val: float) -> void:
 	dark_pdf_contrast = clampf(val, 1.0, 2.2)
-	if _pdf_dark_mat != null:
-		_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
+	_send_pdf_look()
 	if dark_mode:
 		_refresh()
+
+
+## How PDF pages look: "paper", "colors", "photos", "photo_light" in dark mode, "ink" in light mode
+func set_pdf_look(what: String, val: Variant) -> void:
+	if pdf_look.get(what) == val:
+		return
+	pdf_look[what] = val
+	_send_pdf_look()
+	_refresh()
+
+
+func _send_pdf_look() -> void:
+	if _pdf_light_mat == null or _pdf_dark_mat == null:
+		return
+	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
+	_pdf_dark_mat.set_shader_parameter("paper", float(pdf_look["paper"]))
+	_pdf_dark_mat.set_shader_parameter("colors", float(pdf_look["colors"]))
+	_pdf_dark_mat.set_shader_parameter("photo_light", float(pdf_look["photo_light"]))
+	_pdf_light_mat.set_shader_parameter("ink", float(pdf_look["ink"]))
 
 
 # The two lists the page is painted from, split out of _ordered_images again after images
@@ -6483,6 +6406,7 @@ func _process(delta: float) -> void:
 							if not out_thumb.has_mipmaps():
 								out_thumb.generate_mipmaps()
 				if out_img != null and not out_img.is_empty():
+					PdfLook.look_at(gp, page_i, out_img)
 					if want < 3.0 and not out_img.is_compressed() and not out_img.has_mipmaps():
 						out_img.generate_mipmaps()
 			pmtx.lock()
@@ -20158,23 +20082,38 @@ func _draw_bg_highlights() -> void:
 				bg_hl_layer.draw_mesh(s.mesh, null, xform, Color(c.r, c.g, c.b, s.opacity))
 
 
-func _draw_pdf_tex_snapped(tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_scale: Vector2) -> void:
+# The photos of a page keep their colors. page: where its picture was drawn, part: which part of it that is
+func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect2, part := Rect2(0, 0, 1, 1)) -> void:
+	if not img.is_pdf_page or not (pdf_look["photos"] if dark_mode else float(pdf_look["ink"]) > 0.0):
+		return
+	var keep: Variant = PdfLook.kept(img.pdf_global_path, img.pdf_page_index)
+	if keep == null:
+		return
+	var ts := tex.get_size()
+	for k: Rect2 in keep:
+		var on := k.intersection(part)
+		if not on.has_area():
+			continue
+		var a := ((on.position - part.position) / part.size * ts).round()
+		var b := ((on.end - part.position) / part.size * ts).round()
+		if b.x > a.x and b.y > a.y:
+			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), PdfLook.KEEP)
+
+
+# Returns where it was drawn
+func _draw_pdf_tex_snapped(tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_scale: Vector2) -> Rect2:
 	var dst_pos := (world_rect.position - ro) * zoom
 	var dst_sz := world_rect.size * zoom
 	var phys_pos := dst_pos * phys_scale
 	var phys_sz := dst_sz * phys_scale
 	var tex_sz := tex.get_size()
+	var to := Rect2(dst_pos, dst_sz)
 	if absf(tex_sz.x - phys_sz.x) <= 4.0 and absf(tex_sz.y - phys_sz.y) <= 4.0:
-		var snap_pos := phys_pos.round() / phys_scale
-		var snap_sz := tex_sz / phys_scale
-		pdf_layer.draw_texture_rect(tex, Rect2(snap_pos, snap_sz), false)
-	else:
-		var is_nav := panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)
-		if not is_nav:
-			var snap_pos := phys_pos.round() / phys_scale
-			pdf_layer.draw_texture_rect(tex, Rect2(snap_pos, dst_sz), false)
-		else:
-			pdf_layer.draw_texture_rect(tex, Rect2(dst_pos, dst_sz), false)
+		to = Rect2(phys_pos.round() / phys_scale, tex_sz / phys_scale)
+	elif not (panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)):
+		to.position = phys_pos.round() / phys_scale
+	pdf_layer.draw_texture_rect(tex, to, false)
+	return to
 
 
 func _draw_pdf_pages() -> void:
@@ -20204,11 +20143,12 @@ func _draw_pdf_pages() -> void:
 				var img_xform := Transform2D(img.rotation, img.rect.get_center())
 				pdf_layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				_draw_pdf_photos(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
 				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-				_draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale)
+				_draw_pdf_photos(pdf_layer, img, img.texture, _draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale))
 				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
 					var uv_r := img.pdf_tile_uv_rect
 					var tile_world := Rect2(
@@ -20216,13 +20156,14 @@ func _draw_pdf_pages() -> void:
 						Vector2(uv_r.size.x * img.rect.size.x, uv_r.size.y * img.rect.size.y)
 					)
 					if view.intersects(tile_world):
-						_draw_pdf_tex_snapped(img.pdf_tile_tex, tile_world, ro, phys_scale)
+						_draw_pdf_photos(pdf_layer, img, img.pdf_tile_tex, _draw_pdf_tex_snapped(img.pdf_tile_tex, tile_world, ro, phys_scale), uv_r)
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, 0.0, Vector2(zoom, zoom))
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			else:
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
 				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+				_draw_pdf_photos(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
@@ -20325,9 +20266,11 @@ func _draw_sel_live_pdf() -> void:
 			continue
 		if is_zero_approx(img.rotation):
 			_sel_live_pdf_node.draw_texture_rect(img.texture, img.rect, false)
+			_draw_pdf_photos(_sel_live_pdf_node, img, img.texture, img.rect)
 		else:
 			_sel_live_pdf_node.draw_set_transform((img.rect.get_center() - _sel_live_ro) * _sel_live_zoom, img.rotation, Vector2(_sel_live_zoom, _sel_live_zoom))
 			_sel_live_pdf_node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
+			_draw_pdf_photos(_sel_live_pdf_node, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
 			_sel_live_pdf_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 
 

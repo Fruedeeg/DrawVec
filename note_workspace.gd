@@ -1285,6 +1285,11 @@ func _get_default_settings() -> Dictionary:
 		"dark_mode": false,
 		"dark_mode_invert_images": false,
 		"dark_pdf_contrast": 1.55,
+		"pdf_paper": 0.085,
+		"pdf_colors": 1.0,
+		"pdf_photos": true,
+		"pdf_photo_light": 0.9,
+		"pdf_ink": 0.15,
 		"use_pressure": true,
 		"min_pressure_scale": 0.3,
 		"pressure_curve_mode": int(PenDynamics.PressureCurve.BALANCED),
@@ -1388,9 +1393,9 @@ func _get_default_settings() -> Dictionary:
 		"stroke_detail": 2,
 		"pdf_quality": 2,
 		"pdf_scale_mult": 1.0,
-		"pdf_max_zoom_scale": 6.0 if (OS.get_name() in ["Android", "iOS"]) else 12.0,
+		"pdf_max_zoom_scale": 6.0 if OS.get_name() == "Android" else 12.0,
 		"pdf_max_tex_side": 3072 if (OS.get_name() in ["Android", "iOS"]) else 4096,
-		"pdf_deep_tiles_enabled": not (OS.get_name() in ["Android", "iOS"]),
+		"pdf_deep_tiles_enabled": OS.get_name() != "Android",
 		"pdf_preload_pages": 1 if (OS.get_name() in ["Android", "iOS"]) else 2,
 		"pdf_cache_mb": 128 if (OS.get_name() in ["Android", "iOS"]) else 192,
 		"pdf_worker_threads": 2 if (OS.get_name() in ["Android", "iOS"]) else 3,
@@ -9554,6 +9559,7 @@ func _apply_global_setting(key: String, val) -> void:
 				_sync_ios_status_bar()
 			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
+			"pdf_paper", "pdf_colors", "pdf_photos", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -9666,6 +9672,9 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.set_dark_mode(bool(s.get("dark_mode", false)))
 	c.set_dark_mode_invert_images(bool(s.get("dark_mode_invert_images", false)))
 	c.set_dark_pdf_contrast(float(s.get("dark_pdf_contrast", 1.55)))
+	for k: Array in [["paper", 0.085], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
+		c.set_pdf_look(k[0], float(s.get("pdf_" + str(k[0]), k[1])))
+	c.set_pdf_look("photos", bool(s.get("pdf_photos", true)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))
@@ -9729,7 +9738,7 @@ func _set_pdf_quality_level(q_val: int) -> void:
 		workspace_settings["pdf_cache_mb"] = 160
 		workspace_settings["pdf_worker_threads"] = 2
 		workspace_settings["pdf_zoom_debounce_ms"] = 140
-		workspace_settings["pdf_deep_tiles_enabled"] = not is_mob
+		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
 	else:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 6.0 if is_mob else 12.0
@@ -9738,7 +9747,7 @@ func _set_pdf_quality_level(q_val: int) -> void:
 		workspace_settings["pdf_cache_mb"] = 256
 		workspace_settings["pdf_worker_threads"] = 3
 		workspace_settings["pdf_zoom_debounce_ms"] = 120
-		workspace_settings["pdf_deep_tiles_enabled"] = not is_mob
+		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
 	for c in canvases:
 		c.set_pdf_quality(q_val)
 		c.apply_pdf_perf_settings(workspace_settings)
@@ -9929,7 +9938,7 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 6.0 if is_mob else 12.0
 		workspace_settings["pdf_max_tex_side"] = 3072 if is_mob else 4096
-		workspace_settings["pdf_deep_tiles_enabled"] = not is_mob
+		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
 		workspace_settings["pdf_preload_pages"] = 2
 		workspace_settings["pdf_cache_mb"] = 256
 		workspace_settings["pdf_worker_threads"] = 3
@@ -9959,7 +9968,7 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 8.0
 		workspace_settings["pdf_max_tex_side"] = 3072
-		workspace_settings["pdf_deep_tiles_enabled"] = not is_mob
+		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
 		workspace_settings["pdf_preload_pages"] = 1
 		workspace_settings["pdf_cache_mb"] = 160
 		workspace_settings["pdf_worker_threads"] = 2
@@ -16367,6 +16376,10 @@ func _load_workspace() -> void:
 			workspace_settings[k] = st_in[k]
 		if st_in.has("ui_scale") and not st_in.has("toolbar_scale"):
 			workspace_settings["toolbar_scale"] = float(st_in["ui_scale"])
+		if OS.get_name() == "iOS" and not st_in.has("pdf_ink"):
+			# The iPad can now draw just the part of a page that is seen, so pages stay sharp close up.
+			for k: String in ["pdf_deep_tiles_enabled", "pdf_max_zoom_scale"]:
+				workspace_settings[k] = _get_default_settings()[k]
 		var chosen := Parts.clean(workspace_settings.get("theme_parts"))
 		if workspace_settings.get("theme_layout", true) == false:
 			chosen["frame"] = "none"

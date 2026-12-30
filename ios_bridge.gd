@@ -311,7 +311,12 @@ static func pdf_outline(global_path: String) -> Array:
 	return items if items is Array else []
 
 
-static func pdf_render_page(global_path: String, page_index: int, scale: float) -> Image:
+## Only a part of a page, in pixels of the whole page at this size. Null in older builds, which can't do it.
+static func pdf_render_part(global_path: String, page_index: int, whole: Vector2i, part: Rect2i) -> Image:
+	return pdf_render_page(global_path, page_index, 1.0, {"full_w": whole.x, "full_h": whole.y, "x": part.position.x, "y": part.position.y, "w": part.size.x, "h": part.size.y})
+
+
+static func pdf_render_page(global_path: String, page_index: int, scale: float, part := {}) -> Image:
 	if not is_available() or global_path.is_empty():
 		return null
 	var gp := ProjectSettings.globalize_path(global_path)
@@ -323,16 +328,19 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float) 
 	var seq := _tmp_seq
 	_tmp_mutex.unlock()
 	var out_path := tmp_dir.path_join("page_%d_%d.rgba" % [Time.get_ticks_usec(), seq])
-	var res := _rpc_call({
+	var ask := {
 		"cmd": "pdf_render_page",
 		"path": gp,
 		"page": page_index,
 		"scale": scale,
 		"out": out_path,
 		"raw": true
-	}, 15000)
+	}
+	if not part.is_empty():
+		ask["part"] = part
+	var res := _rpc_call(ask, 15000)
 	var img: Image = null
-	if bool(res.get("ok", false)) and FileAccess.file_exists(out_path):
+	if bool(res.get("ok", false)) and (part.is_empty() or bool(res.get("part", false))) and FileAccess.file_exists(out_path):
 		if bool(res.get("raw", false)):
 			var rw := int(res.get("w", 0))
 			var rh := int(res.get("h", 0))

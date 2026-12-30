@@ -951,11 +951,6 @@ func _paper(p: VBoxContainer) -> void:
 	)
 	key_toggle(d, "Match Theme", "dark_paper_follows", false, "Pages turn dark with the interface")
 	key_toggle(d, "Darken Images", "dark_mode_invert_images", false)
-	var pdf_c := slider(d, "PDF Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v, _usual_of("dark_pdf_contrast"))
-	_sync.append(func():
-		if pdf_c.has("row"):
-			(pdf_c["row"] as Control).visible = (str(ws.app_mode()) if ws.has_method("app_mode") else "all") != "art"
-	)
 
 
 func _picker(now: Callable, on_set: Callable) -> ColorPickerButton:
@@ -1301,7 +1296,15 @@ func _pdf(p: VBoxContainer) -> void:
 	tune(tx, "link_boxes")
 	tune(tx, "lasso_text")
 	tune(tx, "hl_text")
+	_pdf_slider(tx, "Text Strength in Light Mode", "ink", 0.0, 1.0, 0.05)
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
+
+	var k := card(p, "PDFs in Dark Mode")
+	slider(k, "Text Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v, _usual_of("dark_pdf_contrast"))
+	_pdf_slider(k, "Page Brightness", "paper", 0.0, 0.3, 0.005)
+	_pdf_slider(k, "Color Strength", "colors", 0.0, 1.5, 0.05)
+	key_toggle(k, "Keep Colors of Photos", "pdf_photos", true)
+	_only_if(k, func(): _pdf_slider(k, "Photo Brightness", "photo_light", 0.4, 1.0, 0.05), func() -> bool: return bool(_v("pdf_photos", true)))
 
 	var n := card(p, "Page Layout")
 	slider(n, "Page Width", 500.0, 1400.0, 25.0, func() -> float: return _c().pdf_page_width, func(v: float): put("pdf_page_width", v), func(v: float) -> String: return "%d" % roundi(v), _usual_of("pdf_page_width"))
@@ -2079,6 +2082,10 @@ func _only_if(box: VBoxContainer, build: Callable, when: Callable) -> void:
 	for i in range(had, box.get_child_count()):
 		var line: Control = box.get_child(i)
 		_sync.append(func(): line.visible = when.call())
+
+
+func _pdf_slider(box: VBoxContainer, text: String, what: String, lo: float, hi: float, step: float) -> void:
+	slider(box, text, lo, hi, step, func() -> float: return float(_c().pdf_look[what]), func(v: float): put("pdf_" + what, v), _perc, _usual_of("pdf_" + what))
 
 
 # Every look a switch can have, to try out right there.

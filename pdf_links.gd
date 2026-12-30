@@ -59,6 +59,19 @@ static func only_links(path: String, page: int) -> bool:
 	return any
 
 
+## Hands what is known about the inside of a file to `what`. Works from any thread.
+static func with_file(path: String, what: Callable) -> Variant:
+	_lock.lock()
+	if not _files.has(path):
+		if _files.size() > 6:
+			_files.clear()
+		_files[path] = PDFImporter.open_basics(path)
+	var b: Dictionary = _files[path]
+	var got: Variant = what.call(b) if not b.is_empty() else null
+	_lock.unlock()
+	return got
+
+
 static func forget() -> void:
 	_lock.lock()
 	_files.clear()

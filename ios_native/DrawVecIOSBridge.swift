@@ -408,7 +408,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let scale = req["scale"] as? Double ?? 1.0
 			let outPath = req["out"] as? String ?? ""
 			let rawMode = req["raw"] as? Bool ?? false
-			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath, rawMode: rawMode)
+			let part = req["part"] as? [String: Any]
+			return renderPDFPage(path: path, pageIndex: pageIdx, scale: scale, outPath: outPath, rawMode: rawMode, part: part)
 		case "pdf_text":
 			let path = req["path"] as? String ?? ""
 			let pageIdx = req["page"] as? Int ?? 0
@@ -1379,7 +1380,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		return ["ok": true, "items": items]
 	}
 
-	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String, rawMode: Bool = false) -> [String: Any] {
+	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String, rawMode: Bool = false, part: [String: Any]? = nil) -> [String: Any] {
 		guard !outPath.isEmpty,
 			  let doc = getOrOpenPDF(path: path),
 			  pageIndex >= 0,
@@ -1409,8 +1410,24 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let maxLogical = max(Double(logicalW), Double(logicalH))
 		let effScale = min(max(0.05, scale), maxSide / max(1.0, maxLogical))
 
-		let outW = max(1, Int((Double(logicalW) * effScale).rounded()))
-		let outH = max(1, Int((Double(logicalH) * effScale).rounded()))
+		// The whole page in pixels, and the part of it that is wanted (counted from the top left).
+		var fullW = max(1, Int((Double(logicalW) * effScale).rounded()))
+		var fullH = max(1, Int((Double(logicalH) * effScale).rounded()))
+		var outW = fullW
+		var outH = fullH
+		var partX = 0
+		var partY = 0
+		if let part = part {
+			func num(_ key: String) -> Int {
+				return (part[key] as? NSNumber)?.intValue ?? 0
+			}
+			fullW = max(1, num("full_w"))
+			fullH = max(1, num("full_h"))
+			partX = num("x")
+			partY = num("y")
+			outW = min(max(1, num("w")), 4096)
+			outH = min(max(1, num("h")), 4096)
+		}
 
 		let colorSpace = CGColorSpaceCreateDeviceRGB()
 		let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
@@ -1431,9 +1448,11 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
 
 		ctx.interpolationQuality = .high
-		let sx = CGFloat(outW) / logicalW
-		let sy = CGFloat(outH) / logicalH
-		ctx.translateBy(x: CGFloat(outW) * 0.5, y: CGFloat(outH) * 0.5)
+		let sx = CGFloat(fullW) / logicalW
+		let sy = CGFloat(fullH) / logicalH
+		// Core Graphics counts from the bottom.
+		ctx.translateBy(x: -CGFloat(partX), y: -CGFloat(fullH - partY - outH))
+		ctx.translateBy(x: CGFloat(fullW) * 0.5, y: CGFloat(fullH) * 0.5)
 		ctx.scaleBy(x: sx, y: sy)
 		if rot != 0 {
 			ctx.rotate(by: -CGFloat(rot) * .pi / 180.0)
@@ -1449,7 +1468,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let rawData = Data(bytes: ptr, count: outW * outH * 4)
 			do {
 				try rawData.write(to: outURL)
-				return ["ok": true, "w": outW, "h": outH, "raw": true]
+				return ["ok": true, "w": outW, "h": outH, "raw": true, "part": part != nil]
 			} catch {
 				return ["ok": false]
 			}

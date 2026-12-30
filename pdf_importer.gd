@@ -19,9 +19,14 @@ static func get_max_tex_side() -> int:
 	return MAX_TEX_SIDE if OS.get_name() in ["Android", "iOS", "Web"] else MAX_TEX_SIDE_DESKTOP
 
 
+static var _no_parts := false    # the iPad could not draw a part of a page: don't ask again
+
+
 static func can_render_region() -> bool:
-	if OS.get_name() in ["Android", "iOS", "Web"]:
+	if OS.get_name() in ["Android", "Web"]:
 		return false
+	if OS.get_name() == "iOS":
+		return IOSBridge.is_available() and not _no_parts
 	_pdf_mutex.lock()
 	if not _pdftoppm_checked:
 		var out: Array = []
@@ -47,6 +52,18 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 	var ph := clampi(ceili(clamped.end.y * float(full_h)) - py, 1, full_h - py)
 	pw = mini(pw, 3072)
 	ph = mini(ph, 3072)
+	var actual_uv := Rect2(
+		float(px) / float(full_w),
+		float(py) / float(full_h),
+		float(pw) / float(full_w),
+		float(ph) / float(full_h)
+	)
+	if OS.get_name() == "iOS":
+		var part := IOSBridge.pdf_render_part(global_path, page_index, Vector2i(full_w, full_h), Rect2i(px, py, pw, ph))
+		if part == null or part.is_empty():
+			_no_parts = true
+			return {}
+		return {"img": part, "uv_rect": actual_uv, "scale": scale}
 	var tile_dir := OS.get_user_data_dir() + "/.pdf_tiles"
 	_pdf_mutex.lock()
 	if not _tile_dir_ready:
@@ -78,12 +95,6 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 		DirAccess.remove_absolute(out_png)
 	if img == null or img.is_empty():
 		return {}
-	var actual_uv := Rect2(
-		float(px) / float(full_w),
-		float(py) / float(full_h),
-		float(pw) / float(full_w),
-		float(ph) / float(full_h)
-	)
 	return {"img": img, "uv_rect": actual_uv, "scale": scale}
 
 
@@ -184,6 +195,15 @@ static func render_page(global_path: String, page_index: int, scale: float) -> I
 		var img: Image = null
 		if doc != null and page_index >= 0 and page_index < doc.get_page_count():
 			var page = doc.get_page(page_index)
+			# Drawn at twice the size and made smaller: letters get smoother and lose their colored edges.
+			var size: Vector2 = page.get_page_size()
+			var most := 3200.0 if OS.get_name() in ["Android", "Web"] else 4800.0
+			if maxf(size.x, size.y) * scale * 2.0 <= most and size.x > 0.0:
+				img = page.render_to_image(scale * 2.0)
+				_pdf_mutex.unlock()
+				if img != null and not img.is_empty():
+					img.resize(maxi(1, ceili(size.x * scale - 0.01)), maxi(1, ceili(size.y * scale - 0.01)), Image.INTERPOLATE_BILINEAR)
+				return img
 			img = page.render_to_image(scale)
 		_pdf_mutex.unlock()
 		return img
@@ -262,7 +282,7 @@ static func _ensure_pdf_thumbs_dir() -> String:
 static func get_thumb_cache_path(global_path: String, page_index: int, mtime_override: int = -1) -> String:
 	var gp := ProjectSettings.globalize_path(global_path)
 	var mtime := mtime_override if mtime_override >= 0 else (int(FileAccess.get_modified_time(gp)) if FileAccess.file_exists(gp) else 0)
-	var key := ("%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
+	var key := ("2|%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
 	return "%s/%s.jpg" % [_pdf_thumbs_dir(), key]
 
 
