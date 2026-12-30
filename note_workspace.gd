@@ -1445,6 +1445,9 @@ func _get_default_settings() -> Dictionary:
 		"gesture_rest4": "",
 		"gesture_drag_gain": 1.0,
 		"gesture_double": "",
+		"gesture_pen_twice": "",
+		"gesture_pen_rest": "",
+		"gesture_pen_rest_s": 0.5,
 		"pen_curves": {},
 		"gesture_hold": "menu",
 		"show_zoom": false,
@@ -9754,6 +9757,9 @@ func _apply_global_setting(key: String, val) -> void:
 				if not c.can_turn:
 					c.animate_turn(0.0)
 			"gesture_double": c.double_action = str(val)
+			"gesture_pen_twice": c.pen_taps.twice = str(val)
+			"gesture_pen_rest": c.pen_taps.rest = str(val)
+			"gesture_pen_rest_s": c.pen_taps.rest_s = float(val)
 			"gesture_hold": c.hold_action = str(val)
 			"writing_hand": c.left_handed = str(val) == "left"
 		c._refresh()
@@ -9869,6 +9875,9 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	for k: String in c.fingers.KEYS:
 		c.fingers.chosen[k] = str(s.get(k, c.fingers.KEYS[k]))
 	c.double_action = str(s.get("gesture_double", ""))
+	c.pen_taps.twice = str(s.get("gesture_pen_twice", ""))
+	c.pen_taps.rest = str(s.get("gesture_pen_rest", ""))
+	c.pen_taps.rest_s = clampf(float(s.get("gesture_pen_rest_s", 0.5)), 0.2, 2.0)
 	c.hold_action = str(s.get("gesture_hold", "menu"))
 	c.left_handed = str(s.get("writing_hand", "right")) == "left"
 	c.set_supersample(int(s.get("supersample", 2)))

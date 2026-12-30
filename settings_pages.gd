@@ -1071,8 +1071,8 @@ func _writing(p: VBoxContainer) -> void:
 	var g := card(p, "Gestures")
 	var g_last_mode := [""]
 	var g_opts: Array = []
-	for e in [["-Tap"], ["Two Fingers", "gesture_tap2", "undo"], ["Three Fingers", "gesture_tap3", "redo"], ["Four Fingers", "gesture_tap4", ""], ["Five Fingers", "gesture_tap5", ""], ["One Finger, Twice", "gesture_double", ""],
-			["-Press and Hold"], ["One Finger", "gesture_hold", "menu"], ["Two Fingers", "gesture_rest2", ""], ["Three Fingers", "gesture_rest3", ""], ["Four Fingers", "gesture_rest4", ""]]:
+	for e in [["-Tap"], ["Two Fingers", "gesture_tap2", "undo"], ["Three Fingers", "gesture_tap3", "redo"], ["Four Fingers", "gesture_tap4", ""], ["Five Fingers", "gesture_tap5", ""], ["One Finger, Twice", "gesture_double", ""], ["Pen, Twice", "gesture_pen_twice", ""],
+			["-Press and Hold"], ["One Finger", "gesture_hold", "menu"], ["Two Fingers", "gesture_rest2", ""], ["Three Fingers", "gesture_rest3", ""], ["Four Fingers", "gesture_rest4", ""], ["Pen", "gesture_pen_rest", ""]]:
 		if str(e[0]).begins_with("-"):
 			_small_head(g, str(e[0]).substr(1))
 			continue
@@ -1117,6 +1117,8 @@ func _writing(p: VBoxContainer) -> void:
 		hint(g, "The iPad uses four and five fingers itself to switch apps. Turn that off in its settings under Multitasking & Gestures.")
 	_small_head(g, "Feel")
 	slider(g, "Hold Time", 0.15, 0.8, 0.05, func() -> float: return _c().touch_hold_menu_delay, func(v: float): put("touch_hold_menu_delay", v), func(v: float) -> String: return "%.2fs" % v, _usual_of("touch_hold_menu_delay"))
+	slider(g, "Pen Hold Time", 0.2, 1.5, 0.05, func() -> float: return _c().pen_taps.rest_s, func(v: float): put("gesture_pen_rest_s", v), func(v: float) -> String: return "%.2fs" % v, 0.5)
+	hint(g, "The pen's gestures take back the mark that they leave on the page.")
 	_finger_cards(p)
 	key_toggle(g, "Rotate the Page", "canvas_turn", false, "Turn two fingers" + (", or Alt and the mouse wheel" if _desktop() else "") + ". Tap the angle at the bottom to straighten the page again.")
 	tune(g, "zoom_lock")

@@ -178,6 +178,7 @@ var tap3_action := "redo"
 var tap4_action := ""
 var tap5_action := ""
 var fingers := preload("res://finger_drag.gd").new()    # drags and rests with several fingers
+var pen_taps := preload("res://pen_taps.gd").new(self)
 var hold_action := "menu"
 var left_handed := false                  # menus open away from the writing hand
 @export var line_shape_mode: String = "line"   # "line", "arrow", "rect", "circle", "triangle", "curve", "coords", "grid"
@@ -7511,6 +7512,7 @@ func _on_new_note_created(nb_name: String, note_title: String) -> void:
 
 
 func _cancel_live_drawing() -> void:
+	pen_taps.drop()
 	_cancel_touch_hold()
 	if _hold_shape_timer != null:
 		_hold_shape_timer.stop()
@@ -8519,7 +8521,15 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_on_motion(event)
 	elif event is InputEventMouseButton:
+		var pen_like: bool = event.button_index == MOUSE_BUTTON_LEFT and not panning
+		if pen_like and event.pressed:
+			pen_taps.down(event.position)
+		if pen_like and not event.pressed and pen_taps.fired:
+			pen_taps.fired = false
+			return
 		_on_button(event)
+		if pen_like and not event.pressed:
+			pen_taps.up(event.position)
 
 
 const Keymap := preload("res://keymap.gd")
@@ -9517,6 +9527,7 @@ func _on_selection(screen_p: Vector2) -> bool:
 
 func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 	note_pressure(raw_pressure)
+	pen_taps.down(screen_p)
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
 	if _is_editing_text():
@@ -9598,6 +9609,9 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 
 func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vector2 = Vector2.ZERO) -> void:
 	note_pressure(raw_pressure)
+	pen_taps.moved(screen_p)
+	if pen_taps.fired:
+		return
 	if touch_context_menu != null and touch_context_menu.visible:
 		_hide_touch_context_menu()
 	cursor_inside = true
@@ -9638,8 +9652,12 @@ func _drag_stylus_touch(screen_p: Vector2, raw_pressure: float, input_tilt: Vect
 
 
 func _end_stylus_touch(screen_p: Vector2) -> void:
+	if pen_taps.fired:
+		pen_taps.fired = false
+		return
 	_end_stylus(screen_p)
 	_unlend()
+	pen_taps.up(screen_p)
 
 
 func _end_stylus(screen_p: Vector2) -> void:
@@ -10401,6 +10419,7 @@ func update_external_hover(active: bool, local_pos: Vector2, tilt := Vector2.ZER
 
 
 func _on_motion(e: InputEventMouseMotion) -> void:
+	pen_taps.moved(e.position)
 	cursor_inside = true
 	cursor_pos = e.position
 	pen_inverted = e.pen_inverted
