@@ -2565,6 +2565,7 @@ func _exit_tree() -> void:
 	UiIcons.clear_cache()
 	NoteImage.clear_static_caches()
 	NoteText.clear_static_caches()
+	load("res://pdf_parts.gd").tidy(true)
 	PDFImporter.clear_static_caches()
 	for sec_entry in _dropdown_sections:
 		var margin: MarginContainer = sec_entry["margin"]

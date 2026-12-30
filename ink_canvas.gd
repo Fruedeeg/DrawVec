@@ -213,6 +213,7 @@ var left_handed := false                  # menus open away from the writing han
 @export var pdf_cover_alone := false
 const PdfLinks := preload("res://pdf_links.gd")
 const PdfLook := preload("res://pdf_look.gd")
+const PdfParts := preload("res://pdf_parts.gd")
 signal link_followed(was: Vector2, z: float)   # the view before, to go back to
 const Snapper := preload("res://snapper.gd")
 var snapper := Snapper.new()
@@ -4970,7 +4971,8 @@ func _exact_pdf_scale(item: NoteImage) -> float:
 
 func _wanted_pdf_scale(item: NoteImage) -> float:
 	var exact := _exact_pdf_scale(item)
-	if exact <= PDFImporter.THUMB_SCALE:
+	# The same margin as where the results come in. Without it such a page would be drawn again and again.
+	if exact <= PDFImporter.THUMB_SCALE + 0.02:
 		if item.pdf_thumb != null:
 			return 0.0
 		return PDFImporter.THUMB_SCALE
@@ -5053,12 +5055,23 @@ func _pdf_tile_needs_update(item: NoteImage, req: Dictionary) -> bool:
 	return not expanded.encloses(vis_uv)
 
 
+# The photos of a page are a picture of their own that goes along with the picture of the page.
+func _with_layers(tex: ImageTexture, over: Dictionary) -> ImageTexture:
+	if over.has("img"):
+		tex.set_meta("photos", [ImageTexture.create_from_image(over["img"]), over["at"]])
+	return tex
+
+
 func _update_pdf_mem_bytes(item: NoteImage) -> void:
 	var b := 0
 	if item.pdf_tex_scale > 0.0 and item.texture != null:
 		b += item.texture.get_width() * item.texture.get_height() * 4
 	if item.pdf_tile_tex != null:
 		b += item.pdf_tile_tex.get_width() * item.pdf_tile_tex.get_height() * 4
+	for t: Texture2D in [item.texture, item.pdf_tile_tex]:
+		if t != null and t.has_meta("photos"):
+			var p: Texture2D = t.get_meta("photos")[0]
+			b += p.get_width() * p.get_height() * 4
 	item.pdf_mem_bytes = b
 
 
@@ -6285,7 +6298,7 @@ func _process(delta: float) -> void:
 				continue
 			var tile_img = res.get("img", null)
 			if tile_img is Image and not (tile_img as Image).is_empty():
-				item.pdf_tile_tex = ImageTexture.create_from_image(tile_img as Image)
+				item.pdf_tile_tex = _with_layers(ImageTexture.create_from_image(tile_img as Image), res["over"])
 				item.pdf_tile_uv_rect = res["uv_rect"]
 				item.pdf_tile_scale = float(res["scale"])
 				item.pdf_last_used_msec = now_upload_ms
@@ -6299,7 +6312,7 @@ func _process(delta: float) -> void:
 			continue
 		var res_img = res.get("img", null)
 		if res_img is Image and not (res_img as Image).is_empty():
-			var tex := ImageTexture.create_from_image(res_img as Image)
+			var tex := _with_layers(ImageTexture.create_from_image(res_img as Image), res.get("over", {}))
 			var rscale := float(res["scale"])
 			var is_thumb_res := rscale <= PDFImporter.THUMB_SCALE + 0.02
 			if not is_thumb_res or item.pdf_tex_scale <= 0.0 or item.texture == null or item.texture == NoteImage.get_pdf_placeholder_texture():
@@ -6312,7 +6325,7 @@ func _process(delta: float) -> void:
 				if is_thumb_res:
 					item.pdf_thumb = tex
 				elif thumb_img is Image and not (thumb_img as Image).is_empty():
-					item.pdf_thumb = ImageTexture.create_from_image(thumb_img as Image)
+					item.pdf_thumb = _with_layers(ImageTexture.create_from_image(thumb_img as Image), res.get("thumb_over", {}))
 			if view.intersects(item.rect):
 				var cur_want := _wanted_pdf_scale(item)
 				if cur_want > PDFImporter.THUMB_SCALE + 0.02 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
@@ -6386,6 +6399,8 @@ func _process(delta: float) -> void:
 			var pmtx: Mutex = pst["mutex"]
 			var out_img: Image = null
 			var out_thumb: Image = null
+			var over := {}
+			var thumb_over := {}
 			pmtx.lock()
 			var live_gen := int(pst["gen"])
 			pmtx.unlock()
@@ -6395,19 +6410,15 @@ func _process(delta: float) -> void:
 				else:
 					out_img = PDFImporter.render_page(gp, page_i, want)
 					if need_thumb:
-						out_thumb = PDFImporter.load_cached_thumb_image(gp, page_i)
-						if out_thumb == null and out_img != null and not out_img.is_empty():
-							out_thumb = out_img.duplicate() as Image
-							if out_thumb.is_compressed():
-								out_thumb.decompress()
-							var tw := maxi(16, roundi(float(out_img.get_width()) * (PDFImporter.THUMB_SCALE / want)))
-							var th := maxi(16, roundi(float(out_img.get_height()) * (PDFImporter.THUMB_SCALE / want)))
-							out_thumb.resize(tw, th, Image.INTERPOLATE_BILINEAR)
-							PDFImporter.save_thumb_image(gp, page_i, out_thumb)
-							if not out_thumb.has_mipmaps():
-								out_thumb.generate_mipmaps()
+						# Not made from the large one: it has to fit the layers of the photos exactly
+						out_thumb = PDFImporter.load_or_render_thumb_image(gp, page_i)
 				if out_img != null and not out_img.is_empty():
 					PdfLook.look_at(gp, page_i, out_img)
+					over = PdfParts.layers(gp, page_i, out_img, func(f: String, p: int) -> Image: return PDFImporter.render_page(f, p, want))
+					if out_thumb != null:
+						thumb_over = PdfParts.layers(gp, page_i, out_thumb, func(f: String, p: int) -> Image: return PDFImporter.render_page(f, p, PDFImporter.THUMB_SCALE))
+						if not out_thumb.is_compressed() and not out_thumb.has_mipmaps():
+							out_thumb.generate_mipmaps()
 					if want < 3.0 and not out_img.is_compressed() and not out_img.has_mipmaps():
 						out_img.generate_mipmaps()
 			pmtx.lock()
@@ -6417,6 +6428,8 @@ func _process(delta: float) -> void:
 					"item": cand,
 					"img": out_img,
 					"thumb_img": out_thumb,
+					"over": over,
+					"thumb_over": thumb_over,
 					"scale": want,
 					"gen": g_id
 				})
@@ -6455,6 +6468,8 @@ func _process(delta: float) -> void:
 			pmtx.unlock()
 			if tg_id == live_gen:
 				tile_res = PDFImporter.render_page_region(t_gp, t_page_i, t_scale, t_base_sz, t_uv)
+				if tile_res.has("img"):
+					tile_res["over"] = PdfParts.layers(t_gp, t_page_i, tile_res["img"], func(f: String, p: int) -> Image: return PDFImporter.render_page_region(f, p, t_scale, t_base_sz, t_uv).get("img"), tile_res["uv_rect"])
 			pmtx.lock()
 			if tg_id == int(tpst["gen"]):
 				(tpst["results"] as Array).append({
@@ -6462,6 +6477,7 @@ func _process(delta: float) -> void:
 					"item": tcand,
 					"img": tile_res.get("img", null),
 					"uv_rect": tile_res.get("uv_rect", Rect2()),
+					"over": tile_res.get("over", {}),
 					"scale": float(tile_res.get("scale", t_scale)),
 					"gen": tg_id
 				})
@@ -20088,20 +20104,27 @@ func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect
 	if not img.is_pdf_page:
 		return
 	var list: Variant = PdfLook.kept(img.pdf_global_path, img.pdf_page_index)
-	if list == null:
-		return
 	var photos: bool = pdf_look["photos"] if dark_mode else float(pdf_look["ink"]) > 0.0
 	var ts := tex.get_size()
-	for k: Array in list:
-		if not (photos if (k[1] as Color).r > 1.5 else pdf_look["clean"]):
+	for k: Array in (list if list != null else []):
+		var code := (k[1] as Color).r
+		if not (dark_mode if code > 6.5 else (photos if code > 1.5 else pdf_look["clean"])):
 			continue
 		var on := (k[0] as Rect2).intersection(part)
 		if not on.has_area():
 			continue
 		var a := ((on.position - part.position) / part.size * ts).round()
 		var b := ((on.end - part.position) / part.size * ts).round()
+		if k[1] == PdfLook.WHOLE:
+			a = (a - Vector2.ONE * 2.0).max(Vector2.ZERO)
+			b = (b + Vector2.ONE * 2.0).min(ts)
 		if b.x > a.x and b.y > a.y:
 			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), k[1])
+	if photos and tex.has_meta("photos"):
+		var over: Array = tex.get_meta("photos")
+		var at: Rect2 = over[1]
+		var os: Vector2 = over[0].get_size()
+		ci.draw_texture_rect_region(over[0], Rect2(page.position + (at.position - part.position) / part.size * page.size, at.size / part.size * page.size), Rect2(Vector2.ZERO, os * 0.5), PdfLook.LAYERS)
 
 
 # Returns where it was drawn

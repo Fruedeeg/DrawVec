@@ -167,6 +167,8 @@ static func _words_unlocked(global_path: String, page_index: int) -> Array:
 
 
 static func close_doc(global_path: String) -> void:
+	if load("res://pdf_parts.gd").copy_of(global_path) != "":
+		WorkerThreadPool.add_task(load("res://pdf_parts.gd").drop.bind(global_path))
 	_pdf_mutex.lock()
 	_docs.erase(global_path)
 	_pdf_mutex.unlock()
@@ -288,6 +290,10 @@ static func _ensure_pdf_thumbs_dir() -> String:
 		_pdf_mutex.lock()
 		if not DirAccess.dir_exists_absolute(tdir):
 			DirAccess.make_dir_recursive_absolute(tdir)
+		# Those of earlier versions
+		for f in DirAccess.get_files_at(tdir):
+			if f.ends_with(".jpg"):
+				DirAccess.remove_absolute(tdir.path_join(f))
 		_thumb_dir_ready = true
 		_pdf_mutex.unlock()
 	return tdir
@@ -296,8 +302,8 @@ static func _ensure_pdf_thumbs_dir() -> String:
 static func get_thumb_cache_path(global_path: String, page_index: int, mtime_override: int = -1) -> String:
 	var gp := ProjectSettings.globalize_path(global_path)
 	var mtime := mtime_override if mtime_override >= 0 else (int(FileAccess.get_modified_time(gp)) if FileAccess.file_exists(gp) else 0)
-	var key := ("2|%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
-	return "%s/%s.jpg" % [_pdf_thumbs_dir(), key]
+	var key := ("3|%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
+	return "%s/%s.webp" % [_pdf_thumbs_dir(), key]
 
 
 static func save_thumb_image(global_path: String, page_index: int, img: Image) -> void:
@@ -306,8 +312,9 @@ static func save_thumb_image(global_path: String, page_index: int, img: Image) -
 	var tdir := _ensure_pdf_thumbs_dir()
 	var cp := get_thumb_cache_path(global_path, page_index)
 	var cp_gp := ProjectSettings.globalize_path(cp)
-	var tmp_gp := ProjectSettings.globalize_path("%s/.tmp_%d_%d.jpg" % [tdir, page_index, OS.get_thread_caller_id()])
-	if img.save_jpg(tmp_gp, 0.85) == OK:
+	var tmp_gp := ProjectSettings.globalize_path("%s/.tmp_%d_%d.webp" % [tdir, page_index, OS.get_thread_caller_id()])
+	# Without loss: JPEG leaves specks around letters and lines around photos, which show in dark mode
+	if img.save_webp(tmp_gp) == OK:
 		if FileAccess.file_exists(cp_gp):
 			DirAccess.remove_absolute(cp_gp)
 		if DirAccess.rename_absolute(tmp_gp, cp_gp) != OK:
