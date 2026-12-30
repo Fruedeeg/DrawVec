@@ -139,14 +139,14 @@ var _live_ink_mat: ShaderMaterial
 var _live_ink_vp_size := Vector2i(2, 2)
 @export_enum("Low:0", "Medium:1", "High:2") var pdf_quality: int = 2
 @export var fast_nav_low_res := false
-@export_range(0.5, 1.5, 0.05) var pdf_scale_mult: float = 1.0
+@export_range(0.5, 1.0, 0.05) var pdf_scale_mult: float = 1.0
 @export_range(2.0, 16.0, 0.5) var pdf_max_zoom_scale: float = 12.0
 @export var pdf_max_tex_side: int = 4096
 @export var pdf_deep_tiles_enabled: bool = true
 @export_range(0, 4) var pdf_preload_pages: int = 2
 @export_range(24, 512, 32) var pdf_cache_mb: int = 192
 @export_range(1, 4) var pdf_worker_threads: int = 3
-@export_range(60, 350, 10) var pdf_zoom_debounce_ms: int = 120
+@export_range(40, 600, 10) var pdf_zoom_debounce_ms: int = 60
 @export var raw_stylus_input: bool = true
 @export var unload_inactive_tab_pdfs: bool = true
 @export var low_end_shaders: bool = false
@@ -383,6 +383,7 @@ var _pdf_task_ids: Array[int] = []
 var _last_pdf_update_msec := -10000
 var _last_pdf_view_center := Vector2.ZERO
 const MAX_PDF_WORKERS := 4
+const SMALLEST_PDF_SCALE := 0.3    # pages smaller than this are shown with their preview
 var _raw_input_active := false
 var _background_throttled := false
 var _cached_pdf_pages: Array[NoteImage] = []
@@ -859,6 +860,8 @@ var _pdf_light_mat: ShaderMaterial
 var _pdf_dark_mat: ShaderMaterial
 var _dark_adapt_mat: ShaderMaterial
 var _dark_img_mat: ShaderMaterial
+var _light_img_mat: ShaderMaterial
+static var _shared_light_img_shader: Shader
 var layer: Node2D
 var shown: TextureRect
 var _ink_light_mat: ShaderMaterial
@@ -918,6 +921,8 @@ var _last_chunk_evict_msec := 0
 var _built_verts := 0
 var _nav_refresh_pending := false
 var _last_nav_msec := -10000
+var _last_zoom_msec := -10000
+var _last_nav_zoom := 0.0
 var _live_resizing := false
 var _live_resize_extent := Vector2.ZERO
 var _live_resize_anchor_right := false
@@ -1105,6 +1110,7 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	_pdf_dark_mat.shader = _shared_pdf_dark_shader
 	for mat: ShaderMaterial in [_pdf_light_mat, _pdf_dark_mat]:
 		mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
+	_pdf_light_mat.set_shader_parameter("fringes", 0.0 if OS.get_name() == "iOS" else 1.0)
 	_send_pdf_look()
 
 	if _shared_dark_adapt_shader == null:
@@ -1126,6 +1132,12 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	_dark_img_mat = ShaderMaterial.new()
 	_dark_img_mat.shader = _shared_dark_img_shader
 	_dark_img_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
+	if _shared_light_img_shader == null:
+		_shared_light_img_shader = Shader.new()
+		_shared_light_img_shader.code = PdfLook.picture_code()
+	_light_img_mat = ShaderMaterial.new()
+	_light_img_mat.shader = _shared_light_img_shader
+	_light_img_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
 	_send_pdf_look()
 
 	bg_hl_layer = Node2D.new()
@@ -1155,6 +1167,8 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	_turner.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_turner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_turner)
+	_turner.item_rect_changed.connect(func(): _align_to_pixels.call_deferred())
+	set_notify_transform(true)
 
 	shown = TextureRect.new()
 	shown.texture = viewport.get_texture()
@@ -2075,6 +2089,7 @@ func _commit_viewport_resize() -> void:
 			if vp.size != Vector2i(2, 2):
 				vp.size = Vector2i(2, 2)
 			vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	_align_to_pixels()
 	_refresh()
 	
 
@@ -2192,7 +2207,7 @@ func _apply_dark_mode_materials() -> void:
 	if pdf_layer != null:
 		pdf_layer.material = _pdf_dark_mat if dark_mode else _pdf_light_mat
 	if layer != null:
-		layer.material = _dark_img_mat if dark_mode else null
+		layer.material = _dark_img_mat if dark_mode else _light_img_mat
 	if ink_shown != null:
 		ink_shown.material = _ink_dark_mat if dark_mode else _ink_light_mat
 	if ink_layer != null:
@@ -2211,7 +2226,7 @@ func _sync_sel_live_materials() -> void:
 	if _sel_live_ink_node != null:
 		_sel_live_ink_node.material = _dark_adapt_mat if dark_mode else Paint.material()
 	if _sel_live_img_node != null:
-		_sel_live_img_node.material = _dark_img_mat if dark_mode else null
+		_sel_live_img_node.material = _dark_img_mat if dark_mode else _light_img_mat
 	if _sel_live_bg_node != null:
 		_sel_live_bg_node.material = null
 	if _sel_live_top_hl_node != null:
@@ -2725,6 +2740,9 @@ func _refresh() -> void:
 
 func _refresh_navigation() -> void:
 	_last_nav_msec = Time.get_ticks_msec()
+	if zoom != _last_nav_zoom:
+		_last_nav_zoom = zoom
+		_last_zoom_msec = _last_nav_msec
 	if viewport == null:
 		return
 	if not _nav_refresh_pending:
@@ -4040,7 +4058,7 @@ func _bake_flat_layer() -> void:
 	var srcs: Array[Control] = [shown, hl_composite, ink_shown]
 	for i in 3:
 		var n := _flat_parts[i]
-		n.size = view_px
+		n.size = logical
 		n.visible = srcs[i].visible
 		n.material = srcs[i].material
 		if n is TextureRect:
@@ -5055,25 +5073,31 @@ func _reap_async_asset_tasks() -> void:
 	_detached_tids_mutex.unlock()
 
 
+# How many pixels of the screen a point of the page gets right now. A picture of exactly this size is the sharpest there
+# can be: every pixel of it lands on one of the screen.
 func _exact_pdf_scale(item: NoteImage) -> float:
 	var win := get_window()
 	var content_sc := win.content_scale_factor if win != null else 1.0
 	var render_sc := clampf(canvas_render_scale, 0.5, 1.0)
-	var q_mult := clampf(pdf_scale_mult, 0.5, 1.5)
+	var q_mult := clampf(pdf_scale_mult, 0.5, 1.0)
 	var phys_w := item.rect.size.x * zoom * content_sc * render_sc * q_mult
-	return minf(phys_w / maxf(1.0, item.pdf_base_size.x), clampf(pdf_max_zoom_scale, 2.0, 16.0))
+	return phys_w / maxf(1.0, item.pdf_base_size.x)
 
 
+# The whole page in one picture, as long as that is not too large. 0: the preview is enough
 func _wanted_pdf_scale(item: NoteImage) -> float:
 	var exact := _exact_pdf_scale(item)
-	# The same margin as where the results come in. Without it such a page would be drawn again and again.
-	if exact <= PDFImporter.THUMB_SCALE + 0.02:
-		if item.pdf_thumb != null:
-			return 0.0
-		return PDFImporter.THUMB_SCALE
-	var max_side := clampi(pdf_max_tex_side, 1024, PDFImporter.get_max_tex_side())
-	var max_scale := float(max_side) / maxf(1.0, maxf(item.pdf_base_size.x, item.pdf_base_size.y))
-	return minf(exact, max_scale)
+	var side := maxf(1.0, maxf(item.pdf_base_size.x, item.pdf_base_size.y))
+	if exact <= SMALLEST_PDF_SCALE or absf(exact - PDFImporter.THUMB_SCALE) * side < 0.6:
+		return 0.0 if item.pdf_thumb != null else PDFImporter.THUMB_SCALE
+	var max_scale := float(clampi(pdf_max_tex_side, 1024, PDFImporter.get_max_tex_side())) / side
+	if not _wants_pdf_tile(item, exact):
+		return minf(exact, max_scale if exact <= max_scale or _has_pdf_tiles(item) else minf(max_scale, clampf(pdf_max_zoom_scale, 2.0, 16.0)))
+	# What can be seen gets a sharp part of its own. The page below only shows until that is there: anything that is
+	# not too small will do. Where nothing gets sharp while moving, it is seen more often.
+	max_scale = minf(minf(max_scale, PDFImporter.best_whole_side() / side), exact)
+	var enough := 1.0 if fast_nav_low_res or low_end_shaders else 0.6
+	return item.pdf_tex_scale if item.pdf_tex_scale >= max_scale * enough * 0.75 else max_scale * enough
 
 
 func _pdf_scale_needs_update(item: NoteImage, want: float) -> bool:
@@ -5081,59 +5105,54 @@ func _pdf_scale_needs_update(item: NoteImage, want: float) -> bool:
 		return item.pdf_tex_scale > 0.0
 	if item.pdf_tex_scale <= 0.0:
 		return true
-	return absf(item.pdf_tex_scale - want) > maxf(0.005, want * 0.005)
+	return absf(item.pdf_tex_scale - want) * maxf(item.pdf_base_size.x, item.pdf_base_size.y) > 0.6
+
+
+func _has_pdf_tiles(item: NoteImage) -> bool:
+	return pdf_deep_tiles_enabled and item.is_pdf_page and is_zero_approx(item.rotation) and item.pdf_base_size != Vector2.ZERO and not item.pdf_global_path.is_empty() and PDFImporter.has_parts(item.pdf_global_path, item.pdf_page_index)
+
+
+# Whether only what can be seen of a page gets drawn sharply: when it is too large as a whole, or most of it is hidden
+func _wants_pdf_tile(item: NoteImage, exact: float) -> bool:
+	if not _has_pdf_tiles(item):
+		return false
+	var full := item.pdf_base_size * exact
+	var side := maxf(full.x, full.y)
+	if side > minf(clampi(pdf_max_tex_side, 1024, PDFImporter.get_max_tex_side()), PDFImporter.best_whole_side()) + 0.5:
+		return true
+	return side > 1600.0 and viewport != null and full.x * full.y > 3.2 * float(viewport.size.x) * float(viewport.size.y)
 
 
 func _wanted_pdf_tile(item: NoteImage, view: Rect2) -> Dictionary:
-	if not pdf_deep_tiles_enabled or not PDFImporter.can_render_region():
-		return {}
-	if not item.is_pdf_page or not is_zero_approx(item.rotation):
-		return {}
-	if item.pdf_base_size == Vector2.ZERO or item.pdf_global_path.is_empty():
-		return {}
-	if item.rect.size.x <= 1.0 or item.rect.size.y <= 1.0:
-		return {}
-	if not item.rect.intersects(view):
+	if not _has_pdf_tiles(item) or item.rect.size.x <= 1.0 or item.rect.size.y <= 1.0 or not item.rect.intersects(view):
 		return {}
 	var exact := _exact_pdf_scale(item)
-	var whole_want := _wanted_pdf_scale(item)
-	if exact <= whole_want * 1.06:
+	var full := item.pdf_base_size * exact
+	if not _wants_pdf_tile(item, exact):
 		return {}
 	var inter := item.rect.intersection(view)
 	if inter.size.x <= 0.5 or inter.size.y <= 0.5:
 		return {}
-	var vis_uv := Rect2(
-		(inter.position.x - item.rect.position.x) / item.rect.size.x,
-		(inter.position.y - item.rect.position.y) / item.rect.size.y,
-		inter.size.x / item.rect.size.x,
-		inter.size.y / item.rect.size.y
-	).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
-	if vis_uv.size.x <= 0.0001 or vis_uv.size.y <= 0.0001:
+	var vis_uv := Rect2((inter.position - item.rect.position) / item.rect.size, inter.size / item.rect.size).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
+	if vis_uv.size.x <= 0.0 or vis_uv.size.y <= 0.0:
 		return {}
-	var max_tile_px := 2560.0 if pdf_quality >= 2 else 1920.0
-	var full_w := item.pdf_base_size.x * exact
-	var full_h := item.pdf_base_size.y * exact
-	var vis_px_w := vis_uv.size.x * full_w
-	var vis_px_h := vis_uv.size.y * full_h
+	var most := float(PDFImporter.get_max_tex_side()) - 2.0
+	var vis_px := vis_uv.size * full
 	var tile_scale := exact
-	var max_vis_px := maxf(vis_px_w, vis_px_h)
-	if max_vis_px > max_tile_px:
-		tile_scale = exact * (max_tile_px / max_vis_px)
-		full_w = item.pdf_base_size.x * tile_scale
-		full_h = item.pdf_base_size.y * tile_scale
-		vis_px_w = vis_uv.size.x * full_w
-		vis_px_h = vis_uv.size.y * full_h
-	var pad_x_px := minf(vis_px_w * 0.25, maxf(0.0, (max_tile_px - vis_px_w) * 0.5))
-	var pad_y_px := minf(vis_px_h * 0.25, maxf(0.0, (max_tile_px - vis_px_h) * 0.5))
-	var pad_u := pad_x_px / maxf(1.0, full_w)
-	var pad_v := pad_y_px / maxf(1.0, full_h)
-	var req_uv := Rect2(
-		vis_uv.position.x - pad_u,
-		vis_uv.position.y - pad_v,
-		vis_uv.size.x + pad_u * 2.0,
-		vis_uv.size.y + pad_v * 2.0
-	).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
-	return {"scale": tile_scale, "vis_uv": vis_uv, "req_uv": req_uv}
+	if maxf(vis_px.x, vis_px.y) > most:
+		# Only with windows larger than any picture may be
+		tile_scale = exact * most / maxf(vis_px.x, vis_px.y)
+		full *= tile_scale / exact
+		vis_px *= tile_scale / exact
+	# Some more around it for moving on, above all up and down
+	var room := Vector2(0.12, 0.3) if pdf_quality >= 1 and not low_ram_mode else Vector2(0.08, 0.15)
+	var pad := (vis_px * room).min((Vector2(most, most) - vis_px).max(Vector2.ZERO) * 0.5) / full
+	return {
+		"scale": tile_scale, "vis_uv": vis_uv,
+		"req_uv": vis_uv.grow_individual(pad.x, pad.y, pad.x, pad.y).intersection(Rect2(0.0, 0.0, 1.0, 1.0)),
+		# When less than this is left around what can be seen, the next one is due.
+		"need_uv": vis_uv.grow_individual(pad.x * 0.4, pad.y * 0.4, pad.x * 0.4, pad.y * 0.4).intersection(Rect2(0.0, 0.0, 1.0, 1.0))
+	}
 
 
 func _pdf_tile_needs_update(item: NoteImage, req: Dictionary) -> bool:
@@ -5142,12 +5161,24 @@ func _pdf_tile_needs_update(item: NoteImage, req: Dictionary) -> bool:
 	if item.pdf_tile_tex == null:
 		return true
 	var sc := float(req["scale"])
-	if absf(item.pdf_tile_scale - sc) > maxf(0.02, sc * 0.02):
+	if absf(item.pdf_tile_scale / sc - 1.0) * maxf(item.pdf_tile_tex.get_width(), item.pdf_tile_tex.get_height()) > 0.6:
 		return true
-	var vis_uv: Rect2 = req["vis_uv"]
-	var eps := 0.002
-	var expanded := item.pdf_tile_uv_rect.grow(eps)
-	return not expanded.encloses(vis_uv)
+	var one := Vector2(1.5, 1.5) / (item.pdf_base_size * sc)
+	return not item.pdf_tile_uv_rect.grow_individual(one.x, one.y, one.x, one.y).encloses(req["need_uv"])
+
+
+# While the page moves, sharp pictures are only made where they pay off: a page that has none, or one that is far from the
+# right size by now. Slow devices, and pages that take long, wait until it stands still.
+func _pdf_can_wait(item: NoteImage, have: float) -> bool:
+	var now := Time.get_ticks_msec()
+	if now - _last_nav_msec >= pdf_zoom_debounce_ms:
+		return false
+	if fast_nav_low_res or low_end_shaders or float(_pdf_state.get("cost", 0.0)) > (400.0 if OS.get_processor_count() > 4 else 110.0):
+		return true
+	if now - _last_zoom_msec > 60:
+		return false
+	var by := _exact_pdf_scale(item) / maxf(0.01, have)
+	return by < 1.4 and by > 0.5
 
 
 # The photos of a page are a picture of their own that goes along with the picture of the page.
@@ -5391,7 +5422,7 @@ func _update_pdf_pages() -> void:
 		_update_process_state()
 		return
 	if _pdf_timer != null:
-		_pdf_timer.wait_time = float(clampi(pdf_zoom_debounce_ms, 60, 350)) / 1000.0
+		_pdf_timer.wait_time = float(pdf_zoom_debounce_ms + 5) / 1000.0
 	var now_ms := Time.get_ticks_msec()
 	_last_pdf_update_msec = now_ms
 	_ensure_render_batches()
@@ -5399,7 +5430,7 @@ func _update_pdf_pages() -> void:
 	var c := view.get_center()
 	var scroll_delta := c - _last_pdf_view_center
 	_last_pdf_view_center = c
-	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (now_ms - _last_nav_msec < maxi(80, clampi(pdf_zoom_debounce_ms, 60, 350) - 20))
+	var is_navigating := panning or not active_touches.is_empty() or _pan_inertia_active or (now_ms - _last_nav_msec < maxi(80, pdf_zoom_debounce_ms))
 	var preload_n := clampi(pdf_preload_pages, 0, 4)
 	var lookahead := Vector2.ZERO
 	if preload_n > 0 and not (fast_nav_low_res and is_navigating):
@@ -5470,7 +5501,8 @@ func _update_pdf_pages() -> void:
 					near_hires_q.append(item)
 			var tile_req := _wanted_pdf_tile(item, view) if on_screen else {}
 			if tile_req.is_empty():
-				if item.pdf_tile_tex != null:
+				# Zoomed out again: the sharp part stays until the whole page is there.
+				if item.pdf_tile_tex != null and not (on_screen and _pdf_scale_needs_update(item, want)):
 					item.clear_pdf_tile()
 					_update_pdf_mem_bytes(item)
 					if on_screen:
@@ -6382,7 +6414,7 @@ func _process(delta: float) -> void:
 	var ri := 0
 	while ri < p_res_arr.size():
 		var cand_res: Dictionary = p_res_arr[ri]
-		var is_thumb_cand: bool = (str(cand_res.get("kind", "page")) == "page") and (float(cand_res.get("scale", 0.0)) <= PDFImporter.THUMB_SCALE + 0.02)
+		var is_thumb_cand: bool = cand_res.get("small", false)
 		if is_thumb_cand:
 			if took_thumbs < 4:
 				pdf_done.append(cand_res)
@@ -6413,9 +6445,6 @@ func _process(delta: float) -> void:
 				continue
 			var cur_req := _wanted_pdf_tile(item, view)
 			if cur_req.is_empty():
-				item.clear_pdf_tile()
-				_update_pdf_mem_bytes(item)
-				uploaded_any = true
 				continue
 			var tile_tex: ImageTexture = res.get("tex")
 			if tile_tex != null:
@@ -6425,26 +6454,34 @@ func _process(delta: float) -> void:
 				item.pdf_last_used_msec = now_upload_ms
 				_update_pdf_mem_bytes(item)
 				uploaded_any = true
+			elif not _has_pdf_tiles(item):
+				_update_pdf_pages.call_deferred()    # then the whole page, as large as it goes
+				continue
 			if _pdf_tile_needs_update(item, cur_req) and not _pdf_tile_queue.has(item):
 				_pdf_tile_queue.append(item)
 			continue
-		_pdf_inflight.erase(item)
+		if _pdf_inflight.get(item) == res["scale"]:
+			_pdf_inflight.erase(item)
 		if int(res["gen"]) != cur_pdf_gen or not images.has(item):
 			continue
 		var tex: ImageTexture = res.get("tex")
 		if tex != null:
 			var rscale := float(res["scale"])
-			var is_thumb_res := rscale <= PDFImporter.THUMB_SCALE + 0.02
+			var is_thumb_res: bool = res["small"]
 			if not is_thumb_res or item.pdf_tex_scale <= 0.0 or item.texture == null or item.texture == NoteImage.get_pdf_placeholder_texture():
 				item.texture = tex
 				item.pdf_tex_scale = 0.0 if is_thumb_res else rscale
 				item.pdf_last_used_msec = now_upload_ms
 				_update_pdf_mem_bytes(item)
-			if item.pdf_thumb == null:
-				item.pdf_thumb = tex if is_thumb_res else res.get("thumb")
+			if is_thumb_res and item.pdf_thumb != tex:
+				if item.texture == item.pdf_thumb:
+					item.texture = tex
+				item.pdf_thumb = tex
+			if item.pdf_tile_tex != null and _wanted_pdf_tile(item, view).is_empty():
+				item.clear_pdf_tile()
 			if view.intersects(item.rect):
 				var cur_want := _wanted_pdf_scale(item)
-				if cur_want > PDFImporter.THUMB_SCALE + 0.02 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
+				if cur_want > 0.0 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
 					_pdf_queue.append(item)
 				var cur_treq := _wanted_pdf_tile(item, view)
 				if not cur_treq.is_empty() and _pdf_tile_needs_update(item, cur_treq) and not _pdf_tile_queue.has(item):
@@ -6485,75 +6522,18 @@ func _process(delta: float) -> void:
 			_flat_invalidate()
 			_queue_base_layers_redraw()
 
-	# 3. Dispatch new PDF render tasks to WorkerThreadPool
+	# 3. The sharp parts of pages that are too large as a whole come first, then whole pages. All on worker threads.
 	var max_pdf_w := 1 if _background_throttled else clampi(pdf_worker_threads, 1, MAX_PDF_WORKERS)
-	var deferred_hires: Array[NoteImage] = []
-	while active_pdf_w < max_pdf_w and not _pdf_queue.is_empty():
-		var cand: NoteImage = _pdf_queue.pop_front()
-		if not images.has(cand) or _pdf_inflight.has(cand):
-			continue
-		var want := _wanted_pdf_scale(cand)
-		if cand.pdf_thumb == null:
-			if is_navigating or not view.intersects(cand.rect) or want <= PDFImporter.THUMB_SCALE + 0.02:
-				want = PDFImporter.THUMB_SCALE
-		elif want <= 0.0:
-			continue
-		if is_navigating and cand.pdf_thumb != null and want > PDFImporter.THUMB_SCALE + 0.02:
-			deferred_hires.append(cand)
-			continue
-		_pdf_inflight[cand] = want
-		p_mtx.lock()
-		_pdf_state["active"] = int(_pdf_state["active"]) + 1
-		active_pdf_w = int(_pdf_state["active"])
-		var g_id := int(_pdf_state["gen"])
-		p_mtx.unlock()
-		var pst := _pdf_state
-		var gp := cand.pdf_global_path
-		var page_i := cand.pdf_page_index
-		var need_thumb := (cand.pdf_thumb == null)
-		var ptid := WorkerThreadPool.add_task(func():
-			var pmtx: Mutex = pst["mutex"]
-			var out_img: Image = null
-			var out_tex: ImageTexture = null
-			var out_thumb: ImageTexture = null
-			pmtx.lock()
-			var live_gen := int(pst["gen"])
-			pmtx.unlock()
-			if g_id == live_gen:
-				if want <= PDFImporter.THUMB_SCALE + 0.02:
-					out_img = PDFImporter.load_or_render_thumb_image(gp, page_i)
-				else:
-					out_img = PDFImporter.render_page(gp, page_i, want)
-				if out_img != null and not out_img.is_empty():
-					PdfLook.look_at(gp, page_i, out_img)
-					out_tex = _page_texture(gp, page_i, out_img, want, want < 3.0)
-					if need_thumb and want > PDFImporter.THUMB_SCALE + 0.02:
-						# Not made from the large one: it has to fit the layers of the photos exactly
-						out_thumb = _page_texture(gp, page_i, PDFImporter.load_or_render_thumb_image(gp, page_i), PDFImporter.THUMB_SCALE, true)
-			pmtx.lock()
-			if g_id == int(pst["gen"]):
-				(pst["results"] as Array).append({
-					"kind": "page",
-					"item": cand,
-					"tex": out_tex,
-					"thumb": out_thumb,
-					"scale": want,
-					"gen": g_id
-				})
-			pst["active"] = maxi(0, int(pst["active"]) - 1)
-			pmtx.unlock()
-		)
-		_pdf_task_ids.append(ptid)
-	if not deferred_hires.is_empty():
-		_pdf_queue.append_array(deferred_hires)
-
-	# 3b. Dispatch visible deep-zoom PDF tile renders when idle
-	while not is_navigating and active_pdf_w < max_pdf_w and not _pdf_tile_queue.is_empty():
+	var later: Array[NoteImage] = []
+	while active_pdf_w < max_pdf_w and not _pdf_tile_queue.is_empty():
 		var tcand: NoteImage = _pdf_tile_queue.pop_front()
 		if not images.has(tcand) or _pdf_tile_inflight.has(tcand):
 			continue
 		var treq := _wanted_pdf_tile(tcand, view)
 		if treq.is_empty() or not _pdf_tile_needs_update(tcand, treq):
+			continue
+		if _pdf_can_wait(tcand, tcand.pdf_tile_scale if tcand.pdf_tile_tex != null else maxf(tcand.pdf_tex_scale, PDFImporter.THUMB_SCALE)) or is_navigating and active_pdf_w > 0:
+			later.append(tcand)
 			continue
 		var t_scale := float(treq["scale"])
 		var t_uv: Rect2 = treq["req_uv"]
@@ -6573,6 +6553,7 @@ func _process(delta: float) -> void:
 			pmtx.lock()
 			var live_gen := int(tpst["gen"])
 			pmtx.unlock()
+			var began := Time.get_ticks_usec()
 			if tg_id == live_gen:
 				tile_res = PDFImporter.render_page_region(t_gp, t_page_i, t_scale, t_base_sz, t_uv)
 				var t_img: Image = tile_res.get("img")
@@ -6595,10 +6576,99 @@ func _process(delta: float) -> void:
 					"scale": float(tile_res.get("scale", t_scale)),
 					"gen": tg_id
 				})
+			tpst["cost"] = lerpf(float(tpst.get("cost", 0.0)), (Time.get_ticks_usec() - began) / 1000.0, 0.4)
 			tpst["active"] = maxi(0, int(tpst["active"]) - 1)
 			pmtx.unlock()
 		)
 		_pdf_task_ids.append(ttid)
+	_pdf_tile_queue.append_array(later)
+
+	var deferred_hires: Array[NoteImage] = []
+	if active_pdf_w < max_pdf_w and _pdf_queue.size() > 1:
+		# What can be seen first
+		var seen: Array[NoteImage] = []
+		var ahead: Array[NoteImage] = []
+		for q in _pdf_queue:
+			(seen if view.intersects(q.rect) else ahead).append(q)
+		_pdf_queue = seen + ahead
+	while active_pdf_w < max_pdf_w and not _pdf_queue.is_empty():
+		var cand: NoteImage = _pdf_queue.pop_front()
+		if not images.has(cand) or _pdf_inflight.has(cand):
+			continue
+		var want := _wanted_pdf_scale(cand)
+		if cand.pdf_thumb == null:
+			want = PDFImporter.THUMB_SCALE    # shows something right away; the sharp one comes next
+			if active_pdf_w > 0 and active_pdf_w >= max_pdf_w - 1 and not view.intersects(cand.rect):
+				deferred_hires.append(cand)
+				continue
+		elif not _pdf_scale_needs_update(cand, want) or want <= 0.0:
+			continue
+		elif _pdf_can_wait(cand, cand.pdf_tex_scale if cand.pdf_tex_scale > 0.0 else PDFImporter.THUMB_SCALE) or is_navigating and active_pdf_w > 0:
+			deferred_hires.append(cand)
+			continue
+		elif active_pdf_w > 0 and not view.intersects(cand.rect):
+			deferred_hires.append(cand)    # pages ahead one by one, so that they are never in the way
+			continue
+		var small := want == PDFImporter.THUMB_SCALE
+		_pdf_inflight[cand] = want
+		p_mtx.lock()
+		_pdf_state["active"] = int(_pdf_state["active"]) + 1
+		active_pdf_w = int(_pdf_state["active"])
+		var g_id := int(_pdf_state["gen"])
+		p_mtx.unlock()
+		var pst := _pdf_state
+		var gp := cand.pdf_global_path
+		var page_i := cand.pdf_page_index
+		var light := not dark_mode
+		var ptid := WorkerThreadPool.add_task(func():
+			var pmtx: Mutex = pst["mutex"]
+			var out_img: Image = null
+			var out_tex: ImageTexture = null
+			var fresh: Image = null
+			pmtx.lock()
+			var live_gen := int(pst["gen"])
+			pmtx.unlock()
+			var began := Time.get_ticks_usec()
+			if g_id == live_gen:
+				if small:
+					out_img = PDFImporter.load_cached_thumb_image(gp, page_i)
+					if out_img == null:
+						out_img = PDFImporter.render_page(gp, page_i, want)
+						if out_img != null and not out_img.is_empty():
+							fresh = out_img.duplicate()
+				else:
+					out_img = PDFImporter.render_page(gp, page_i, want)
+				if out_img != null and not out_img.is_empty():
+					if small and light and PdfLook.kept(gp, page_i) == null:
+						# Seen for the first time. A light page can be shown before it is known what is on it.
+						var with_small: Image = out_img.duplicate()
+						with_small.generate_mipmaps()
+						var plain := {"kind": "page", "item": cand, "tex": ImageTexture.create_from_image(with_small), "small": true, "scale": want, "gen": g_id}
+						pmtx.lock()
+						(pst["results"] as Array).append(plain)
+						pmtx.unlock()
+					PdfLook.look_at(gp, page_i, out_img)
+					out_tex = _page_texture(gp, page_i, out_img, want, want < 3.0)
+			pmtx.lock()
+			if g_id == int(pst["gen"]):
+				(pst["results"] as Array).append({
+					"kind": "page",
+					"item": cand,
+					"tex": out_tex,
+					"small": small,
+					"scale": want,
+					"gen": g_id
+				})
+			if not small:
+				pst["cost"] = lerpf(float(pst.get("cost", 0.0)), (Time.get_ticks_usec() - began) / 1000.0, 0.4)
+			pst["active"] = maxi(0, int(pst["active"]) - 1)
+			pmtx.unlock()
+			if fresh != null:
+				PDFImporter.save_thumb_image(gp, page_i, fresh)    # takes a while, and nobody has to wait for it
+		)
+		_pdf_task_ids.append(ptid)
+	if not deferred_hires.is_empty():
+		_pdf_queue.append_array(deferred_hires)
 
 	# 4. Dispatch deferred off-screen image loads (prioritize newly visible ones)
 	while active_img_w < MAX_IMG_WORKERS and not _img_load_queue.is_empty():
@@ -6742,6 +6812,54 @@ func _set_view_turn(angle: float, busy: bool) -> void:
 	if view_px != was:
 		_flat_invalidate()
 		_commit_viewport_resize()
+	elif not busy:
+		_align_to_pixels()
+	var slanted := absf(_turned - roundf(_turned / (PI * 0.5)) * PI * 0.5) > 0.001
+	for n: CanvasItem in [shown, _flat_shown]:
+		if n != null:
+			n.material = _light_img_mat if slanted else null
+
+
+# The pictures of the canvas have to lie exactly on the pixels of the screen, or everything on them gets blurry. With an
+# interface scale of 125 %, for one, the canvas itself starts and ends in the middle of a pixel.
+func _align_to_pixels() -> void:
+	if _turner == null or viewport == null or _live_resizing or _tab_hibernated or not is_inside_tree() or viewport.size.x <= 2:
+		return
+	var quarter := roundi(_turned / (PI * 0.5))
+	if absf(_turned - quarter * PI * 0.5) > 0.001:
+		return
+	var win := get_window()
+	var by := win.content_scale_factor if win != null else 1.0
+	var px := Vector2(viewport.size) / clampf(canvas_render_scale, 0.5, 1.0) / by
+	if (px - view_px).abs().x * by > 1.5 or (px - view_px).abs().y * by > 1.5:
+		return    # still on its way to a new size
+	var at := Vector2.ZERO if quarter == 0 else (size - (px if quarter % 2 == 0 else Vector2(px.y, px.x))) * 0.5
+	var there := (_drawn_at() + at) * by
+	var shift := at + (there.round() - there) / by
+	if quarter == 0:
+		if not _turner.size.is_equal_approx(px):
+			_turner.set_anchors_preset(Control.PRESET_FULL_RECT)
+			_turner.offset_left = 0.0
+			_turner.offset_top = 0.0
+			_turner.offset_right = px.x - size.x
+			_turner.offset_bottom = px.y - size.y
+	else:
+		_turner.size = px
+		_turner.pivot_offset = px * 0.5
+		_turner.position = shift + ((px if quarter % 2 == 0 else Vector2(px.y, px.x)) - px) * 0.5
+	# Controls get drawn at whole numbers, before the interface scale. This needs parts of them.
+	var to := Transform2D(_turner.rotation, Vector2.ZERO).translated_local(-px * 0.5).translated(shift + (px if quarter % 2 == 0 else Vector2(px.y, px.x)) * 0.5)
+	RenderingServer.canvas_item_set_transform(_turner.get_canvas_item(), to)
+
+
+# Where the canvas really gets drawn: every control on the way to it is moved to a whole number.
+func _drawn_at() -> Vector2:
+	var at := Vector2.ZERO
+	var n: Node = self
+	while n is Control:
+		at += ((n as Control).position + Vector2(0.5, 0.5)).floor() if n.get_viewport().gui_snap_controls_to_pixels else (n as Control).position
+		n = n.get_parent()
+	return at
 
 
 ## Turns the page to an angle around a place in the canvas. The usual directions catch it.
@@ -17244,7 +17362,7 @@ func set_pdf_worker_threads(n: int) -> void:
 
 
 func set_pdf_zoom_debounce_ms(ms: int) -> void:
-	var cl := clampi(ms, 60, 350)
+	var cl := clampi(ms, 40, 600)
 	pdf_zoom_debounce_ms = cl
 	if _pdf_timer != null:
 		_pdf_timer.wait_time = float(cl) / 1000.0
@@ -17266,7 +17384,7 @@ func set_unload_inactive_tab_pdfs(on: bool) -> void:
 
 func apply_pdf_perf_settings(s: Dictionary) -> void:
 	var need_pdf := false
-	var sm := clampf(float(s.get("pdf_scale_mult", pdf_scale_mult)), 0.5, 1.5)
+	var sm := clampf(float(s.get("pdf_scale_mult", pdf_scale_mult)), 0.5, 1.0)
 	if not is_equal_approx(pdf_scale_mult, sm):
 		pdf_scale_mult = sm
 		need_pdf = true
@@ -17302,6 +17420,9 @@ func apply_pdf_perf_settings(s: Dictionary) -> void:
 		var fm := 1.0 if low_end_shaders else 0.0
 		if _pdf_light_mat != null:
 			_pdf_light_mat.set_shader_parameter("fast_mode", fm)
+		for m: ShaderMaterial in [_dark_img_mat, _light_img_mat]:
+			if m != null:
+				m.set_shader_parameter("fast_mode", fm)
 		if _pdf_dark_mat != null:
 			_pdf_dark_mat.set_shader_parameter("fast_mode", fm)
 		if _hl_mat != null:
@@ -17344,7 +17465,9 @@ var _pending_perf_pdf_update := false
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_VISIBILITY_CHANGED:
+	if what == NOTIFICATION_TRANSFORM_CHANGED:
+		_align_to_pixels()
+	elif what == NOTIFICATION_VISIBILITY_CHANGED:
 		if not visible:
 			_set_raw_input_active(false)
 			if _pdf_timer != null:
@@ -20587,6 +20710,13 @@ func _draw_pdf_tex_snapped(img: NoteImage, tex: Texture2D, world_rect: Rect2, ro
 	_draw_page(pdf_layer, img, tex, to, to.size.x * phys_scale.x, part)
 
 
+# Far smaller than the large picture of a page, its preview looks better: that one comes with smaller copies of itself.
+func _fitting_picture(img: NoteImage, wide: float) -> Texture2D:
+	if img.pdf_thumb != null and img.pdf_tex_scale > PDFImporter.THUMB_SCALE and img.texture.get_width() > wide * 2.6 and img.pdf_thumb.get_width() > wide * 0.8:
+		return img.pdf_thumb
+	return img.texture
+
+
 func _draw_page(ci: CanvasItem, img: NoteImage, tex: Texture2D, to: Rect2, wide: float, part := Rect2(0, 0, 1, 1)) -> void:
 	if dark_mode and img.dark_look == NoteImage.Look.KEEP:
 		ci.draw_texture_rect(tex, to, false, Color(PdfLook.KEEP.r, 0.4, 0, 1))
@@ -20635,7 +20765,7 @@ func _draw_pdf_pages() -> void:
 				if img.pdf_tile_tex != null:
 					sharp = Rect2(img.rect.position + img.pdf_tile_uv_rect.position * img.rect.size, img.pdf_tile_uv_rect.size * img.rect.size)
 				if not sharp.grow(1.0 / zoom).encloses(view.intersection(img.rect)):
-					_draw_pdf_tex_snapped(img, img.texture, img.rect, ro, phys_scale)
+					_draw_pdf_tex_snapped(img, _fitting_picture(img, img.rect.size.x * zoom * phys_scale.x), img.rect, ro, phys_scale)
 				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
 					var uv_r := img.pdf_tile_uv_rect
 					var tile_world := Rect2(

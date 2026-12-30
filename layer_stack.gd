@@ -676,7 +676,7 @@ func _put_under(sl: Dictionary, g: Dictionary, px: Vector2i, logical: Vector2i) 
 		vp.size = px
 	vp.size_2d_override = logical
 	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-	sl["pics"].material = c._dark_img_mat if c.dark_mode else null
+	sl["pics"].material = c._dark_img_mat if c.dark_mode else c._light_img_mat
 	sl["pics"].queue_redraw()
 	var low: Array = []
 	if flags & BG:

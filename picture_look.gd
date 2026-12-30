@@ -197,7 +197,10 @@ static func code(ink_code: String) -> String:
 	c = c.replace("\nvoid fragment() {\n", """
 void fragment() {
 	if (_v_mod.a > 0.75 && _v_mod.r < 1.5) {
-		COLOR = texture(TEXTURE, UV) * _v_mod;
+		vec2 size = max(vec2(1.0), vec2(textureSize(TEXTURE, 0)));
+		vec2 along = dFdx(UV);
+		vec2 down = dFdy(UV);
+		COLOR = (fast_mode > 0.5 ? texture(TEXTURE, UV) : _crisp(TEXTURE, UV, size, along, down, max(length(along * size), length(down * size)))) * _v_mod;
 	} else if (_v_mod.r > 11.0) {
 		COLOR = texture(TEXTURE, UV);
 		COLOR.rgb = _dark_adapt_rgb(COLOR.rgb);

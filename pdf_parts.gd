@@ -340,7 +340,7 @@ static func _judge(path: String, ids: Array[int], doc: Doc, wide: Dictionary) ->
 	)
 	if ok != true:
 		return false
-	var img := PDFImporter.render_page(doc.copy, doc.kids.size() - 1, 3.0)
+	var img := PDFImporter.render_page(doc.copy, doc.kids.size() - 1, 3.0, 4800.0)
 	if img == null or img.is_empty():
 		return false
 	var s := Vector2(img.get_size()) / Vector2(CELL * 2.0, CELL * ids.size())

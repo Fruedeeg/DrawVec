@@ -31,9 +31,47 @@ static var _photos := {}                 # "path|page": see may_have_photos()
 static var _light := {}                  # "path|page": see light_at()
 static var _keep := {}                   # "path|page": [[Rect2 from 0 to 1 across the page, KEEP, CUT or how much brighter]]
 
+# In between the pixels of a picture: a curve through sixteen of them (Catmull-Rom, in five reads) instead of a straight
+# line between four. Letters stay far crisper while a page is zoomed, or when it lies at an angle.
+const CUBIC := """
+vec4 _cubic(sampler2D t, vec2 uv, vec2 size) {
+	vec2 p = uv * size;
+	vec2 c = floor(p - 0.5) + 0.5;
+	vec2 f = p - c;
+	vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+	vec2 w3 = f * f * (-0.5 + 0.5 * f);
+	vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+	vec2 w12 = 1.0 + f * f * (-2.5 + 1.5 * f) + w2;
+	vec2 a = (c - 1.0) / size;
+	vec2 b = (c + w2 / w12) / size;
+	vec2 d = (c + 2.0) / size;
+	vec4 k = vec4(w12.y * w0.x, w12.y * w3.x, w0.y * w12.x, w3.y * w12.x);
+	float m = w12.x * w12.y;
+	vec4 o = textureLod(t, b, 0.0) * m + textureLod(t, vec2(a.x, b.y), 0.0) * k.x + textureLod(t, vec2(d.x, b.y), 0.0) * k.y
+		+ textureLod(t, vec2(b.x, a.y), 0.0) * k.z + textureLod(t, vec2(b.x, d.y), 0.0) * k.w;
+	return clamp(o / (m + k.x + k.y + k.z + k.w), 0.0, 1.0);
+}
+
+// foot: how many pixels of the picture there are for one of the screen
+vec4 _crisp(sampler2D t, vec2 uv, vec2 size, vec2 dx, vec2 dy, float foot) {
+	if (foot < 1.3) {
+		vec2 off = abs(fract(uv * size) - 0.5);
+		return max(off.x, off.y) < 0.02 ? textureLod(t, uv, 0.0) : _cubic(t, uv, size);
+	}
+	// Smaller than the picture: four places, then the smaller copies of it
+	float far = 0.25 * min(sqrt(foot * foot - 1.0) / foot, 1.0);
+	vec2 ox = dx * far;
+	vec2 oy = dy * far;
+	vec4 s = 0.25 * (textureLod(t, uv - ox - oy, 0.0) + textureLod(t, uv + ox - oy, 0.0)
+		+ textureLod(t, uv - ox + oy, 0.0) + textureLod(t, uv + ox + oy, 0.0));
+	return foot > 2.6 ? mix(s, textureGrad(t, uv, dx * 0.7, dy * 0.7), clamp((foot - 2.6) / 0.8, 0.0, 1.0)) : s;
+}
+"""
+
 # Text on screens of computers comes with colored edges. They only blur it here, where pages get zoomed and turned dark.
 const SAMPLE := """
 uniform float fast_mode = 0.0;
+uniform float fringes = 1.0;     // whether letters may have colored edges, see above
 varying vec4 _v_mod;
 
 void vertex() {
@@ -43,7 +81,7 @@ void vertex() {
 float _spread(vec3 c) {
 	return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
 }
-"""
+""" + CUBIC
 
 # One of the four pictures of a photo layer. It ends up in %s.
 const PICK := """
@@ -104,9 +142,8 @@ const SAMPLE_BODY := """
 	if (fast_mode > 0.5) {
 		s = textureGrad(TEXTURE, uv, dx, dy);
 	} else {
-		if (foot <= 1.18) {
-			s = textureLod(TEXTURE, uv, 0.0);
-			if (_v_mod.r < 11.0 && min(s.r, min(s.g, s.b)) < 0.995) {
+		s = _crisp(TEXTURE, uv, sz, dx, dy, foot);
+		if (foot <= 1.18 && fringes > 0.5 && _v_mod.r < 11.0 && min(s.r, min(s.g, s.b)) < 0.995) {
 			vec2 px = vec2(1.0 / sz.x, 0.0);
 			vec3 l = textureLod(TEXTURE, uv - px, 0.0).rgb;
 			vec3 r = textureLod(TEXTURE, uv + px, 0.0).rgb;
@@ -119,17 +156,6 @@ const SAMPLE_BODY := """
 				vec3 near = (s.rgb + l + r + textureLod(TEXTURE, uv - px * 2.0, 0.0).rgb + textureLod(TEXTURE, uv + px * 2.0, 0.0).rgb) * 0.2;
 				float plain = 1.0 - smoothstep(0.10, 0.18, _spread(near));
 				s.rgb = mix(s.rgb, clamp(near + vec3(g - dot(near, third)), 0.0, 1.0), edge * plain);
-			}
-			}
-		} else {
-			// Smaller than the picture of the page: four places, then the smaller copies of it.
-			float spread = foot <= 2.2 ? clamp((foot - 1.0) / foot, 0.0, 0.5) * 0.5 : 0.25;
-			vec2 ox = dx * spread;
-			vec2 oy = dy * spread;
-			s = 0.25 * (textureLod(TEXTURE, uv - ox - oy, 0.0) + textureLod(TEXTURE, uv + ox - oy, 0.0)
-				+ textureLod(TEXTURE, uv - ox + oy, 0.0) + textureLod(TEXTURE, uv + ox + oy, 0.0));
-			if (foot > 2.2) {
-				s = mix(s, textureGrad(TEXTURE, uv, dx, dy), clamp((foot - 2.2) / 0.8, 0.0, 1.0));
 			}
 		}
 	}
@@ -278,6 +304,28 @@ static func _layer_code() -> String:
 	for p: Array in [["page", "0.0, 0.0"], ["black", "0.5, 0.0"], ["white", "0.0, 0.5"]]:
 		out += PICK % [p[0], p[1], p[0], p[0], p[0], p[0]]
 	return out + LAYER_BODY
+
+
+## For anything else that gets drawn at another size than it has, or at an angle: pictures, and the whole canvas when turned
+static func picture_code() -> String:
+	return "shader_type canvas_item;\nuniform float fast_mode = 0.0;\n" + CUBIC + """
+varying vec4 _v_mod;
+
+void vertex() {
+	_v_mod = COLOR;
+}
+
+void fragment() {
+	if (fast_mode < 0.5) {
+		vec2 size = max(vec2(1.0), vec2(textureSize(TEXTURE, 0)));
+		vec2 dx = dFdx(UV);
+		vec2 dy = dFdy(UV);
+		COLOR = _v_mod * _crisp(TEXTURE, UV, size, dx, dy, max(length(dx * size), length(dy * size)));
+	} else {
+		COLOR = _v_mod * texture(TEXTURE, UV);
+	}
+}
+"""
 
 
 static func light_code() -> String:

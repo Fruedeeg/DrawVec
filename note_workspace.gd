@@ -1345,11 +1345,12 @@ func _get_default_settings() -> Dictionary:
 		"pdf_scale_mult": 1.0,
 		"pdf_max_zoom_scale": 6.0 if OS.get_name() == "Android" else 12.0,
 		"pdf_max_tex_side": 3072 if (OS.get_name() in ["Android", "iOS"]) else 4096,
-		"pdf_deep_tiles_enabled": OS.get_name() != "Android",
+		"pdf_deep_tiles_enabled": true,
 		"pdf_preload_pages": 1 if (OS.get_name() in ["Android", "iOS"]) else 2,
 		"pdf_cache_mb": 128 if (OS.get_name() in ["Android", "iOS"]) else 192,
 		"pdf_worker_threads": 2 if (OS.get_name() in ["Android", "iOS"]) else 3,
-		"pdf_zoom_debounce_ms": 140 if (OS.get_name() in ["Android", "iOS"]) else 120,
+		"pdf_zoom_debounce_ms": 60,
+		"pdf_sharp_v": 1,
 		"fast_nav_low_res": false,
 		"max_fps_cap": 0,
 		"vsync_enabled": true,
@@ -1473,14 +1474,14 @@ func _get_default_settings() -> Dictionary:
 		def["msaa_level"] = int(Viewport.MSAA_DISABLED)
 		def["stroke_detail"] = 0
 		def["pdf_quality"] = 0
-		def["pdf_scale_mult"] = 0.70
+		def["pdf_scale_mult"] = 1.0
 		def["pdf_max_zoom_scale"] = 3.0
 		def["pdf_max_tex_side"] = 1536
-		def["pdf_deep_tiles_enabled"] = false
+		def["pdf_deep_tiles_enabled"] = true
 		def["pdf_preload_pages"] = 0
 		def["pdf_cache_mb"] = 48
 		def["pdf_worker_threads"] = 1
-		def["pdf_zoom_debounce_ms"] = 260
+		def["pdf_zoom_debounce_ms"] = 130
 		def["fast_nav_low_res"] = true
 		def["max_fps_cap"] = 60
 		def["idle_fps_limit"] = 12
@@ -1491,19 +1492,19 @@ func _get_default_settings() -> Dictionary:
 		def["fine_pick"] = false
 		def["watch_dry"] = false
 	elif is_low_end:
-		def["canvas_render_scale"] = 0.90
+		def["canvas_render_scale"] = 1.0
 		def["supersample"] = 1
 		def["msaa_level"] = int(Viewport.MSAA_2X)
 		def["stroke_detail"] = 0
 		def["pdf_quality"] = 0
-		def["pdf_scale_mult"] = 0.80
+		def["pdf_scale_mult"] = 1.0
 		def["pdf_max_zoom_scale"] = 4.0
 		def["pdf_max_tex_side"] = 2048
-		def["pdf_deep_tiles_enabled"] = false
+		def["pdf_deep_tiles_enabled"] = true
 		def["pdf_preload_pages"] = 0
 		def["pdf_cache_mb"] = 64
 		def["pdf_worker_threads"] = 1
-		def["pdf_zoom_debounce_ms"] = 200
+		def["pdf_zoom_debounce_ms"] = 100
 		def["fast_nav_low_res"] = true
 		def["max_fps_cap"] = 60
 		def["idle_fps_limit"] = 15
@@ -9916,14 +9917,14 @@ func _set_pdf_quality_level(q_val: int) -> void:
 	var is_mob := OS.get_name() in ["Android", "iOS"]
 	workspace_settings["pdf_quality"] = q_val
 	if q_val == 0:
-		workspace_settings["pdf_scale_mult"] = 0.80
+		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 4.0
 		workspace_settings["pdf_max_tex_side"] = 2048
 		workspace_settings["pdf_preload_pages"] = 0
 		workspace_settings["pdf_cache_mb"] = 64
 		workspace_settings["pdf_worker_threads"] = 1
-		workspace_settings["pdf_zoom_debounce_ms"] = 200
-		workspace_settings["pdf_deep_tiles_enabled"] = false
+		workspace_settings["pdf_zoom_debounce_ms"] = 100
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 	elif q_val == 1:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 6.0 if is_mob else 8.0
@@ -9931,8 +9932,8 @@ func _set_pdf_quality_level(q_val: int) -> void:
 		workspace_settings["pdf_preload_pages"] = 1
 		workspace_settings["pdf_cache_mb"] = 160
 		workspace_settings["pdf_worker_threads"] = 2
-		workspace_settings["pdf_zoom_debounce_ms"] = 140
-		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
+		workspace_settings["pdf_zoom_debounce_ms"] = 70
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 	else:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 6.0 if is_mob else 12.0
@@ -9940,8 +9941,8 @@ func _set_pdf_quality_level(q_val: int) -> void:
 		workspace_settings["pdf_preload_pages"] = 2
 		workspace_settings["pdf_cache_mb"] = 256
 		workspace_settings["pdf_worker_threads"] = 3
-		workspace_settings["pdf_zoom_debounce_ms"] = 120
-		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
+		workspace_settings["pdf_zoom_debounce_ms"] = 60
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 	for c in canvases:
 		c.set_pdf_quality(q_val)
 		c.apply_pdf_perf_settings(workspace_settings)
@@ -10132,11 +10133,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 6.0 if is_mob else 12.0
 		workspace_settings["pdf_max_tex_side"] = 3072 if is_mob else 4096
-		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 		workspace_settings["pdf_preload_pages"] = 2
 		workspace_settings["pdf_cache_mb"] = 256
 		workspace_settings["pdf_worker_threads"] = 3
-		workspace_settings["pdf_zoom_debounce_ms"] = 120
+		workspace_settings["pdf_zoom_debounce_ms"] = 60
 		workspace_settings["fast_nav_low_res"] = false
 		workspace_settings["max_fps_cap"] = 0
 		workspace_settings["vsync_enabled"] = true
@@ -10162,11 +10163,11 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 8.0
 		workspace_settings["pdf_max_tex_side"] = 3072
-		workspace_settings["pdf_deep_tiles_enabled"] = OS.get_name() != "Android"
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 		workspace_settings["pdf_preload_pages"] = 1
 		workspace_settings["pdf_cache_mb"] = 160
 		workspace_settings["pdf_worker_threads"] = 2
-		workspace_settings["pdf_zoom_debounce_ms"] = 140
+		workspace_settings["pdf_zoom_debounce_ms"] = 70
 		workspace_settings["fast_nav_low_res"] = false
 		workspace_settings["max_fps_cap"] = 60
 		workspace_settings["vsync_enabled"] = true
@@ -10189,14 +10190,14 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["watch_dry"] = true
 		workspace_settings["stroke_detail"] = 1
 		workspace_settings["pdf_quality"] = 1
-		workspace_settings["pdf_scale_mult"] = 0.9
+		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 5.0
 		workspace_settings["pdf_max_tex_side"] = 2048
-		workspace_settings["pdf_deep_tiles_enabled"] = false
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 		workspace_settings["pdf_preload_pages"] = 1
 		workspace_settings["pdf_cache_mb"] = 128
 		workspace_settings["pdf_worker_threads"] = 1
-		workspace_settings["pdf_zoom_debounce_ms"] = 180
+		workspace_settings["pdf_zoom_debounce_ms"] = 90
 		workspace_settings["fast_nav_low_res"] = true
 		workspace_settings["max_fps_cap"] = 60
 		workspace_settings["vsync_enabled"] = true
@@ -10208,7 +10209,7 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["smooth_ui_corners"] = false
 	elif preset_idx == 3:
 		# Low-End Device (Smooth strokes, minimal PDF/VRAM/battery overhead)
-		workspace_settings["canvas_render_scale"] = 0.90
+		workspace_settings["canvas_render_scale"] = 1.0
 		workspace_settings["supersample"] = 1
 		workspace_settings["msaa_level"] = int(Viewport.MSAA_2X)
 		workspace_settings["live_stroke_aa"] = 1
@@ -10219,14 +10220,14 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["watch_dry"] = false
 		workspace_settings["stroke_detail"] = 0
 		workspace_settings["pdf_quality"] = 0
-		workspace_settings["pdf_scale_mult"] = 0.80
+		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 4.0
 		workspace_settings["pdf_max_tex_side"] = 2048
-		workspace_settings["pdf_deep_tiles_enabled"] = false
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 		workspace_settings["pdf_preload_pages"] = 0
 		workspace_settings["pdf_cache_mb"] = 64
 		workspace_settings["pdf_worker_threads"] = 1
-		workspace_settings["pdf_zoom_debounce_ms"] = 200
+		workspace_settings["pdf_zoom_debounce_ms"] = 100
 		workspace_settings["fast_nav_low_res"] = true
 		workspace_settings["max_fps_cap"] = 60
 		workspace_settings["vsync_enabled"] = true
@@ -10251,14 +10252,14 @@ func _apply_performance_preset(preset_idx: int) -> void:
 		workspace_settings["watch_dry"] = false
 		workspace_settings["stroke_detail"] = 0
 		workspace_settings["pdf_quality"] = 0
-		workspace_settings["pdf_scale_mult"] = 0.70
+		workspace_settings["pdf_scale_mult"] = 1.0
 		workspace_settings["pdf_max_zoom_scale"] = 3.0
 		workspace_settings["pdf_max_tex_side"] = 1536
-		workspace_settings["pdf_deep_tiles_enabled"] = false
+		workspace_settings["pdf_deep_tiles_enabled"] = true
 		workspace_settings["pdf_preload_pages"] = 0
 		workspace_settings["pdf_cache_mb"] = 48
 		workspace_settings["pdf_worker_threads"] = 1
-		workspace_settings["pdf_zoom_debounce_ms"] = 260
+		workspace_settings["pdf_zoom_debounce_ms"] = 130
 		workspace_settings["fast_nav_low_res"] = true
 		workspace_settings["max_fps_cap"] = 60
 		workspace_settings["vsync_enabled"] = true
@@ -16594,6 +16595,15 @@ func _load_workspace() -> void:
 			# The iPad can now draw just the part of a page that is seen, so pages stay sharp close up.
 			for k: String in ["pdf_deep_tiles_enabled", "pdf_max_zoom_scale"]:
 				workspace_settings[k] = _get_default_settings()[k]
+		if not st_in.has("pdf_sharp_v"):
+			# Text is only crisp when every pixel of a page lands on one of the screen. Older presets had it smaller, and
+			# waited longer before it got sharp.
+			workspace_settings["pdf_sharp_v"] = 1
+			workspace_settings["pdf_scale_mult"] = 1.0
+			workspace_settings["pdf_deep_tiles_enabled"] = true
+			workspace_settings["pdf_zoom_debounce_ms"] = clampi(int(workspace_settings["pdf_zoom_debounce_ms"]) / 2, 40, 600) if st_in.has("pdf_zoom_debounce_ms") else 60
+			if is_equal_approx(float(workspace_settings["canvas_render_scale"]), 0.9):
+				workspace_settings["canvas_render_scale"] = 1.0
 		var chosen := Parts.clean(workspace_settings.get("theme_parts"))
 		if int(st_in.get("theme_parts_v", 0)) < 2:
 			# The themes were redone. Everyone starts with what a theme brings, and parts chosen before would hide that.

@@ -13,6 +13,7 @@ static var _tile_seq := 0
 const MAX_TEX_SIDE := 4096
 const MAX_TEX_SIDE_DESKTOP := 6144
 const THUMB_SCALE := 0.75
+const TWICE := 6600.0          # up to this many pixels pages are drawn at twice the size, see _draw_unlocked
 
 
 static func get_max_tex_side() -> int:
@@ -20,22 +21,40 @@ static func get_max_tex_side() -> int:
 
 
 static var _no_parts := false    # the iPad could not draw a part of a page: don't ask again
+static var _whole_only := {}     # "path|page": parts of it can't be drawn
 
 
 static func can_render_region() -> bool:
-	if OS.get_name() in ["Android", "Web"]:
+	if IOSBridge.is_available():
+		return not _no_parts
+	return ClassDB.class_exists("PDFDocument") or _has_pdftoppm()
+
+
+## Whether a part of this page can be drawn on its own
+static func has_parts(global_path: String, page_index: int) -> bool:
+	return can_render_region() and (_whole_only.is_empty() or not _whole_only.has("%s|%d" % [global_path, page_index]))
+
+
+static func _has_pdftoppm() -> bool:
+	if OS.get_name() in ["Android", "iOS", "Web"]:
 		return false
-	if OS.get_name() == "iOS":
-		return IOSBridge.is_available() and not _no_parts
 	_pdf_mutex.lock()
 	if not _pdftoppm_checked:
 		var out: Array = []
-		var rc := OS.execute("pdftoppm", ["-v"], out, true)
-		_pdftoppm_available = (rc == 0)
+		_pdftoppm_available = OS.execute("pdftoppm", ["-v"], out, true) == 0
 		_pdftoppm_checked = true
 	var avail := _pdftoppm_available
 	_pdf_mutex.unlock()
 	return avail
+
+
+## How large a page may get in one piece and still be as sharp as possible. Beyond it, only what can be seen is drawn.
+static func best_whole_side() -> int:
+	return int(_twice() * 0.5) if ClassDB.class_exists("PDFDocument") else get_max_tex_side()
+
+
+static func _twice() -> float:
+	return 4800.0 if OS.get_name() in ["Android", "Web"] else TWICE
 
 
 static func render_page_region(global_path: String, page_index: int, scale: float, base_size: Vector2, norm_rect: Rect2) -> Dictionary:
@@ -50,8 +69,8 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 	var py := clampi(floori(clamped.position.y * float(full_h)), 0, full_h - 1)
 	var pw := clampi(ceili(clamped.end.x * float(full_w)) - px, 1, full_w - px)
 	var ph := clampi(ceili(clamped.end.y * float(full_h)) - py, 1, full_h - py)
-	pw = mini(pw, 3072)
-	ph = mini(ph, 3072)
+	pw = mini(pw, get_max_tex_side())
+	ph = mini(ph, get_max_tex_side())
 	var actual_uv := Rect2(
 		float(px) / float(full_w),
 		float(py) / float(full_h),
@@ -64,6 +83,15 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 			_no_parts = true
 			return {}
 		return {"img": part, "uv_rect": actual_uv, "scale": scale}
+	if ClassDB.class_exists("PDFDocument"):
+		var got: Variant = _locked(_draw_part_unlocked.bind(global_path, page_index, base_size, full_w, Rect2i(px, py, pw, ph)))
+		if got is Image:
+			if (got as Image).get_width() > pw:
+				(got as Image).shrink_x2()
+			return {"img": got, "uv_rect": actual_uv, "scale": scale}
+	if not _has_pdftoppm():
+		_whole_only["%s|%d" % [global_path, page_index]] = true
+		return {}
 	var tile_dir := OS.get_user_data_dir() + "/.pdf_tiles"
 	_pdf_mutex.lock()
 	if not _tile_dir_ready:
@@ -74,11 +102,11 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 	var seq := _tile_seq
 	_pdf_mutex.unlock()
 	var prefix := "%s/t_%d_%d" % [tile_dir, OS.get_thread_caller_id(), seq]
-	var out_png := prefix + ".png"
+	var out_file := prefix + ".ppm"    # plain pixels: packing them only takes time
 	var dpi := scale * 72.0
 	var args := PackedStringArray([
-		"-png", "-cropbox", "-singlefile",
-		"-r", "%.3f" % dpi,
+		"-cropbox", "-singlefile",
+		"-r", "%.5f" % dpi,
 		"-f", str(page_index + 1),
 		"-l", str(page_index + 1),
 		"-x", str(px), "-y", str(py),
@@ -90,12 +118,24 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 		args.insert(0, "-hide-annotations")
 	var out: Array = []
 	var rc := OS.execute("pdftoppm", args, out, true)
-	var img: Image = Image.load_from_file(out_png) if (rc == 0 and FileAccess.file_exists(out_png)) else null
-	if FileAccess.file_exists(out_png):
-		DirAccess.remove_absolute(out_png)
+	var img: Image = _read_ppm(out_file) if rc == 0 else null
+	if FileAccess.file_exists(out_file):
+		DirAccess.remove_absolute(out_file)
 	if img == null or img.is_empty():
 		return {}
 	return {"img": img, "uv_rect": actual_uv, "scale": scale}
+
+
+static func _read_ppm(path: String) -> Image:
+	var b := FileAccess.get_file_as_bytes(path)
+	var head := b.slice(0, 64).get_string_from_ascii().split("\n", false, 3)
+	if head.size() < 3 or head[0] != "P6":
+		return null
+	var wh := head[1].split(" ", false)
+	var start := head[0].length() + head[1].length() + head[2].length() + 3
+	if wh.size() != 2 or b.size() != start + int(wh[0]) * int(wh[1]) * 3:
+		return null
+	return Image.create_from_data(int(wh[0]), int(wh[1]), false, Image.FORMAT_RGB8, b.slice(start))
 
 
 static func _get_doc_unlocked(global_path: String):
@@ -136,20 +176,160 @@ static func _sizes_unlocked(global_path: String) -> PackedVector2Array:
 	return out
 
 
-# [the picture, the size it should get afterwards or nothing]
-static func _draw_unlocked(global_path: String, page_index: int, scale: float) -> Array:
+# [the picture, whether it is twice as large as it should be]
+static func _draw_unlocked(global_path: String, page_index: int, scale: float, most: float) -> Array:
 	var doc = _get_doc_unlocked(global_path)
 	if doc == null or page_index < 0 or page_index >= doc.get_page_count():
-		return [null, Vector2i.ZERO]
+		return [null, false]
 	var page = doc.get_page(page_index)
 	if page == null:
-		return [null, Vector2i.ZERO]
-	# Drawn at twice the size and made smaller: letters get smoother and lose their colored edges.
+		return [null, false]
+	# Drawn at twice the size and made smaller: letters get crisper and lose their colored edges. The size is a whole
+	# number of pixels, so that every pixel is made of exactly four. (The library rounds down.)
 	var size: Vector2 = page.get_page_size()
-	var most := 3200.0 if OS.get_name() in ["Android", "Web"] else 4800.0
-	if size.x > 0.0 and maxf(size.x, size.y) * scale * 2.0 <= most:
-		return [page.render_to_image(scale * 2.0), Vector2i(maxi(1, ceili(size.x * scale - 0.01)), maxi(1, ceili(size.y * scale - 0.01)))]
-	return [page.render_to_image(scale), Vector2i.ZERO]
+	if size.x <= 0.0:
+		return [page.render_to_image(scale), false]
+	var twice := maxf(size.x, size.y) * scale * 2.0 <= most + 1.0
+	var wide := maxi(1, roundi(size.x * scale)) * (2 if twice else 1)
+	return [page.render_to_image((float(wide) + 0.02) / size.x), twice]
+
+
+# The library only draws whole pages. So the page gets a file of its own, in which it is just as large as the part that is
+# wanted. Files like that are small, and reading them takes a few thousandths of a second.
+static var _singles := {}        # "path|page": see _single_unlocked()
+
+
+# {bytes, id (number of the page object), dict, root, prev, size, box, turn}, or empty if this doesn't work for a page
+static func _single_unlocked(global_path: String, page_index: int) -> Dictionary:
+	var key := "%s|%d" % [global_path, page_index]
+	if _singles.has(key):
+		var known: Dictionary = _singles[key]
+		_singles.erase(key)
+		_singles[key] = known    # the one used last goes last
+		return known
+	while _singles.size() >= 8:
+		_singles.erase(_singles.keys()[0])
+	_singles[key] = {}
+	var doc = _get_doc_unlocked(global_path)
+	if doc == null or page_index < 0 or page_index >= doc.get_page_count():
+		return {}
+	var one = doc.extract_pages(PackedInt32Array([page_index]))
+	var bytes: PackedByteArray = one.save_to_buffer() if one != null else PackedByteArray()
+	if bytes.is_empty() or bytes.size() > 48 << 20:
+		return {}
+	var tail := _bytes_to_safe_ascii(bytes.slice(maxi(0, bytes.size() - 1024)))
+	var last := _get_rx("startxref\\s+(\\d+)").search(tail)
+	if last == null:
+		return {}
+	var table := _bytes_to_safe_ascii(bytes.slice(int(last.get_string(1))))
+	var root := _get_rx("/Root\\s+(\\d+)").search(table)
+	var count := _get_rx("/Size\\s+(\\d+)").search(table)
+	if root == null or count == null or not table.begins_with("xref"):
+		return {}
+	# Where the objects are: the page is the one that says so.
+	var id := 0
+	var row := 0
+	var spots := {}
+	for line in table.split("\n", false).slice(1):
+		var w := line.strip_edges().split(" ", false)
+		if w.size() == 2 and w[0].is_valid_int():
+			row = int(w[0])
+		elif w.size() == 3 and (w[2] == "n" or w[2] == "f"):
+			if w[2] == "n":
+				spots[row] = int(w[0])
+			row += 1
+		else:
+			break
+	var body := ""
+	for n: int in spots:
+		var from := int(spots[n])
+		var text := bytes.slice(from, mini(from + 160, bytes.size())).get_string_from_ascii()
+		if text.contains("/Annots") or text.contains("/Contents") or text.contains("/MediaBox") or text.contains("/Type/Page"):
+			text = _bytes_to_safe_ascii(bytes.slice(from, mini(from + 8192, bytes.size())))
+			text = text.left(maxi(0, text.find("endobj")))
+			if text.contains("/MediaBox") and _get_rx("/Type\\s*/Page\\b").search(text) != null and not text.contains("stream"):
+				id = n
+				body = text.substr(text.find("<<"))
+				break
+	if id == 0:
+		return {}
+	var box := Rect2()
+	for k: String in ["MediaBox", "CropBox"]:
+		var m := _get_rx("/%s\\s*\\[\\s*([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s+([-\\d.]+)\\s*\\]" % k).search(body)
+		if m == null:
+			if body.contains("/" + k):
+				return {}
+			continue
+		var a := Vector2(float(m.get_string(1)), float(m.get_string(2)))
+		var b := Vector2(float(m.get_string(3)), float(m.get_string(4)))
+		var there := Rect2(a.min(b), (b - a).abs())
+		box = there if not box.has_area() or not box.intersects(there) else box.intersection(there)
+		body = body.replace(m.get_string(), " ")
+	var turn := _get_rx("/Rotate\\s+(-?\\d+)").search(body)
+	var got := {"bytes": bytes, "id": id, "dict": body.strip_edges(), "root": int(root.get_string(1)), "prev": int(last.get_string(1)), "size": int(count.get_string(1)), "box": box, "turn": posmod(int(turn.get_string(1)) if turn != null else 0, 360)}
+	# Does it look the same? Hidden layers, for one, get lost on the way.
+	var page = doc.get_page(page_index)
+	var size: Vector2 = page.get_page_size()
+	var at := minf(1.0, 500.0 / maxf(1.0, maxf(size.x, size.y)))
+	var want: Image = page.render_to_image(at)
+	var alone := _cropped_unlocked(got, Rect2(Vector2.ZERO, size), size)
+	var have: Image = alone[0].render_to_image(at) if not alone.is_empty() else null
+	if want == null or have == null or want.get_size() != have.get_size():
+		return {}
+	if want.get_data() != have.get_data():
+		want.convert(Image.FORMAT_L8)
+		have.convert(Image.FORMAT_L8)
+		if float(want.compute_image_metrics(have, true)["max"]) > 24.0:
+			return {}
+	_singles[key] = got
+	return got
+
+
+# [the page that shows only a part, its file], counted in points from the top left of the page the way it lies
+static func _cropped_unlocked(one: Dictionary, part: Rect2, _size: Vector2) -> Array:
+	var b: Rect2 = one["box"]
+	var r := Rect2()
+	match int(one["turn"]):
+		90:
+			r = Rect2(b.position.x + part.position.y, b.position.y + part.position.x, part.size.y, part.size.x)
+		180:
+			r = Rect2(b.end.x - part.end.x, b.position.y + part.position.y, part.size.x, part.size.y)
+		270:
+			r = Rect2(b.end.x - part.end.y, b.end.y - part.end.x, part.size.y, part.size.x)
+		_:
+			r = Rect2(b.position.x + part.position.x, b.end.y - part.end.y, part.size.x, part.size.y)
+	var frame := "[%.6f %.6f %.6f %.6f]" % [r.position.x, r.position.y, r.end.x, r.end.y]
+	var bytes: PackedByteArray = (one["bytes"] as PackedByteArray).duplicate()
+	var start := bytes.size() + 1
+	var add := "\n%d 0 obj\n%s/MediaBox%s/CropBox%s>>\nendobj\n" % [one["id"], str(one["dict"]).trim_suffix(">>"), frame, frame]
+	var here := bytes.size() + add.length()
+	add += "xref\n%d 1\n%010d 00000 n \ntrailer\n<</Size %d/Root %d 0 R/Prev %d>>\nstartxref\n%d\n%%%%EOF\n" % [one["id"], start, one["size"], one["root"], one["prev"], here]
+	bytes.append_array(add.to_ascii_buffer())
+	var doc = ClassDB.instantiate("PDFDocument")
+	if doc.load_from_buffer(bytes) != OK:
+		return []
+	var page = doc.get_page(0)
+	return [page, doc] if page != null else []
+
+
+# Up to twice as large as asked for, like whole pages. null: it doesn't work for this page
+static func _draw_part_unlocked(global_path: String, page_index: int, base_size: Vector2, full_w: int, px: Rect2i) -> Variant:
+	var one := _single_unlocked(global_path, page_index)
+	if one.is_empty():
+		return null
+	var by := float(full_w) / base_size.x
+	var part := Rect2(Vector2(px.position) / by, Vector2(px.size) / by)
+	var got := _cropped_unlocked(one, part, base_size)
+	if got.is_empty():
+		return null
+	# Large letters come out crisp right away.
+	var k := 2 if by < 5.0 and px.get_area() <= (4 << 20 if OS.get_name() == "Android" else 12 << 20) else 1
+	var img: Image = got[0].render_to_image((float(px.size.x * k) + 0.02) / part.size.x)
+	if img == null or img.is_empty() or absi(img.get_width() - px.size.x * k) > 1 or absi(img.get_height() - px.size.y * k) > 1:
+		return null
+	if img.get_size() != px.size * k:
+		img.resize(px.size.x * k, px.size.y * k, Image.INTERPOLATE_NEAREST)
+	return img
 
 
 static func _words_unlocked(global_path: String, page_index: int) -> Array:
@@ -171,6 +351,7 @@ static func close_doc(global_path: String) -> void:
 		WorkerThreadPool.add_task(load("res://pdf_parts.gd").drop.bind(global_path))
 	_pdf_mutex.lock()
 	_docs.erase(global_path)
+	_forget_parts(global_path)
 	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
 		IOSBridge.pdf_close(global_path)
@@ -189,16 +370,25 @@ static func close_docs_under(global_dir_prefix: String) -> void:
 			matched.append(str(k))
 	for k in matched:
 		_docs.erase(k)
+		_forget_parts(k)
 	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
 		for k in matched:
 			IOSBridge.pdf_close(k)
 
 
+static func _forget_parts(global_path: String) -> void:
+	for d: Dictionary in [_singles, _whole_only]:
+		for k: String in d.keys():
+			if k.begins_with(global_path + "|"):
+				d.erase(k)
+
+
 static func clear_static_caches() -> void:
 	_pdf_mutex.lock()
 	var keys := _docs.keys()
 	_docs.clear()
+	_singles.clear()
 	_outline_cache.clear()
 	_rx_mutex.lock()
 	_rx_cache.clear()
@@ -225,13 +415,13 @@ static func get_all_page_sizes(global_path: String) -> PackedVector2Array:
 	return PackedVector2Array()
 
 ## scale is relative to the page's natural size (1.0 = 1px per PDF point)
-static func render_page(global_path: String, page_index: int, scale: float) -> Image:
+## twice: up to how many pixels it gets drawn at twice the size first
+static func render_page(global_path: String, page_index: int, scale: float, twice := 0.0) -> Image:
 	if ClassDB.class_exists("PDFDocument"):
-		var got: Array = _locked(_draw_unlocked.bind(global_path, page_index, scale))
+		var got: Array = _locked(_draw_unlocked.bind(global_path, page_index, scale, twice if twice > 0.0 else _twice()))
 		var img: Image = got[0]
-		var to: Vector2i = got[1]
-		if img != null and not img.is_empty() and to != Vector2i.ZERO:
-			img.resize(to.x, to.y, Image.INTERPOLATE_BILINEAR)
+		if got[1] and img != null and not img.is_empty():
+			img.shrink_x2()
 		return img
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_render_page(global_path, page_index, scale)
@@ -302,7 +492,7 @@ static func _ensure_pdf_thumbs_dir() -> String:
 static func get_thumb_cache_path(global_path: String, page_index: int, mtime_override: int = -1) -> String:
 	var gp := ProjectSettings.globalize_path(global_path)
 	var mtime := mtime_override if mtime_override >= 0 else (int(FileAccess.get_modified_time(gp)) if FileAccess.file_exists(gp) else 0)
-	var key := ("3|%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
+	var key := ("4|%s|%d|%d|%.2f" % [gp, mtime, page_index, THUMB_SCALE]).md5_text()
 	return "%s/%s.webp" % [_pdf_thumbs_dir(), key]
 
 

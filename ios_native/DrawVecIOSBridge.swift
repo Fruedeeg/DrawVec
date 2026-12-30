@@ -1448,6 +1448,15 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		ctx.fill(CGRect(x: 0, y: 0, width: outW, height: outH))
 
 		ctx.interpolationQuality = .high
+		// Letters where they belong, not moved to whole pixels, with plain smooth edges
+		ctx.setAllowsAntialiasing(true)
+		ctx.setShouldAntialias(true)
+		ctx.setAllowsFontSmoothing(false)
+		ctx.setShouldSmoothFonts(false)
+		ctx.setAllowsFontSubpixelPositioning(true)
+		ctx.setShouldSubpixelPositionFonts(true)
+		ctx.setAllowsFontSubpixelQuantization(false)
+		ctx.setShouldSubpixelQuantizeFonts(false)
 		let sx = CGFloat(fullW) / logicalW
 		let sy = CGFloat(fullH) / logicalH
 		// Core Graphics counts from the bottom.
@@ -1465,9 +1474,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		try? FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
 		if rawMode, let ptr = ctx.data {
-			let rawData = Data(bytes: ptr, count: outW * outH * 4)
+			// Straight from the picture into the file, without another copy of it in between
+			let rawData = Data(bytesNoCopy: ptr, count: outW * outH * 4, deallocator: .none)
 			do {
-				try rawData.write(to: outURL)
+				try withExtendedLifetime(ctx) { try rawData.write(to: outURL) }
 				return ["ok": true, "w": outW, "h": outH, "raw": true, "part": part != nil]
 			} catch {
 				return ["ok": false]
