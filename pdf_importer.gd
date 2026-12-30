@@ -110,11 +110,60 @@ static func _get_doc_unlocked(global_path: String):
 	return doc
 
 
-static func _get_doc(global_path: String):
+# The PDF library can only do one thing at a time, and letting go of a page or a file counts too. So everything
+# that touches it happens in a function of its own (..._unlocked): what it held is gone when the lock opens again.
+static func _locked(what: Callable) -> Variant:
 	_pdf_mutex.lock()
-	var doc = _get_doc_unlocked(global_path)
+	var got: Variant = what.call()
 	_pdf_mutex.unlock()
-	return doc
+	return got
+
+
+static func _count_unlocked(global_path: String) -> int:
+	var doc = _get_doc_unlocked(global_path)
+	return doc.get_page_count() if doc else 0
+
+
+static func _sizes_unlocked(global_path: String) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	var doc = _get_doc_unlocked(global_path)
+	if doc != null:
+		var cnt: int = doc.get_page_count()
+		out.resize(cnt)
+		for i in range(cnt):
+			var page = doc.get_page(i)
+			out[i] = page.get_page_size() if page != null else Vector2.ZERO
+	return out
+
+
+# [the picture, the size it should get afterwards or nothing]
+static func _draw_unlocked(global_path: String, page_index: int, scale: float) -> Array:
+	var doc = _get_doc_unlocked(global_path)
+	if doc == null or page_index < 0 or page_index >= doc.get_page_count():
+		return [null, Vector2i.ZERO]
+	var page = doc.get_page(page_index)
+	if page == null:
+		return [null, Vector2i.ZERO]
+	# Drawn at twice the size and made smaller: letters get smoother and lose their colored edges.
+	var size: Vector2 = page.get_page_size()
+	var most := 3200.0 if OS.get_name() in ["Android", "Web"] else 4800.0
+	if size.x > 0.0 and maxf(size.x, size.y) * scale * 2.0 <= most:
+		return [page.render_to_image(scale * 2.0), Vector2i(maxi(1, ceili(size.x * scale - 0.01)), maxi(1, ceili(size.y * scale - 0.01)))]
+	return [page.render_to_image(scale), Vector2i.ZERO]
+
+
+static func _words_unlocked(global_path: String, page_index: int) -> Array:
+	var out: Array = []
+	var doc = _get_doc_unlocked(global_path)
+	if doc != null and page_index >= 0 and page_index < doc.get_page_count():
+		var page = doc.get_page(page_index)
+		var sz: Vector2 = page.get_page_size() if page != null else Vector2.ZERO
+		if sz.x > 0.0 and sz.y > 0.0:
+			for w: Dictionary in page.get_text_data():
+				var r: Rect2 = w["rect"]
+				if str(w["text"]).strip_edges() != "" and r.has_area():
+					out.append([str(w["text"]).strip_edges(), Rect2(r.position / sz, r.size / sz)])
+	return out
 
 
 static func close_doc(global_path: String) -> void:
@@ -160,11 +209,7 @@ static func clear_static_caches() -> void:
 
 static func page_count(global_path: String) -> int:
 	if ClassDB.class_exists("PDFDocument"):
-		_pdf_mutex.lock()
-		var doc = _get_doc_unlocked(global_path)
-		var cnt: int = doc.get_page_count() if doc else 0
-		_pdf_mutex.unlock()
-		return cnt
+		return _locked(_count_unlocked.bind(global_path))
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_page_count(global_path)
 	return 0
@@ -172,17 +217,7 @@ static func page_count(global_path: String) -> int:
 
 static func get_all_page_sizes(global_path: String) -> PackedVector2Array:
 	if ClassDB.class_exists("PDFDocument"):
-		_pdf_mutex.lock()
-		var doc = _get_doc_unlocked(global_path)
-		var out := PackedVector2Array()
-		if doc != null:
-			var cnt: int = doc.get_page_count()
-			out.resize(cnt)
-			for i in range(cnt):
-				var page = doc.get_page(i)
-				out[i] = page.get_page_size() if page != null else Vector2.ZERO
-		_pdf_mutex.unlock()
-		return out
+		return _locked(_sizes_unlocked.bind(global_path))
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_page_sizes(global_path)
 	return PackedVector2Array()
@@ -190,22 +225,11 @@ static func get_all_page_sizes(global_path: String) -> PackedVector2Array:
 ## scale is relative to the page's natural size (1.0 = 1px per PDF point)
 static func render_page(global_path: String, page_index: int, scale: float) -> Image:
 	if ClassDB.class_exists("PDFDocument"):
-		_pdf_mutex.lock()
-		var doc = _get_doc_unlocked(global_path)
-		var img: Image = null
-		if doc != null and page_index >= 0 and page_index < doc.get_page_count():
-			var page = doc.get_page(page_index)
-			# Drawn at twice the size and made smaller: letters get smoother and lose their colored edges.
-			var size: Vector2 = page.get_page_size()
-			var most := 3200.0 if OS.get_name() in ["Android", "Web"] else 4800.0
-			if maxf(size.x, size.y) * scale * 2.0 <= most and size.x > 0.0:
-				img = page.render_to_image(scale * 2.0)
-				_pdf_mutex.unlock()
-				if img != null and not img.is_empty():
-					img.resize(maxi(1, ceili(size.x * scale - 0.01)), maxi(1, ceili(size.y * scale - 0.01)), Image.INTERPOLATE_BILINEAR)
-				return img
-			img = page.render_to_image(scale)
-		_pdf_mutex.unlock()
+		var got: Array = _locked(_draw_unlocked.bind(global_path, page_index, scale))
+		var img: Image = got[0]
+		var to: Vector2i = got[1]
+		if img != null and not img.is_empty() and to != Vector2i.ZERO:
+			img.resize(to.x, to.y, Image.INTERPOLATE_BILINEAR)
 		return img
 	if IOSBridge.is_available():
 		return IOSBridge.pdf_render_page(global_path, page_index, scale)
@@ -215,17 +239,7 @@ static func render_page(global_path: String, page_index: int, scale: float) -> I
 static func page_words(global_path: String, page_index: int) -> Array:
 	var out: Array = []
 	if ClassDB.class_exists("PDFDocument"):
-		_pdf_mutex.lock()
-		var doc = _get_doc_unlocked(global_path)
-		if doc != null and page_index >= 0 and page_index < doc.get_page_count():
-			var page = doc.get_page(page_index)
-			var sz: Vector2 = page.get_page_size() if page != null else Vector2.ZERO
-			if sz.x > 0.0 and sz.y > 0.0:
-				for w: Dictionary in page.get_text_data():
-					var r: Rect2 = w["rect"]
-					if str(w["text"]).strip_edges() != "" and r.has_area():
-						out.append([str(w["text"]).strip_edges(), Rect2(r.position / sz, r.size / sz)])
-		_pdf_mutex.unlock()
+		out = _locked(_words_unlocked.bind(global_path, page_index))
 	elif IOSBridge.is_available():
 		out = IOSBridge.pdf_page_words(global_path, page_index)
 	return _join_accents(out)
