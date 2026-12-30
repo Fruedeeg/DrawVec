@@ -11,6 +11,8 @@ signal text_size_changed(sz: int)
 signal page_columns_changed(n: int)
 signal export_pages(pages: Array[NoteImage])
 
+const PdfLook := preload("res://pdf_look.gd")
+const PdfParts := preload("res://pdf_parts.gd")
 const Motion := preload("res://motion.gd")
 const TouchScroll := preload("res://touch_scroll.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
@@ -64,6 +66,7 @@ var _query := ""
 var _filter_color := ""
 var _pdf_collapsed: Dictionary = {}   # pdf path -> {row index: true}
 var _pdf_key := ""
+var _dark_pages: Control
 var _thumbs: Dictionary = {}          # handwriting snippets
 var _content_h := 0.0
 var _animating := false
@@ -184,6 +187,16 @@ func _init() -> void:
 	_list.mouse_filter = Control.MOUSE_FILTER_PASS   # the wheel still reaches the scroll area
 	_list.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	_list.draw.connect(_draw_list)
+	# On a dark page the small pages are dark as well. They need the shader of the big ones.
+	_dark_pages = Control.new()
+	_dark_pages.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dark_pages.show_behind_parent = true
+	_dark_pages.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_dark_pages.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_dark_pages.draw.connect(_draw_dark_pages)
+	_list.draw.connect(_dark_pages.queue_redraw)
+	_list.add_child(_dark_pages)
+	_list.add_to_group("follows_dark_page")
 	_list.gui_input.connect(_on_list_input)
 	_list.mouse_exited.connect(func(): _set_hover(-1))
 	_scroll.add_child(_list)
@@ -1435,20 +1448,51 @@ func _on_acc() -> Color:
 
 
 func _draw_thumb(img: NoteImage, pr: Rect2, a := 1.0) -> void:
-	var tex: Texture2D = img.pdf_thumb if img.pdf_thumb != null else _page_tex.get(_page_key(img))
-	if tex == null and not img.is_pdf_page:
-		tex = img.texture
+	var tex := _thumb_tex(img)
 	if tex != null:
 		var ts := tex.get_size()
 		var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
 		_list.draw_texture_rect(tex, Rect2(pr.get_center() - ts * k * 0.5, ts * k), false, Color(1, 1, 1, a))
 
 
+func _on_dark() -> bool:
+	return canvas != null and canvas.dark_mode and canvas._pdf_dark_mat != null
+
+
+func _draw_dark_pages() -> void:
+	if tab != TAB_PAGES or not _on_dark():
+		return
+	_dark_pages.material = canvas._pdf_dark_mat
+	var rg := _page_range()
+	for i in range(rg.x, rg.y):
+		var img := _pages[i]
+		var pr := Rect2(_page_from.get(img, _page_pos(i)), _page_cell - Vector2(0, 26)).grow(-3.0)
+		_dark_pages.draw_rect(pr, Color.WHITE)     # the shader makes it dark
+		var tex: Texture2D = _page_tex.get(_page_key(img))
+		if _page_jobs.is_empty() and (tex == null or not tex.has_meta("dark")) and img.pdf_global_path != "":
+			_request_pages.call_deferred()
+		if tex == null:
+			tex = _thumb_tex(img)
+		if tex == null:
+			continue
+		var ts := tex.get_size()
+		var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
+		var at := Rect2(pr.get_center() - ts * k * 0.5, ts * k)
+		_dark_pages.draw_texture_rect(tex, at, false)
+		canvas._draw_pdf_photos(_dark_pages, img, tex, at)
+
+
+func _thumb_tex(img: NoteImage) -> Texture2D:
+	var tex: Texture2D = img.pdf_thumb if img.pdf_thumb != null else _page_tex.get(_page_key(img))
+	return img.texture if tex == null and not img.is_pdf_page else tex
+
+
 func _draw_page(i: int, o: Vector2, font: Font, a: float) -> void:
 	var img := _pages[i]
 	var pr := Rect2(o, _page_cell - Vector2(0, 26)).grow(-3.0)
-	_list.draw_rect(pr, Color(0.97, 0.97, 0.97, a))
-	_draw_thumb(img, pr, a)
+	if not _on_dark():
+		_list.draw_rect(pr, Color(0.97, 0.97, 0.97, a))
+		_draw_thumb(img, pr, a)
 	var cur := i == _current
 	var on := _picked.has(img)
 	if on:
@@ -1752,14 +1796,26 @@ func _request_pages() -> void:
 		var img := _pages[i]
 		var pi := img.pdf_page_index
 		var key := _page_key(img)
-		if img.pdf_thumb != null or _page_tex.has(key) or _page_jobs.has(key) or img.pdf_global_path == "":
+		var dark := _on_dark()
+		if _page_jobs.has(key) or img.pdf_global_path == "":
+			continue
+		if dark:
+			if _page_tex.has(key) and (_page_tex[key] == null or _page_tex[key].has_meta("dark")):
+				continue
+		elif img.pdf_thumb != null or _page_tex.has(key):
 			continue
 		var path := img.pdf_global_path
 		var owner_id := canvas.get_instance_id()
 		_page_jobs[key] = WorkerThreadPool.add_task(func():
 			var im := PDFImporter.load_or_render_thumb_image(path, pi)
+			var over := {}
+			if dark and im != null and not im.is_empty():
+				# Which parts keep their colors takes a larger picture to find out.
+				if PdfLook.kept(path, pi) == null:
+					PdfLook.look_at(path, pi, PDFImporter.render_page(path, pi, 1.4))
+				over = PdfParts.layers(path, pi, im, func(f: String, n: int, _r: Rect2i) -> Image: return PDFImporter.render_page(f, n, PDFImporter.THUMB_SCALE))
 			_page_mutex.lock()
-			_page_done.append([owner_id, key, im])
+			_page_done.append([owner_id, key, im, dark, over])
 			_page_mutex.unlock()
 		)
 	if not _page_jobs.is_empty():
@@ -1779,7 +1835,12 @@ func _collect_pages() -> void:
 			continue
 		if _page_tex.size() > 160:
 			_page_tex.clear()
-		_page_tex[d[1]] = NoteImage.make_mipmapped_texture(d[2]) if d[2] != null and not (d[2] as Image).is_empty() else null
+		var tex: ImageTexture = NoteImage.make_mipmapped_texture(d[2]) if d[2] != null and not (d[2] as Image).is_empty() else null
+		_page_tex[d[1]] = tex
+		if tex != null and d[3]:
+			tex.remove_meta("small")
+			tex.set_meta("dark", [])
+			canvas._with_layers(tex, d[4])
 	if not done.is_empty():
 		_request_pages()
 

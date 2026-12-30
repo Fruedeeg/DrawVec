@@ -887,7 +887,6 @@ var _dropdown_sections: Array[Dictionary] = []
 
 # Paper & Grid controls
 var chk_dark_mode: CheckButton
-var chk_dark_mode_invert_images: CheckButton
 var slider_dark_pdf_contrast: HSlider
 var lbl_dark_pdf_contrast_val: Label
 var grid_type_buttons: Array[Button] = []
@@ -1231,7 +1230,7 @@ func _get_default_settings() -> Dictionary:
 		"grid_line_scale": 1.0,
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
 		"dark_mode": false,
-		"dark_mode_invert_images": false,
+		"dark_pictures": 1,
 		"dark_pdf_contrast": 1.55,
 		"pdf_paper": 0.085,
 		"pdf_text": 0.91,
@@ -1463,7 +1462,7 @@ func _get_default_settings() -> Dictionary:
 			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
-			"text_v": 3,
+			"text_v": 5,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 		}
 	}
@@ -4759,6 +4758,15 @@ func _get_popup_toolbar_config() -> Dictionary:
 		var im: Variant = d["selection_scopes"].get("image") if d.get("selection_scopes") is Dictionary else null
 		if im is Array and not "crop" in im:
 			d["selection_scopes"]["image"] = im + ["crop"]
+	if d.has("selection") and int(d.get("text_v", 1)) < 5:
+		if d["selection"] is Array and not "look" in d["selection"]:
+			d["selection"] = (d["selection"] as Array) + ["look"]
+		for k: String in ["image"]:
+			var some: Variant = d["selection_scopes"].get(k) if d.get("selection_scopes") is Dictionary else null
+			if some is Array and not "look" in some:
+				d["selection_scopes"][k] = some + ["look"]
+				if sc_out.has(k):
+					sc_out[k].append("look")
 	if d.get("text", null) is Array and int(d.get("text_v", 1)) < 2:
 		d["text"] = (d["text"] as Array).duplicate()
 		for id: String in ["formula", "markdown"]:
@@ -4767,7 +4775,7 @@ func _get_popup_toolbar_config() -> Dictionary:
 	if d.get("touch") is Array and int(d.get("text_v", 1)) < 4 and str(d["touch"]) == str(["copy", "cut", "delete", "paste"]):
 		d["touch"] = InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 	var cfg := {
-		"text_v": 4,
+		"text_v": 5,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -9719,9 +9727,11 @@ func _apply_global_setting(key: String, val) -> void:
 			"vertical_scroll_lock_angle": c.vertical_scroll_lock_angle = float(val)
 			"dark_mode":
 				c.set_dark_mode(bool(val))
+				if notes_manager != null:
+					notes_manager.dark_pages = bool(val)
 				_sync_page_effect.call_deferred()
 				_sync_ios_status_bar()
-			"dark_mode_invert_images": c.set_dark_mode_invert_images(bool(val))
+			"dark_pictures": c.set_dark_pictures(int(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
 			"pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
 			"selection_size_slider_mode":
@@ -9842,7 +9852,9 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.select_pdfs = bool(s.get("select_pdfs", true))
 	c.selection_rect_mode = bool(s.get("selection_rect_mode", false))
 	c.set_dark_mode(bool(s.get("dark_mode", false)))
-	c.set_dark_mode_invert_images(bool(s.get("dark_mode_invert_images", false)))
+	if notes_manager != null:
+		notes_manager.dark_pages = bool(s.get("dark_mode", false))
+	c.set_dark_pictures(int(s.get("dark_pictures", 1)))
 	c.set_dark_pdf_contrast(float(s.get("dark_pdf_contrast", 1.55)))
 	for k: Array in [["paper", 0.085], ["text", 0.91], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
 		c.set_pdf_look(k[0], float(s.get("pdf_" + str(k[0]), k[1])))
@@ -14327,8 +14339,6 @@ func _sync_toolbar() -> void:
 		chk_selection_fill.set_pressed_no_signal(active_c.selection_fill_enabled)
 	if chk_dark_mode != null:
 		chk_dark_mode.set_pressed_no_signal(active_c.dark_mode)
-	if chk_dark_mode_invert_images != null:
-		chk_dark_mode_invert_images.set_pressed_no_signal(active_c.dark_mode_invert_images)
 	if slider_dark_pdf_contrast != null:
 		slider_dark_pdf_contrast.set_value_no_signal(active_c.dark_pdf_contrast)
 		lbl_dark_pdf_contrast_val.text = "%.2f" % active_c.dark_pdf_contrast
@@ -16610,6 +16620,8 @@ func _load_workspace() -> void:
 		_offer_toolbox()
 		PageAids.load_cfg(workspace_settings.get("aids"))
 		Keymap.take(workspace_settings.get("keys"))
+		if bool(st_in.get("dark_mode_invert_images", false)) and not st_in.has("dark_pictures"):
+			workspace_settings["dark_pictures"] = 2
 		if not st_in.has("theme_picture"):
 			# The picture used to go with the other decorations.
 			workspace_settings["theme_picture"] = bool(workspace_settings.get("theme_decorations", true))

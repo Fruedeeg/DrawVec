@@ -13,6 +13,7 @@ const PageMargins := preload("res://page_margins.gd")
 const TextPick := preload("res://text_pick.gd")
 const Sure := preload("res://sure.gd")
 const CropView := preload("res://crop_view.gd")
+const PictureLook := preload("res://picture_look.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
@@ -60,7 +61,8 @@ signal layer_blocked(reason: String)
 			
 @export var paper_color := Color(0.98, 0.97, 0.94)
 @export var dark_mode: bool = false
-@export var dark_mode_invert_images: bool = false
+## What pictures do on a dark page. 0: stay, 1: drawings turn dark, 2: all of them do
+@export var dark_pictures := 1
 @export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
 var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15}
 @export var brush_size := 2.5:
@@ -454,6 +456,7 @@ var btn_sel_whole_pdf: Button
 var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_crop: Button
+var btn_sel_look: Button
 var btn_sel_add_more: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
@@ -522,7 +525,7 @@ const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
 	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp", "use_brush",
-	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "arrange_grid"
+	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "look", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
 const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
@@ -559,6 +562,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
 	{"id": "lock_img", "label": "Lock Images", "icon": "lock", "scopes": ["image"]},
 	{"id": "crop", "label": "Crop", "icon": "crop", "scopes": ["image"]},
+	{"id": "look", "label": "Dark or Original Colors", "icon": "moon", "scopes": ["image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -603,6 +607,7 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "share", "label": "Share as Picture", "icon": "share"},
 	{"id": "add_more", "label": "Add to Selection", "icon": "select_add"},
 	{"id": "crop", "label": "Crop", "icon": "crop"},
+	{"id": "look", "label": "Dark or Original Colors", "icon": "moon"},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group"},
 	{"id": "save_stamp", "label": "Save as Sticker", "icon": "sticker"},
 	{"id": "select_same_color", "label": "Select Same Color", "icon": "select_similar"},
@@ -1078,7 +1083,10 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	h /= 6.0;
 	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
 	l_dark = min(0.94, l_dark + lift);
-	return _hsl_to_rgb_c(h, d, l_dark);
+	// Violet and blue look darker than their numbers say. What stands out on white has to stand out here as well.
+	const vec3 SEEN = vec3(0.299, 0.587, 0.114);
+	l_dark += max(0.0, min(0.5, 0.86 - 0.798 * dot(rgb, SEEN)) - dot(_hsl_to_rgb_c(h, d, l_dark), SEEN));
+	return _hsl_to_rgb_c(h, d, min(0.94, l_dark));
 }
 """
 
@@ -1111,20 +1119,11 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	# are drawn with a tint no color can have.
 	if _shared_dark_img_shader == null:
 		_shared_dark_img_shader = Shader.new()
-		_shared_dark_img_shader.code = "shader_type canvas_item;\n" + DARK_ADAPT_GLSL + """
-varying flat float adapt;
-void vertex() {
-	adapt = step(1.5, COLOR.r);
-	COLOR.rgb = mix(COLOR.rgb, vec3(1.0), adapt);
-}
-void fragment() {
-	if (adapt > 0.5) {
-		COLOR = vec4(_dark_adapt_rgb(COLOR.rgb), COLOR.a);
-	}
-}
-"""
+		_shared_dark_img_shader.code = PictureLook.code(DARK_ADAPT_GLSL)
 	_dark_img_mat = ShaderMaterial.new()
 	_dark_img_mat.shader = _shared_dark_img_shader
+	_dark_img_mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
+	_send_pdf_look()
 
 	bg_hl_layer = Node2D.new()
 	bg_hl_layer.draw.connect(_draw_bg_highlights)
@@ -2130,8 +2129,12 @@ static func dark_adapt_color(col: Color) -> Color:
 	var s0 := t0 * t0 * (3.0 - 2.0 * t0)
 	var t1 := clampf((l_dark - 0.55) / (0.85 - 0.55), 0.0, 1.0)
 	var s1 := t1 * t1 * (3.0 - 2.0 * t1)
-	l_dark = minf(0.94, l_dark + d * s0 * (1.0 - s1) * 0.14)
+	l_dark = minf(0.94, l_dark + d * smoothstep(0.18, 0.40, d) * s0 * (1.0 - s1) * 0.14)
+	# Violet and blue look darker than their numbers say. What stands out on white has to stand out here as well.
 	var out := _hsl_to_rgb_c(h, d, l_dark)
+	var want := minf(0.5, 0.86 - 0.798 * (0.299 * col.r + 0.587 * col.g + 0.114 * col.b))
+	l_dark += maxf(0.0, want - (0.299 * out.r + 0.587 * out.g + 0.114 * out.b))
+	out = _hsl_to_rgb_c(h, d, minf(0.94, l_dark))
 	return Color(out.r, out.g, out.b, col.a)
 
 
@@ -2486,13 +2489,14 @@ func set_dark_mode(enabled: bool) -> void:
 			_mark_stroke_chunk_dirty(s)
 	_apply_dark_mode_materials()
 	_refresh_dark_mode_only()
+	if is_inside_tree():
+		get_tree().call_group("follows_dark_page", "queue_redraw")
 
 
-func set_dark_mode_invert_images(enabled: bool) -> void:
-	if dark_mode_invert_images == enabled:
+func set_dark_pictures(how: int) -> void:
+	if dark_pictures == how:
 		return
-	dark_mode_invert_images = enabled
-	_apply_dark_mode_materials()
+	dark_pictures = how
 	_refresh_dark_mode_only()
 
 
@@ -2515,11 +2519,9 @@ func set_pdf_look(what: String, val: Variant) -> void:
 func _send_pdf_look() -> void:
 	if _pdf_light_mat == null or _pdf_dark_mat == null:
 		return
-	_pdf_dark_mat.set_shader_parameter("dark_pdf_contrast", dark_pdf_contrast)
-	_pdf_dark_mat.set_shader_parameter("paper", float(pdf_look["paper"]))
-	_pdf_dark_mat.set_shader_parameter("text", float(pdf_look["text"]))
-	_pdf_dark_mat.set_shader_parameter("colors", float(pdf_look["colors"]))
-	_pdf_dark_mat.set_shader_parameter("photo_light", float(pdf_look["photo_light"]))
+	for m: ShaderMaterial in [_pdf_dark_mat, _dark_img_mat]:
+		if m != null:
+			PdfLook.dress(m, pdf_look, dark_pdf_contrast)
 	_pdf_light_mat.set_shader_parameter("ink", float(pdf_look["ink"]))
 
 
@@ -5110,10 +5112,25 @@ func _pdf_tile_needs_update(item: NoteImage, req: Dictionary) -> bool:
 
 
 # The photos of a page are a picture of their own that goes along with the picture of the page.
-func _with_layers(tex: ImageTexture, over: Dictionary) -> ImageTexture:
+# Making a texture on a worker thread keeps the hand on the page smooth: large ones take a while to reach the graphics chip.
+static func _with_layers(tex: ImageTexture, over: Dictionary) -> ImageTexture:
 	if over.has("img"):
 		tex.set_meta("photos", [ImageTexture.create_from_image(over["img"]), over["at"]])
 	return tex
+
+
+# For worker threads
+static func _page_texture(path: String, page: int, img: Image, scale: float, small: bool) -> ImageTexture:
+	if img == null or img.is_empty():
+		return null
+	var whole := img.get_size()
+	var over := PdfParts.layers(path, page, img, func(f: String, p: int, r: Rect2i) -> Image:
+		var part := IOSBridge.pdf_render_part(f, p, whole, r) if IOSBridge.is_available() else null
+		return part if part != null else PDFImporter.render_page(f, p, scale)
+	)
+	if small and not img.is_compressed() and not img.has_mipmaps():
+		img.generate_mipmaps()
+	return _with_layers(ImageTexture.create_from_image(img), over)
 
 
 func _update_pdf_mem_bytes(item: NoteImage) -> void:
@@ -6359,9 +6376,9 @@ func _process(delta: float) -> void:
 				_update_pdf_mem_bytes(item)
 				uploaded_any = true
 				continue
-			var tile_img = res.get("img", null)
-			if tile_img is Image and not (tile_img as Image).is_empty():
-				item.pdf_tile_tex = _with_layers(ImageTexture.create_from_image(tile_img as Image), res["over"])
+			var tile_tex: ImageTexture = res.get("tex")
+			if tile_tex != null:
+				item.pdf_tile_tex = tile_tex
 				item.pdf_tile_uv_rect = res["uv_rect"]
 				item.pdf_tile_scale = float(res["scale"])
 				item.pdf_last_used_msec = now_upload_ms
@@ -6373,9 +6390,8 @@ func _process(delta: float) -> void:
 		_pdf_inflight.erase(item)
 		if int(res["gen"]) != cur_pdf_gen or not images.has(item):
 			continue
-		var res_img = res.get("img", null)
-		if res_img is Image and not (res_img as Image).is_empty():
-			var tex := _with_layers(ImageTexture.create_from_image(res_img as Image), res.get("over", {}))
+		var tex: ImageTexture = res.get("tex")
+		if tex != null:
 			var rscale := float(res["scale"])
 			var is_thumb_res := rscale <= PDFImporter.THUMB_SCALE + 0.02
 			if not is_thumb_res or item.pdf_tex_scale <= 0.0 or item.texture == null or item.texture == NoteImage.get_pdf_placeholder_texture():
@@ -6383,12 +6399,8 @@ func _process(delta: float) -> void:
 				item.pdf_tex_scale = 0.0 if is_thumb_res else rscale
 				item.pdf_last_used_msec = now_upload_ms
 				_update_pdf_mem_bytes(item)
-			var thumb_img = res.get("thumb_img", null)
 			if item.pdf_thumb == null:
-				if is_thumb_res:
-					item.pdf_thumb = tex
-				elif thumb_img is Image and not (thumb_img as Image).is_empty():
-					item.pdf_thumb = _with_layers(ImageTexture.create_from_image(thumb_img as Image), res.get("thumb_over", {}))
+				item.pdf_thumb = tex if is_thumb_res else res.get("thumb")
 			if view.intersects(item.rect):
 				var cur_want := _wanted_pdf_scale(item)
 				if cur_want > PDFImporter.THUMB_SCALE + 0.02 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
@@ -6416,7 +6428,7 @@ func _process(delta: float) -> void:
 			continue
 		var im = res.get("img", null)
 		if im is Image and not (im as Image).is_empty():
-			item.texture = ImageTexture.create_from_image(item.cropped(im as Image))
+			item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
 			uploaded_any = true
 		else:
 			if item.texture == null:
@@ -6461,9 +6473,8 @@ func _process(delta: float) -> void:
 		var ptid := WorkerThreadPool.add_task(func():
 			var pmtx: Mutex = pst["mutex"]
 			var out_img: Image = null
-			var out_thumb: Image = null
-			var over := {}
-			var thumb_over := {}
+			var out_tex: ImageTexture = null
+			var out_thumb: ImageTexture = null
 			pmtx.lock()
 			var live_gen := int(pst["gen"])
 			pmtx.unlock()
@@ -6472,27 +6483,19 @@ func _process(delta: float) -> void:
 					out_img = PDFImporter.load_or_render_thumb_image(gp, page_i)
 				else:
 					out_img = PDFImporter.render_page(gp, page_i, want)
-					if need_thumb:
-						# Not made from the large one: it has to fit the layers of the photos exactly
-						out_thumb = PDFImporter.load_or_render_thumb_image(gp, page_i)
 				if out_img != null and not out_img.is_empty():
 					PdfLook.look_at(gp, page_i, out_img)
-					over = PdfParts.layers(gp, page_i, out_img, func(f: String, p: int) -> Image: return PDFImporter.render_page(f, p, want))
-					if out_thumb != null:
-						thumb_over = PdfParts.layers(gp, page_i, out_thumb, func(f: String, p: int) -> Image: return PDFImporter.render_page(f, p, PDFImporter.THUMB_SCALE))
-						if not out_thumb.is_compressed() and not out_thumb.has_mipmaps():
-							out_thumb.generate_mipmaps()
-					if want < 3.0 and not out_img.is_compressed() and not out_img.has_mipmaps():
-						out_img.generate_mipmaps()
+					out_tex = _page_texture(gp, page_i, out_img, want, want < 3.0)
+					if need_thumb and want > PDFImporter.THUMB_SCALE + 0.02:
+						# Not made from the large one: it has to fit the layers of the photos exactly
+						out_thumb = _page_texture(gp, page_i, PDFImporter.load_or_render_thumb_image(gp, page_i), PDFImporter.THUMB_SCALE, true)
 			pmtx.lock()
 			if g_id == int(pst["gen"]):
 				(pst["results"] as Array).append({
 					"kind": "page",
 					"item": cand,
-					"img": out_img,
-					"thumb_img": out_thumb,
-					"over": over,
-					"thumb_over": thumb_over,
+					"tex": out_tex,
+					"thumb": out_thumb,
 					"scale": want,
 					"gen": g_id
 				})
@@ -6531,16 +6534,23 @@ func _process(delta: float) -> void:
 			pmtx.unlock()
 			if tg_id == live_gen:
 				tile_res = PDFImporter.render_page_region(t_gp, t_page_i, t_scale, t_base_sz, t_uv)
-				if tile_res.has("img"):
-					tile_res["over"] = PdfParts.layers(t_gp, t_page_i, tile_res["img"], func(f: String, p: int) -> Image: return PDFImporter.render_page_region(f, p, t_scale, t_base_sz, t_uv).get("img"), tile_res["uv_rect"])
+				var t_img: Image = tile_res.get("img")
+				if t_img != null and not t_img.is_empty():
+					var whole := Vector2i((t_base_sz * t_scale).round()).max(Vector2i.ONE)
+					var corner := Vector2i(((tile_res["uv_rect"] as Rect2).position * Vector2(whole)).round())
+					var over := PdfParts.layers(t_gp, t_page_i, t_img, func(f: String, p: int, r: Rect2i) -> Image:
+						if IOSBridge.is_available():
+							return IOSBridge.pdf_render_part(f, p, whole, Rect2i(corner + r.position, r.size))
+						return PDFImporter.render_page_region(f, p, t_scale, t_base_sz, t_uv).get("img")
+					, tile_res["uv_rect"])
+					tile_res["tex"] = _with_layers(ImageTexture.create_from_image(t_img), over)
 			pmtx.lock()
 			if tg_id == int(tpst["gen"]):
 				(tpst["results"] as Array).append({
 					"kind": "tile",
 					"item": tcand,
-					"img": tile_res.get("img", null),
+					"tex": tile_res.get("tex"),
 					"uv_rect": tile_res.get("uv_rect", Rect2()),
-					"over": tile_res.get("over", {}),
 					"scale": float(tile_res.get("scale", t_scale)),
 					"gen": tg_id
 				})
@@ -8298,7 +8308,7 @@ func load_notes() -> void:
 				var item: NoteImage = vis_imgs[ii]["item"]
 				var im = decoded[ii]
 				if im is Image and not (im as Image).is_empty():
-					item.texture = ImageTexture.create_from_image(item.cropped(im as Image))
+					item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
 				else:
 					images.erase(item)
 					draw_order.erase(item)
@@ -9936,6 +9946,7 @@ func run_selection_action(id: String, at := Vector2.ZERO) -> void:
 			tool_changed.emit()
 			_update_selection_menu()
 		"crop": crop_selected_image()
+		"look": toggle_dark_look()
 		"group": group_or_ungroup_selection()
 		"save_stamp": save_sticker_requested.emit()
 		"select_same_color": select_same_color_as_selection()
@@ -9975,6 +9986,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 			"fill": ok = _has_fillable_strokes_selected()
 			"add_outline": ok = app_mode != "art" and has_outline_addable_selection()
 			"crop": ok = selected_images.size() == 1 and selected_strokes.is_empty() and selected_texts.is_empty() and not selected_images[0].is_pdf_document_page()
+			"look": ok = dark_mode and selected_images.any(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())
 			"group": ok = selected_strokes.size() + selected_images.size() + selected_texts.size() > 1 or bool(_get_selection_group_state()["any_grouped"])
 		if not ok:
 			continue
@@ -9986,6 +9998,10 @@ func _show_selection_list(screen_p: Vector2) -> void:
 				icon = e["icon"]
 		if id == "group":
 			name_ = "Ungroup" if bool(_get_selection_group_state()["all_same_group"]) else "Group"
+		elif id == "look":
+			var dark := looks_dark(selected_images.filter(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())[0])
+			name_ = "Original Colors" if dark else "Dark Colors"
+			icon = "sun" if dark else "moon"
 		elif id == "add_more" and selection_add:
 			name_ = "Stop Adding to Selection"
 		elif id == "delete":
@@ -10069,6 +10085,25 @@ func make_bar(list: Array) -> PanelContainer:
 	p.visible = false
 	add_child(p)
 	return p
+
+
+## Pictures on a dark page: dark like the page, or with the colors they have
+func toggle_dark_look() -> void:
+	var pics := selected_images.filter(func(img: NoteImage) -> bool: return not img.is_pdf_document_page())
+	if pics.is_empty():
+		return
+	var to := NoteImage.Look.KEEP if looks_dark(pics[0]) else NoteImage.Look.LIKE_PAGE
+	var list: Array = pics.map(func(img: NoteImage) -> Array: return [img, img.dark_look, to])
+	undo_stack.append({"type": "dark_look", "list": list})
+	redo_stack.clear()
+	_take_dark_look(list, 2)
+	_update_selection_menu()
+
+
+func _take_dark_look(list: Array, which: int) -> void:
+	for k: Array in list:
+		(k[0] as NoteImage).dark_look = k[which]
+	_refresh_pictures()
 
 
 # ---------------------------------------------------------------- Cropping
@@ -19405,6 +19440,8 @@ func undo() -> void:
 	var mask := 0
 	var need_full_rebuild := false
 	match a["type"]:
+		"dark_look":
+			_take_dark_look(a["list"], 1)
 		"crop":
 			_take_crop(a["image"], a["old"])
 			_clear_selection()
@@ -19723,6 +19760,8 @@ func redo() -> void:
 	var mask := 0
 	var need_full_rebuild := false
 	match a["type"]:
+		"dark_look":
+			_take_dark_look(a["list"], 2)
 		"crop":
 			_take_crop(a["image"], a["new"])
 			_clear_selection()
@@ -20447,6 +20486,9 @@ func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect
 		var code := (k[1] as Color).r
 		if not (dark_mode if code > 6.5 else (photos if code > 1.5 else pdf_look["clean"])):
 			continue
+		if k[1] == PdfLook.LIT:
+			PdfLook.draw_lit(ci, k, tex, page, part)
+			continue
 		var on := (k[0] as Rect2).intersection(part)
 		if not on.has_area():
 			continue
@@ -20547,9 +20589,40 @@ func _draw_link_boxes(img: NoteImage) -> void:
 		pdf_layer.draw_rect(Rect2((u.position - Vector2(0.5, 0.5)) * img.rect.size, u.size * img.rect.size), l[4], false, w)
 
 
-func _img_tint(img: NoteImage) -> Color:
-	var on := dark_mode and (img.dark_look == NoteImage.Look.LIKE_INK or (dark_mode_invert_images and img.dark_look != NoteImage.Look.KEEP))
-	return Color(2, 2, 2, 1) if on else Color.WHITE
+func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
+	var how := img.dark_look
+	var list: Array = []
+	if dark_mode and how != NoteImage.Look.KEEP:
+		if how == NoteImage.Look.LIKE_INK:
+			list = [[PictureLook.ALL, PictureLook.INK]]
+		elif how == NoteImage.Look.LIKE_PAGE or dark_pictures > 0:
+			var known: Variant = PictureLook.of(img.texture, _refresh_pictures)
+			list = known if known is Array else []
+			if list.is_empty() and (how == NoteImage.Look.LIKE_PAGE or dark_pictures > 1):
+				list = [[PictureLook.ALL, PictureLook.PAGE]]
+	if list.is_empty():
+		ci.draw_texture_rect(img.texture, rect, false)
+	else:
+		PictureLook.draw(ci, img.texture, rect, list)
+
+
+## Is a picture or a page shown darker than it is?
+func looks_dark(img: NoteImage) -> bool:
+	if img.dark_look != NoteImage.Look.AS_SET:
+		return img.dark_look != NoteImage.Look.KEEP
+	var known: Variant = PictureLook.of(img.texture, _refresh_pictures) if img.texture != null else null
+	return dark_pictures == 2 or dark_pictures == 1 and known is Array and not known.is_empty()
+
+
+func _refresh_pictures() -> void:
+	if dark_mode and is_inside_tree():
+		if layer != null:
+			layer.queue_redraw()
+		if _stack != null:
+			_stack.soon()
+		if _sel_live_img_node != null:
+			_sel_live_img_node.queue_redraw()
+		_refresh()
 
 
 func _draw_strokes() -> void:
@@ -20574,13 +20647,13 @@ func _draw_strokes() -> void:
 			if is_selected:
 				var img_xform := Transform2D(img.rotation, img.rect.get_center())
 				layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
-				layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false, _img_tint(img))
+				_draw_picture(layer, img, Rect2(-img.rect.size * 0.5, img.rect.size))
 				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
-				layer.draw_texture_rect(img.texture, img.rect, false, _img_tint(img))
+				_draw_picture(layer, img, img.rect)
 			else:
 				layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
-				layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false, _img_tint(img))
+				_draw_picture(layer, img, Rect2(-img.rect.size * 0.5, img.rect.size))
 				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
 
@@ -20648,10 +20721,10 @@ func _draw_sel_live_img() -> void:
 		if img.is_pdf_document_page():
 			continue
 		if is_zero_approx(img.rotation):
-			_sel_live_img_node.draw_texture_rect(img.texture, img.rect, false, _img_tint(img))
+			_draw_picture(_sel_live_img_node, img, img.rect)
 		else:
 			_sel_live_img_node.draw_set_transform((img.rect.get_center() - _sel_live_ro) * _sel_live_zoom, img.rotation, Vector2(_sel_live_zoom, _sel_live_zoom))
-			_sel_live_img_node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false, _img_tint(img))
+			_draw_picture(_sel_live_img_node, img, Rect2(-img.rect.size * 0.5, img.rect.size))
 			_sel_live_img_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 
 
@@ -22301,6 +22374,12 @@ func _update_selection_menu() -> void:
 			btn_sel_lock_pdf.visible = active_items.has("lock_pdf") and has_pdf_sel and not pdf_locked
 		if btn_sel_crop != null:
 			btn_sel_crop.visible = active_items.has("crop") and selected_images.size() == 1 and non_pdf_count == 1
+		if btn_sel_look != null:
+			btn_sel_look.visible = active_items.has("look") and dark_mode and non_pdf_count > 0
+			if btn_sel_look.visible:
+				var dark := looks_dark(selected_images.filter(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())[0])
+				UiIcons.apply_button_icon(btn_sel_look, "sun" if dark else "moon", 18.0)
+				btn_sel_look.tooltip_text = "Original Colors" if dark else "Dark Colors"
 		if btn_sel_lock_img != null:
 			btn_sel_lock_img.visible = active_items.has("lock_img") and (non_pdf_count > 0)
 			if btn_sel_lock_img.visible:
@@ -23112,6 +23191,15 @@ func _setup_gui() -> void:
 	btn_sel_crop.pressed.connect(crop_selected_image)
 	m_hbox.add_child(btn_sel_crop)
 
+	btn_sel_look = Button.new()
+	btn_sel_look.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_look, "moon", 18.0)
+	btn_sel_look.focus_mode = Control.FOCUS_NONE
+	btn_sel_look.tooltip_text = "Dark Colors"
+	btn_sel_look.visible = false
+	btn_sel_look.pressed.connect(toggle_dark_look)
+	m_hbox.add_child(btn_sel_look)
+
 	btn_sel_arrange_grid = Button.new()
 	UiIcons.apply_button_icon(btn_sel_arrange_grid, "layout_grid", 16.0, "Grid")
 	btn_sel_arrange_grid.focus_mode = Control.FOCUS_NONE
@@ -23292,6 +23380,7 @@ func _setup_gui() -> void:
 		"lock_pdf": btn_sel_lock_pdf,
 		"lock_img": btn_sel_lock_img,
 		"crop": btn_sel_crop,
+		"look": btn_sel_look,
 		"arrange_grid": btn_sel_arrange_grid,
 		"group": btn_sel_group,
 		"add_outline": btn_sel_add_outline,
@@ -23775,7 +23864,7 @@ func _setup_gui() -> void:
 
 	_tm_hbox = tm_hbox
 	_tm_btn_map = {
-		"share": _touch_btn("Share", "share"), "add_more": _touch_btn("Add More", "add_more"), "crop": _touch_btn("Crop", "crop"), "group": _touch_btn("Group", "group"),
+		"share": _touch_btn("Share", "share"), "add_more": _touch_btn("Add More", "add_more"), "crop": _touch_btn("Crop", "crop"), "look": _touch_btn("Colors", "look"), "group": _touch_btn("Group", "group"),
 		"save_stamp": _touch_btn("Sticker", "save_stamp"), "select_same_color": _touch_btn("Same Color", "select_same_color"), "same_kind": _touch_btn("Same Kind", "same_kind"),
 		"copy": btn_touch_copy,
 		"cut": btn_touch_cut,
@@ -25905,7 +25994,10 @@ vec3 _l_dark_adapt(vec3 rgb) {
 	else h = (rgb.r - rgb.g) / d + 4.0;
 	h /= 6.0;
 	float lift = d * smoothstep(0.18, 0.40, d) * smoothstep(0.08, 0.45, l_dark) * (1.0 - smoothstep(0.55, 0.85, l_dark)) * 0.14;
-	return _l_hsl_to_rgb(h, d, min(0.94, l_dark + lift));
+	l_dark = min(0.94, l_dark + lift);
+	const vec3 SEEN = vec3(0.299, 0.587, 0.114);
+	l_dark += max(0.0, min(0.5, 0.86 - 0.798 * dot(rgb, SEEN)) - dot(_l_hsl_to_rgb(h, d, l_dark), SEEN));
+	return _l_hsl_to_rgb(h, d, min(0.94, l_dark));
 }
 """
 	const LAYER_UNIFORMS := """
@@ -25979,4 +26071,4 @@ func draw_image_item(n: Node2D, img: NoteImage) -> void:
 		return
 	var to_screen := Transform2D(Vector2(zoom, 0.0), Vector2(0.0, zoom), -_render_origin() * zoom)
 	n.draw_set_transform_matrix(to_screen * (selection_transform if turned else Transform2D.IDENTITY) * Transform2D(img.rotation, img.rect.get_center()))
-	n.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false, _img_tint(img))
+	_draw_picture(n, img, Rect2(-img.rect.size * 0.5, img.rect.size))

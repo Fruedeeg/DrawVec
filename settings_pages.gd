@@ -947,7 +947,7 @@ func _paper(p: VBoxContainer) -> void:
 		ws._sync_toolbar()
 	)
 	key_toggle(d, "Match Theme", "dark_paper_follows", false, "Pages turn dark with the interface")
-	key_toggle(d, "Darken Images", "dark_mode_invert_images", false)
+	segment(d, "Pictures", [[0, "Keep"], [1, "Drawings Dark"], [2, "All Dark"]], func() -> int: return int(_v("dark_pictures", 1)), func(x: int): put("dark_pictures", x))
 
 
 func _picker(now: Callable, on_set: Callable) -> ColorPickerButton:

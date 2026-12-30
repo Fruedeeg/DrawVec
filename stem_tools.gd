@@ -216,7 +216,7 @@ static func instantiate_sticker(st: Dictionary) -> Dictionary:
 					ni.texture = NoteImage.make_mipmapped_texture(img)
 					ni.rect = Rect2(d["x"], d["y"], d["w"], d["h"])
 					ni.rotation = float(d.get("rot", 0.0))
-					ni.dark_look = clampi(int(d.get("look", 0)), 0, 2) as NoteImage.Look
+					ni.dark_look = clampi(int(d.get("look", 0)), 0, 3) as NoteImage.Look
 					images.append(ni)
 	var rect := Rect2()
 	var first := true

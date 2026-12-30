@@ -8,8 +8,9 @@ const KEEP := Color(2, 2, 2, 1)          # leave the colors as they are
 const WHOLE := Color(5, 5, 5, 1)         # the same for a photo up to its edges, where it is mixed with the white of the page
 const LAYERS := Color(6, 6, 6, 1)        # four pictures in one, see layers() in pdf_parts.gd
 const PANEL := Color(7, 7, 7, 1)         # a dark box with light text on it: already as it should be
-const PANEL_EDGE := Color(8, 8, 8, 1)    # the same where the page around it begins
+const PANEL_EDGE := Color(8, 0, 0, 1)    # the same where the page around it begins. Green and blue tell the color of the box
 const BOX := Color(9, 9, 9, 1)           # a box of a strong light color, which gets quite dark to make text on it easy to read
+const LIT := Color(1.25, 1, 1, 1)        # paper under uneven light, see lit()
 const CUT := Color(3, 3, 3, 1)           # the same, but white around it turns dark with the page
 const SHADOW := Color(4, 4, 4, 1)        # the same, and a soft shadow on the white fades into the page
 
@@ -96,6 +97,7 @@ const SAMPLE_BODY := """
 	} else {
 		if (foot <= 1.18) {
 			s = textureLod(TEXTURE, uv, 0.0);
+			if (min(s.r, min(s.g, s.b)) < 0.995) {
 			vec2 px = vec2(1.0 / sz.x, 0.0);
 			vec3 l = textureLod(TEXTURE, uv - px, 0.0).rgb;
 			vec3 r = textureLod(TEXTURE, uv + px, 0.0).rgb;
@@ -107,6 +109,7 @@ const SAMPLE_BODY := """
 				vec3 near = (s.rgb + l + r + textureLod(TEXTURE, uv - px * 2.0, 0.0).rgb + textureLod(TEXTURE, uv + px * 2.0, 0.0).rgb) * 0.2;
 				float plain = 1.0 - smoothstep(0.10, 0.18, _spread(near));
 				s.rgb = mix(s.rgb, clamp(near + vec3(g - dot(near, third)), 0.0, 1.0), edge * plain);
+			}
 			}
 		} else {
 			// Smaller than the picture of the page: four places, then the smaller copies of it.
@@ -128,7 +131,8 @@ const DARK_CODE := """
 uniform float dark_pdf_contrast = 1.55;
 uniform float paper = 0.085;
 uniform float colors = 1.0;
-uniform float text = 0.91;
+uniform float low = 0.198747;     // how light the paper is to the eye (Oklab), and the text, see dress()
+uniform float high = 0.931151;
 uniform float photo_light = 0.9;
 
 vec3 _to_lin(vec3 c) {
@@ -152,17 +156,16 @@ vec3 _dark_color(vec3 c, float lines) {
 	float chroma = length(ab);
 	// The last bit below white is paper too: scans are never quite white.
 	float x = clamp((1.0 - l - 0.006) / 0.994, 0.0, 1.0);
-	float low = pow(_to_lin(vec3(paper)).r, 1.0 / 3.0);
 	// Gray in between is mostly the edge of a letter and may be bright. Light colors are boxes behind text and stay dark.
 	float strong = smoothstep(0.06, 0.10, chroma) * (1.0 - smoothstep(0.74, 0.83, l));
 	float box = smoothstep(0.01, 0.07, chroma) * smoothstep(0.55, 0.8, l) * (1.0 - strong);
-	float up = mix(low, pow(_to_lin(vec3(text)).r, 1.0 / 3.0), pow(x, mix(1.04 / dark_pdf_contrast, 1.15, box)));
+	float up = mix(low, high, pow(x, mix(1.04 / dark_pdf_contrast, 1.15, box)));
 	// Light but strong colors, like a yellow box, would otherwise sink into the page.
 	up += 0.30 * chroma * pow(l, 6.0);
 	// Red, blue and orange text needs more light than its place in the middle gives it.
 	up += 0.30 * chroma * smoothstep(0.3, 0.5, l) * (1.0 - smoothstep(0.75, 0.88, l));
 	// Yellow and orange lines and markers must not end up as a dark brown.
-	up = max(up, low + 0.30 * lines * smoothstep(0.09, 0.15, chroma) * smoothstep(0.6, 0.7, l));
+	up = max(up, low + 0.46 * lines * smoothstep(0.09, 0.16, chroma) * smoothstep(0.6, 0.7, l));
 	ab *= colors;
 	vec3 q = vec3(
 		up + 0.3963377774 * ab.x + 0.2158037573 * ab.y,
@@ -188,7 +191,8 @@ vec3 _dark_color(vec3 c, float lines) {
 }
 
 vec3 _dark_page(vec3 c) {
-	return _dark_color(c, 1.0);
+	// Most of a page is nothing but paper.
+	return min(c.r, min(c.g, c.b)) > 0.995 ? vec3(paper) : _dark_color(c, 1.0);
 }
 
 // Something that is dark already. It must not get darker than the page, or it would disappear.
@@ -209,6 +213,16 @@ vec3 _cut_out(vec3 s, vec3 o, float shadow) {
 """
 
 
+## Hands a dark shader what the settings say
+static func dress(m: ShaderMaterial, look: Dictionary, contrast: float) -> void:
+	m.set_shader_parameter("dark_pdf_contrast", contrast)
+	for k: String in ["paper", "colors", "photo_light"]:
+		m.set_shader_parameter(k, float(look[k]))
+	for k: Array in [["low", "paper"], ["high", "text"]]:
+		var v := Color(float(look[k[1]]), 0, 0).srgb_to_linear().r
+		m.set_shader_parameter(k[0], pow(v, 1.0 / 3.0))
+
+
 static func _layer_code() -> String:
 	var out := LAYER_HEAD
 	for p: Array in [["page", "0.0, 0.0"], ["black", "0.5, 0.0"], ["white", "0.0, 0.5"]]:
@@ -222,7 +236,7 @@ static func light_code() -> String:
 	} else {
 """ + SAMPLE_BODY + """
 	if (_v_mod.r <= 1.5) {
-		s *= _v_mod;
+		s.rgb *= _v_mod.a < 0.75 ? _v_mod.rgb * 8.0 : _v_mod.rgb;
 		s.rgb = pow(s.rgb, vec3(1.0 + ink));
 	}
 	COLOR = s;
@@ -244,22 +258,42 @@ static func dark_code() -> String:
 		COLOR = vec4(under * (1.0 - much) + o * much, grid.r * smoothstep(0.0, 0.02, max(near_photo, grid.b)));
 	} else {
 """ + SAMPLE_BODY + """
-	if (_v_mod.r > 8.5) {
-		COLOR = vec4(_dark_color(s.rgb, 0.0), s.a);
-	} else if (_v_mod.r > 6.5) {
-		vec3 o = _panel(s.rgb);
-		if (_v_mod.r > 7.5) {
-			o = mix(o, _dark_page(s.rgb), smoothstep(0.62, 0.92, min(s.r, min(s.g, s.b))));
+	if (_v_mod.a < 0.75 && _v_mod.r < 1.5) {
+		// Paper under uneven light, see draw_lit()
+		vec3 c = min(s.rgb * _v_mod.rgb * 8.0, vec3(1.0));
+		vec3 o;
+		if (_v_mod.a > 0.45) {
+			o = _dark_page(c);
+		} else if (_v_mod.a > 0.3) {
+			o = _dark_color(c, 0.0);
+		} else {
+			o = _v_mod.a > 0.2 ? _cut_out(c, c * photo_light, 0.0) : _panel(c);
 		}
 		COLOR = vec4(o, s.a);
-	} else if (_v_mod.r > 1.5) {
+	} else if (_v_mod.r > 8.5 && _v_mod.r < 9.5) {
+		COLOR = vec4(_dark_color(s.rgb, 0.0), s.a);
+	} else if (_v_mod.r > 6.5 && _v_mod.r < 9.5) {
+		vec3 o = _panel(s.rgb);
+		if (_v_mod.r > 7.5) {
+			// The color of the box is known here. In between it and the white of the page: its soft edge
+			vec3 box = vec3(floor(_v_mod.g / 32.0), mod(_v_mod.g, 32.0), _v_mod.b) / 31.0;
+			vec3 way = vec3(1.0) - box;
+			float t = clamp(dot(s.rgb - box, way) / max(dot(way, way), 0.01), 0.0, 1.0);
+			float other = smoothstep(0.08, 0.2, distance(s.rgb, box + way * t));
+			vec3 next = mix(o, _dark_color(s.rgb, 0.0), smoothstep(0.3, 0.5, dot(s.rgb, vec3(0.2126, 0.7152, 0.0722))));
+			o = mix(mix(_panel(box), _dark_color(vec3(1.0), 0.0), t), next, max(other, smoothstep(0.8, 0.95, t)));
+		}
+		COLOR = vec4(o, s.a);
+	} else if (_v_mod.r > 1.5 && _v_mod.r < 9.5) {
 		vec3 o = s.rgb * photo_light;
 		if (_v_mod.r > 2.5 && _v_mod.r < 4.5) {
 			o = _cut_out(s.rgb, o, _v_mod.r - 3.0);
 		}
 		COLOR = vec4(o, s.a);
 	} else {
-		s = min(s * _v_mod, vec4(1.0));
+		if (_v_mod.r < 1.5) {
+			s.rgb = min(s.rgb * _v_mod.rgb, vec3(1.0));
+		}
 		COLOR = vec4(_dark_page(s.rgb), s.a);
 	}
 	}
@@ -291,7 +325,14 @@ static func look_at(path: String, page: int, img: Image) -> void:
 		apart = load("res://pdf_parts.gd").of(path, page)
 		if apart != null:
 			out = apart.get("clean", [])
-		out = _panels(img) + out
+		var sheets := out.filter(func(k: Array) -> bool: return k[1] == LIT)
+		for k: Array in load("res://pdf_areas.gd").find(img, path, page, apart):
+			for s: Array in sheets:
+				if (s[0] as Rect2).has_point((k[0] as Rect2).get_center()):
+					# Under uneven light a box needs both: more light and its own way of getting dark.
+					k = [k[0], LIT, s[2], s[3], {PANEL.r: 0.125, BOX.r: 0.375}.get((k[1] as Color).r, 0.25), s[0], []]
+					break
+			out.append(k)
 	if apart == null and not (out.size() == 1 and out[0][1] == WHOLE):
 		var until := Time.get_ticks_msec() + 300
 		for r: Rect2 in _joined(PdfLinks.with_file(path, _pictures.bind(page))):
@@ -306,160 +347,6 @@ static func look_at(path: String, page: int, img: Image) -> void:
 		_keep.clear()
 	_keep["%s|%d" % [path, page]] = out
 	_lock.unlock()
-
-
-# Boxes of one color: dark ones, and strong light ones like yellow. Returns [[Rect2, PANEL, PANEL_EDGE or BOX]]
-static func _panels(img: Image) -> Array:
-	# Two points for each cell and direction, to see whether it has one color
-	var s := Vector2(img.get_size())
-	var w := clampi(int(150.0 * sqrt(s.x / s.y)), 60, 260)
-	var h := clampi(int(w * s.y / s.x), 20, 400)
-	var small := img.get_region(Rect2i(Vector2i.ZERO, img.get_size()))
-	small.convert(Image.FORMAT_RGB8)
-	small.resize(w * 2, h * 2, Image.INTERPOLATE_BILINEAR if s.x < w * 5 else Image.INTERPOLATE_TRILINEAR)
-	var d := small.get_data()
-	var kind := PackedByteArray()    # 1: dark, 2: strong and light
-	kind.resize(w * h)
-	var some := false
-	for y in h:
-		for x in w:
-			var i := (y * 4 * w + x * 2) * 3
-			var a := d[i]
-			var b := d[i + 1]
-			var c := d[i + 2]
-			var hi := maxi(a, maxi(b, c))
-			var spread := hi - mini(a, mini(b, c))
-			var l := (a * 54 + b * 183 + c * 19) >> 8
-			var is_dark := l < 100 or (l < 128 and spread > 90)
-			if not is_dark and (spread < 70 or l < 128):
-				continue
-			var even := true
-			for k: int in [i + 3, i + w * 6, i + w * 6 + 3]:
-				if absi(d[k] - a) > 9 or absi(d[k + 1] - b) > 9 or absi(d[k + 2] - c) > 9:
-					even = false
-					break
-			if even:
-				kind[y * w + x] = 1 if is_dark else 2
-				some = true
-	if not some:
-		return []
-	var out: Array = []
-	var seen := PackedByteArray()
-	seen.resize(w * h)
-	for start in w * h:
-		if kind[start] == 0 or seen[start] == 1:
-			continue
-		var what := kind[start]
-		var group := PackedInt32Array([start])
-		seen[start] = 1
-		var at := 0
-		var from := Vector2i(w, h)
-		var to := Vector2i.ZERO
-		var j := (start / w * 4 * w + start % w * 2) * 3
-		while at < group.size():
-			var k := group[at]
-			at += 1
-			var x := k % w
-			var y := k / w
-			from = from.min(Vector2i(x, y))
-			to = to.max(Vector2i(x, y))
-			# Text in a box makes gaps, so it may jump a little.
-			for step: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(2, 0), Vector2i(-2, 0), Vector2i(0, 2), Vector2i(0, -2)]:
-				var q := Vector2i(x, y) + step
-				if q.x < 0 or q.y < 0 or q.x >= w or q.y >= h:
-					continue
-				var n := q.y * w + q.x
-				if kind[n] != what or seen[n] == 1:
-					continue
-				var i := (q.y * 4 * w + q.x * 2) * 3
-				if absi(d[i] - d[j]) + absi(d[i + 1] - d[j + 1]) + absi(d[i + 2] - d[j + 2]) < 60:
-					seen[n] = 1
-					group.append(n)
-		var size := to - from + Vector2i.ONE
-		if group.size() < (12 if what == 1 else 4) or mini(size.x, size.y) < (3 if what == 1 else 2):
-			continue
-		if what == 2:
-			var box := _as_rects(group, w, h, from, to, BOX, BOX)
-			# Without text on it, it may stay bright.
-			var area := 0.0
-			for b: Array in box:
-				area += (b[0] as Rect2).get_area() * w * h
-			if area > group.size() + (size.x + size.y) * 2.6 + group.size() * 0.04 or group.size() < 60:
-				out.append_array(box)
-		elif group.size() > size.x * size.y * 0.3:
-			out.append_array(_as_rects(group, w, h, from, to, PANEL, PANEL_EDGE))
-		if out.size() > 600:
-			break
-	return out
-
-
-# Fills the gaps of a group of cells and turns it into rectangles.
-static func _as_rects(group: PackedInt32Array, w: int, h: int, from: Vector2i, to: Vector2i, inside: Color, edge: Color) -> Array:
-	var sx := to.x - from.x + 3
-	var sy := to.y - from.y + 3
-	var m := PackedByteArray()
-	m.resize(sx * sy)
-	for k in group:
-		m[(k / w - from.y + 1) * sx + k % w - from.x + 1] = 1
-	# Between two of its cells in a row and between two in a column: inside
-	var rows := m.duplicate()
-	var columns := m.duplicate()
-	for y in sy:
-		var a := m.find(1, y * sx)
-		var b := m.rfind(1, y * sx + sx - 1)
-		if a >= 0 and a < y * sx + sx and b >= a:
-			for i in range(a, b + 1):
-				rows[i] = 1
-	for x in sx:
-		var a := -1
-		var b := -1
-		for y in sy:
-			if m[y * sx + x] == 1:
-				a = y if a == -1 else a
-				b = y
-		for y in range(a, b + 1) if a != -1 else []:
-			columns[y * sx + x] = 1
-	var full := m.duplicate()
-	for i in m.size():
-		full[i] = 1 if m[i] == 1 or (rows[i] == 1 and columns[i] == 1) else 0
-	var marks := full.duplicate()
-	for y in sy:
-		for x in sx:
-			var i := y * sx + x
-			var all := full[i] == 1
-			var any := full[i] == 1
-			for dy in range(-1, 2):
-				for dx in range(-1, 2):
-					var v := full[i + dy * sx + dx] if x + dx >= 0 and x + dx < sx and y + dy >= 0 and y + dy < sy else 0
-					all = all and v == 1
-					any = any or v == 1
-			marks[i] = 1 if all else (2 if any else 0)
-	var out: Array = []
-	var open := {}
-	for y in sy:
-		var here := {}
-		var x := 0
-		while x < sx:
-			var v := marks[y * sx + x]
-			if inside == edge and v == 2:
-				v = 1
-			var x2 := x + 1
-			while x2 < sx and (marks[y * sx + x2] == v or (inside == edge and marks[y * sx + x2] > 0 and v > 0)):
-				x2 += 1
-			if v > 0:
-				var key := Vector3i(x, x2, v)
-				var box: Array = open.get(key, [])
-				if box.is_empty():
-					box = [Rect2(x + from.x - 1, y + from.y - 1, x2 - x, 1), inside if v == 1 else edge]
-					out.append(box)
-				else:
-					box[0].size.y += 1
-				here[key] = box
-			x = x2
-		open = here
-	for box: Array in out:
-		box[0] = Rect2(box[0].position / Vector2(w, h), box[0].size / Vector2(w, h)).intersection(Rect2(0, 0, 1, 1))
-	return out
 
 
 # How light the places of a grid over a part of the page are
@@ -512,8 +399,10 @@ static func _inside_picture(img: Image, r: Rect2) -> Array:
 	var whole := Rect2i(Rect2(r.position * Vector2(img.get_size()), r.size * Vector2(img.get_size()))).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
 	if whole.size.x < 6 or whole.size.y < 6:
 		return []
-	var known := judge(img.get_region(whole), null)
+	var known := judge(img.get_region(whole), null, r.get_area() > 0.55)
 	var all := [[r, known["gain"]]] if known.has("gain") else []
+	if known.has("light"):
+		all = [lit(known["light"], Transform2D(Vector2(r.size.x, 0), Vector2(0, -r.size.y), Vector2(r.position.x, r.end.y)), r)]
 	if not known["photo"]:
 		return all
 	if known.get("whole", false):
@@ -552,7 +441,19 @@ static func _inside_picture(img: Image, r: Rect2) -> Array:
 ## Looks at a picture: is it a photo, which parts of it are one, is it paper with something drawn on it?
 ## {"photo": bool, "whole": all of it, "marks": M_... for each cell, "w", "h": how many, "size": the same, exactly,
 ## "gain": how much brighter the paper should be}. black: the picture as a black shape on white, if it has clear parts
-static func judge(img: Image, black: Image) -> Dictionary:
+## sheet: it fills most of the page, like a scan
+static func judge(img: Image, black: Image, sheet := false) -> Dictionary:
+	var lit := {}
+	var out := _judge(img, black, lit, sheet)
+	if lit.has("light"):
+		out.erase("gain")
+		if out.get("whole", false):
+			out = {"photo": false}
+		out["light"] = lit["light"]
+	return out
+
+
+static func _judge(img: Image, black: Image, lit: Dictionary, sheet := false) -> Dictionary:
 	const C := 4    # the picture is judged in cells of this many points
 	var part := img
 	var shrink := minf(1.0, 160.0 / maxf(part.get_width(), part.get_height()))
@@ -573,7 +474,7 @@ static func judge(img: Image, black: Image) -> Dictionary:
 			if holes > clear.size() * 0.5:
 				return {"photo": false}
 			# It may still have a photo in it, like a picture of a website.
-			var in_it := judge(part, null)
+			var in_it := _judge(part, null, {})
 			in_it.erase("gain")
 			return in_it if not in_it.get("whole", false) else {"photo": false}
 	part.resize(less.x, less.y, Image.INTERPOLATE_NEAREST)
@@ -582,6 +483,10 @@ static func judge(img: Image, black: Image) -> Dictionary:
 	var w := part.get_width()
 	var h := part.get_height()
 	var n := w * h
+	var light_on := _paper(d, w, h, sheet) if black == null and n > 4000 else {}
+	if not light_on.is_empty():
+		_flatten(d, w, h, light_on)
+		lit["light"] = light_on
 	var lum := PackedByteArray()
 	lum.resize(n)
 	var spread := PackedByteArray()
@@ -883,6 +788,242 @@ static func _judge_shape(d: PackedByteArray, clear: PackedByteArray, w: int, h: 
 	if soft > pairs * 0.58 and flat < pairs * 0.53 and many >= 6 and strong > solid * 0.08:
 		return true
 	return (best < solid * 0.45 or tone < 115) and many > 4 and flat < pairs * 0.8 and soft > pairs * 0.5
+
+
+# A sheet of paper under uneven light: how light and what color it is in each part of the picture.
+# {} if it isn't paper, or if the light is the same all over. d: its points, three bytes each
+static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionary:
+	var bw := clampi(w / 8, 6, 20)
+	var bh := clampi(h / 8, 6, 20)
+	var n := bw * bh
+	var tone := PackedVector3Array()
+	tone.resize(n)
+	var sure := PackedFloat32Array()
+	sure.resize(n)
+	var good := 0
+	for by in bh:
+		for bx in bw:
+			var bins := PackedInt32Array()
+			bins.resize(34)
+			var x0 := bx * w / bw
+			var x1 := (bx + 1) * w / bw
+			var y0 := by * h / bh
+			var y1 := (by + 1) * h / bh
+			var most := 0
+			for y in range(y0, y1):
+				for x in range(x0, x1):
+					var i := (y * w + x) * 3
+					var l := (d[i] * 54 + d[i + 1] * 183 + d[i + 2] * 19) >> 11
+					bins[l] += 1
+			# The paper is the most common of the light tones.
+			var count := (x1 - x0) * (y1 - y0)
+			var top := 31
+			var seen := 0
+			while top > 0:
+				seen += bins[top]
+				if seen > count * 0.05:
+					break
+				top -= 1
+			var best := top
+			for l in range(maxi(0, int(top * 0.7)), top + 1):
+				var c := bins[l] + bins[l + 1] + (bins[l - 1] if l > 0 else 0)
+				if c > most:
+					most = c
+					best = l
+			var sum := Vector3.ZERO
+			var many := 0
+			for y in range(y0, y1):
+				for x in range(x0, x1):
+					var i := (y * w + x) * 3
+					var l := (d[i] * 54 + d[i + 1] * 183 + d[i + 2] * 19) >> 11
+					if absi(l - best) < 2:
+						sum += Vector3(d[i], d[i + 1], d[i + 2])
+						many += 1
+			var k := by * bw + bx
+			tone[k] = sum / maxf(1.0, many) / 255.0
+			sure[k] = float(many) / count
+			good += 1 if sure[k] > 0.42 else 0
+	if good < n * 0.88:
+		return {}
+	# Boxes and pictures on the paper are not the paper: where a block differs from all around it, they decide.
+	var first := tone.duplicate()
+	for round in 3:
+		var before := tone.duplicate()
+		for y in bh:
+			for x in bw:
+				var near: Array[Vector3] = []
+				for q: Vector2i in [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1), Vector2i(-1, -1), Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1)]:
+					var u := x + q.x
+					var v := y + q.y
+					if u >= 0 and v >= 0 and u < bw and v < bh:
+						near.append(before[v * bw + u])
+				near.sort_custom(func(a: Vector3, b: Vector3) -> bool: return a.y < b.y)
+				var mid := near[near.size() / 2]
+				var here := before[y * bw + x]
+				var most := near[-1]
+				if x < 2 or y < 2 or x > bw - 3 or y > bh - 3:
+					# The fold of a book, the edge of a scan: dark all along the side
+					var along: Array[Vector3] = []
+					for q: int in [-2, -1, 0, 1, 2]:
+						var u := x if x < 2 or x > bw - 3 else x + q
+						var v := y + q if x < 2 or x > bw - 3 else y
+						if u >= 0 and v >= 0 and u < bw and v < bh:
+							along.append(first[v * bw + u])
+					along.sort_custom(func(a: Vector3, b: Vector3) -> bool: return a.y < b.y)
+					var side := along[along.size() / 2]
+					if side.y < mid.y * 0.8:
+						tone[y * bw + x] = side
+						continue
+				if here.y < mid.y * (0.86 if sure[y * bw + x] < 0.4 else 0.6) or here.y > most.y * 1.1 or _tint(here).distance_to(_tint(mid)) > 0.07:
+					tone[y * bw + x] = mid
+	var least := 2.0
+	var top_ := 0.0
+	var steps := 0
+	var pairs := 0
+	var tint := Vector3.ZERO
+	for y in bh:
+		for x in bw:
+			var c := tone[y * bw + x]
+			least = minf(least, c.y)
+			top_ = maxf(top_, c.y)
+			tint += _tint(c) / n
+			for o: float in [tone[y * bw + x + 1].y if x < bw - 1 else -1.0, tone[y * bw + x + bw].y if y < bh - 1 else -1.0]:
+				if o >= 0.0:
+					pairs += 1
+					steps += 1 if absf(log(maxf(0.02, o) / maxf(0.02, c.y))) > 0.42 else 0
+	var tints := 0.0
+	for c in first:
+		tints += _tint(c).distance_to(tint) / n
+	if least < 0.1 or tints > 0.1 or steps > pairs * 0.1 or maxf(tint.x, maxf(tint.y, tint.z)) - minf(tint.x, minf(tint.y, tint.z)) > 0.4:
+		return {}
+	if least > 0.93 or (least > 0.72 and top_ - least < 0.05) or (not sheet and (least > 0.7 or top_ > 0.98)):
+		return {}                    # even enough, see _brighter()
+	# Most of it has to be bare paper, with something thin on it.
+	var bare := 0
+	var ink := 0
+	var thick := 0
+	var tested := 0
+	var where := PackedInt32Array()
+	where.resize(n)
+	for y in range(1, h - 1, 2):
+		for x in range(1, w - 1):
+			var l := d[(y * w + x) * 3 + 1] / 255.0
+			var k := (y * bh / h) * bw + x * bw / w
+			var c := tone[k].y
+			tested += 1
+			if l > c * 0.86:
+				bare += 1
+			elif l < c * 0.72:
+				ink += 1
+				where[k] += 1
+				if d[(y * w + x - 1) * 3 + 1] / 255.0 < c * 0.72 and d[(y * w + x + 1) * 3 + 1] / 255.0 < c * 0.72 and d[((y - 1) * w + x) * 3 + 1] / 255.0 < c * 0.72 and d[((y + 1) * w + x) * 3 + 1] / 255.0 < c * 0.72:
+					thick += 1
+	var written := 0
+	for c in where:
+		if c > 1:
+			written += 1
+	if written < n * 0.1 or bare < tested * 0.6 or ink < tested * 0.004 or thick > ink * 0.25:
+		return {}
+	var gains := PackedColorArray()
+	for c in tone:
+		gains.append(Color(minf(6.0, 1.03 / maxf(0.05, c.x)), minf(6.0, 1.03 / maxf(0.05, c.y)), minf(6.0, 1.03 / maxf(0.05, c.z))))
+	return {"w": bw, "h": bh, "gains": gains}
+
+
+static func _tint(c: Vector3) -> Vector3:
+	return c / maxf(0.03, (c.x + c.y + c.z) / 3.0)
+
+
+## How much brighter a picture gets at a place (0 to 1 across it). light: what _paper() returned
+static func gain_at(light: Dictionary, p: Vector2) -> Color:
+	var bw: int = light["w"]
+	var bh: int = light["h"]
+	var g: PackedColorArray = light["gains"]
+	var q := Vector2(p.x * bw - 0.5, p.y * bh - 0.5)
+	var x := clampi(int(q.x), 0, bw - 2)
+	var y := clampi(int(q.y), 0, bh - 2)
+	var k := y * bw + x
+	# Towards the edges it goes on the way it did before.
+	return g[k].lerp(g[k + 1], q.x - x).lerp(g[k + bw].lerp(g[k + bw + 1], q.x - x), q.y - y).clamp(Color(0.9, 0.9, 0.9), Color(8, 8, 8))
+
+
+static func _flatten(d: PackedByteArray, w: int, h: int, light: Dictionary) -> void:
+	var step := 4
+	for y in range(0, h, step):
+		for x in range(0, w, step):
+			var g := gain_at(light, Vector2((x + 2.0) / w, (y + 2.0) / h))
+			var r := int(g.r * 256.0)
+			var gr := int(g.g * 256.0)
+			var b := int(g.b * 256.0)
+			for v in range(y, mini(h, y + step)):
+				for u in range(x, mini(w, x + step)):
+					var i := (v * w + u) * 3
+					d[i] = mini(255, d[i] * r >> 8)
+					d[i + 1] = mini(255, d[i + 1] * gr >> 8)
+					d[i + 2] = mini(255, d[i + 2] * b >> 8)
+
+
+## The same for a part of a page, as a grid to draw it with: [Rect2, LIT, columns, rows, how much brighter at each corner].
+## to: where the corners of the picture end up on the page
+static func lit(light: Dictionary, to: Transform2D, r: Rect2) -> Array:
+	var back := to.affine_inverse()
+	var c := maxi(light["w"], light["h"])
+	var g := PackedColorArray()
+	for y in c + 1:
+		for x in c + 1:
+			var q := back * (r.position + r.size * Vector2(x, y) / c)
+			g.append(gain_at(light, Vector2(q.x, 1.0 - q.y)))
+	return [r, LIT, c, g, 0.5, r, []]
+
+
+# Draws such a grid. on: which part of the page, page: where the whole page is, part: what the texture shows of it
+static func draw_lit(ci: CanvasItem, k: Array, tex: Texture2D, page: Rect2, part: Rect2) -> void:
+	var old: Array = k[6]
+	if old.is_empty() or old[0] != part:
+		k[6] = _lit_mesh(k, part)     # the same for every frame
+		old = k[6]
+	if old.size() > 1:
+		var at := Transform2D(Vector2(page.size.x, 0), Vector2(0, page.size.y), page.position)
+		RenderingServer.canvas_item_add_triangle_array(ci.get_canvas_item(), old[1], at * (old[2] as PackedVector2Array), old[3], old[2], PackedInt32Array(), PackedFloat32Array(), tex.get_rid())
+
+
+static func _lit_mesh(k: Array, part: Rect2) -> Array:
+	var r: Rect2 = k[5]
+	var on := (k[0] as Rect2).intersection(r).intersection(part)
+	if not on.has_area():
+		return [part]
+	var c: int = k[2]
+	var gains: PackedColorArray = k[3]
+	var xs := PackedFloat32Array([on.position.x])
+	var ys := PackedFloat32Array([on.position.y])
+	for i in range(1, c):
+		var x := r.position.x + r.size.x * i / c
+		var y := r.position.y + r.size.y * i / c
+		if x > on.position.x and x < on.end.x:
+			xs.append(x)
+		if y > on.position.y and y < on.end.y:
+			ys.append(y)
+	xs.append(on.end.x)
+	ys.append(on.end.y)
+	var uvs := PackedVector2Array()
+	var cols := PackedColorArray()
+	var idx := PackedInt32Array()
+	for y in ys:
+		for x in xs:
+			var q := ((Vector2(x, y) - r.position) / r.size * c).clamp(Vector2.ZERO, Vector2(c, c) * 0.9999)
+			var a := Vector2i(q)
+			var f := q - Vector2(a)
+			var i := a.y * (c + 1) + a.x
+			# Divided by 8 to stay clear of the marks above. How solid it is tells the shader.
+			var g := gains[i].lerp(gains[i + 1], f.x).lerp(gains[i + c + 1].lerp(gains[i + c + 2], f.x), f.y) / 8.0
+			cols.append(Color(g.r, g.g, g.b, k[4]))
+			uvs.append((Vector2(x, y) - part.position) / part.size)
+	var w := xs.size()
+	for y in ys.size() - 1:
+		for x in w - 1:
+			var i := y * w + x
+			idx.append_array(PackedInt32Array([i, i + 1, i + w, i + 1, i + w + 1, i + w]))
+	return [part, idx, uvs, cols]
 
 
 static func _white(out: PackedByteArray, lum: PackedByteArray) -> bool:

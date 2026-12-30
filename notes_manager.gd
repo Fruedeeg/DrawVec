@@ -26,6 +26,7 @@ const Tuning := preload("res://tuning.gd")
 const FileBox := preload("res://file_box.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
+const PictureLook := preload("res://picture_look.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
 const PREVIEW_W := 360
 const PREVIEW_H := 480
@@ -2829,9 +2830,7 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 
 # Cards are mostly smaller than the picture; without mipmaps thin lines would flicker and break.
 func _mipmapped(img: Image) -> ImageTexture:
-	if not img.has_mipmaps():
-		img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	return NoteImage.make_mipmapped_texture(img)
 
 
 func _evict_preview_cache_if_needed() -> void:
@@ -3408,6 +3407,15 @@ var _prompt_ok: Button
 var _search_timer: Timer
 var _preview_scroll := -1
 var _thumb_mat: ShaderMaterial
+var _dark_thumb_mat: ShaderMaterial
+var _thumb_part := 1.0             # how much of a preview shows, from its top
+## Previews look like the pages: dark when those are
+var dark_pages := false:
+	set(on):
+		if dark_pages != on:
+			dark_pages = on
+			if is_inside_tree():
+				get_tree().call_group("note_previews", "queue_redraw")
 var _all_menus: Array[PopupMenu] = []
 
 
@@ -3454,6 +3462,11 @@ func _build_ui() -> void:
 	# Rounded corners without a clipping layer per card.
 	sh.code = "shader_type canvas_item;\nuniform vec2 sz = vec2(180.0, 240.0);\nuniform float rad = 8.0;\nuniform float part = 1.0;\nvarying vec4 tone;\nvoid vertex() {\n\ttone = COLOR;\n}\nvoid fragment() {\n\tvec2 q = abs(UV * sz - sz * 0.5) - sz * 0.5 + rad;\n\tfloat d = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n\tCOLOR = texture(TEXTURE, UV * vec2(1.0, part)) * tone;\n\tCOLOR.a *= 1.0 - smoothstep(-0.8, 0.4, d);\n}\n"
 	_thumb_mat.shader = sh
+	# The same corners for previews of dark pages
+	_dark_thumb_mat = ShaderMaterial.new()
+	var dark := Shader.new()
+	dark.code = PictureLook.card_code()
+	_dark_thumb_mat.shader = dark
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 12)
@@ -4509,7 +4522,8 @@ func apply_ui_theme(pal: Dictionary, show_decorations: bool = true, force_apply:
 	_NoteCard._sb_shadow.shadow_offset = pal["shadow_offset"] if hard else Vector2(0, 3)
 	_NoteCard._sb_open_ring.border_color = accent
 	_NoteCard._sb_open_ring.set_corner_radius_all(mini(rad, maxi(10, int(pal.get("card_radius", 10)))) + 2)
-	_thumb_mat.set_shader_parameter("rad", float(mini(rad, maxi(10, int(pal.get("card_radius", 10))))))
+	for m: ShaderMaterial in [_thumb_mat, _dark_thumb_mat]:
+		m.set_shader_parameter("rad", float(mini(rad, maxi(10, int(pal.get("card_radius", 10))))))
 	frame.call(_FolderCard._sb_normal, card_bg, border, bw, rad)
 	frame.call(_FolderCard._sb_selected, sel_bg, accent, maxi(2, bw), rad)
 	frame.call(_FolderCard._sb_drop, hover, accent, 2, rad)
@@ -5057,6 +5071,10 @@ func _update_grid_columns() -> void:
 				nc.apply_card_width(card_w)
 	var ts := _NoteCard.thumb_size(card_w, layout)
 	_thumb_mat.set_shader_parameter("sz", ts)
+	_dark_thumb_mat.set_shader_parameter("card", ts)
+	_thumb_part = clampf(ts.y / ts.x * float(PREVIEW_W) / float(PREVIEW_H), 0.1, 1.0)
+	if is_inside_tree():
+		get_tree().call_group("note_previews", "queue_redraw")
 	# Lower ones show only the top of the page.
 	_thumb_mat.set_shader_parameter("part", clampf(ts.y / ts.x * float(PREVIEW_W) / float(PREVIEW_H), 0.1, 1.0))
 	_on_grid_scrolled()
@@ -6527,6 +6545,7 @@ class _NoteCard:
 	var wants_preview := false
 	var _layout := "large"
 	var _thumb: TextureRect
+	var _dark: Control
 	var _holder: Panel
 	var _check: PanelContainer
 	var _pin: PanelContainer
@@ -6569,6 +6588,14 @@ class _NoteCard:
 		_thumb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 		_thumb.texture = manager._get_preview_placeholder()
 		_holder.add_child(_thumb)
+		_dark = Control.new()
+		_dark.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_dark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_dark.material = manager._dark_thumb_mat
+		_dark.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+		_dark.draw.connect(_draw_dark)
+		_dark.add_to_group("note_previews")
+		_thumb.add_child(_dark)
 		_ring = Panel.new()
 		_ring.add_theme_stylebox_override("panel", _sb_open_ring)
 		_ring.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -6661,9 +6688,20 @@ class _NoteCard:
 		custom_minimum_size = Vector2(card_w, 0)
 		_holder.custom_minimum_size = ts
 
+	func _draw_dark() -> void:
+		var tex := _thumb.texture
+		var list: Variant = null
+		if manager.dark_pages and tex != null and tex != manager._get_preview_placeholder():
+			list = PictureLook.of(tex, _dark.queue_redraw)
+		var on: bool = list is Array and not list.is_empty()
+		_thumb.self_modulate.a = 0.0 if on else 1.0
+		if on:
+			PictureLook.draw_card(_dark, tex, list, manager._thumb_part)
+
 	func set_preview_texture(tex: Texture2D) -> void:
 		var was := _thumb.texture
 		_thumb.texture = tex
+		_dark.queue_redraw()
 		if was == manager._get_preview_placeholder() and tex != was:
 			manager.Motion.fade_in(_thumb, manager.Motion.NORMAL, 0.0)
 

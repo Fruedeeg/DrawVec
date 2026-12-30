@@ -1,6 +1,8 @@
 class_name NoteImage
 extends RefCounted
 
+const PictureLook := preload("res://picture_look.gd")
+
 var texture: Texture2D
 var rect: Rect2                     # World coordinates
 var rotation: float = 0.0           # Angle in radians
@@ -16,7 +18,8 @@ var group_id: String = ""
 var layer_id: String = ""
 # How a dark page shows it. Stickers keep their colors: a face turned inside out is no fun.
 # Bare lines and arrows are ink, and turn light like ink does.
-enum Look { AS_SET, KEEP, LIKE_INK }
+# LIKE_PAGE: turned dark like a PDF page, because somebody asked for it.
+enum Look { AS_SET, KEEP, LIKE_INK, LIKE_PAGE }
 var dark_look := Look.AS_SET
 var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
@@ -46,7 +49,11 @@ static func make_mipmapped_texture(img: Image) -> ImageTexture:
 		return null
 	if not img.is_compressed() and not img.has_mipmaps():
 		img.generate_mipmaps()
-	return ImageTexture.create_from_image(img)
+	var tex := ImageTexture.create_from_image(img)
+	var small: Image = PictureLook.small_of(img)
+	if small != null:
+		tex.set_meta("small", small)     # to find out how it should look on a dark page
+	return tex
 
 
 static func create_from_image(img: Image, world_center: Vector2, max_world_size: float = 350.0) -> NoteImage:
@@ -256,7 +263,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.layer_id = str(d.get("ly", ""))
 	item.crop = read_crop(d)
 	item.snap = read_snap(d)
-	item.dark_look = clampi(int(d.get("look", 0)), 0, 2) as Look
+	item.dark_look = clampi(int(d.get("look", 0)), 0, 3) as Look
 
 	# 1. Load by file reference
 	if item.rel_path != "":

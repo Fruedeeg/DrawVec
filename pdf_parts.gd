@@ -40,7 +40,7 @@ static var _count := 0
 ## What is known about a page. {}: nothing special. null: this file can't be taken apart.
 ## Else "black", "white": pages of the copy, "at": the part of the page with photos on it, from 0 to 1,
 ## "grid": red: photo or not, green: white of it belongs to the page, blue: something small on top of a photo,
-## "clean": [[Rect2, Color]] for the paper of scans. For worker threads.
+## "there": how much of each cell is photo, without what lies on it, "clean": [[Rect2, Color]] for the paper of scans. For worker threads.
 static func of(path: String, page: int) -> Variant:
 	_lock.lock()
 	var doc: Doc = _docs.get(path)
@@ -89,12 +89,13 @@ static func tidy(mine := false) -> void:
 
 ## The photo layer for a picture of a page (or of a part of it): {"img": four pictures in one: the page, the page with
 ## black photos, with white photos, and the grid. "at": the part of the page it covers}. Empty when there is none.
-## draw: gets the file and the number of a page in it, and draws it exactly like img.
+## draw: gets the file, the number of a page in it and a part of img in pixels. It draws that part, or all of it, exactly
+## like img.
 static func layers(path: String, page: int, img: Image, draw: Callable, part := Rect2(0, 0, 1, 1)) -> Dictionary:
 	if img == null or img.is_empty() or img.is_compressed():
 		return {}
 	for k: Array in (PdfLook.kept(path, page) if PdfLook.kept(path, page) != null else []):
-		if k[1] == PdfLook.WHOLE:
+		if k[1] == PdfLook.WHOLE and k[0] == Rect2(0, 0, 1, 1):
 			return {}    # stays as it is anyway
 	var entry: Variant = of(path, page)
 	if entry == null or not entry.has("black"):
@@ -111,11 +112,11 @@ static func layers(path: String, page: int, img: Image, draw: Callable, part := 
 	var twins: Array[Image] = []
 	for k: String in ["black", "white"]:
 		_lock.lock()    # the copy may be growing
-		var t: Image = draw.call(copy_of(path), int(entry[k]))
+		var t: Image = draw.call(copy_of(path), int(entry[k]), Rect2i(a, s))
 		_lock.unlock()
 		if t == null or t.is_empty():
 			return {}
-		if t.get_size() != img.get_size():
+		if t.get_size() != img.get_size() and t.get_size() != s:
 			t.resize(img.get_width(), img.get_height(), Image.INTERPOLATE_BILINEAR)
 		t.convert(Image.FORMAT_RGBA8)
 		twins.append(t)
@@ -126,8 +127,8 @@ static func layers(path: String, page: int, img: Image, draw: Callable, part := 
 	var out := Image.create_empty(s.x * 2, s.y * 2, false, Image.FORMAT_RGBA8)
 	var r := Rect2i(a, s)
 	out.blit_rect(from, r, Vector2i.ZERO)
-	out.blit_rect(twins[0], r, Vector2i(s.x, 0))
-	out.blit_rect(twins[1], r, Vector2i(0, s.y))
+	out.blit_rect(twins[0], r if twins[0].get_size() != s else Rect2i(Vector2i.ZERO, s), Vector2i(s.x, 0))
+	out.blit_rect(twins[1], r if twins[1].get_size() != s else Rect2i(Vector2i.ZERO, s), Vector2i(0, s.y))
 	# The part of the grid that is needed, as large as the rest
 	var grid: Image = entry["grid"]
 	var all: Rect2 = entry["at"]
@@ -163,10 +164,14 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 	for p: Array in pics:
 		if not doc.pics.has(p[0]) and not fresh.has(p[0]):
 			fresh.append(p[0])
+	var wide := {}
+	for p: Array in pics:
+		if ((p[1] as Transform2D) * Rect2(0, 0, 1, 1)).intersection(p[2]).get_area() > 0.55:
+			wide[p[0]] = true
 	while not fresh.is_empty():
 		var some := fresh.slice(0, 10)
 		fresh = fresh.slice(10)
-		if not _judge(path, some, doc):
+		if not _judge(path, some, doc, wide):
 			return null
 	var clean := []
 	var shown: Array = []
@@ -176,10 +181,12 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 		var r := ((p[1] as Transform2D) * Rect2(0, 0, 1, 1)).intersection(p[2])
 		if not r.has_area():
 			continue
+		if known.has("light"):
+			clean.append(PdfLook.lit(known["light"], p[1], r))
 		if known["photo"]:
 			shown.append(p)
 			at = r if not at.has_area() else at.merge(r)
-		elif known.has("gain") and r.size.x > 0.02 and r.size.y > 0.015:
+		elif not known.has("light") and known.has("gain") and r.size.x > 0.02 and r.size.y > 0.015:
 			clean.append([r, known["gain"]])
 	if shown.is_empty():
 		return {"clean": clean} if not clean.is_empty() else {}
@@ -298,7 +305,7 @@ static func _new(doc: Doc) -> int:
 
 
 # Lays pictures out on a page of their own, each one twice: as it is, and black to see where it is transparent.
-static func _judge(path: String, ids: Array[int], doc: Doc) -> bool:
+static func _judge(path: String, ids: Array[int], doc: Doc, wide: Dictionary) -> bool:
 	const CELL := SIDE / 3.0 + 4.0
 	var spots := {}
 	var ok: Variant = PdfLinks.with_file(path, func(b: Dictionary) -> bool:
@@ -340,7 +347,7 @@ static func _judge(path: String, ids: Array[int], doc: Doc) -> bool:
 		var black: Image = null
 		if spots[ids[i]][1]:
 			black = img.get_region(Rect2i(r.position + Vector2i(roundi(CELL * s.x), 0), r.size))
-		doc.pics[ids[i]] = PdfLook.judge(img.get_region(r), black)
+		doc.pics[ids[i]] = PdfLook.judge(img.get_region(r), black, wide.has(ids[i]))
 	return true
 
 
@@ -483,6 +490,7 @@ static func _grid(doc: Doc, shown: Array, at: Rect2, size: Vector2, entry: Dicti
 		any = any or much[i] > 6
 	if not any:
 		return null
+	var there := much.duplicate()
 	var out := PackedByteArray()
 	out.resize(w * h * 3)
 	for i in w * h:
@@ -510,24 +518,33 @@ static func _grid(doc: Doc, shown: Array, at: Rect2, size: Vector2, entry: Dicti
 				out[i * 3 + 1] = [0, 0, 128, 255][m]
 				if m != PdfLook.M_PHOTO:
 					much[i] = 0
+				if m == PdfLook.M_PAGE:
+					there[i] = 0
 	# Gaps in a photo that are not wide get closed: that is what lies on top of it.
-	var closed := much.duplicate()
-	for round in 2:
-		for way: int in [1, w]:
-			var before := closed.duplicate()
-			for y in h:
-				for x in w:
-					var i := y * w + x
-					var v := before[i]
-					var place := x if way == 1 else y
-					var end := w if way == 1 else h
-					for k in range(1, 3):
-						var lo := before[i - way * k] if place >= k else 0
-						var hi := before[i + way * k] if place + k < end else 0
-						v = maxi(v, maxi(lo, hi)) if round == 0 else mini(v, mini(lo, hi))
-					closed[i] = v
+	var closed := much
+	if w > 4 and h > 4:
+		for round in 2:
+			for way: int in [1, w]:
+				var before := closed
+				closed = before.duplicate()
+				var rows := h if way == 1 else w
+				var end := w if way == 1 else h
+				var next := w if way == 1 else 1
+				for n in rows:
+					var i := n * next
+					for k in end:
+						var v := before[i]
+						# Nothing gets more than all of it, or less than nothing.
+						if v != (255 if round == 0 else 0):
+							var a := before[i - way] if k > 0 else 0
+							var b := before[i - way * 2] if k > 1 else 0
+							var c := before[i + way] if k < end - 1 else 0
+							var d := before[i + way * 2] if k < end - 2 else 0
+							closed[i] = maxi(maxi(v, a), maxi(b, maxi(c, d))) if round == 0 else mini(mini(v, a), mini(b, mini(c, d)))
+						i += way
 	for i in w * h:
 		out[i * 3 + 2] = clampi((closed[i] - much[i]) * 3, 0, 255) if closed[i] > 150 and much[i] < 235 else 0
+	entry["there"] = Image.create_from_data(w, h, false, Image.FORMAT_L8, there)
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGB8, out)
 
 
