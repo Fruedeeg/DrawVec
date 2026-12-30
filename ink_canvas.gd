@@ -14,6 +14,8 @@ const TextPick := preload("res://text_pick.gd")
 const Sure := preload("res://sure.gd")
 const CropView := preload("res://crop_view.gd")
 const PictureLook := preload("res://picture_look.gd")
+const KeptMask := preload("res://kept_mask.gd")
+const DarkPages := preload("res://dark_pages.gd")
 var ink_viewport: SubViewport
 var ink_shown: TextureRect
 var ink_layer: Node2D
@@ -64,7 +66,8 @@ signal layer_blocked(reason: String)
 ## What pictures do on a dark page. 0: stay, 1: drawings turn dark, 2: all of them do
 @export var dark_pictures := 1
 @export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
-var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15}
+var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15, "tint": "gray"}
+var _look_sent := 0
 @export var brush_size := 2.5:
 	set(v):
 		if is_equal_approx(brush_size, v):
@@ -562,7 +565,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "lock_pdf", "label": "Lock PDF", "icon": "lock", "scopes": ["pdf"]},
 	{"id": "lock_img", "label": "Lock Images", "icon": "lock", "scopes": ["image"]},
 	{"id": "crop", "label": "Crop", "icon": "crop", "scopes": ["image"]},
-	{"id": "look", "label": "Dark or Original Colors", "icon": "moon", "scopes": ["image"]},
+	{"id": "look", "label": "Dark or Original Colors", "icon": "moon", "scopes": ["pdf", "image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -1327,11 +1330,18 @@ void fragment() {
 		float lum = dot(mixed, vec3(0.299, 0.587, 0.114));
 		vec3 hl_rgb = mix(mixed, vec3(1.0), clamp((0.35 - lum) * 0.65, 0.0, 0.35));
 		COLOR = vec4(hl_rgb, clamp(max_op * 0.58, 0.0, 0.62));
+		float kept = kept_on > 0.5 ? smoothstep(0.35, 0.65, texture(kept_mask, UV).r) : 0.0;
+		if (kept > 0.0) {
+			// On a photo it lies like a real marker, so it needs what is below.
+			vec3 page = texture(page_below, UV).rgb;
+			COLOR = vec4(mix(mix(page, COLOR.rgb, COLOR.a), page * mix(vec3(1.0), mixed, max_op), kept), 1.0);
+		}
 	}"""
-		)
+		).replace("void fragment() {", "uniform float kept_on = 0.0;\nuniform sampler2D kept_mask : filter_linear, repeat_disable;\nuniform sampler2D page_below : filter_linear, repeat_disable;\nvoid fragment() {")
 	_hl_dark_mat = ShaderMaterial.new()
 	_hl_dark_mat.shader = _shared_km_dark_shader
 	_hl_dark_mat.set_shader_parameter("mixbox_lut", _shared_mixbox_lut)
+	_hl_dark_mat.set_shader_parameter("page_below", viewport.get_texture())
 	_hl_dark_mat.set_shader_parameter("fast_blend", 1.0 if low_end_shaders else 0.0)
 
 	_hl_mat = ShaderMaterial.new()
@@ -1424,7 +1434,7 @@ void fragment() {
 	}
 	if (_ss_sample.a > 0.0005) _ss_sample.rgb = pigment_color(_ss_sample.rgb / _ss_sample.a) * _ss_sample.a;
 """
-	const INK_UNIFORMS := "uniform float ss_factor = 1.0;\nuniform float glazed = 0.0;\nuniform float live_mode = 0.0;\nuniform vec4 moved = vec4(1.0, 1.0, 0.0, 0.0);\nuniform float far_on = 0.0;\nuniform vec4 far_at = vec4(1.0, 1.0, 0.0, 0.0);\nuniform sampler2D far_ink : filter_linear, repeat_disable;\nuniform sampler2D far_clear : filter_linear, repeat_disable;\nuniform sampler2D glazes : filter_linear, repeat_disable;\nuniform sampler2D live_ink : filter_linear, repeat_disable;\n" + Paint.Pigment.CODE
+	const INK_UNIFORMS := "uniform float ss_factor = 1.0;\nuniform float glazed = 0.0;\nuniform float live_mode = 0.0;\nuniform vec4 moved = vec4(1.0, 1.0, 0.0, 0.0);\nuniform float far_on = 0.0;\nuniform vec4 far_at = vec4(1.0, 1.0, 0.0, 0.0);\nuniform sampler2D far_ink : filter_linear, repeat_disable;\nuniform sampler2D far_clear : filter_linear, repeat_disable;\nuniform sampler2D glazes : filter_linear, repeat_disable;\nuniform sampler2D live_ink : filter_linear, repeat_disable;\nuniform float kept_on = 0.0;\nuniform sampler2D kept_mask : filter_linear, repeat_disable;\n" + Paint.Pigment.CODE
 	var ss_body := SS_RESOLVE_BODY_GLSL
 	if _shared_ink_light_shader == null:
 		_shared_ink_light_shader = Shader.new()
@@ -1439,6 +1449,8 @@ void fragment() {
 	} else {
 		vec3 straight = clamp(tex.rgb / tex.a, 0.0, 1.0);
 		vec3 adapted = _dark_adapt_rgb(straight);
+		// On a photo ink keeps its color, see kept_mask.gd.
+		if (kept_on > 0.5) adapted = mix(adapted, straight, smoothstep(0.35, 0.65, texture(kept_mask, UV).r));
 		COLOR = vec4(adapted * tex.a, tex.a);
 	}
 }
@@ -2484,6 +2496,8 @@ func set_dark_mode(enabled: bool) -> void:
 	if dark_mode == enabled:
 		return
 	dark_mode = enabled
+	if not enabled:
+		_dark_pages.clear()
 	for s: Stroke in strokes:
 		if s.has_own_colors() and not s.is_glaze():
 			_mark_stroke_chunk_dirty(s)
@@ -2516,12 +2530,30 @@ func set_pdf_look(what: String, val: Variant) -> void:
 	_refresh()
 
 
+# The colors a dark page can have: how light (0: as light as set), then two numbers for the color
+func _page_tint() -> Color:
+	match str(pdf_look["tint"]):
+		"warm": return Color(0, 0.003, 0.013)
+		"blue": return Color(0, -0.003, -0.018)
+		"note":
+			var p := dark_adapt_color(paper_color) if paper_color.get_luminance() > 0.45 else paper_color
+			var v := PdfLook.oklab(p)
+			return Color(maxf(0.01, v.x), v.y, v.z)
+	return Color(0, 0, 0)
+
+
 func _send_pdf_look() -> void:
 	if _pdf_light_mat == null or _pdf_dark_mat == null:
 		return
-	for m: ShaderMaterial in [_pdf_dark_mat, _dark_img_mat]:
+	var look := pdf_look.duplicate()
+	look["tint"] = _page_tint()
+	var now := hash([look, dark_pdf_contrast])
+	if now != _look_sent:
+		_look_sent = now
+		_dark_pages.forget()
+	for m: ShaderMaterial in [_pdf_dark_mat, _dark_img_mat, notes_manager._dark_thumb_mat if notes_manager != null else null]:
 		if m != null:
-			PdfLook.dress(m, pdf_look, dark_pdf_contrast)
+			PdfLook.dress(m, look, dark_pdf_contrast)
 	_pdf_light_mat.set_shader_parameter("ink", float(pdf_look["ink"]))
 
 
@@ -2598,12 +2630,15 @@ func _queue_base_layers_redraw() -> void:
 			_bg_hl_had_content = not _bg_hl_strokes.is_empty()
 	if pdf_layer != null:
 		pdf_layer.queue_redraw()
+		_kept_mask.soon()
 	margins.queue_redraw()
 	if layer != null:
 		layer.queue_redraw()
 
 
 func _update_grid_shader() -> void:
+	if str(pdf_look["tint"]) == "note":
+		_send_pdf_look()
 	if _grid_mat == null:
 		return
 	var step := maxf(4.0, grid_spacing)
@@ -2860,9 +2895,11 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 	else:
 		_clip_to(live_ink_shown, Rect2())
 	# Selected ink keeps its mixed colors while it moves, so it is held as pigment too.
-	_live_stored = need_sel or _live_mode > 0
+	# The same goes for a page with photos in the dark, where the ink shader decides about the colors.
+	var as_ink := need_sel or dark_mode and _kept_mask.on and _live_mode == 0
+	_live_stored = as_ink or _live_mode > 0
 	if _live_mode == 0:
-		live_ink_layer.material = Paint.stored_material(false, dark_mode) if need_sel else (Paint.material() if live != null and live.has_grit() else null)
+		live_ink_layer.material = Paint.stored_material(false, dark_mode) if as_ink else (Paint.material() if live != null and live.has_grit() else null)
 	if need_sel:
 		_sel_live_aa_ink_node.material = Paint.stored_material(false, dark_mode)
 		if _sel_turns.size() > 1:
@@ -2872,7 +2909,7 @@ func _sync_live_ink_viewport(redraw_live: bool = true) -> void:
 			_sel_glaze_viewport.size_2d_override = live_ink_viewport.size_2d_override
 			_sel_glaze_viewport.msaa_2d = live_ink_viewport.msaa_2d
 			_sel_glaze_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
-	live_ink_shown.material = (_sel_dark_mat if dark_mode else _sel_light_mat) if need_sel else _live_ink_mat
+	live_ink_shown.material = (_sel_dark_mat if dark_mode else _sel_light_mat) if as_ink else _live_ink_mat
 	if _sel_live_aa_ink_node != null:
 		_sel_live_aa_ink_node.visible = need_sel
 	live_ink_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
@@ -3030,6 +3067,8 @@ func _remove_stroke_from_batches(s: Stroke) -> int:
 # shaders) that would be composited again for every frame, even if only the cursor or the
 # pen tip moved. Once the page has been still for a moment they are baked into one image.
 var _flat_vp: SubViewport = null
+var _dark_pages := DarkPages.new(self)
+var _kept_mask := KeptMask.new(self)
 var _flat_shown: TextureRect = null
 var _flat_parts: Array[Control] = []
 var _flat_timer: Timer = null
@@ -5189,6 +5228,7 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 
 
 func unload_hires_pdf_textures() -> void:
+	_dark_pages.clear()
 	_cancel_async_asset_tasks(false)
 	for item in images:
 		if not item.is_pdf_page:
@@ -5212,6 +5252,7 @@ func set_tab_hibernated(hibernated: bool) -> void:
 	if hibernated and _flat_vp != null:
 		_flat_vp.size = Vector2i(2, 2)
 	if hibernated:
+		_dark_pages.clear()
 		set_background_throttled(true)
 		if unload_inactive_tab_pdfs:
 			unload_hires_pdf_textures()
@@ -9986,7 +10027,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 			"fill": ok = _has_fillable_strokes_selected()
 			"add_outline": ok = app_mode != "art" and has_outline_addable_selection()
 			"crop": ok = selected_images.size() == 1 and selected_strokes.is_empty() and selected_texts.is_empty() and not selected_images[0].is_pdf_document_page()
-			"look": ok = dark_mode and selected_images.any(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())
+			"look": ok = dark_mode and not selected_images.is_empty()
 			"group": ok = selected_strokes.size() + selected_images.size() + selected_texts.size() > 1 or bool(_get_selection_group_state()["any_grouped"])
 		if not ok:
 			continue
@@ -9999,7 +10040,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 		if id == "group":
 			name_ = "Ungroup" if bool(_get_selection_group_state()["all_same_group"]) else "Group"
 		elif id == "look":
-			var dark := looks_dark(selected_images.filter(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())[0])
+			var dark := looks_dark(selected_images[0])
 			name_ = "Original Colors" if dark else "Dark Colors"
 			icon = "sun" if dark else "moon"
 		elif id == "add_more" and selection_add:
@@ -10087,13 +10128,24 @@ func make_bar(list: Array) -> PanelContainer:
 	return p
 
 
-## Pictures on a dark page: dark like the page, or with the colors they have
+## Pictures and PDFs on a dark page: dark like the page, or with the colors they have. A PDF changes as a whole.
 func toggle_dark_look() -> void:
-	var pics := selected_images.filter(func(img: NoteImage) -> bool: return not img.is_pdf_document_page())
-	if pics.is_empty():
+	if selected_images.is_empty():
 		return
-	var to := NoteImage.Look.KEEP if looks_dark(pics[0]) else NoteImage.Look.LIKE_PAGE
-	var list: Array = pics.map(func(img: NoteImage) -> Array: return [img, img.dark_look, to])
+	var keep := looks_dark(selected_images[0])
+	var docs := {}
+	for img in selected_images:
+		if img.is_pdf_document_page():
+			docs[img.get_pdf_group_key()] = true
+	var list: Array = []
+	for img in images:
+		var pdf := img.is_pdf_document_page()
+		if docs.has(img.get_pdf_group_key()) if pdf else selected_images_map.has(img):
+			var to := NoteImage.Look.KEEP if keep else (NoteImage.Look.AS_SET if pdf else NoteImage.Look.LIKE_PAGE)
+			if img.dark_look != to:
+				list.append([img, img.dark_look, to])
+	if list.is_empty():
+		return
 	undo_stack.append({"type": "dark_look", "list": list})
 	redo_stack.clear()
 	_take_dark_look(list, 2)
@@ -10103,6 +10155,8 @@ func toggle_dark_look() -> void:
 func _take_dark_look(list: Array, which: int) -> void:
 	for k: Array in list:
 		(k[0] as NoteImage).dark_look = k[which]
+	pdf_layer.queue_redraw()
+	get_tree().call_group("follows_dark_page", "queue_redraw")
 	_refresh_pictures()
 
 
@@ -10791,6 +10845,19 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 # ---------------------------------------------------------------- Strokes
 
+# On a dark page the pens show the colors that ink has there. A photo or a page with its own colors shows ink the way it
+# is stored. So what is written there gets stored in the color of the pen, unless nobody could see it.
+func _ink_for(at: Vector2, c: Color) -> Color:
+	if not dark_mode or not _kept_mask.on:
+		return c
+	var below := _kept_mask.light_at(at)
+	if below < 0.0:
+		return c
+	var seen := dark_adapt_color(c)
+	var far := func(x: Color) -> float: return absf(x.get_luminance() - below)
+	return seen if far.call(seen) > 0.22 or far.call(seen) > far.call(c) else c
+
+
 func _begin_stroke(screen_p: Vector2) -> void:
 	if not _check_active_layer_drawable():
 		return
@@ -10819,7 +10886,7 @@ func _begin_stroke(screen_p: Vector2) -> void:
 	_live_len_px = 0.0
 	_tone = 0.0
 
-	live.color = _safe_color(highlighter_color_index) if live.is_highlighter else _safe_color(color_index)
+	live.color = _safe_color(highlighter_color_index) if live.is_highlighter else _ink_for(to_world(screen_p), _safe_color(color_index))
 	if not live.is_highlighter and ink_effect != PenDynamics.Ink.SOLID and ink_strength > 0.01:
 		live.tone_kind = Stroke.TONE_HUE if ink_effect == PenDynamics.Ink.RAINBOW else Stroke.TONE_BLEND
 		live.color2 = PenDynamics.second_color(live.color, ink_color2)
@@ -12624,7 +12691,7 @@ func _begin_line(screen_p: Vector2) -> void:
 		live.arrow_head_scale = arrow_head_scale
 		live.arrow_head_style = arrow_head_style & 7
 		live.shape_corner_radius = shape_corner_radius if (line_shape_mode == "rect" or line_shape_mode == "triangle") else 0.0
-		live.color = _safe_color(color_index)
+		live.color = _ink_for(line_start, _safe_color(color_index))
 		_apply_direct_shape_geometry(live, line_start, line_end, line_shape_mode, brush_size)
 
 
@@ -20498,16 +20565,15 @@ func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect
 			a = (a - Vector2.ONE * 2.0).max(Vector2.ZERO)
 			b = (b + Vector2.ONE * 2.0).min(ts)
 		if b.x > a.x and b.y > a.y:
-			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), k[1])
+			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), PdfLook.mark(k))
 	if photos and tex.has_meta("photos"):
 		var over: Array = tex.get_meta("photos")
 		var at: Rect2 = over[1]
 		var os: Vector2 = over[0].get_size()
-		ci.draw_texture_rect_region(over[0], Rect2(page.position + (at.position - part.position) / part.size * page.size, at.size / part.size * page.size), Rect2(Vector2.ZERO, os * 0.5), PdfLook.LAYERS)
+		ci.draw_texture_rect_region(over[0], Rect2(page.position + (at.position - part.position) / part.size * page.size, at.size / part.size * page.size), Rect2(Vector2.ZERO, os * 0.5), Color(PdfLook.LAYERS.r, PdfLook.glare_at(img.pdf_global_path, img.pdf_page_index, at), 0, 1))
 
 
-# Returns where it was drawn
-func _draw_pdf_tex_snapped(tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_scale: Vector2) -> Rect2:
+func _draw_pdf_tex_snapped(img: NoteImage, tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_scale: Vector2, part := Rect2(0, 0, 1, 1)) -> void:
 	var dst_pos := (world_rect.position - ro) * zoom
 	var dst_sz := world_rect.size * zoom
 	var phys_pos := dst_pos * phys_scale
@@ -20518,8 +20584,20 @@ func _draw_pdf_tex_snapped(tex: Texture2D, world_rect: Rect2, ro: Vector2, phys_
 		to = Rect2(phys_pos.round() / phys_scale, tex_sz / phys_scale)
 	elif not (panning or not active_touches.is_empty() or _pan_inertia_active or (Time.get_ticks_msec() - _last_nav_msec < 80)):
 		to.position = phys_pos.round() / phys_scale
-	pdf_layer.draw_texture_rect(tex, to, false)
-	return to
+	_draw_page(pdf_layer, img, tex, to, to.size.x * phys_scale.x, part)
+
+
+func _draw_page(ci: CanvasItem, img: NoteImage, tex: Texture2D, to: Rect2, wide: float, part := Rect2(0, 0, 1, 1)) -> void:
+	if dark_mode and img.dark_look == NoteImage.Look.KEEP:
+		ci.draw_texture_rect(tex, to, false, Color(PdfLook.KEEP.r, 0.4, 0, 1))
+		return
+	if dark_mode:
+		var done := _dark_pages.of(img, tex, part, wide)
+		if done != null:
+			ci.draw_texture_rect(done, to, false, PdfLook.READY)
+			return
+	ci.draw_texture_rect(tex, to, false, PdfLook.page(tex.get_width() / part.size.x) if dark_mode else Color.WHITE)
+	_draw_pdf_photos(ci, img, tex, to, part)
 
 
 func _draw_pdf_pages() -> void:
@@ -20548,13 +20626,16 @@ func _draw_pdf_pages() -> void:
 			if is_selected:
 				var img_xform := Transform2D(img.rotation, img.rect.get_center())
 				pdf_layer.draw_set_transform_matrix(world_xform * selection_transform * img_xform)
-				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
-				_draw_pdf_photos(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
+				_draw_page(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), img.rect.size.x * zoom * phys_scale.x)
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			elif is_zero_approx(img.rotation):
 				pdf_layer.draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
-				_draw_pdf_photos(pdf_layer, img, img.texture, _draw_pdf_tex_snapped(img.texture, img.rect, ro, phys_scale))
+				var sharp := Rect2()    # where the page is hidden below its sharp part
+				if img.pdf_tile_tex != null:
+					sharp = Rect2(img.rect.position + img.pdf_tile_uv_rect.position * img.rect.size, img.pdf_tile_uv_rect.size * img.rect.size)
+				if not sharp.grow(1.0 / zoom).encloses(view.intersection(img.rect)):
+					_draw_pdf_tex_snapped(img, img.texture, img.rect, ro, phys_scale)
 				if img.pdf_tile_tex != null and img.pdf_tile_uv_rect.size.x > 0.0 and img.pdf_tile_uv_rect.size.y > 0.0:
 					var uv_r := img.pdf_tile_uv_rect
 					var tile_world := Rect2(
@@ -20562,14 +20643,13 @@ func _draw_pdf_pages() -> void:
 						Vector2(uv_r.size.x * img.rect.size.x, uv_r.size.y * img.rect.size.y)
 					)
 					if view.intersects(tile_world):
-						_draw_pdf_photos(pdf_layer, img, img.pdf_tile_tex, _draw_pdf_tex_snapped(img.pdf_tile_tex, tile_world, ro, phys_scale), uv_r)
+						_draw_pdf_tex_snapped(img, img.pdf_tile_tex, tile_world, ro, phys_scale, uv_r)
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, 0.0, Vector2(zoom, zoom))
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 			else:
 				pdf_layer.draw_set_transform((img.rect.get_center() - ro) * zoom, img.rotation, Vector2(zoom, zoom))
-				pdf_layer.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
-				_draw_pdf_photos(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
+				_draw_page(pdf_layer, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), img.rect.size.x * zoom * phys_scale.x)
 				_draw_link_boxes(img)
 				pdf_layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
@@ -20589,7 +20669,8 @@ func _draw_link_boxes(img: NoteImage) -> void:
 		pdf_layer.draw_rect(Rect2((u.position - Vector2(0.5, 0.5)) * img.rect.size, u.size * img.rect.size), l[4], false, w)
 
 
-func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
+## How a picture gets dark, see PictureLook. Empty: not at all
+func picture_list(img: NoteImage) -> Array:
 	var how := img.dark_look
 	var list: Array = []
 	if dark_mode and how != NoteImage.Look.KEEP:
@@ -20600,15 +20681,24 @@ func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
 			list = known if known is Array else []
 			if list.is_empty() and (how == NoteImage.Look.LIKE_PAGE or dark_pictures > 1):
 				list = [[PictureLook.ALL, PictureLook.PAGE]]
+	elif dark_mode:
+		PictureLook.of(img.texture, _refresh_pictures)    # to know whether it is solid
+	return list
+
+
+func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
+	var list := picture_list(img)
 	if list.is_empty():
-		ci.draw_texture_rect(img.texture, rect, false)
+		# Stickers and drawings with clear parts stay the way they are, photos get a little calmer.
+		var photo := dark_mode and img.dark_look == NoteImage.Look.AS_SET and dark_pictures > 0 and PictureLook.is_solid(img.texture)
+		ci.draw_texture_rect(img.texture, rect, false, Color(PdfLook.KEEP.r, PictureLook.glare(img.texture), 0, 1) if photo else Color.WHITE)
 	else:
 		PictureLook.draw(ci, img.texture, rect, list)
 
 
 ## Is a picture or a page shown darker than it is?
 func looks_dark(img: NoteImage) -> bool:
-	if img.dark_look != NoteImage.Look.AS_SET:
+	if img.dark_look != NoteImage.Look.AS_SET or img.is_pdf_document_page():
 		return img.dark_look != NoteImage.Look.KEEP
 	var known: Variant = PictureLook.of(img.texture, _refresh_pictures) if img.texture != null else null
 	return dark_pictures == 2 or dark_pictures == 1 and known is Array and not known.is_empty()
@@ -20702,12 +20792,10 @@ func _draw_sel_live_pdf() -> void:
 		if not img.is_pdf_document_page():
 			continue
 		if is_zero_approx(img.rotation):
-			_sel_live_pdf_node.draw_texture_rect(img.texture, img.rect, false)
-			_draw_pdf_photos(_sel_live_pdf_node, img, img.texture, img.rect)
+			_draw_page(_sel_live_pdf_node, img, img.texture, img.rect, img.rect.size.x * _sel_live_zoom)
 		else:
 			_sel_live_pdf_node.draw_set_transform((img.rect.get_center() - _sel_live_ro) * _sel_live_zoom, img.rotation, Vector2(_sel_live_zoom, _sel_live_zoom))
-			_sel_live_pdf_node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
-			_draw_pdf_photos(_sel_live_pdf_node, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size))
+			_draw_page(_sel_live_pdf_node, img, img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), img.rect.size.x * _sel_live_zoom)
 			_sel_live_pdf_node.draw_set_transform(-_sel_live_ro * _sel_live_zoom, 0.0, Vector2(_sel_live_zoom, _sel_live_zoom))
 
 
@@ -22375,9 +22463,9 @@ func _update_selection_menu() -> void:
 		if btn_sel_crop != null:
 			btn_sel_crop.visible = active_items.has("crop") and selected_images.size() == 1 and non_pdf_count == 1
 		if btn_sel_look != null:
-			btn_sel_look.visible = active_items.has("look") and dark_mode and non_pdf_count > 0
+			btn_sel_look.visible = active_items.has("look") and dark_mode and not selected_images.is_empty()
 			if btn_sel_look.visible:
-				var dark := looks_dark(selected_images.filter(func(i: NoteImage) -> bool: return not i.is_pdf_document_page())[0])
+				var dark := looks_dark(selected_images[0])
 				UiIcons.apply_button_icon(btn_sel_look, "sun" if dark else "moon", 18.0)
 				btn_sel_look.tooltip_text = "Original Colors" if dark else "Dark Colors"
 		if btn_sel_lock_img != null:
@@ -26005,6 +26093,8 @@ uniform float glazed = 0.0;
 uniform float live_mode = 0.0;
 uniform float layer_opacity = 1.0;
 uniform float dark_on = 0.0;
+uniform float kept_on = 0.0;
+uniform sampler2D kept_mask : filter_linear, repeat_disable;
 uniform float clip_on = 0.0;
 uniform sampler2D glazes : filter_linear, repeat_disable;
 uniform sampler2D live_ink : filter_linear, repeat_disable;
@@ -26037,7 +26127,12 @@ uniform float has_under = 0.0;
 		if (_least < 0.999) _ls += vec4(pigment((_seen - _least) / (1.0 - _least)) * _part, _part);
 	}
 	if (_ls.a > 0.0005) _ls.rgb = pigment_color(_ls.rgb / _ls.a) * _ls.a;
-	if (dark_on > 0.5 && _ls.a > 0.0005) _ls.rgb = _l_dark_adapt(clamp(_ls.rgb / _ls.a, 0.0, 1.0)) * _ls.a;
+	if (dark_on > 0.5 && _ls.a > 0.0005) {
+		vec3 _own = clamp(_ls.rgb / _ls.a, 0.0, 1.0);
+		vec3 _turned = _l_dark_adapt(_own);
+		if (kept_on > 0.5) _turned = mix(_turned, _own, smoothstep(0.35, 0.65, texture(kept_mask, UV).r));
+		_ls.rgb = _turned * _ls.a;
+	}
 	if (has_under > 0.5) _ls += texture(under_tex, UV) * (1.0 - _ls.a);
 	float _clip_a = 1.0;
 	if (clip_on > 0.5) {

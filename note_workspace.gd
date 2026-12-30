@@ -1233,6 +1233,7 @@ func _get_default_settings() -> Dictionary:
 		"dark_pictures": 1,
 		"dark_pdf_contrast": 1.55,
 		"pdf_paper": 0.085,
+		"pdf_tint": "gray",
 		"pdf_text": 0.91,
 		"pdf_clean": true,
 		"pdf_colors": 1.0,
@@ -1462,7 +1463,7 @@ func _get_default_settings() -> Dictionary:
 			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
-			"text_v": 5,
+			"text_v": 6,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 		}
 	}
@@ -4758,10 +4759,10 @@ func _get_popup_toolbar_config() -> Dictionary:
 		var im: Variant = d["selection_scopes"].get("image") if d.get("selection_scopes") is Dictionary else null
 		if im is Array and not "crop" in im:
 			d["selection_scopes"]["image"] = im + ["crop"]
-	if d.has("selection") and int(d.get("text_v", 1)) < 5:
+	if d.has("selection") and int(d.get("text_v", 1)) < 6:
 		if d["selection"] is Array and not "look" in d["selection"]:
 			d["selection"] = (d["selection"] as Array) + ["look"]
-		for k: String in ["image"]:
+		for k: String in ["image", "pdf"]:
 			var some: Variant = d["selection_scopes"].get(k) if d.get("selection_scopes") is Dictionary else null
 			if some is Array and not "look" in some:
 				d["selection_scopes"][k] = some + ["look"]
@@ -4775,7 +4776,7 @@ func _get_popup_toolbar_config() -> Dictionary:
 	if d.get("touch") is Array and int(d.get("text_v", 1)) < 4 and str(d["touch"]) == str(["copy", "cut", "delete", "paste"]):
 		d["touch"] = InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 	var cfg := {
-		"text_v": 5,
+		"text_v": 6,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -9733,7 +9734,7 @@ func _apply_global_setting(key: String, val) -> void:
 				_sync_ios_status_bar()
 			"dark_pictures": c.set_dark_pictures(int(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
-			"pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
+			"pdf_tint", "pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -9858,6 +9859,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.set_dark_pdf_contrast(float(s.get("dark_pdf_contrast", 1.55)))
 	for k: Array in [["paper", 0.085], ["text", 0.91], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
 		c.set_pdf_look(k[0], float(s.get("pdf_" + str(k[0]), k[1])))
+	c.set_pdf_look("tint", str(s.get("pdf_tint", "gray")))
 	for k: String in ["photos", "clean"]:
 		c.set_pdf_look(k, bool(s.get("pdf_" + k, true)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))

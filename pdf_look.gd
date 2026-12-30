@@ -9,6 +9,10 @@ const WHOLE := Color(5, 5, 5, 1)         # the same for a photo up to its edges,
 const LAYERS := Color(6, 6, 6, 1)        # four pictures in one, see layers() in pdf_parts.gd
 const PANEL := Color(7, 7, 7, 1)         # a dark box with light text on it: already as it should be
 const PANEL_EDGE := Color(8, 0, 0, 1)    # the same where the page around it begins. Green and blue tell the color of the box
+const READY := Color(12, 12, 12, 1)       # a page that is dark already, see dark_pages.gd
+## How to draw a page. wide: how many points of the picture the whole page would have from left to right
+static func page(wide: float) -> Color:
+	return Color(10, clampf(wide * 0.0045, 1.6, 40.0), 0, 1)
 const BOX := Color(9, 9, 9, 1)           # a box of a strong light color, which gets quite dark to make text on it easy to read
 const LIT := Color(1.25, 1, 1, 1)        # paper under uneven light, see lit()
 const CUT := Color(3, 3, 3, 1)           # the same, but white around it turns dark with the page
@@ -21,6 +25,10 @@ const M_CUT := 2       # a photo with white next to it that belongs to the page
 const M_SHADOW := 3    # the same with a soft shadow
 
 static var _lock := Mutex.new()
+const LIGHT := Vector2i(40, 56)
+const VERSION := 1             # counts up when pages are looked at in another way
+static var _photos := {}                 # "path|page": see may_have_photos()
+static var _light := {}                  # "path|page": see light_at()
 static var _keep := {}                   # "path|page": [[Rect2 from 0 to 1 across the page, KEEP, CUT or how much brighter]]
 
 # Text on screens of computers comes with colored edges. They only blur it here, where pages get zoomed and turned dark.
@@ -86,6 +94,7 @@ const LAYER_BODY := """
 
 const SAMPLE_BODY := """
 	vec4 s;
+	float plain_ = 0.0;          // 1: no edge here
 	vec2 uv = UV;
 	if (_v_mod.r > 4.5 && _v_mod.r < 5.5) {
 		// Nothing from closer to the edge than this. The photo gets drawn a little too large to cover what is there.
@@ -97,13 +106,14 @@ const SAMPLE_BODY := """
 	} else {
 		if (foot <= 1.18) {
 			s = textureLod(TEXTURE, uv, 0.0);
-			if (min(s.r, min(s.g, s.b)) < 0.995) {
+			if (_v_mod.r < 11.0 && min(s.r, min(s.g, s.b)) < 0.995) {
 			vec2 px = vec2(1.0 / sz.x, 0.0);
 			vec3 l = textureLod(TEXTURE, uv - px, 0.0).rgb;
 			vec3 r = textureLod(TEXTURE, uv + px, 0.0).rgb;
 			vec3 third = vec3(1.0 / 3.0);
 			float g = dot(s.rgb, third);
 			float edge = smoothstep(0.02, 0.08, max(abs(dot(l, third) - g), abs(dot(r, third) - g)));
+			plain_ = 1.0 - edge;
 			if (edge > 0.0) {
 				// The color of the surroundings instead of the one the edge has.
 				vec3 near = (s.rgb + l + r + textureLod(TEXTURE, uv - px * 2.0, 0.0).rgb + textureLod(TEXTURE, uv + px * 2.0, 0.0).rgb) * 0.2;
@@ -134,6 +144,8 @@ uniform float colors = 1.0;
 uniform float low = 0.198747;     // how light the paper is to the eye (Oklab), and the text, see dress()
 uniform float high = 0.931151;
 uniform float photo_light = 0.9;
+uniform vec2 tint = vec2(0.0);    // the color of the paper (Oklab), see TINTS
+uniform vec3 sheet = vec3(0.085); // paper and tint together
 
 vec3 _to_lin(vec3 c) {
 	return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
@@ -143,7 +155,8 @@ vec3 _to_srgb(vec3 c) {
 	return mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), c));
 }
 
-vec3 _dark_color(vec3 c, float lines) {
+// lines: 0: a box behind text, 1: anything, 2: a thin line. plain: how sure it is that this is no edge of something
+vec3 _dark_tone(vec3 c, float lines, float plain) {
 	vec3 n = _to_lin(clamp(c, 0.0, 1.0));
 	vec3 lms = pow(max(vec3(
 		0.4122214708 * n.r + 0.5363325363 * n.g + 0.0514459929 * n.b,
@@ -158,15 +171,20 @@ vec3 _dark_color(vec3 c, float lines) {
 	float x = clamp((1.0 - l - 0.006) / 0.994, 0.0, 1.0);
 	// Gray in between is mostly the edge of a letter and may be bright. Light colors are boxes behind text and stay dark.
 	float strong = smoothstep(0.06, 0.10, chroma) * (1.0 - smoothstep(0.74, 0.83, l));
-	float box = smoothstep(0.01, 0.07, chroma) * smoothstep(0.55, 0.8, l) * (1.0 - strong);
-	float up = mix(low, high, pow(x, mix(1.04 / dark_pdf_contrast, 1.15, box)));
+	float thin = max(0.0, lines - 1.0);
+	float box = smoothstep(0.01, 0.07, chroma) * smoothstep(0.55, 0.8, l) * (1.0 - strong) * (1.0 - thin);
+	// Red and dark blue are fine as they are, a sky blue needs more light.
+	plain = mix(plain, smoothstep(0.64, 0.72, l), smoothstep(0.04, 0.10, chroma)) * (1.0 - smoothstep(0.75, 0.88, l));
+	float up = mix(low, high, pow(x, mix(mix(1.04, 0.80, plain) / dark_pdf_contrast, 1.15, box)));
 	// Light but strong colors, like a yellow box, would otherwise sink into the page.
 	up += 0.30 * chroma * pow(l, 6.0);
 	// Red, blue and orange text needs more light than its place in the middle gives it.
 	up += 0.30 * chroma * smoothstep(0.3, 0.5, l) * (1.0 - smoothstep(0.75, 0.88, l));
 	// Yellow and orange lines and markers must not end up as a dark brown.
-	up = max(up, low + 0.46 * lines * smoothstep(0.09, 0.16, chroma) * smoothstep(0.6, 0.7, l));
-	ab *= colors;
+	up = max(up, low + 0.46 * min(lines, 1.0) * smoothstep(0.09, 0.16, chroma) * smoothstep(0.6, 0.7, l));
+	// Thin lines in light blue or pink, as charts like them, would be hard to see.
+	up = mix(up, max(up, 0.63), thin * smoothstep(0.03, 0.07, chroma));
+	ab = ab * colors + tint * (1.0 - 0.6 * clamp((up - low) / (high - low), 0.0, 1.0));
 	vec3 q = vec3(
 		up + 0.3963377774 * ab.x + 0.2158037573 * ab.y,
 		up - 0.1055613458 * ab.x - 0.0638541728 * ab.y,
@@ -190,9 +208,18 @@ vec3 _dark_color(vec3 c, float lines) {
 	return _to_srgb(clamp(vec3(g) + (o - vec3(g)) * t, 0.0, 1.0));
 }
 
+vec3 _dark_color(vec3 c, float lines) {
+	return _dark_tone(c, lines, 0.0);
+}
+
 vec3 _dark_page(vec3 c) {
 	// Most of a page is nothing but paper.
-	return min(c.r, min(c.g, c.b)) > 0.995 ? vec3(paper) : _dark_color(c, 1.0);
+	return min(c.r, min(c.g, c.b)) > 0.995 ? sheet : _dark_color(c, 1.0);
+}
+
+// A photo. glare: how bright all of it is. The bright parts of a bright one would dazzle in the dark.
+vec3 _photo(vec3 c, float glare) {
+	return c * photo_light * (1.0 - 0.18 * clamp(glare, 0.0, 1.0) * smoothstep(0.5, 1.0, dot(c, vec3(0.2126, 0.7152, 0.0722))));
 }
 
 // Something that is dark already. It must not get darker than the page, or it would disappear.
@@ -213,14 +240,37 @@ vec3 _cut_out(vec3 s, vec3 o, float shadow) {
 """
 
 
+## The way the eye sees colors: how light, how much from green to red, how much from blue to yellow
+static func oklab(c: Color) -> Vector3:
+	var n := c.srgb_to_linear()
+	var l := pow(0.4122214708 * n.r + 0.5363325363 * n.g + 0.0514459929 * n.b, 1.0 / 3.0)
+	var m := pow(0.2119034982 * n.r + 0.6806995451 * n.g + 0.1073969566 * n.b, 1.0 / 3.0)
+	var s := pow(0.0883024619 * n.r + 0.2817188376 * n.g + 0.6299787005 * n.b, 1.0 / 3.0)
+	return Vector3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s, 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+
+
+static func from_oklab(v: Vector3) -> Color:
+	var l := pow(v.x + 0.3963377774 * v.y + 0.2158037573 * v.z, 3.0)
+	var m := pow(v.x - 0.1055613458 * v.y - 0.0638541728 * v.z, 3.0)
+	var s := pow(v.x - 0.0894841775 * v.y - 1.2914855480 * v.z, 3.0)
+	return Color(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s).clamp().linear_to_srgb()
+
+
 ## Hands a dark shader what the settings say
 static func dress(m: ShaderMaterial, look: Dictionary, contrast: float) -> void:
 	m.set_shader_parameter("dark_pdf_contrast", contrast)
 	for k: String in ["paper", "colors", "photo_light"]:
 		m.set_shader_parameter(k, float(look[k]))
-	for k: Array in [["low", "paper"], ["high", "text"]]:
-		var v := Color(float(look[k[1]]), 0, 0).srgb_to_linear().r
-		m.set_shader_parameter(k[0], pow(v, 1.0 / 3.0))
+	var lab := oklab(Color(look["paper"], look["paper"], look["paper"]))
+	if look.get("tint") is Color:
+		# The paper of the note, or a color of its own: Color(0, a, b)
+		var t: Color = look["tint"]
+		lab = Vector3(t.r if t.r > 0.0 else lab.x, t.g, t.b)
+	m.set_shader_parameter("low", lab.x)
+	m.set_shader_parameter("tint", Vector2(lab.y, lab.z))
+	var c := from_oklab(lab)
+	m.set_shader_parameter("sheet", Vector3(c.r, c.g, c.b))
+	m.set_shader_parameter("high", oklab(Color(look["text"], look["text"], look["text"])).x)
 
 
 static func _layer_code() -> String:
@@ -248,17 +298,19 @@ static func light_code() -> String:
 static func dark_code() -> String:
 	return "shader_type canvas_item;\n" + SAMPLE + DARK_CODE + "\nvoid fragment() {\n" + _layer_code() + """
 		// What lies on a photo as a label keeps its color, the rest gets dark like the page.
-		vec3 under = mix(_dark_page(rest), rest * photo_light, grid.b);
+		vec3 under = mix(_dark_page(rest), _photo(rest, _v_mod.g), grid.b);
 		// At the edge between a photo and a dark box
 		under = mix(under, _panel(rest), smoothstep(0.0, 0.05, much) * (1.0 - smoothstep(0.25, 0.4, dot(rest, vec3(1.0 / 3.0)))));
-		vec3 o = photo * photo_light;
+		vec3 o = _photo(photo, _v_mod.g);
 		if (grid.g > 0.02) {
 			o = mix(o, _cut_out(photo, o, grid.g), smoothstep(0.02, 0.3, grid.g));
 		}
 		COLOR = vec4(under * (1.0 - much) + o * much, grid.r * smoothstep(0.0, 0.02, max(near_photo, grid.b)));
 	} else {
 """ + SAMPLE_BODY + """
-	if (_v_mod.a < 0.75 && _v_mod.r < 1.5) {
+	if (_v_mod.r > 11.0) {
+		COLOR = s;
+	} else if (_v_mod.a < 0.75 && _v_mod.r < 1.5) {
 		// Paper under uneven light, see draw_lit()
 		vec3 c = min(s.rgb * _v_mod.rgb * 8.0, vec3(1.0));
 		vec3 o;
@@ -267,7 +319,7 @@ static func dark_code() -> String:
 		} else if (_v_mod.a > 0.3) {
 			o = _dark_color(c, 0.0);
 		} else {
-			o = _v_mod.a > 0.2 ? _cut_out(c, c * photo_light, 0.0) : _panel(c);
+			o = _v_mod.a > 0.2 ? _cut_out(c, _photo(c, 0.0), 0.0) : _panel(c);
 		}
 		COLOR = vec4(o, s.a);
 	} else if (_v_mod.r > 8.5 && _v_mod.r < 9.5) {
@@ -285,7 +337,7 @@ static func dark_code() -> String:
 		}
 		COLOR = vec4(o, s.a);
 	} else if (_v_mod.r > 1.5 && _v_mod.r < 9.5) {
-		vec3 o = s.rgb * photo_light;
+		vec3 o = _photo(s.rgb, _v_mod.g);
 		if (_v_mod.r > 2.5 && _v_mod.r < 4.5) {
 			o = _cut_out(s.rgb, o, _v_mod.r - 3.0);
 		}
@@ -294,7 +346,42 @@ static func dark_code() -> String:
 		if (_v_mod.r < 1.5) {
 			s.rgb = min(s.rgb * _v_mod.rgb, vec3(1.0));
 		}
-		COLOR = vec4(_dark_page(s.rgb), s.a);
+		vec3 o = sheet;
+		if (min(s.r, min(s.g, s.b)) <= 0.995) {
+			o = _dark_tone(s.rgb, 1.0, plain_);
+			float strong = _spread(s.rgb);
+			if (_v_mod.r > 9.5 && fast_mode < 0.5 && strong > 0.02) {
+				// Its color without the paper that is mixed in at its edge
+				vec3 core = s.rgb;
+				float most = strong;
+				for (int i = 0; i < 4; i++) {
+					vec2 way = i < 2 ? vec2(float(i) * 2.0 - 1.0, 0.0) : vec2(0.0, float(i) * 2.0 - 5.0);
+					vec3 there = textureLod(TEXTURE, uv + way / sz, 0.0).rgb;
+					float much = _spread(there);
+					if (much > most) {
+						most = much;
+						core = there;
+					}
+				}
+				// A thin line or a letter has its color on a few sides around it, an area on five or more.
+				float far = distance(core, vec3(1.0));
+				vec2 step_ = vec2(_v_mod.g) / sz;
+				float same = 0.0;
+				for (int i = 0; i < 8; i++) {
+					float turn = float(i) * 0.785398;
+					vec3 there = textureLod(TEXTURE, uv + vec2(cos(turn), sin(turn)) * step_, 0.0).rgb;
+					same += 1.0 - smoothstep(0.25, 0.5, distance(there, core) / far);
+				}
+				float much = strong / most;
+				float thin = (1.0 - smoothstep(3.3, 4.8, same)) * smoothstep(0.08, 0.13, most);
+				// Between two colors there is no paper.
+				thin *= 1.0 - smoothstep(0.10, 0.20, distance(s.rgb, mix(vec3(1.0), core, much)));
+				if (thin > 0.0) {
+					o = mix(o, mix(sheet, _dark_tone(core, 2.0, 1.0), much), thin);
+				}
+			}
+		}
+		COLOR = vec4(o, s.a);
 	}
 	}
 }
@@ -313,7 +400,7 @@ static func kept(path: String, page: int) -> Variant:
 
 ## Finds the photos on a page, with a picture of the page at hand. For worker threads.
 static func look_at(path: String, page: int, img: Image) -> void:
-	if img == null or img.is_empty() or img.is_compressed() or kept(path, page) != null:
+	if img == null or img.is_empty() or img.is_compressed() or kept(path, page) != null or _recall(path, page):
 		return
 	var out: Array = []
 	var all := Rect2(0, 0, 1, 1)
@@ -342,11 +429,140 @@ static func look_at(path: String, page: int, img: Image) -> void:
 				out.append_array(_inside_picture(img, r))
 			elif _is_photo(img, r):
 				out.append([r, WHOLE])
+	var light := _light_of(img, out, apart)
+	for k: Array in out:
+		if k.size() == 2 and (k[1] as Color).r > 1.5 and (k[1] as Color).r < 5.5:
+			k.append(_glare(light, k[0]))
 	_lock.lock()
 	if _keep.size() > 3000:
 		_keep.clear()
+		_light.clear()
+		_photos.clear()
 	_keep["%s|%d" % [path, page]] = out
+	_light["%s|%d" % [path, page]] = light
+	_photos["%s|%d" % [path, page]] = apart == null or apart.has("black")
 	_lock.unlock()
+	if apart != null or out.size() == 1:
+		_remember(path, page, [VERSION, out, light, apart == null or apart.has("black")])
+
+
+## Has a page photos that need layers of their own (pdf_parts.gd)? Only sure when it says no.
+static func may_have_photos(path: String, page: int) -> bool:
+	_lock.lock()
+	var got: bool = _photos.get("%s|%d" % [path, page], true)
+	_lock.unlock()
+	return got
+
+
+# What was found out about a page stays the same as long as the file does.
+static func _place(path: String, page: int) -> String:
+	return PDFImporter.get_thumb_cache_path(path, page).get_basename() + ".look"
+
+
+static func _remember(path: String, page: int, what: Array) -> void:
+	PDFImporter._ensure_pdf_thumbs_dir()
+	var f := FileAccess.open(_place(path, page), FileAccess.WRITE)
+	if f != null:
+		f.store_var(what)
+
+
+## What judge() said about the pictures in a file, by their numbers in it
+static func remember_pictures(path: String, pics: Dictionary) -> void:
+	PDFImporter._ensure_pdf_thumbs_dir()
+	var f := FileAccess.open(_place(path, 0) + "s", FileAccess.WRITE)
+	if f != null:
+		f.store_var([VERSION, pics])
+
+
+static func recall_pictures(path: String) -> Dictionary:
+	var f := FileAccess.open(_place(path, 0) + "s", FileAccess.READ)
+	var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
+	return got[1] if got is Array and got.size() == 2 and got[0] == VERSION and got[1] is Dictionary else {}
+
+
+static func _recall(path: String, page: int) -> bool:
+	var place := _place(path, page)
+	if not FileAccess.file_exists(place):
+		return false
+	var f := FileAccess.open(place, FileAccess.READ)
+	var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
+	if not got is Array or got.size() != 4 or got[0] != VERSION or not got[1] is Array or not got[2] is PackedFloat32Array:
+		return false
+	_lock.lock()
+	_keep["%s|%d" % [path, page]] = got[1]
+	_light["%s|%d" % [path, page]] = got[2]
+	_photos["%s|%d" % [path, page]] = got[3]
+	_lock.unlock()
+	return true
+
+
+## The color to draw an entry of kept() with
+static func mark(k: Array) -> Color:
+	var c: Color = k[1]
+	return Color(c.r, k[2], 0, 1) if k.size() == 3 else c
+
+
+# How much of a glare a part of the page would be. at: its place on the page
+static func _glare(light: PackedFloat32Array, at: Rect2) -> float:
+	var a := Vector2i((at.position * Vector2(LIGHT)).floor()).clamp(Vector2i.ZERO, LIGHT - Vector2i.ONE)
+	var b := Vector2i((at.end * Vector2(LIGHT)).ceil()).clamp(a + Vector2i.ONE, LIGHT)
+	var sum := 0.0
+	for y in range(a.y, b.y):
+		for x in range(a.x, b.x):
+			sum += absf(light[y * LIGHT.x + x])
+	return smoothstep(0.4, 0.8, sum / ((b.x - a.x) * (b.y - a.y)))
+
+
+## The same for a photo that is known by its place only
+static func glare_at(path: String, page: int, at: Rect2) -> float:
+	_lock.lock()
+	var got: PackedFloat32Array = _light.get("%s|%d" % [path, page], PackedFloat32Array())
+	_lock.unlock()
+	return _glare(got, at) if not got.is_empty() else 0.0
+
+
+# How light a page is, in a grid. Negative where it turns dark.
+static func _light_of(img: Image, out: Array, apart: Variant) -> PackedFloat32Array:
+	var small := img.get_region(Rect2i(Vector2i.ZERO, img.get_size()))
+	small.convert(Image.FORMAT_RGB8)
+	small.resize(LIGHT.x, LIGHT.y, Image.INTERPOLATE_BILINEAR if img.get_width() < 300 else Image.INTERPOLATE_TRILINEAR)
+	var on := PackedByteArray()
+	on.resize(LIGHT.x * LIGHT.y)
+	for k: Array in out:
+		var r: Rect2 = k[0]
+		var code := (k[1] as Color).r
+		if code < 1.5 and k[1] != LIT:
+			continue
+		var kept := code > 1.5 and code < 5.5
+		for y in range(int(r.position.y * LIGHT.y + 0.5), int(r.end.y * LIGHT.y + 0.5)):
+			for x in range(int(r.position.x * LIGHT.x + 0.5), int(r.end.x * LIGHT.x + 0.5)):
+				on[y * LIGHT.x + x] = 1 if kept else 0
+	var there: Image = apart.get("there") if apart is Dictionary else null
+	var at: Rect2 = apart["at"] if there != null else Rect2()
+	var light := PackedFloat32Array()
+	light.resize(LIGHT.x * LIGHT.y)
+	for y in LIGHT.y:
+		for x in LIGHT.x:
+			var c := small.get_pixel(x, y)
+			var l := maxf(0.004, c.get_luminance())
+			var i := y * LIGHT.x + x
+			var kept := on[i] == 1
+			if there != null and not kept:
+				var q := (Vector2((x + 0.5) / LIGHT.x, (y + 0.5) / LIGHT.y) - at.position) / at.size
+				kept = Rect2(0, 0, 1, 1).has_point(q) and there.get_pixelv(Vector2i(q * Vector2(there.get_size()))).r > 0.5
+			light[i] = l if kept else -l
+	return light
+
+
+## How light a place on a page is that keeps its colors. Negative for other places.
+static func light_at(path: String, page: int, at: Vector2) -> float:
+	_lock.lock()
+	var got: PackedFloat32Array = _light.get("%s|%d" % [path, page], PackedFloat32Array())
+	_lock.unlock()
+	if got.is_empty():
+		return -1.0
+	var p := Vector2i((at * Vector2(LIGHT)).clamp(Vector2.ZERO, Vector2(LIGHT) - Vector2.ONE))
+	return got[p.y * LIGHT.x + p.x]
 
 
 # How light the places of a grid over a part of the page are

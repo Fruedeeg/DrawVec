@@ -5,7 +5,7 @@ extends RefCounted
 const PdfLook := preload("res://pdf_look.gd")
 const ALL := Rect2(0, 0, 1, 1)
 const SIDE := 480        # how large a picture gets looked at
-const PAGE := Color(10, 10, 10, 1)     # drawn like a page
+const PAGE := Color(10, 3, 0, 1)       # drawn like a page
 const INK := Color(12, 12, 12, 1)      # drawn like ink
 
 static var _next := 0                  # the frame in which the next one may be read back from the graphics chip
@@ -35,13 +35,55 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 	tex.set_meta("dark", true)
 	WorkerThreadPool.add_task(func() -> void:
 		var list := look_at(small)
+		var solid := _solid(small)
+		var light := Image.new()
+		light.copy_from(small)
+		light.clear_mipmaps()
+		light.convert(Image.FORMAT_L8)
+		light.resize(24, 24, Image.INTERPOLATE_BILINEAR if light.get_width() < 200 else Image.INTERPOLATE_TRILINEAR)
 		(func() -> void:
 			tex.set_meta("dark", list)
+			tex.set_meta("solid", solid)
+			tex.set_meta("light", light)
 			if done.is_valid():
 				done.call()
 		).call_deferred()
 	)
 	return null
+
+
+## Does it cover what is below it? Known as soon as of() is.
+static func is_solid(tex: Texture2D) -> bool:
+	return tex.get_meta("solid", false)
+
+
+static func glare(tex: Texture2D) -> float:
+	var light: Image = tex.get_meta("light", null)
+	if light == null:
+		return 0.0
+	if not tex.has_meta("glare"):
+		var sum := 0
+		for v in light.get_data():
+			sum += v
+		tex.set_meta("glare", smoothstep(0.4, 0.8, sum / 255.0 / 576.0))
+	return tex.get_meta("glare")
+
+
+static func light_at(tex: Texture2D, at: Vector2) -> float:
+	var light: Image = tex.get_meta("light", null)
+	return light.get_pixelv(Vector2i((at * 24.0).clamp(Vector2.ZERO, Vector2(23, 23)))).r if light != null else -1.0
+
+
+static func _solid(img: Image) -> bool:
+	if img.detect_alpha() == Image.ALPHA_NONE:
+		return true
+	var n := 0
+	var full := 0
+	for y in range(1, img.get_height(), 7):
+		for x in range(1, img.get_width(), 7):
+			n += 1
+			full += 1 if img.get_pixel(x, y).a > 0.5 else 0
+	return full > n * 0.85
 
 
 ## A small copy of a picture that is about to become a texture, for of()
@@ -172,7 +214,7 @@ static func draw(ci: CanvasItem, tex: Texture2D, rect: Rect2, list: Array) -> vo
 			continue
 		var r: Rect2 = k[0]
 		var s := tex.get_size()
-		ci.draw_texture_rect_region(tex, Rect2(rect.position + r.position * rect.size, r.size * rect.size), Rect2(r.position * s, r.size * s), k[1])
+		ci.draw_texture_rect_region(tex, Rect2(rect.position + r.position * rect.size, r.size * rect.size), Rect2(r.position * s, r.size * s), Color((k[1] as Color).r, 0, 0, 1) if (k[1] as Color).r > 1.5 and (k[1] as Color).r < 5.5 else k[1])
 
 
 ## The same for the previews in the notes browser, with round corners
@@ -193,4 +235,4 @@ static func draw_card(ci: Control, tex: Texture2D, list: Array, part: float) -> 
 		if k[1] == PdfLook.LIT:
 			PdfLook.draw_lit(ci, k, tex, Rect2(Vector2.ZERO, ci.size / Vector2(1, part)), ALL)
 		elif r.has_area():
-			ci.draw_texture_rect_region(tex, Rect2(r.position / Vector2(1, part) * ci.size, r.size / Vector2(1, part) * ci.size), Rect2(r.position * s, r.size * s), k[1])
+			ci.draw_texture_rect_region(tex, Rect2(r.position / Vector2(1, part) * ci.size, r.size / Vector2(1, part) * ci.size), Rect2(r.position * s, r.size * s), Color((k[1] as Color).r, 0, 0, 1) if (k[1] as Color).r > 1.5 and (k[1] as Color).r < 5.5 else k[1])

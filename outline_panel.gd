@@ -1478,7 +1478,11 @@ func _draw_dark_pages() -> void:
 		var ts := tex.get_size()
 		var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
 		var at := Rect2(pr.get_center() - ts * k * 0.5, ts * k)
-		_dark_pages.draw_texture_rect(tex, at, false)
+		if img.dark_look == NoteImage.Look.KEEP:
+			_dark_pages.draw_rect(pr, PdfLook.KEEP)
+			_dark_pages.draw_texture_rect(tex, at, false, PdfLook.KEEP)
+			continue
+		_dark_pages.draw_texture_rect(tex, at, false, PdfLook.page(ts.x))
 		canvas._draw_pdf_photos(_dark_pages, img, tex, at)
 
 

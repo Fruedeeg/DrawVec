@@ -1320,6 +1320,11 @@ func _pdf(p: VBoxContainer) -> void:
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
 
 	var k := card(p, "PDFs in Dark Mode")
+	segment(k, "Preset", DARK_LOOKS.keys().map(func(n: String) -> Array: return [n, n]), _dark_look_now, func(n: String):
+		for key: String in DARK_LOOKS[n]:
+			put(key, DARK_LOOKS[n][key])
+	)
+	segment(k, "Page Color", [["gray", "Gray"], ["warm", "Warm"], ["blue", "Blue"], ["note", "Like Note"]], func() -> String: return str(_v("pdf_tint", "gray")), func(x: String): put("pdf_tint", x))
 	slider(k, "Text Contrast", 1.0, 2.2, 0.05, func() -> float: return _c().dark_pdf_contrast, func(v: float): put("dark_pdf_contrast", v), func(v: float) -> String: return "%.2f" % v, _usual_of("dark_pdf_contrast"))
 	_pdf_slider(k, "Text Brightness", "text", 0.6, 1.0, 0.01)
 	_pdf_slider(k, "Page Brightness", "paper", 0.0, 0.3, 0.005)
@@ -2105,6 +2110,27 @@ func _only_if(box: VBoxContainer, build: Callable, when: Callable) -> void:
 		_sync.append(func(): line.visible = when.call())
 
 
+const DARK_LOOKS := {
+	"Standard": {"dark_pdf_contrast": 1.55, "pdf_text": 0.91, "pdf_paper": 0.085, "pdf_colors": 1.0, "pdf_photo_light": 0.9, "pdf_tint": "gray"},
+	"Soft": {"dark_pdf_contrast": 1.5, "pdf_text": 0.81, "pdf_paper": 0.115, "pdf_colors": 0.9, "pdf_photo_light": 0.8, "pdf_tint": "warm"},
+	"Strong": {"dark_pdf_contrast": 1.9, "pdf_text": 1.0, "pdf_paper": 0.05, "pdf_colors": 1.1, "pdf_photo_light": 0.95, "pdf_tint": "gray"},
+	"Night": {"dark_pdf_contrast": 1.6, "pdf_text": 0.78, "pdf_paper": 0.0, "pdf_colors": 0.8, "pdf_photo_light": 0.65, "pdf_tint": "warm"},
+}
+
+
+# The preset that fits the settings, if there is one
+func _dark_look_now() -> String:
+	for n: String in DARK_LOOKS:
+		var same := true
+		for key: String in DARK_LOOKS[n]:
+			var a: Variant = _v(key, DARK_LOOKS["Standard"][key])
+			var b: Variant = DARK_LOOKS[n][key]
+			same = same and (is_equal_approx(float(a), float(b)) if b is float else str(a) == str(b))
+		if same:
+			return n
+	return ""
+
+
 func _pdf_slider(box: VBoxContainer, text: String, what: String, lo: float, hi: float, step: float) -> void:
 	slider(box, text, lo, hi, step, func() -> float: return float(_c().pdf_look[what]), func(v: float): put("pdf_" + what, v), _perc, _usual_of("pdf_" + what))
 
@@ -2215,6 +2241,7 @@ func _adv_engine(p: VBoxContainer) -> void:
 	engine(f, "Sharp up to Zoom", "pdf_max_zoom_scale", 8.0, 2.0, 16.0, 1.0, func(v: float) -> String: return "%dx" % roundi(v))
 	engine(f, "Largest Picture", "pdf_max_tex_side", 3072, 1024, 8192, 512, _px)
 	engine(f, "Pages Loaded Ahead", "pdf_preload_pages", 1, 0, 6, 1, _num)
+	tune(f, "ready_pages")
 	engine(f, "Threads", "pdf_worker_threads", 2, 1, 4, 1, _num)
 	engine(f, "Sharpen After", "pdf_zoom_debounce_ms", 140, 40, 600, 10, _ms, "How long to wait after zooming")
 	engine_toggle(f, "Extra Sharp Close Up", "pdf_deep_tiles_enabled", true)
@@ -2234,7 +2261,7 @@ func _adv_engine(p: VBoxContainer) -> void:
 	engine_toggle(b, "Rest When Idle", "battery_saver_idle", true)
 	engine(b, "Frames While Resting", "idle_fps_limit", 20, 10, 60, 1, func(v: float) -> String: return "%d fps" % roundi(v))
 	tune(b, "idle_after")
-	_reset_row(p, ["build_ms", "rest_ms", "dry_ms", "pdf_paint", "idle_after"])
+	_reset_row(p, ["build_ms", "rest_ms", "dry_ms", "pdf_paint", "idle_after", "ready_pages"])
 
 
 ## What the notes take up, and the way to throw away what can be made again.

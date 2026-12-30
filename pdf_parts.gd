@@ -97,6 +97,8 @@ static func layers(path: String, page: int, img: Image, draw: Callable, part := 
 	for k: Array in (PdfLook.kept(path, page) if PdfLook.kept(path, page) != null else []):
 		if k[1] == PdfLook.WHOLE and k[0] == Rect2(0, 0, 1, 1):
 			return {}    # stays as it is anyway
+	if not PdfLook.may_have_photos(path, page):
+		return {}
 	var entry: Variant = of(path, page)
 	if entry == null or not entry.has("black"):
 		return {}
@@ -159,6 +161,8 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 		return {}
 	if doc.copy == "" and not _start(path, doc):
 		return null
+	if doc.pics.is_empty():
+		doc.pics = PdfLook.recall_pictures(path)
 	# Pictures nobody has looked at yet
 	var fresh: Array[int] = []
 	for p: Array in pics:
@@ -168,11 +172,14 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 	for p: Array in pics:
 		if ((p[1] as Transform2D) * Rect2(0, 0, 1, 1)).intersection(p[2]).get_area() > 0.55:
 			wide[p[0]] = true
+	var more := not fresh.is_empty()
 	while not fresh.is_empty():
 		var some := fresh.slice(0, 10)
 		fresh = fresh.slice(10)
 		if not _judge(path, some, doc, wide):
 			return null
+	if more:
+		PdfLook.remember_pictures(path, doc.pics)
 	var clean := []
 	var shown: Array = []
 	var at := Rect2()

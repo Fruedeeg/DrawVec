@@ -495,6 +495,7 @@ func refresh(moving := false) -> void:
 		rect.material = m
 		m.set_shader_parameter("layer_opacity", g["opacity"])
 		m.set_shader_parameter("dark_on", 1.0 if c.dark_mode else 0.0)
+		c._kept_mask.dress(m)
 		m.set_shader_parameter("clip_on", 1.0 if g["clips"] else 0.0)
 		if blend > 0 or tints:
 			m.set_shader_parameter("blend_mode", blend)
