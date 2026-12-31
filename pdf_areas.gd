@@ -255,6 +255,7 @@ static func _figures(img: Image, d: PackedByteArray, even: PackedByteArray, dens
 		var from := Vector2i(w, h)
 		var to := Vector2i.ZERO
 		var bins := {}
+		var exact := {}
 		var flat := 0
 		var strong := 0
 		var pale := 0
@@ -309,6 +310,8 @@ static func _figures(img: Image, d: PackedByteArray, even: PackedByteArray, dens
 			pale += 1 if spread < 75 and (a * 54 + b * 183 + c * 19) >> 8 > 215 else 0
 			var bin := (a >> 5) * 64 + (b >> 5) * 8 + (c >> 5)
 			bins[bin] = int(bins.get(bin, 0)) + 1
+			var near := (a >> 2) << 12 | (b >> 2) << 6 | (c >> 2)
+			exact[near] = int(exact.get(near, 0)) + 1
 			top = maxi(top, bins[bin])
 			if spread > 50:
 				hues[mini(11, int(Color8(a, b, c).h * 12.0))] += 1
@@ -322,6 +325,8 @@ static func _figures(img: Image, d: PackedByteArray, even: PackedByteArray, dens
 			continue
 		if inner < 8 or pale > inner * 0.4 or fades > (ends + fades) * 0.42 or flat < inner * (0.0 if strong > inner * 0.8 and bins.size() > 24 else 0.1 if colored else 0.4):
 			continue
+		if flat > inner * 0.8 and _patches(exact, inner):
+			continue        # boxes of one color each, side by side. Their words have to turn with them
 		var many := 0
 		var fine := 0
 		for n: int in bins.values():
@@ -365,6 +370,16 @@ static func _figures(img: Image, d: PackedByteArray, even: PackedByteArray, dens
 					taken[y * w + x] = 1
 			_framed(img, b[0], size, w, h, out)
 	return out
+
+
+# Are a few exact colors nearly all there is? A photo or a smooth change of color has a little of very many.
+static func _patches(exact: Dictionary, inner: int) -> bool:
+	var counts: Array = exact.values()
+	counts.sort()
+	var sum := 0
+	for i in mini(24, counts.size()):
+		sum += int(counts[-1 - i])
+	return sum > inner * 0.9
 
 
 # A figure that fills a rectangle. Looks for its edges from the inside.

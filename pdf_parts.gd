@@ -17,6 +17,8 @@ const MOST := 300 << 20  # larger files are not worth a copy
 
 
 class Doc:
+	var lock := Mutex.new()  # for whoever works on it or draws from it
+	var gone := false
 	var copy := ""
 	var bad := false
 	var size := 0
@@ -41,40 +43,68 @@ static var _count := 0
 ## Else "black", "white": pages of the copy, "at": the part of the page with photos on it, from 0 to 1,
 ## "grid": red: photo or not, green: white of it belongs to the page, blue: something small on top of a photo,
 ## "there": how much of each cell is photo, without what lies on it, "clean": [[Rect2, Color]] for the paper of scans. For worker threads.
+## _lock only guards the list. It is never held while something is read or drawn, so nobody has to wait for it.
 static func of(path: String, page: int) -> Variant:
+	var old: Array[Doc] = []
 	_lock.lock()
 	var doc: Doc = _docs.get(path)
 	if doc == null:
-		if _docs.size() > 12:
-			drop(_docs.keys()[0])
+		while _docs.size() > 12:
+			old.append(_forget(_docs.keys()[0]))
 		doc = Doc.new()
 		_docs[path] = doc
-	if not doc.bad and not doc.pages.has(page):
+	_lock.unlock()
+	for d in old:
+		_bury(d)
+	doc.lock.lock()
+	if not doc.bad and not doc.gone and not doc.pages.has(page):
 		var got: Variant = _take_apart(path, page, doc)
 		if got == null:
 			doc.bad = true
 		else:
 			doc.pages[page] = got
-	var out: Variant = null if doc.bad else doc.pages[page]
-	_lock.unlock()
+	var out: Variant = doc.pages[page] if not doc.bad and doc.pages.has(page) else null
+	doc.lock.unlock()
+	if doc.gone:
+		_bury(doc)
 	return out
 
 
 static func copy_of(path: String) -> String:
+	_lock.lock()
 	var doc: Doc = _docs.get(path)
-	return doc.copy if doc != null else ""
+	var out := doc.copy if doc != null else ""
+	_lock.unlock()
+	return out
 
 
 ## Forgets a file and removes its copy.
 static func drop(path: String) -> void:
 	_lock.lock()
-	var doc: Doc = _docs.get(path)
-	if doc != null:
-		_docs.erase(path)
-		if doc.copy != "":
-			PDFImporter.close_doc(doc.copy)
-			DirAccess.remove_absolute(doc.copy)
+	var doc := _forget(path) if _docs.has(path) else null
 	_lock.unlock()
+	if doc != null:
+		_bury(doc)
+
+
+# Only with _lock held. Give what is returned to _bury() afterwards.
+static func _forget(path: String) -> Doc:
+	var doc: Doc = _docs[path]
+	_docs.erase(path)
+	doc.gone = true
+	return doc
+
+
+# Removes the copy. If somebody is still at work on it, they do that themselves.
+static func _bury(doc: Doc) -> void:
+	if not doc.lock.try_lock():
+		return
+	var file := doc.copy
+	doc.copy = ""
+	doc.lock.unlock()
+	if file != "":
+		PDFImporter.close_doc(file)
+		DirAccess.remove_absolute(file)
 
 
 ## Removes copies that were left behind. mine: also those of this app, when it closes
@@ -112,11 +142,18 @@ static func layers(path: String, page: int, img: Image, draw: Callable, part := 
 	if s.x < 2 or s.y < 2:
 		return {}
 	var twins: Array[Image] = []
+	_lock.lock()
+	var doc: Doc = _docs.get(path)
+	_lock.unlock()
+	if doc == null:
+		return {}
 	for k: String in ["black", "white"]:
-		_lock.lock()    # the copy may be growing
-		var t: Image = draw.call(copy_of(path), int(entry[k]), Rect2i(a, s))
-		_lock.unlock()
+		doc.lock.lock()    # the copy may be growing
+		var t: Image = draw.call(doc.copy, int(entry[k]), Rect2i(a, s)) if doc.copy != "" else null
+		doc.lock.unlock()
 		if t == null or t.is_empty():
+			if doc.gone:
+				_bury(doc)
 			return {}
 		if t.get_size() != img.get_size() and t.get_size() != s:
 			t.resize(img.get_width(), img.get_height(), Image.INTERPOLATE_BILINEAR)
@@ -200,13 +237,13 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 	var size: Vector2 = plan["size"]
 	at = at.grow_individual(3.0 / size.x, 3.0 / size.y, 3.0 / size.x, 3.0 / size.y).intersection(Rect2(0, 0, 1, 1))
 	var twins: Array[int] = [0, 0]
+	var add: Array = []
 	var ok: Variant = PdfLinks.with_file(path, func(b: Dictionary) -> bool:
-		var add: Array = []
 		for v in 2:
 			twins[v] = _twin_page(b["ctx"], int(b["pages"][page]), v, doc, add)
-		return _append(doc, add)
+		return true
 	)
-	if ok != true:
+	if ok != true or not _append(doc, add):
 		return null
 	var out := {"black": twins[0], "white": twins[1], "at": at, "clean": clean}
 	out["grid"] = _grid(doc, shown, at, size, out)
@@ -315,8 +352,8 @@ static func _new(doc: Doc) -> int:
 static func _judge(path: String, ids: Array[int], doc: Doc, wide: Dictionary) -> bool:
 	const CELL := SIDE / 3.0 + 4.0
 	var spots := {}
+	var add: Array = []
 	var ok: Variant = PdfLinks.with_file(path, func(b: Dictionary) -> bool:
-		var add: Array = []
 		var draw := ""
 		var names := ""
 		for i in ids.size():
@@ -336,9 +373,9 @@ static func _judge(path: String, ids: Array[int], doc: Doc, wide: Dictionary) ->
 		var p := _new(doc)
 		add.append([p, "<</Type/Page/Parent %d 0 R/MediaBox[0 0 %.4f %.4f]/Resources<</XObject<<%s>>>>/Contents %d 0 R>>" % [doc.tree, CELL * 2.0, CELL * ids.size(), names, text]])
 		doc.kids.append(p)
-		return _append(doc, add)
+		return true
 	)
-	if ok != true:
+	if ok != true or not _append(doc, add):
 		return false
 	var img := PDFImporter.render_page(doc.copy, doc.kids.size() - 1, 3.0, 4800.0)
 	if img == null or img.is_empty():

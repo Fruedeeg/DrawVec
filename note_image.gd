@@ -38,6 +38,7 @@ var dark_tile: Texture2D
 var dark_tile_uv := Rect2()
 var dark_tile_scale := 0.0
 var dark_stamp := 0        # the look they were made for
+var dark_since := 0        # when it came into view, while nobody knows yet whether there is a twin
 static var _pdf_placeholder_tex: ImageTexture = null
 
 
@@ -117,6 +118,11 @@ func cropped(im: Image) -> Image:
 
 func is_pdf_document_page() -> bool:
 	return is_pdf_page or pdf_doc_id != ""
+
+
+## Is there any picture of the light page?
+func has_light() -> bool:
+	return texture != null and texture != _pdf_placeholder_tex
 
 
 func clear_pdf_tile() -> void:

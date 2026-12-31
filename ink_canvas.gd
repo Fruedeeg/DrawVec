@@ -391,6 +391,12 @@ var _light_queue: Array[NoteImage] = []  # dark pages whose light picture is not
 var _dark_inflight: Dictionary = {}
 var _dark_tile_inflight: Dictionary = {}
 var _making: Dictionary = {}
+var _dark_near := Rect2()                # pages here get their large dark picture right away
+var _dark_far := Rect2()                 # and pages out there don't even keep the small one
+var _snap_until := 0                     # light pictures stay until then, see _light_pages
+var _held_until := 0                     # when to stop waiting for twins, see _light_needed
+const STAND_IN := 150                    # that many ms a page waits for its twin before it gets shown the old way, first small
+const STAND_IN_SHARP := 500              # and then sharp
 var _pdf_task_ids: Array[int] = []
 var _last_pdf_update_msec := -10000
 var _last_pdf_view_center := Vector2.ZERO
@@ -1122,7 +1128,8 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 	_pdf_dark_mat.shader = _shared_pdf_dark_shader
 	for mat: ShaderMaterial in [_pdf_light_mat, _pdf_dark_mat]:
 		mat.set_shader_parameter("fast_mode", 1.0 if low_end_shaders else 0.0)
-	_pdf_light_mat.set_shader_parameter("fringes", 0.0 if OS.get_name() == "iOS" else 1.0)
+	for mat: ShaderMaterial in [_pdf_light_mat, _pdf_dark_mat]:
+		mat.set_shader_parameter("fringes", 0.0 if OS.get_name() == "iOS" else 1.0)
 	_send_pdf_look()
 
 	if _shared_dark_adapt_shader == null:
@@ -1158,7 +1165,7 @@ vec3 _dark_adapt_rgb(vec3 rgb) {
 
 	_light_timer = Timer.new()
 	_light_timer.one_shot = true
-	_light_timer.wait_time = 0.6
+	_light_timer.wait_time = 1.2
 	_light_timer.timeout.connect(_want_light)
 	add_child(_light_timer)
 
@@ -5288,6 +5295,21 @@ static func _page_texture(path: String, page: int, img: Image, scale: float, sma
 	return _with_layers(ImageTexture.create_from_image(img), over)
 
 
+# Whether a dark page without a twin so far needs a light picture for the shader now. A twin is mostly there in less time
+# than that takes, and nobody likes pages that change their colors. sharp: about the large picture
+func _light_needed(item: NoteImage, sharp: bool) -> bool:
+	if _dark_thumb_of(item) != null:
+		return false
+	var now := Time.get_ticks_msec()
+	if item.dark_since == 0:
+		item.dark_since = now
+	var due := item.dark_since + (STAND_IN_SHARP if sharp else STAND_IN)
+	if now >= due:
+		return true
+	_held_until = due if _held_until == 0 else mini(_held_until, due)
+	return false
+
+
 # The dark twins have lists of their own, so that a page can get its light and its dark picture at the same time.
 func _forget_dark_jobs() -> void:
 	_make_queue.clear()
@@ -5485,24 +5507,38 @@ func _send_make(item: NoteImage) -> void:
 	var look := _dark_look
 	var stamp := _dark_stamp
 	_making[item] = true
+	var had := _dark_thumb_of(item) != null
 	# If the whole page gets shown, its large picture comes along.
-	var want := 0.0 if _wants_pdf_tile(item, _exact_pdf_scale(item)) or _pdf_can_wait(item, PDFImporter.THUMB_SCALE) else _wanted_pdf_scale(item, true)
+	var want := 0.0 if not item.rect.intersects(_dark_near) or _wants_pdf_tile(item, _exact_pdf_scale(item)) or _pdf_can_wait(item, PDFImporter.THUMB_SCALE) else _wanted_pdf_scale(item, true)
 	if want == PDFImporter.THUMB_SCALE or _dark_inflight.has(item):
 		want = 0.0
 	if want > 0.0:
 		_dark_inflight[item] = want
 	var st := _pdf_state
 	_start_pdf_work({"kind": "made", "dark": stamp, "item": item, "small": true, "free": true}, func(res: Dictionary):
-		if not PdfTwins.make(path, page, look, stamp) is PdfTwins.Twin:
+		var mtx: Mutex = st["mutex"]
+		var tell := func() -> void:
+			mtx.lock()
+			if res["gen"] == int(st["gen"]):
+				(st["results"] as Array).append(res.duplicate())
+			mtx.unlock()
+		var small: Texture2D = null
+		if not had:
+			# Somebody was here before: it can be shown while its twin is made.
+			small = PdfTwins.texture(PdfTwins.preview(path, page, look, stamp, false), true)
+			if small != null:
+				res.merge({"kind": "early", "tex": small}, true)
+				tell.call()
+				res.merge({"kind": "made"}, true)
+				res.erase("tex")
+		if not PdfTwins.make(path, page, look, stamp, had or small != null) is PdfTwins.Twin:
 			return
-		res["tex"] = PdfTwins.texture(PdfTwins.preview(path, page, look, stamp), true)
+		res["same"] = had or small != null
+		if not res["same"]:
+			res["tex"] = PdfTwins.texture(PdfTwins.preview(path, page, look, stamp), true)
 		if want <= 0.0:
 			return
-		var mtx: Mutex = st["mutex"]
-		mtx.lock()
-		if res["gen"] == int(st["gen"]):
-			(st["results"] as Array).append(res.duplicate())
-		mtx.unlock()
+		tell.call()
 		res.merge({"kind": "page", "small": false, "scale": want, "tex": PdfTwins.texture(PdfTwins.whole(path, page, want, look, stamp), want < 3.0)}, true)
 	)
 
@@ -5511,16 +5547,15 @@ func _send_make(item: NoteImage) -> void:
 func _send_makes(active: int, most: int, view: Rect2, moving: bool) -> int:
 	if _make_queue.is_empty() or not _making.is_empty() or active >= most:
 		return active
-	if moving and (fast_nav_low_res or low_end_shaders):
-		return active
 	var at := 0
 	for i in _make_queue.size():
 		if view.intersects(_make_queue[i].rect):
 			at = i
 			break
 	var seen := view.intersects(_make_queue[at].rect)
-	# With a single worker, what can be seen gets its light picture first.
-	if (most == 1 or not seen) and (_pdf_queue + _pdf_tile_queue).any(func(q: NoteImage) -> bool: return view.intersects(q.rect)):
+	if not seen and (active > 0 or moving and (fast_nav_low_res or low_end_shaders)):
+		return active
+	if not seen and (_pdf_queue + _pdf_tile_queue).any(func(q: NoteImage) -> bool: return view.intersects(q.rect)):
 		return active
 	var item := _make_queue[at]
 	_make_queue.remove_at(at)
@@ -5539,6 +5574,9 @@ func _take_dark(res: Dictionary, item: NoteImage, view: Rect2) -> bool:
 		"made":
 			_making.erase(item)
 			_update_pdf_pages.call_deferred()
+			if res.get("same", false):
+				return false
+		"early": pass
 		_: _dark_inflight.erase(item)
 	var tex: ImageTexture = res.get("tex")
 	if tex == null or stamp != _dark_stamp or not images.has(item):
@@ -5625,9 +5663,10 @@ func _send_light_too(item: NoteImage, view: Rect2) -> void:
 func _light_pages(world: Rect2) -> void:
 	if not dark_mode:
 		return
+	_snap_until = Time.get_ticks_msec() + 4500
 	var wait: Array[NoteImage] = []
 	for item in _cached_pdf_pages:
-		if item.rect.intersects(world) and item.dark_tex != null:
+		if item.rect.intersects(world) and item.is_pdf_page and (_has_twin(item) or not item.has_light()):
 			var want := _wanted_pdf_scale(item)
 			if want > 0.0 and _pdf_scale_needs_update(item, want):
 				wait.append(item)
@@ -5640,7 +5679,7 @@ func _light_pages(world: Rect2) -> void:
 
 
 func _update_pdf_mem_bytes(item: NoteImage) -> void:
-	var b := PdfTwins.bytes_of(item.dark_tex) + PdfTwins.bytes_of(item.dark_tile)
+	var b := int(PdfTwins.bytes_of(item.dark_tex) * (1.34 if item.dark_scale < 3.0 else 1.0)) + PdfTwins.bytes_of(item.dark_tile)
 	if item.pdf_tex_scale > 0.0 and item.texture != null:
 		b += item.texture.get_width() * item.texture.get_height() * 4
 	if item.pdf_tile_tex != null:
@@ -5655,7 +5694,7 @@ func _update_pdf_mem_bytes(item: NoteImage) -> void:
 func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 	var evicted := false
 	var total_bytes := 0
-	var far := keep_rect.grow(maxf(view.size.x, view.size.y) * (3.0 if dark_mode else 0.0))
+	var far := _dark_far if dark_mode else keep_rect
 	var offscreen_hires: Array[NoteImage] = []
 	var src: Array = _cached_pdf_pages if not _cached_pdf_pages.is_empty() else images
 	for img_var in src:
@@ -5685,6 +5724,19 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 		if not item.rect.intersects(view):
 			offscreen_hires.append(item)
 	var budget_bytes := clampi(pdf_cache_mb, 24, 512) * 1024 * 1024
+	# A small device keeps one kind of each page only, except while a snapshot needs the light one.
+	var one_kind := low_ram_mode and Time.get_ticks_msec() >= _snap_until
+	if total_bytes > budget_bytes or one_kind:
+		# First the pictures of the other mode go: they only make turning the light on or off quicker.
+		for item: NoteImage in src:
+			if (one_kind or total_bytes > budget_bytes) and item.dark_tex != null and item.pdf_tex_scale > 0.0 and _is_fresh(item):
+				total_bytes -= item.pdf_mem_bytes
+				if dark_mode and _has_twin(item):
+					_drop_light(item)
+				elif not dark_mode:
+					item.clear_dark(false)
+				_update_pdf_mem_bytes(item)
+				total_bytes += item.pdf_mem_bytes
 	if total_bytes > budget_bytes and not offscreen_hires.is_empty():
 		offscreen_hires.sort_custom(func(a: NoteImage, b: NoteImage) -> bool:
 			return a.pdf_last_used_msec < b.pdf_last_used_msec
@@ -5892,6 +5944,9 @@ func _update_pdf_pages() -> void:
 		near = near.merge(Rect2(view.position + lookahead, view.size).grow(margin * 0.5))
 	var keep_mult := maxf(0.85, 0.55 + 0.45 * float(preload_n))
 	var keep_rect := view.grow(maxf(view.size.x, view.size.y) * keep_mult)
+	_dark_near = near
+	_dark_far = keep_rect.grow(maxf(view.size.x, view.size.y) * 3.0)
+	_held_until = 0
 	_pdf_queue.clear()
 	_pdf_tile_queue.clear()
 	var vis_thumb_q: Array[NoteImage] = []
@@ -5901,6 +5956,7 @@ func _update_pdf_pages() -> void:
 	var vis_tile_q: Array[NoteImage] = []
 	var warm_q: Array[NoteImage] = []
 	var near_make_q: Array[NoteImage] = []
+	var warm_make_q: Array[NoteImage] = []
 	_make_queue.clear()
 	_light_queue.clear()
 	var fell_back := false
@@ -5915,8 +5971,8 @@ func _update_pdf_pages() -> void:
 			var w_hi := mini(_cached_pdf_pages.size(), rng.y + preload_n * 3)
 			for idx in range(w_lo, w_hi):
 				var witem: NoteImage = _cached_pdf_pages[idx]
-				if witem.is_pdf_page and witem.pdf_thumb == null and not witem.rect.intersects(near):
-					warm_q.append(witem)
+				if witem.is_pdf_page and not witem.rect.intersects(near):
+					_warm_up(witem, warm_q, warm_make_q)
 	else:
 		for img_var in _cached_pdf_pages:
 			scan_list.append(img_var)
@@ -5928,10 +5984,11 @@ func _update_pdf_pages() -> void:
 			if on_screen:
 				item.pdf_last_used_msec = now_ms
 			var twin := _has_twin(item)
-			var held := false    # a page that will be sharp and dark in a moment does not need its light picture before
-			if not twin and _twin_unknown(item):
+			var unknown := not twin and _twin_unknown(item)
+			if unknown:
 				(_make_queue if on_screen else near_make_q).append(item)
-				held = item.dark_thumb != null and _is_fresh(item) and item.pdf_thumb != null
+			if not on_screen or not unknown:
+				item.dark_since = 0
 			var want := _wanted_pdf_scale(item, twin)
 			if want <= 0.0:
 				if item.pdf_tex_scale > 0.0 or item.pdf_tile_tex != null or item.dark_tex != null or item.dark_tile != null:
@@ -5941,10 +5998,11 @@ func _update_pdf_pages() -> void:
 					fell_back = true
 			elif (_dark_thumb_of(item) if twin else item.pdf_thumb) == null:
 				if on_screen:
-					vis_thumb_q.append(item)
-				else:
+					if not unknown or _light_needed(item, false):
+						vis_thumb_q.append(item)
+				elif not unknown:
 					near_thumb_q.append(item)
-			elif not held and _pdf_scale_needs_update(item, want, twin):
+			elif _pdf_scale_needs_update(item, want, twin) and (not unknown or on_screen and _light_needed(item, true)):
 				if on_screen:
 					vis_hires_q.append(item)
 				else:
@@ -5958,7 +6016,7 @@ func _update_pdf_pages() -> void:
 					_update_pdf_mem_bytes(item)
 					if on_screen:
 						fell_back = true
-			elif not held and _pdf_tile_needs_update(item, tile_req, twin):
+			elif _pdf_tile_needs_update(item, tile_req, twin) and (not unknown or _light_needed(item, true)):
 				vis_tile_q.append(item)
 			if not dark_mode and (item.dark_tex != null or item.dark_tile != null):
 				# The dark pictures only stay for somebody who turns the light on and off without going anywhere.
@@ -5970,8 +6028,8 @@ func _update_pdf_pages() -> void:
 				_update_pdf_mem_bytes(item)
 			if on_screen and twin and _light_timer != null:
 				_light_timer.start()
-		elif preload_n > 0 and item.pdf_thumb == null:
-			warm_q.append(item)
+		elif preload_n > 0:
+			_warm_up(item, warm_q, warm_make_q)
 	if _evict_pdf_cache_if_needed(view, keep_rect):
 		fell_back = true
 	if fell_back and viewport != null:
@@ -5990,8 +6048,10 @@ func _update_pdf_pages() -> void:
 	warm_q.sort_custom(sort_by_target)
 	_make_queue.sort_custom(sort_by_dist)
 	near_make_q.sort_custom(sort_by_target)
+	warm_make_q.sort_custom(sort_by_target)
 	if not (fast_nav_low_res and is_navigating):
 		_make_queue.append_array(near_make_q)
+		_make_queue.append_array(warm_make_q)
 	_pdf_queue.append_array(vis_thumb_q)
 	if not (fast_nav_low_res and is_navigating):
 		_pdf_queue.append_array(near_thumb_q)
@@ -6006,6 +6066,18 @@ func _update_pdf_pages() -> void:
 	if is_navigating and _pdf_timer != null:
 		_pdf_timer.start()
 	_update_process_state()
+
+
+# Pages a little further away get their small picture, dark ones their twin as well.
+func _warm_up(item: NoteImage, small: Array[NoteImage], makes: Array[NoteImage]) -> void:
+	if _twin_unknown(item):
+		if not low_ram_mode and not low_end_shaders:
+			makes.append(item)
+	elif _has_twin(item):
+		if _dark_thumb_of(item) == null and item.rect.intersects(_dark_far):
+			small.append(item)
+	elif item.pdf_thumb == null:
+		small.append(item)
 
 
 func _update_process_state() -> void:
@@ -6869,6 +6941,8 @@ func _process(delta: float) -> void:
 			_update_process_state()
 
 	_reap_async_asset_tasks()
+	if _held_until > 0 and Time.get_ticks_msec() >= _held_until:
+		_update_pdf_pages()
 	var uploaded_any := false
 
 	# 1. Drain completed PDF renders (up to 4 thumbs OR at most 1 hi-res page/tile per frame)
@@ -6957,7 +7031,7 @@ func _process(delta: float) -> void:
 				item.pdf_thumb = tex
 			if item.pdf_tile_tex != null and _wanted_pdf_tile(item, view).is_empty():
 				item.clear_pdf_tile()
-			if view.intersects(item.rect) and not _has_twin(item) and not (_twin_unknown(item) and item.dark_thumb != null):
+			if view.intersects(item.rect) and not _has_twin(item) and not _twin_unknown(item):
 				var cur_want := _wanted_pdf_scale(item)
 				if cur_want > 0.0 and _pdf_scale_needs_update(item, cur_want) and not _pdf_queue.has(item):
 					_pdf_queue.append(item)
@@ -7011,10 +7085,10 @@ func _process(delta: float) -> void:
 		var treq := _wanted_pdf_tile(tcand, view)
 		if treq.is_empty() or not _pdf_tile_needs_update(tcand, treq, t_dark):
 			continue
-		var t_have := maxf(tcand.dark_scale if t_dark else tcand.pdf_tex_scale, PDFImporter.THUMB_SCALE)
+		var t_have := maxf(_dark_scale_of(tcand) if t_dark else tcand.pdf_tex_scale, PDFImporter.THUMB_SCALE)
 		if (tcand.dark_tile if t_dark else tcand.pdf_tile_tex) != null:
 			t_have = tcand.dark_tile_scale if t_dark else tcand.pdf_tile_scale
-		if _pdf_can_wait(tcand, t_have) or is_navigating and active_pdf_w > 0:
+		if _pdf_can_wait(tcand, t_have) or is_navigating and active_pdf_w > (_making.size() if t_dark else 0):
 			later.append(tcand)
 			continue
 		if t_dark:
@@ -7046,7 +7120,7 @@ func _process(delta: float) -> void:
 				continue
 		elif not _pdf_scale_needs_update(cand, want, twin) or want <= 0.0:
 			continue
-		elif _pdf_can_wait(cand, maxf(_dark_scale_of(cand) if twin else cand.pdf_tex_scale, PDFImporter.THUMB_SCALE)) or is_navigating and active_pdf_w > 0:
+		elif _pdf_can_wait(cand, maxf(_dark_scale_of(cand) if twin else cand.pdf_tex_scale, PDFImporter.THUMB_SCALE)) or is_navigating and active_pdf_w > (_making.size() if twin else 0):
 			deferred_hires.append(cand)
 			continue
 		elif active_pdf_w > 0 and not view.intersects(cand.rect):
@@ -17423,7 +17497,7 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 
 	var image: Image = null
 	if item.is_pdf_page:
-		if item.texture != null and (item.dark_scale <= item.pdf_tex_scale or item.pdf_global_path == ""):
+		if item.has_light() and (item.dark_scale <= item.pdf_tex_scale or item.pdf_global_path == ""):
 			image = item.texture.get_image()
 		elif item.pdf_global_path != "":
 			var scale := 2.0
@@ -17444,7 +17518,7 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 
 	var fname := "paste_%d_%d.webp" % [Time.get_ticks_msec(), randi() % 100000]
 	var dst_abs := assets_dir + "/" + fname
-	if item.texture == null or item.is_pdf_page and item.dark_scale > item.pdf_tex_scale:
+	if not item.has_light() or item.is_pdf_page and item.dark_scale > item.pdf_tex_scale:
 		item.texture = NoteImage.make_mipmapped_texture(image)
 	item.clear_dark()
 	item.crop = Rect2(0, 0, 1, 1)
@@ -21097,12 +21171,13 @@ func _draw_pdf_photos(ci: CanvasItem, img: NoteImage, tex: Texture2D, page: Rect
 			continue
 		var a := ((on.position - part.position) / part.size * ts).round()
 		var b := ((on.end - part.position) / part.size * ts).round()
-		if k[1] == PdfLook.WHOLE:
+		if k[1] == PdfLook.WHOLE and dark_mode:
 			a = (a - Vector2.ONE * 2.0).max(Vector2.ZERO)
 			b = (b + Vector2.ONE * 2.0).min(ts)
 		if b.x > a.x and b.y > a.y:
-			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), PdfLook.mark(k))
-	if photos and tex.has_meta("photos"):
+			ci.draw_texture_rect_region(tex, Rect2(page.position + a / ts * page.size, (b - a) / ts * page.size), Rect2(a, b - a), PdfLook.mark(k) if dark_mode or k[1] != PdfLook.WHOLE else PdfLook.KEEP)
+	# On a light page the difference would be too small to see, but not the edge of it.
+	if dark_mode and photos and tex.has_meta("photos"):
 		var over: Array = tex.get_meta("photos")
 		var at: Rect2 = over[1]
 		var os: Vector2 = over[0].get_size()

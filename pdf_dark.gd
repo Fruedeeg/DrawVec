@@ -22,11 +22,14 @@ const LINE := 1
 const AREA := 2
 const STOP := 3               # of a gradient, also a point of a picture
 
-const MOST := 3 << 20         # this much to read for one page, and it won't be done
-const LONGEST := 3000         # nor when it takes this many milliseconds
+const MOST := 4 << 20         # this much to read for one page, and it won't be done
+const ROUGH := 9000           # after this many commands, what lies behind things is only looked at roughly
+const TONES := 900            # after this many different colors, the others are looked up in a table
+const LONGEST := 12000         # a page that takes this many milliseconds won't be done, however busy the machine is
+const LARGEST := 12_000_000   # points of a picture. Larger ones get smaller
 const MAP := 420              # how many cells the longer side of a page has on the map
 const FILES := 6
-const VERSION := 2            # counts up when twins turn out in another way. See version()
+const VERSION := 6            # counts up when twins turn out in another way. See version()
 const ROOM := 300 << 20       # this much of them is kept for the next time
 
 const PDF_FIRST := "%PDF-1.7\n%\u00e2\u00e3\u00cf\u00d3\n"
@@ -35,6 +38,12 @@ static var _lock := Mutex.new()
 static var _docs := {}        # path and look: Doc
 static var _count := 0
 static var _used := {}        # files that are open right now
+static var _quiet := 0        # nothing new gets started before this time
+static var _busy := 0         # calls of of() that are at work
+
+static var _graves: Array[Doc] = []   # dropped, their files still to be closed
+
+const AGAIN := 30000          # milliseconds until a page that could not be written is tried once more
 
 
 ## What is known about a file
@@ -43,7 +52,15 @@ class Doc:
 	var path := ""
 	var key := ""
 	var look := {}
-	var b := {}                 # what open_basics in pdf_importer.gd returns
+	var file: FileAccess = null # the original, or a copy of it that was put in order
+	var ctx := {}               # as in pdf_importer.gd: "xref" says where its objects are
+	var order: Array[int] = []  # the objects that are its pages
+	var top := {}               # its catalog
+	var bodies := {}            # object: its bytes
+	var data := {}              # object: where its data begins in the file
+	var packs := {}             # packs of objects that were opened
+	var secret := PackedByteArray()  # the key for a file that is locked but opens without a password
+	var cipher := ""            # "RC4", "AES" or "AES3"
 	var opened := false
 	var copy := ""              # the file with the twins
 	var size := 0
@@ -54,6 +71,8 @@ class Doc:
 	var kids: Array[int] = []
 	var pages := {}             # page: false or what of() returns. Guarded by the lock for all
 	var why := {}               # page: why it couldn't be done
+	var later := {}             # page: when to try again. For failures of the disk, not of the page
+	var disk := false           # something could not be written since the current page was begun
 	var texts := {}             # object: its text
 	var there := {}             # objects of the original that are in the copy
 	var spots := {}             # object: where it starts in the copy
@@ -96,6 +115,7 @@ class Ink:
 	var space: Space = null
 	var c := Color.BLACK
 	var pat := ""                 # the name of a pattern
+	var n := 1                    # how many numbers a color has where no space is named: 1 until rg or k
 	var handed := false           # taken over from outside, for signs of a font that get their color with the text
 
 
@@ -104,6 +124,7 @@ class Hit:
 	var kind := AREA
 	var ink: Ink
 	var line := false             # with the color for lines
+	var round := false            # an area with curves in its outline
 	var size := -1.0              # how thick it is, in points
 	var under := 0                # the fill it lies on
 	var fill := -1                # the fill it became itself
@@ -116,6 +137,35 @@ class Hit:
 	var nth := 0
 	var box := Rect2()            # in points
 	var map: Canvas = null
+	var rim := false              # goes around letters that come after it
+	var texts := 0                # how many texts it stands for
+	var rims := 0                 # and how many of them are rims
+	var letters: Hit                        # the ones it is the rim of
+	var mate: Hit                           # an outline: the area painted by the same command
+	var how := "Normal"                     # how it mixes in the dark
+	var row: Line = null
+	var like: Hit = null          # an area of the same color it goes around
+	var over_text := false        # a marker, painted after the text
+	var got := Color.BLACK        # the color it got
+
+
+## A piece of text that was painted letter by letter, or word by word. All of it lies on the same thing.
+class Line:
+	var ink: Ink
+	var size := 0.0
+	var end := Vector2.ZERO
+	var along := Vector2.RIGHT
+	var count := {}
+	var hits: Array[Hit] = []
+
+
+## How wide the letters of a font are, in thousandths
+class Widths:
+	var two := false              # two bytes for each
+	var first := 0
+	var list := PackedFloat64Array()
+	var some := {}
+	var other := 500.0
 
 
 ## A shape made of many flat fills, like a gradient in strips
@@ -161,6 +211,8 @@ class State:
 	var mask := false
 	var mode := "Normal"
 	var size := 1.0
+	var font: Widths = null
+	var gap := 0.0                          # more room between letters
 	var lead := 0.0
 	var draw := 0
 	var stretch := 1.0
@@ -180,6 +232,8 @@ class State:
 		n.mask = mask
 		n.mode = mode
 		n.size = size
+		n.font = font
+		n.gap = gap
 		n.lead = lead
 		n.draw = draw
 		n.stretch = stretch
@@ -233,46 +287,78 @@ static func version() -> int:
 
 ## The dark twin of a page: {"file": path, "page": number in it, "rest": Rect2s (0 to 1) that still have to be turned}.
 ## null: it can't be done. For worker threads
+## _lock only guards the lists and is never held while something is read, written or drawn, so nobody has to wait for it.
+## The lock of a Doc belongs to whoever works on it.
 static func of(path: String, page: int, look: Dictionary) -> Variant:
 	var key := _key(path, look)
+	for i in 3:
+		var old: Array[Doc] = []
+		_lock.lock()
+		if Time.get_ticks_msec() < _quiet:
+			_lock.unlock()
+			return null           # the app is closing
+		var doc: Doc = _docs.get(key)
+		if doc == null:
+			while _docs.size() >= FILES:
+				old.append(_forget(_docs.keys()[0]))
+			doc = Doc.new()
+			doc.path = path
+			doc.key = key
+			doc.look = look.duplicate()
+		else:
+			_docs.erase(key)
+		_docs[key] = doc              # the one used last goes last
+		if doc.later.has(page) and Time.get_ticks_msec() >= int(doc.later[page]):
+			for of_page: Dictionary in [doc.later, doc.pages, doc.why]:
+				of_page.erase(page)
+		var got: Variant = doc.pages.get(page)
+		if got == null:
+			_busy += 1            # tidy() waits for this when the app closes
+		_lock.unlock()
+		for d in old:
+			_bury(d)
+		if got == null:
+			doc.lock.lock()
+			got = _work(doc, page)
+			doc.lock.unlock()
+			var dropped := doc.gone
+			if dropped:
+				_bury(doc)        # somebody dropped it while this was at work
+			_lock.lock()
+			_busy -= 1
+			_lock.unlock()
+			if dropped and not got is Dictionary:
+				continue          # that says nothing about the page
+		return got if got is Dictionary else null
+	return null
+
+
+# Only with the lock of the doc
+static func _work(doc: Doc, page: int) -> Variant:
+	if doc.gone:
+		return null
+	if not doc.asked:
+		doc.asked = true
+		_recall(doc)
 	_lock.lock()
-	var doc: Doc = _docs.get(key)
-	if doc == null:
-		while _docs.size() >= FILES:
-			_forget(_docs.keys()[0])
-		doc = Doc.new()
-		doc.path = path
-		doc.key = key
-		doc.look = look.duplicate()
-	else:
-		_docs.erase(key)
-	_docs[key] = doc              # the one used last goes last
-	var got: Variant = doc.pages.get(page)
+	var got: Variant = doc.pages.get(page)     # maybe somebody else did it in the meantime
 	_lock.unlock()
-	if got == null:
-		doc.lock.lock()
-		_lock.lock()
-		got = doc.pages.get(page)     # maybe somebody else did it in the meantime
-		_lock.unlock()
-		if got == null and not doc.gone and not doc.asked:
-			doc.asked = true
-			_recall(doc)
-			_lock.lock()
-			got = doc.pages.get(page)
-			_lock.unlock()
-		if got == null and not doc.gone:
-			var job: RefCounted = load("res://pdf_dark.gd").new()
-			got = job.call("_make", doc, page)
-			_lock.lock()
-			doc.pages[page] = got
-			_lock.unlock()
-			_remember(doc)
-		_lock.lock()
-		if doc.gone:
-			_remove(doc)          # somebody dropped it while this was at work
-		doc.lock.unlock()
-		_lock.unlock()
-	return got if got is Dictionary else null
+	if got != null:
+		return got
+	if doc.opened and doc.file == null:
+		doc.opened = false    # it could not be opened: once more
+	doc.disk = false
+	var job: RefCounted = load("res://pdf_dark.gd").new()
+	got = job.call("_make", doc, page)
+	if doc.gone:
+		return got
+	_lock.lock()
+	doc.pages[page] = got
+	if not got is Dictionary and (doc.disk or doc.why.get(page, "") == "file"):
+		doc.later[page] = Time.get_ticks_msec() + AGAIN
+	_lock.unlock()
+	_remember(doc)
+	return got
 
 
 ## The same without any work: null: not made yet, false: can't be done
@@ -295,10 +381,32 @@ static func reason(path: String, page: int, look: Dictionary) -> String:
 
 ## Forgets a file. Its twins stay for the next time, see tidy().
 static func drop(path: String) -> void:
+	var old: Array[Doc] = []
 	_lock.lock()
 	for k: String in _docs.keys():
 		if (_docs[k] as Doc).path == path:
-			_forget(k)
+			old.append(_forget(k))
+	_graves.append_array(old)
+	_lock.unlock()
+	# Closing may have to wait for a page that is being drawn: not on the main thread. The task gets nothing to hold on
+	# to: what a task that nobody waits for holds is freed after the scripts are gone, and that crashes.
+	if OS.get_thread_caller_id() == OS.get_main_thread_id():
+		WorkerThreadPool.add_task(_dig)
+	else:
+		_dig()
+
+
+static func _dig() -> void:
+	_lock.lock()
+	var old := _graves.duplicate()
+	_graves.clear()
+	_busy += 1
+	_lock.unlock()
+	for d: Doc in old:
+		_bury(d)
+	old.clear()
+	_lock.lock()
+	_busy -= 1
 	_lock.unlock()
 
 
@@ -308,11 +416,32 @@ static func tidy(mine := false) -> void:
 	var dir := _dir()
 	if not DirAccess.dir_exists_absolute(dir):
 		return
+	var old: Array[Doc] = []
+	_lock.lock()
 	if mine:
-		_lock.lock()
+		_quiet = Time.get_ticks_msec() + 3000
 		for k: String in _docs.keys():
-			_forget(k)
+			old.append(_forget(k))
+		old.append_array(_graves)
+		_graves.clear()
+		# Whoever is at work notices that soon. Waiting for them: what they hold must not outlive the scripts.
+		var until := Time.get_ticks_msec() + 180
+		while _busy > 0 and Time.get_ticks_msec() < until:
+			_lock.unlock()
+			OS.delay_msec(2)
+			_lock.lock()
 		_lock.unlock()
+		for d in old:
+			_bury(d)
+		_lock.lock()
+	var used := _used.duplicate()
+	_lock.unlock()
+	if mine:
+		# Only what is no use any more, and quickly
+		for f in DirAccess.get_files_at(dir):
+			if f.begins_with(str(OS.get_process_id()) + "_"):
+				DirAccess.remove_absolute(dir.path_join(f))
+		return
 	var all: Array = []
 	for f in DirAccess.get_files_at(dir):
 		var path := dir.path_join(f)
@@ -325,13 +454,13 @@ static func tidy(mine := false) -> void:
 				DirAccess.remove_absolute(path)
 		elif FileAccess.file_exists(path.get_basename() + ".idx"):
 			all.append([FileAccess.get_modified_time(path.get_basename() + ".idx"), path, size])
-		elif not _used.has(path) and (mine or Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > 3600.0):
+		elif not used.has(path) and (Time.get_unix_time_from_system() - FileAccess.get_modified_time(path) > 3600.0):
 			DirAccess.remove_absolute(path)
 	all.sort_custom(func(x: Array, y: Array) -> bool: return x[0] > y[0])
 	var sum := 0
 	for f: Array in all:
 		sum += int(f[2])
-		if sum > ROOM and not _used.has(f[1]):
+		if sum > ROOM and not used.has(f[1]):
 			DirAccess.remove_absolute(f[1])
 			DirAccess.remove_absolute(str(f[1]).get_basename() + ".idx")
 
@@ -392,7 +521,7 @@ static func _remember(doc: Doc) -> void:
 		if doc.pages[p] is Dictionary:
 			pages[p] = (doc.pages[p] as Dictionary).duplicate()
 			pages[p]["file"] = ""
-		elif doc.why.get(p, "") != "too slow":
+		elif doc.why.get(p, "") != "too slow" and not doc.later.has(p):
 			pages[p] = false
 	_lock.unlock()
 	var f := FileAccess.open(doc.copy.get_basename() + ".idx", FileAccess.WRITE)
@@ -411,21 +540,27 @@ static func _key(path: String, look: Dictionary) -> String:
 	return k
 
 
-# Only with _lock held. Somebody may still be at work on it: then the file goes when that is over.
-static func _forget(key: String) -> void:
+# Only with _lock held. Whoever is at work on it stops soon. What is returned has to be given to _bury() afterwards.
+static func _forget(key: String) -> Doc:
 	var doc: Doc = _docs[key]
 	_docs.erase(key)
 	doc.gone = true
-	if doc.lock.try_lock():
-		_remove(doc)
-		doc.lock.unlock()
+	return doc
 
 
-static func _remove(doc: Doc) -> void:
-	if doc.copy != "":
-		PDFImporter.close_doc(doc.copy)
-		_used.erase(doc.copy)
-		doc.copy = ""
+# Closes the file of a doc nobody needs any more. If somebody is still at work on it, they do that themselves. Not with _lock
+static func _bury(doc: Doc) -> void:
+	if not doc.lock.try_lock():
+		return
+	var file := doc.copy
+	doc.copy = ""
+	doc.lock.unlock()
+	if file == "":
+		return
+	PDFImporter.close_doc(file)
+	_lock.lock()
+	_used.erase(file)
+	_lock.unlock()
 
 
 # ---------------------------------------------------------------- One page
@@ -434,6 +569,9 @@ var _doc: Doc
 var _why := ""
 var _add: Array = []                 # [number, text or bytes]
 var _until := 0
+var _count_all := 0                  # commands that were read
+var _tones := 0                      # colors that were worked out
+var _rough := false
 var _read := 0
 var _rest: Array = []
 var _box := Rect2()
@@ -447,6 +585,13 @@ var _alone := 0                      # fills before this one are outside of a dr
 var _order: Array[Hit] = []           # everything that is painted on the page itself
 var _lines := {}                     # the colors of lines
 var _map: Canvas = null
+var _line: Line = null               # the text that may go on
+var _shown := {}                     # place: the last text there
+var _spots := PackedVector2Array()   # where text is
+var _area: Hit = null                # the last area, and where it was
+var _area_box := Rect2()
+var _hit_of := {}                    # fill: its hit
+var _blind := false                  # there is something nobody knows the color of
 var _panels := {}                    # colors of areas that stay dark
 var _hidden := 0
 var _marks: Array[bool] = []         # open marked parts, and whether they are hidden
@@ -463,10 +608,6 @@ func _make(doc: Doc, page: int) -> Variant:
 		_lock.lock()
 		doc.why[page] = _why
 		_lock.unlock()
-		if doc.gone:
-			_lock.lock()
-			_remove(doc)
-			_lock.unlock()
 		return false
 	return got
 
@@ -489,13 +630,13 @@ func _page(page: int) -> Variant:
 	if not _doc.opened and not _open():
 		_no("file")
 		return null
-	if _doc.b.is_empty():
+	if _doc.file == null:
 		_no("file")
 		return null
 	if _doc.made.size() > 30000 or _doc.texts.size() > 20000:
 		_doc.made.clear()
 		_doc.texts.clear()
-	var order: Array = _doc.b["pages"]
+	var order := _doc.order
 	if page < 0 or page >= order.size():
 		_no("no such page")
 		return null
@@ -509,6 +650,11 @@ func _page(page: int) -> Variant:
 		_no("page size")
 		return null
 	var turn := posmod(int(_inherited(id, "Rotate")), 360)
+	var real := _real_size(page)
+	var ours := (_box.size if turn % 180 == 0 else Vector2(_box.size.y, _box.size.x)) * float(d.get("UserUnit", "1"))
+	if real.x > 0.0 and real.distance_to(ours) > 1.0 and real.distance_to(ours / float(d.get("UserUnit", "1"))) > 1.0:
+		_no("another page")
+		return null
 	# What it draws
 	var raw := PackedByteArray()
 	var list := get_text(d.get("Contents", "")).strip_edges()
@@ -553,10 +699,24 @@ func _page(page: int) -> Variant:
 	var notes: Array = []
 	if d.has("Annots"):
 		notes = _annots(d["Annots"], map, first)
+		for a: Array in notes:
+			if a[1] != null:
+				_all.append(a[1])
+	_end_line()
+	for h in _order:
+		h.rim = h.rims > 0 and h.rims >= h.texts
+		if h.rim and h.letters != null:
+			h.under = h.letters.under
+		if h.kind == TEXT and not h.rim and h.a > 0.02 and not h.ink.handed:
+			# A dark box with light text on it stays dark.
+			var c := h.look.c if h.look != null and not h.look.bare else h.ink.c
+			if PdfLook.oklab(c).x > PdfLook.oklab(_from[h.under]).x + 0.25:
+				_light_on[h.under] = 1
 	for h in _order:
 		if h.fill > 0 and h.kind == AREA and _light_on[h.fill] == 1 and h.look == null and Policy.shared(h.ink.c):
 			_panels[[h.ink.c.to_rgba32(), h.a]] = true
 	_find_groups(map)
+	_find_meshes()
 	for r: Rect2 in _rest:
 		if r.get_area() > 0.7:
 			_no("one large picture")     # nothing won, and the old way knows more about pictures
@@ -579,8 +739,15 @@ func _page(page: int) -> Variant:
 		return null
 	if not kept.is_empty():
 		out["Annots"] = "[%s]" % " ".join(kept)
-	out["Resources"] = _res_text(w.res)
-	out["Contents"] = "%d 0 R" % _stream({}, body)
+	if OS.get_name() == "iOS":
+		out["Resources"] = _res_text(w.res)
+		out["Contents"] = "%d 0 R" % _stream({}, body)
+	else:
+		# PDFium draws letters for the stripes of a screen, with colored edges, but only onto opaque ground. So all of it,
+		# paper included, is one drawing that is painted on its own first.
+		var sheet := _stream({"Type": "/XObject", "Subtype": "/Form", "BBox": "[%.5f %.5f %.5f %.5f]" % [_box.position.x - 2.0, _box.position.y - 2.0, _box.end.x + 2.0, _box.end.y + 2.0], "Group": "<</S/Transparency/I true/K false/CS/DeviceRGB>>", "Resources": _res_text(w.res)}, body)
+		out["Resources"] = "<</XObject<</X0 %d 0 R>>>>" % sheet
+		out["Contents"] = "%d 0 R" % _stream({}, "/X0 Do".to_ascii_buffer())
 	var n := _new()
 	_put(n, PdfColors.text(out))
 	_doc.kids.append(n)
@@ -604,47 +771,167 @@ func _paper() -> Color:
 
 func _open() -> bool:
 	_doc.opened = true
-	var b := PDFImporter.open_basics(_doc.path)
-	if b.is_empty() or (b["pages"] as Array).is_empty():
+	var pages := PDFImporter.page_count(_doc.path)
+	if pages <= 0:
 		return false
-	var f: FileAccess = b["ctx"]["file"]
-	f.seek(maxi(0, f.get_length() - 4096))
-	if _latin(f.get_buffer(4096)).contains("/Encrypt"):
+	var fine := false
+	for how in 3:
+		_why = ""
+		if how < 2:
+			_doc.file = FileAccess.open(_doc.path, FileAccess.READ)
+		else:
+			_doc.file = _in_order(pages)
+		if _doc.file == null:
+			continue
+		_doc.texts.clear()
+		_doc.bodies.clear()
+		_doc.data.clear()
+		_doc.packs.clear()
+		_doc.made.clear()
+		_doc.secret.clear()
+		_doc.cipher = ""
+		# Either both of us find the same pages, or one has it wrong.
+		if _index(how == 1) and _doc.order.size() == pages:
+			fine = true
+			break
+	if not fine:
+		_doc.file = null
 		return false
-	if (b["ctx"]["xref"] as Dictionary).is_empty() and f.get_length() < 4 << 20:
-		# Without a table that works: look for the objects themselves.
-		f.seek(0)
-		for m in PDFImporter._get_rx("(?<!\\d)(\\d+)\\s+\\d+\\s+obj\\b").search_all(_latin(f.get_buffer(f.get_length()))):
-			b["ctx"]["xref"][int(m.get_string(1))] = [1, m.get_start(1), 0]
-		b["ctx"]["obj_cache"].clear()
-	var most := 0
-	for k: int in b["ctx"]["xref"]:
-		most = maxi(most, k)
-	# Tables without the word trailer near the end: look into it.
-	for k: int in b["ctx"]["obj_cache"]:
-		most = maxi(most, k)
-	if b["pages"].size() != PDFImporter.page_count(_doc.path):
-		return false    # one of us has it wrong
-	_doc.b = b
 	if _doc.copy == "":
+		var most := 0
+		for k: int in _doc.ctx["xref"]:
+			most = maxi(most, k)
 		_doc.first = most + 1
 		_doc.next = most + 1
 		_doc.tree = _new()
 	_doc.pics = PdfLook.recall_pictures(_doc.path)
-	return not _encrypted()
+	return true
 
 
-func _encrypted() -> bool:
-	var ctx: Dictionary = _doc.b["ctx"]
-	var f: FileAccess = ctx["file"]
-	f.seek(maxi(0, f.get_length() - 4096))
-	var m := PDFImporter._get_rx("startxref\\s+(\\d+)").search_all(_latin(f.get_buffer(4096)))
-	if m.is_empty():
+# A copy that the PDF library made. It can read files that are broken or locked in ways we don't know.
+func _in_order(pages: int) -> FileAccess:
+	if not ClassDB.class_exists("PDFDocument") or FileAccess.get_size(_doc.path) > 40 << 20 or pages > 1500:
+		return null
+	var place := _dir().path_join("%d_%d.src.pdf" % [OS.get_process_id(), get_instance_id()])
+	DirAccess.make_dir_recursive_absolute(_dir())
+	var bytes: PackedByteArray = PDFImporter._locked(func() -> PackedByteArray:
+		var doc: Object = PDFImporter._get_doc_unlocked(_doc.path)
+		if doc == null:
+			return PackedByteArray()
+		var all: Object = doc.call("extract_pages", PackedInt32Array(range(pages)))
+		return all.call("save_to_buffer") if all != null else PackedByteArray()
+	)
+	if bytes.is_empty():
+		return null
+	var f := FileAccess.open(place, FileAccess.WRITE)
+	if f == null:
+		return null
+	f.store_buffer(bytes)
+	f.close()
+	f = FileAccess.open(place, FileAccess.READ)
+	DirAccess.remove_absolute(place)       # stays readable as long as it is open, else it goes with the next tidy()
+	return f
+
+
+# Finds out where the objects of the file are, and which of them are pages. scan: don't believe its table
+func _index(scan: bool) -> bool:
+	var f := _doc.file
+	var size := f.get_length()
+	if size < 64:
 		return false
-	f.seek(clampi(int(m[-1].get_string(1)), 0, f.get_length()))
-	var t := _latin(f.get_buffer(mini(1 << 20, f.get_length() - f.get_position())))
-	var at := t.find("trailer") if t.strip_edges().begins_with("xref") else 0
-	return at != -1 and t.substr(at, 3000).get_slice("stream", 0).contains("/Encrypt")
+	_doc.ctx = {"file": f, "file_len": size, "xref": {}, "obj_cache": {}, "objstm_loaded": {}, "root_id": -1, "dest_y": {}}
+	_doc.order.clear()
+	var xref: Dictionary = _doc.ctx["xref"]
+	var trailer := ""
+	if scan:
+		if size > 16 << 20:
+			return false
+		f.seek(0)
+		var all := _latin(f.get_buffer(size))
+		for m in PDFImporter._get_rx("(?<!\\d)(\\d{1,8})\\s+\\d+\\s+obj\\b").search_all(all):
+			xref[int(m.get_string(1))] = [1, m.get_start(1), 0]
+		for m in PDFImporter._get_rx("(?s)trailer\\s*(<<.{0,3000})").search_all(all):
+			if m.get_string(1).contains("/Root") or trailer == "":
+				trailer = m.get_string(1)
+		var root := 0
+		var packs: Array[int] = []
+		for m in PDFImporter._get_rx("/Type\\s*/(Catalog|ObjStm|XRef)\\b").search_all(all):
+			# Which object is it in?
+			var from := all.rfind(" obj", m.get_start())
+			var head := PDFImporter._get_rx("(\\d+)\\s+\\d+\\s*$").search(all.substr(maxi(0, from - 24), mini(24, from)))
+			if from == -1 or head == null:
+				continue
+			var id := int(head.get_string(1))
+			match m.get_string(1):
+				"Catalog": root = id
+				"ObjStm": packs.append(id)
+				"XRef":
+					if trailer == "":
+						trailer = all.substr(from + 4, 3000).get_slice("stream", 0)
+		_unlock(trailer)
+		for id in packs:
+			for n: int in _open_pack(id):
+				if not xref.has(n):
+					xref[n] = [2, id, 0]
+					if PdfColors.dict(get_text(n)).get("Type", "") == "/Catalog":
+						root = n
+		var said := PdfColors.dict(trailer).get("Root", "") as String
+		if PdfColors.is_ref(said) and PdfColors.dict(get_text(said)).has("Pages"):
+			root = PdfColors.ref(said)
+		_doc.ctx["root_id"] = root
+	else:
+		f.seek(maxi(0, size - 4096))
+		var m := PDFImporter._get_rx("startxref\\s+(\\d+)").search_all(_latin(f.get_buffer(4096)))
+		if m.is_empty():
+			return false
+		var at := int(m[-1].get_string(1))
+		PDFImporter._load_xref_chain(_doc.ctx, at, {})
+		# What it says about itself may stand in any of its tables.
+		for i in 12:
+			if at <= 0 or at >= size:
+				break
+			f.seek(at)
+			var t := _latin(f.get_buffer(mini(4 << 20, size - at)))
+			if t.strip_edges().begins_with("xref"):
+				t = t.substr(maxi(0, t.find("trailer")), 4000)
+			else:
+				t = t.left(4000).get_slice("stream", 0)
+			if t.contains("/Encrypt"):
+				trailer = t
+				break
+			at = int(PdfColors.dict(t).get("Prev", "0"))
+		if trailer != "":
+			_unlock(trailer)
+	if _why != "" or int(_doc.ctx["root_id"]) <= 0:
+		return false
+	_doc.top = PdfColors.dict(get_text(int(_doc.ctx["root_id"])))
+	var seen := {}
+	_find_pages(PdfColors.ref(_doc.top.get("Pages", "0 0 R")), seen, 0)
+	return not _doc.order.is_empty()
+
+
+# How large the page is for whoever shows it. Zero: not known here
+func _real_size(page: int) -> Vector2:
+	if not ClassDB.class_exists("PDFDocument"):
+		return Vector2.ZERO
+	return PDFImporter._locked(func() -> Vector2:
+		var doc: Object = PDFImporter._get_doc_unlocked(_doc.path)
+		var p: Object = doc.call("get_page", page) if doc != null else null
+		return p.call("get_page_size") if p != null else Vector2.ZERO
+	)
+
+
+func _find_pages(id: int, seen: Dictionary, deep: int) -> void:
+	if seen.has(id) or deep > 60 or id <= 0:
+		return
+	seen[id] = true
+	var d := PdfColors.dict(get_text(id))
+	if d.has("Kids"):
+		for k in PdfColors.split(get_text(d["Kids"])):
+			if PdfColors.is_ref(k):
+				_find_pages(PdfColors.ref(k), seen, deep + 1)
+	elif not d.is_empty() and get_text(d.get("Type", "/Page")).strip_edges() != "/Pages":
+		_doc.order.append(id)
 
 
 # Every byte becomes one letter of the same number, only 0 becomes 256: a text can't have a 0 in it.
@@ -670,16 +957,9 @@ func get_text(t: Variant) -> String:
 	for i in 6:
 		if _doc.texts.has(id):
 			return _doc.texts[id]
-		var got := ""
-		var ctx: Dictionary = _doc.b["ctx"]
-		var entry: Array = (ctx["xref"] as Dictionary).get(id, [])
-		var cache: Dictionary = ctx["obj_cache"]
-		if cache.has(id) and entry.size() > 1 and (int(entry[0]) == 1 or not ctx["objstm_loaded"].has(int(entry[1]))):
-			cache.erase(id)       # may come from a pack of objects that is out of date
-		if entry.size() > 1 and int(entry[0]) == 1:
-			got = _read_object(id, int(entry[1])).strip_edges()
-		else:
-			got = _latin(PDFImporter._pdf_get_obj_bytes(ctx, id)).strip_edges()
+		var got := _read_object(id).strip_edges()
+		while got.begins_with("%"):
+			got = got.substr(maxi(got.find("\n"), got.find("\r")) if got.find("\n") == -1 or got.find("\r") == -1 else mini(got.find("\n"), got.find("\r"))).strip_edges() if got.contains("\n") or got.contains("\r") else ""
 		_doc.texts[id] = got
 		if not PdfColors.is_ref(got):
 			return got
@@ -687,14 +967,21 @@ func get_text(t: Variant) -> String:
 	return ""
 
 
-# An object that stands on its own in the file, up to its data. Keeps its bytes where pdf_importer.gd looks for them.
-func _read_object(id: int, at: int) -> String:
-	var ctx: Dictionary = _doc.b["ctx"]
-	var f: FileAccess = ctx["file"]
+# An object up to its data
+func _read_object(id: int) -> String:
+	var entry: Array = (_doc.ctx["xref"] as Dictionary).get(id, [])
+	if entry.size() < 2:
+		return ""
+	if int(entry[0]) == 2:
+		if not _open_pack(int(entry[1])).has(id):
+			return ""
+		return _latin(_doc.bodies[id])
+	var f := _doc.file
+	var at := int(entry[1])
 	if at <= 0 or at >= f.get_length():
 		return ""
 	var much := 1024
-	var rx := PDFImporter._get_rx("\\A\\s*+(\\d++)\\s++\\d++\\s++obj")
+	var rx := PDFImporter._get_rx("\\A\\s*+(\\d++)\\s++(\\d++)\\s*+obj")
 	var end := PDFImporter._get_rx("(?<![/\\w])(?:endobj|stream(?=[\\r\\n]))")
 	while true:
 		f.seek(at)
@@ -706,48 +993,244 @@ func _read_object(id: int, at: int) -> String:
 		var stop := end.search(t, head.get_end())
 		if stop != null or b.size() < much or much > 8 << 20:
 			var to := stop.get_start() if stop != null else t.length()
-			ctx["obj_cache"][id] = b.slice(head.get_end(), to)
-			return t.substr(head.get_end(), to - head.get_end())
+			if stop != null and stop.get_string() == "stream":
+				_doc.data[id] = at + stop.get_end()
+			var out := t.substr(head.get_end(), to - head.get_end())
+			_doc.bodies[id] = b.slice(head.get_end(), to)
+			if _doc.cipher != "" and (out.contains("(") or out.contains("<")):
+				out = _open_strings(out, id, int(head.get_string(2)))
+				_doc.bodies[id] = _to_bytes(out)
+			return out
 		much *= 8
 	return ""
 
 
+# Reads a pack of objects. Returns which ones are in it.
+func _open_pack(id: int) -> Dictionary:
+	if _doc.packs.has(id):
+		return _doc.packs[id]
+	var got := {}
+	_doc.packs[id] = got
+	var d := PdfColors.dict(get_text(id))
+	var data := unpacked(id)
+	var first := int(get_text(d.get("First", "0")))
+	if data.is_empty() or first <= 0 or first > data.size():
+		return got
+	var n := PdfColors.numbers(_latin(data.slice(0, first), " "))
+	var xref: Dictionary = _doc.ctx["xref"]
+	for i in range(0, n.size() - 1, 2):
+		var from := first + int(n[i + 1])
+		var to := first + int(n[i + 3]) if i + 3 < n.size() else data.size()
+		if from < first or to <= from or to > data.size():
+			continue
+		got[int(n[i])] = true
+		# Another pack may have a newer one.
+		var entry: Array = xref.get(int(n[i]), [])
+		if entry.is_empty() or int(entry[0]) == 2 and int(entry[1]) == id:
+			_doc.bodies[int(n[i])] = data.slice(from, to)
+	return got
+
+
+# The bytes of an object up to its data
+func _body(id: int) -> PackedByteArray:
+	var t := get_text(id)
+	if not _doc.bodies.has(id) and t != "":
+		_read_object(id)
+	return _doc.bodies.get(id, PackedByteArray())
+
+
 # What follows an object, just as it is in the file. null: there is nothing, or it is broken
 func _raw(id: int) -> Variant:
-	var ctx: Dictionary = _doc.b["ctx"]
-	var entry: Array = (ctx["xref"] as Dictionary).get(id, [])
-	if entry.is_empty() or int(entry[0]) != 1:
-		return null
-	var body := PDFImporter._pdf_get_obj_bytes(ctx, id)
 	var t := get_text(id)
-	if not t.begins_with("<<"):
+	if not t.begins_with("<<") or not _doc.data.has(id):
 		return null
-	var size := int(get_text(PdfColors.dict(t).get("Length", "-1")))
-	var f: FileAccess = ctx["file"]
-	f.seek(int(entry[1]))
-	var from := _latin(f.get_buffer(64)).find("obj")
-	if from == -1:
-		return null
-	var at := int(entry[1]) + from + 3 + body.size()
+	var d := PdfColors.dict(t)
+	var size := int(get_text(d.get("Length", "-1")))
+	var f := _doc.file
+	var at: int = _doc.data[id]
 	f.seek(at)
-	var start := f.get_buffer(8)
-	if start.slice(0, 6).get_string_from_ascii() != "stream":
-		return null
-	at += 8 if start[6] == 13 and start[7] == 10 else (7 if start[6] == 10 or start[6] == 13 else 6)
+	var start := f.get_buffer(2)
+	at += 2 if start.size() == 2 and start[0] == 13 and start[1] == 10 else 1
+	var out: Variant = null
 	if size >= 0 and at + size <= f.get_length():
 		f.seek(at + size)
 		if _latin(f.get_buffer(20)).strip_edges().begins_with("endstream"):
 			f.seek(at)
-			return f.get_buffer(size)
-	# The length is wrong: up to where it ends
-	f.seek(at)
-	var all := f.get_buffer(mini(8 << 20, f.get_length() - at))
-	var end := all.find(101)
-	while end != -1:
-		if all.slice(end, end + 9).get_string_from_ascii() == "endstream":
-			return all.slice(0, end)
-		end = all.find(101, end + 1)
-	return null
+			out = f.get_buffer(size)
+	if out == null:
+		# The length is wrong: up to where it ends
+		f.seek(at)
+		var all := f.get_buffer(mini(8 << 20, f.get_length() - at))
+		var end := all.find(101)
+		while end != -1:
+			if all.slice(end, end + 9).get_string_from_ascii() == "endstream" or all.slice(end, end + 6).get_string_from_ascii() == "endobj":
+				if end > 0 and all[end - 1] == 10:
+					end -= 1
+				if end > 0 and all[end - 1] == 13:
+					end -= 1
+				out = all.slice(0, end)
+				break
+			end = all.find(101, end + 1)
+	if out != null and _doc.cipher != "" and d.get("Type", "") != "/XRef" and not get_text(d.get("Filter", "")).contains("/Crypt"):
+		var entry: Array = _doc.ctx["xref"][id]
+		return _open_bytes(out, id, int(entry[2]) if entry.size() > 2 else 0)
+	return out
+
+
+# ---------------------------------------------------------------- Files that are locked, but not with a password
+
+# Many files may be read by everybody, but are written in a cipher all the same.
+func _unlock(trailer: String) -> void:
+	var t := PdfColors.dict(trailer)
+	if not t.has("Encrypt"):
+		return
+	var d := PdfColors.dict(get_text(t["Encrypt"]))
+	_doc.texts.clear()
+	_doc.bodies.clear()
+	if get_text(d.get("Filter", "")) != "/Standard":
+		_no("locked")
+		return
+	var v := int(get_text(d.get("V", "0")))
+	var r := int(get_text(d.get("R", "0")))
+	var o := PdfColors.bytes(get_text(d.get("O", "()")))
+	var u := PdfColors.bytes(get_text(d.get("U", "()")))
+	var how := "RC4"
+	if v >= 4:
+		var filters := PdfColors.dict(get_text(d.get("CF", "")))
+		var one := PdfColors.dict(get_text(filters.get(str(d.get("StmF", "/Identity")).substr(1), "")))
+		how = {"/V2": "RC4", "/AESV2": "AES", "/AESV3": "AES3"}.get(get_text(one.get("CFM", "")), "")
+	if how == "" or v < 1 or v == 3:
+		_no("locked")
+		return
+	if v >= 5:
+		if r != 5 or u.size() < 48:
+			_no("locked")       # the newest way takes hashes that are not at hand here
+			return
+		var h := HashingContext.new()
+		h.start(HashingContext.HASH_SHA256)
+		h.update(u.slice(40, 48))
+		var aes := AESContext.new()
+		var ue := PdfColors.bytes(get_text(d.get("UE", "()")))
+		var check := HashingContext.new()
+		check.start(HashingContext.HASH_SHA256)
+		check.update(u.slice(32, 40))
+		if ue.size() < 32 or check.finish() != u.slice(0, 32):
+			_no("password")
+			return
+		aes.start(AESContext.MODE_CBC_DECRYPT, h.finish(), _zeros(16))
+		_doc.secret = aes.update(ue.slice(0, 32))
+		_doc.cipher = how
+		return
+	var pad := "28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a".hex_decode()
+	var id_ := PackedByteArray()
+	var ids := PdfColors.split(get_text(t.get("ID", "[]")))
+	if not ids.is_empty():
+		id_ = PdfColors.bytes(get_text(ids[0]))
+	var many := 5 if v == 1 else clampi(int(get_text(d.get("Length", "40" if v < 4 else "128"))) / 8, 5, 16)
+	if v == 4:
+		many = 16
+	var p := int(get_text(d.get("P", "0")))
+	var all := pad.duplicate()
+	all.append_array(o.slice(0, 32))
+	all.append_array([p & 255, p >> 8 & 255, p >> 16 & 255, p >> 24 & 255])
+	all.append_array(id_)
+	if r >= 4 and get_text(d.get("EncryptMetadata", "true")) == "false":
+		all.append_array([255, 255, 255, 255])
+	var key := _md5(all)
+	if r >= 3:
+		for i in 50:
+			key = _md5(key.slice(0, many))
+	key = key.slice(0, many)
+	# Does it open without a password?
+	var test: PackedByteArray
+	if r < 3:
+		test = _rc4(key, pad)
+	else:
+		var x := pad.duplicate()
+		x.append_array(id_)
+		test = _md5(x)
+		for i in 20:
+			var k := key.duplicate()
+			for j in k.size():
+				k[j] ^= i
+			test = _rc4(k, test)
+	if test.slice(0, 16) != u.slice(0, 16):
+		_no("password")
+		return
+	_doc.secret = key
+	_doc.cipher = how
+
+
+static func _zeros(n: int) -> PackedByteArray:
+	var b := PackedByteArray()
+	b.resize(n)
+	return b
+
+
+static func _md5(b: PackedByteArray) -> PackedByteArray:
+	var h := HashingContext.new()
+	h.start(HashingContext.HASH_MD5)
+	h.update(b)
+	return h.finish()
+
+
+static func _rc4(key: PackedByteArray, b: PackedByteArray) -> PackedByteArray:
+	var s := PackedByteArray()
+	s.resize(256)
+	for i in 256:
+		s[i] = i
+	var j := 0
+	for i in 256:
+		j = j + s[i] + key[i % key.size()] & 255
+		var x := s[i]
+		s[i] = s[j]
+		s[j] = x
+	var out := b.duplicate()
+	var a := 0
+	j = 0
+	for i in out.size():
+		a = a + 1 & 255
+		var x := s[a]
+		j = j + x & 255
+		var y := s[j]
+		s[a] = y
+		s[j] = x
+		out[i] ^= s[x + y & 255]
+	return out
+
+
+func _open_bytes(b: PackedByteArray, id: int, generation: int) -> PackedByteArray:
+	var key := _doc.secret
+	if _doc.cipher != "AES3":
+		key = key.duplicate()
+		key.append_array([id & 255, id >> 8 & 255, id >> 16 & 255, generation & 255, generation >> 8 & 255])
+		if _doc.cipher == "AES":
+			key.append_array([0x73, 0x41, 0x6c, 0x54])
+		key = _md5(key).slice(0, mini(16, _doc.secret.size() + 5))
+	if _doc.cipher == "RC4":
+		return _rc4(key, b)
+	if b.size() < 32:
+		return PackedByteArray()
+	var aes := AESContext.new()
+	if aes.start(AESContext.MODE_CBC_DECRYPT, key, b.slice(0, 16)) != OK:
+		return PackedByteArray()
+	var out := aes.update(b.slice(16, b.size() - b.size() % 16))
+	var fill := out[-1] if not out.is_empty() else 0
+	return out.slice(0, out.size() - fill) if fill >= 1 and fill <= 16 else out
+
+
+# The strings in an object are locked one by one.
+func _open_strings(t: String, id: int, generation: int) -> String:
+	var out := PackedStringArray()
+	var from := 0
+	for m in PDFImporter._get_rx("(?s)%[^\\r\\n]*+|(\\((?:[^()\\\\]++|\\\\.|(?1))*+\\))|<<|(<[0-9A-Fa-f\\s]*+>)").search_all(t):
+		if m.get_string(1) == "" and m.get_string(2) == "":
+			continue
+		out.append(t.substr(from, m.get_start() - from))
+		out.append("<" + _open_bytes(PdfColors.bytes(m.get_string()), id, generation).hex_encode() + ">")
+		from = m.get_end()
+	out.append(t.substr(from))
+	return "".join(out)
 
 
 ## The same unpacked. Empty when that doesn't work
@@ -907,7 +1390,7 @@ func _page_box(id: int) -> Rect2:
 
 # Which layers are switched off
 func _layers() -> void:
-	var top := PdfColors.dict(get_text(PdfColors.dict(str(_doc.b["catalog"])).get("OCProperties", "")))
+	var top := PdfColors.dict(get_text(_doc.top.get("OCProperties", "")))
 	if top.is_empty():
 		return
 	var d := PdfColors.dict(get_text(top.get("D", "")))
@@ -988,15 +1471,70 @@ func _stream_like(d: Dictionary, raw: PackedByteArray) -> int:
 	return id
 
 
+# Draws a page that is only needed for a moment, in a file of its own. text: what is in its dictionary besides its type
+func _draw_once(text: String, scale: float, twice: float) -> Image:
+	var was: Array = [_doc.copy, _doc.size, _doc.last, _doc.kids, _doc.there, _doc.spots, _doc.fresh, _add]
+	var ours: Array = []
+	# What was made for it is at the end of the list, and maybe something for the page before it.
+	ours.assign(_once)
+	_once = []
+	_doc.copy = _dir().path_join("%d_%d_%d.pdf" % [OS.get_process_id(), get_instance_id(), _new()])
+	DirAccess.make_dir_recursive_absolute(_dir())
+	var kids: Array[int] = [_new()]
+	_doc.kids = kids
+	_doc.there = {}
+	_doc.spots = {}
+	_doc.last = 0
+	_doc.fresh = 0
+	_add = ours
+	_put(kids[0], "<</Type/Page/Parent %d 0 R%s>>" % [_doc.tree, text])
+	var img: Image = null
+	var f := FileAccess.open(_doc.copy, FileAccess.WRITE)
+	if f != null:
+		f.store_buffer(_to_bytes(PDF_FIRST))
+		_doc.size = f.get_length()
+		f.close()
+		if _write():
+			img = PDFImporter.render_page(_doc.copy, 0, scale, twice)
+	else:
+		_doc.disk = true
+	PDFImporter.close_doc(_doc.copy)
+	DirAccess.remove_absolute(_doc.copy)
+	_doc.copy = was[0]
+	_doc.size = was[1]
+	_doc.last = was[2]
+	_doc.kids = was[3]
+	_doc.there = was[4]
+	_doc.spots = was[5]
+	_doc.fresh = was[6]
+	_add = was[7]
+	return img if img != null and not img.is_empty() else null
+
+
+var _once: Array = []                # objects for _draw_once: [number, bytes]
+
+func _put_once(d: Dictionary, raw: PackedByteArray) -> int:
+	var id := _new()
+	d["Length"] = str(raw.size())
+	var out := _to_bytes(PdfColors.text(d) + "stream\n")
+	out.append_array(raw)
+	out.append_array("\nendstream".to_ascii_buffer())
+	_once.append([id, out])
+	return id
+
+
 # Adds the new objects to the copy, together with what they need from the original.
 func _write() -> bool:
 	if _doc.copy == "":
 		var dir := _dir()
 		DirAccess.make_dir_recursive_absolute(dir)
-		if _count == 0:
+		_lock.lock()
+		var first := _count == 0
+		_count += 1
+		_lock.unlock()
+		if first:
 			tidy()
 		_lock.lock()
-		_count += 1
 		_doc.copy = _home(_doc)
 		if _used.has(_doc.copy):
 			_doc.copy = dir.path_join("%d_%d.pdf" % [OS.get_process_id(), _count])
@@ -1008,12 +1546,21 @@ func _write() -> bool:
 			_used.erase(_doc.copy)
 			_lock.unlock()
 			_doc.copy = ""
+			_doc.disk = true
 			return false
 		n.store_buffer(_to_bytes(PDF_FIRST))
-		_doc.size = n.get_length()
 		n.close()
+		_doc.size = _to_bytes(PDF_FIRST).size()
+		if FileAccess.get_size(_doc.copy) != _doc.size:
+			DirAccess.remove_absolute(_doc.copy)
+			_lock.lock()
+			_used.erase(_doc.copy)
+			_lock.unlock()
+			_doc.copy = ""
+			_doc.disk = true
+			return false
 	var top := {"Type": "/Catalog", "Pages": "%d 0 R" % _doc.tree}
-	var was := PdfColors.dict(str(_doc.b["catalog"]))
+	var was := _doc.top
 	if was.has("OCProperties"):
 		top["OCProperties"] = was["OCProperties"]
 	var root := _new()
@@ -1050,7 +1597,7 @@ func _write() -> bool:
 				need.append(id)
 	while not need.is_empty():
 		var id: int = need.pop_back()
-		var body := PDFImporter._pdf_get_obj_bytes(_doc.b["ctx"], id)
+		var body := _body(id)
 		var t := get_text(id)
 		if body.is_empty() or t == "" or PDFImporter._get_rx("/Type\\s*/(Page|Pages|Catalog|StructElem|StructTreeRoot)(?![A-Za-z])").search(t.left(20000)) != null:
 			continue    # not there: that means nothing at all
@@ -1076,14 +1623,14 @@ func _write() -> bool:
 			if other < _doc.first and not had.has(other):
 				had[other] = true
 				need.append(other)
-	_doc.there = had
-	_doc.spots.merge(spots, true)
+	var every: Dictionary = _doc.spots.duplicate()     # nothing counts before it is on the disk
+	every.merge(spots, true)
 	# Now and then a table with everything in it, so that opening the file stays quick
 	_doc.fresh += 1
 	var all_of_it := _doc.last == 0 or _doc.fresh > 30
 	if all_of_it:
 		_doc.fresh = 0
-		spots = _doc.spots
+		spots = every
 	var ids := spots.keys()
 	ids.sort()
 	var here := _doc.size + out.size()
@@ -1103,13 +1650,22 @@ func _write() -> bool:
 	out.append_array("".join(table).to_ascii_buffer())
 	var f := FileAccess.open(_doc.copy, FileAccess.READ_WRITE)
 	if f == null or f.get_length() != _doc.size:
+		_doc.disk = true
 		return false      # somebody else writes there, too
 	f.seek(_doc.size)
 	f.store_buffer(out)
 	var fine := f.get_error() == OK
 	f.close()
-	if not fine:
+	if not fine or FileAccess.get_size(_doc.copy) != _doc.size + out.size():
+		# A full disk has taken a part of it: back to what was whole, or nothing could ever be added again.
+		f = FileAccess.open(_doc.copy, FileAccess.READ_WRITE)
+		if f != null:
+			f.resize(_doc.size)
+			f.close()
+		_doc.disk = true
 		return false
+	_doc.there = had
+	_doc.spots = every
 	_doc.size += out.size()
 	_doc.last = here
 	_add.clear()
@@ -1143,7 +1699,7 @@ func _res_text(r: Res) -> String:
 # Finds everything that sets a color, moves something or paints, and jumps over the rest. 1: numbers before it, 2, 3: lines
 # and curves, 4: they become a clip, 5: how they are painted, 6, 7: a picture in the middle of it all, 8: other commands,
 # 9, 10, 11: a name, a second one, the command after them, 12, 13: a string and its command, 14, 15: the same for a list
-const COMMANDS := "(?s)%[^\\r\\n]*+|((?:(?<![^\\s\\[\\]()<>])[-+.\\d]++\\s++(?:[-+.\\d]++\\s++)*+)?+)(?:(?<![^\\s\\[\\]()<>])(?:(m|re)(?=[\\s\\d.-])((?:\\s*+(?:[-+.\\d]++\\s++)*+(?:re|[mlcvyh])(?=[\\s\\d.-]|$))*+)(?:\\s*+(W\\*?+)(?=\\s|$))?+(?:\\s*+(f\\*?+|F|S|s|B\\*?+|b\\*?+|n)(?=[\\s/\\[(<%]|$))?+|(BI)(?=[\\s/])((?:(?!\\sID\\s).)*+)\\sID\\s.*?EI(?=\\s++(?:Q|q|EMC|BT|BI|/|[-+.\\d\\[])|\\s*+$)|(q|Q|cm|Tm|Td|TD|T\\*|g|rg|G|RG|k|K|scn?|SCN?|w|BT|ET|TL|Tz|Tr|EMC|BDC|BMC|W\\*?+|f\\*?+|F|S|s|B\\*?+|b\\*?+|n|BI|h|d1)(?=[\\s/\\[()<%]|$))|/([^\\s/<>\\[\\](){}%]*+)\\s*+(?:(?:[-+.\\d]++\\s++|/([^\\s/<>\\[\\](){}%]*+)\\s*+)?+(Do|gs|sh|cs|CS|scn|SCN|Tf|BDC)(?=[\\s/\\[()<%]|$))?+|(\\((?:[^()\\\\]++|\\\\.|(?12))*+\\)|<[0-9A-Fa-f\\s]*+>)\\s*+(Tj|'|\")?+|\\[((?:[^\\[\\]()<>]++|(?12))*+)\\]\\s*+(TJ)?+)"
+const COMMANDS := "(?s)%[^\\r\\n]*+|((?:(?<![^\\s\\[\\]()<>])[-+.\\d]++\\s++(?:[-+.\\d]++\\s++)*+)?+)(?:(?<![^\\s\\[\\]()<>])(?:(m|re)(?=[\\s\\d.-])((?:\\s*+(?:[-+.\\d]++\\s++)*+(?:re|[mlcvyh])(?=[\\s\\d.-]|$))*+)(?:\\s*+(W\\*?+)(?=\\s|$))?+(?:\\s*+(f\\*?+|F|S|s|B\\*?+|b\\*?+|n)(?=[\\s/\\[(<%]|$))?+|(BI)(?=[\\s/])((?:(?!\\sID\\s).)*+)\\sID\\s.*?EI(?=\\s++(?:Q|q|EMC|BT|BI|/|[-+.\\d\\[])|\\s*+$)|(q|Q|cm|Tm|Td|TD|T\\*|g|rg|G|RG|k|K|scn?|SCN?|w|BT|ET|TL|Tc|Tz|Tr|EMC|BDC|BMC|W\\*?+|f\\*?+|F|S|s|B\\*?+|b\\*?+|n|BI|h|d1)(?=[\\s/\\[()<%]|$))|/([^\\s/<>\\[\\](){}%]*+)\\s*+(?:(?:[-+.\\d]++\\s++|/([^\\s/<>\\[\\](){}%]*+)\\s*+)?+(Do|gs|sh|cs|CS|scn|SCN|Tf|BDC)(?=[\\s/\\[()<%]|$))?+|(\\((?:[^()\\\\]++|\\\\.|(?12))*+\\)|<[0-9A-Fa-f\\s]*+>)\\s*+(Tj|'|\")?+|\\[((?:[^\\[\\]()<>]++|(?12))*+)\\]\\s*+(TJ)?+)"
 
 
 # Reads a list of commands and notes down what has to be changed in it.
@@ -1154,6 +1710,18 @@ func _walk(w: Walk) -> bool:
 	if _read > MOST:
 		return _no("too much")
 	w.text = _latin(w.raw, " ")
+	if w.text.contains("%"):
+		# Remarks could stand between any two words. Spaces of the same length are easier.
+		var parts := PackedStringArray()
+		var from := 0
+		for m in PDFImporter._get_rx("(?s)(%[^\\r\\n]*+)|(\\((?:[^()\\\\]++|\\\\.|(?2))*+\\))|<[0-9A-Fa-f\\s]*+>|(?<=\\s)BI(?=[\\s/]).*?\\sID\\s.*?EI(?=\\s)").search_all(w.text):
+			if m.get_string(1) != "":
+				parts.append(w.text.substr(from, m.get_start() - from))
+				parts.append(" ".repeat(m.get_end() - m.get_start()))
+				from = m.get_end()
+		if from > 0:
+			parts.append(w.text.substr(from))
+			w.text = "".join(parts)
 	var st := w.st
 	var back: Array[State] = []
 	var tm := Transform2D.IDENTITY
@@ -1163,10 +1731,43 @@ func _walk(w: Walk) -> bool:
 	var clip_with := ""
 	var letters := false          # a clip made of letters is being collected
 	var count := 0
-	for m in PDFImporter._get_rx(COMMANDS).search_all(w.text):
+	var rx := PDFImporter._get_rx(COMMANDS)
+	var pos := 0                  # so far it was read
+	var much := 200000
+	var some: Array[RegExMatch] = []
+	var next := 0
+	while true:
+		if next >= some.size():
+			# In pieces, so that it can be stopped. Each one ends where nothing goes on: after q, Q or ET.
+			if pos >= w.text.length():
+				break
+			if _late():
+				return false
+			var to := mini(w.text.length(), pos + much)
+			some = rx.search_all(w.text, pos, to)
+			next = 0
+			if to < w.text.length():
+				var k := some.size() - 1
+				while k > 0 and (some[k].get_end() > to - 3000 or not some[k].get_string(8) in ["q", "Q", "ET"]):
+					k -= 1
+				if k <= 0:
+					much *= 4
+					some.clear()
+					continue
+				pos = some[k].get_end()
+				some.resize(k + 1)
+			else:
+				pos = to
+			if some.is_empty():
+				continue
+		var m := some[next]
+		next += 1
 		count += 1
-		if count & 127 == 0 and _late():
-			return false
+		if count & 127 == 0:
+			_count_all += 128
+			_rough = _count_all > ROUGH
+			if _late():
+				return false
 		var op := m.get_string(8)
 		if op != "":
 			if path_from != -1 and op in ["f", "F", "f*", "S", "s", "B", "B*", "b", "b*", "n", "W", "W*", "h"]:
@@ -1222,6 +1823,8 @@ func _walk(w: Walk) -> bool:
 					_hidden -= 1
 			elif op == "BDC" or op == "BMC":
 				_marks.append(false)
+			elif op == "Tc":
+				st.gap = float(m.get_string(1))
 			elif op == "TL":
 				st.lead = float(m.get_string(1))
 			elif op == "Tz":
@@ -1328,9 +1931,11 @@ func _ink(op: String, was: Ink, nums: String, pat: String) -> Ink:
 			i.c = Color(n[0], n[0], n[0]).clamp() if n.size() > 0 else Color.BLACK
 			return i
 		"rg", "RG":
+			i.n = 3
 			i.c = Color(n[0], n[1], n[2]).clamp() if n.size() > 2 else Color.BLACK
 			return i
 		"k", "K":
+			i.n = 4
 			i.c = PdfColors.from_cmyk(n[0], n[1], n[2], n[3]) if n.size() > 3 else Color.BLACK
 			return i
 	i.space = was.space
@@ -1341,8 +1946,9 @@ func _ink(op: String, was: Ink, nums: String, pat: String) -> Ink:
 	if s != null:
 		i.c = PdfColors.rgb(s, n)
 	elif pat == "":
-		# sc without a space: go by how many numbers there are
-		match n.size():
+		# sc without a space: the one of g, rg or k is still set. Numbers that are too many don't count, too few: go by them.
+		i.n = was.n
+		match mini(n.size(), was.n):
 			1: i.c = Color(n[0], n[0], n[0]).clamp()
 			3: i.c = Color(n[0], n[1], n[2]).clamp()
 			4: i.c = PdfColors.from_cmyk(n[0], n[1], n[2], n[3])
@@ -1366,10 +1972,43 @@ func _space(t: String, r: Res) -> Space:
 	return _doc.made[key]
 
 
+## Colors with a profile of their own: some of them are drawn, to see what they look like. That is much simpler than reading
+## the profile, and just what the page shows.
+func measure(s: Space, profile: String) -> void:
+	if not PdfColors.is_ref(profile):
+		return
+	if s.n == 3:
+		var text := _latin(unpacked(profile).slice(0, 4096), "")
+		if text == "" or text.contains("sRGB") or text.contains("IEC61966"):
+			return
+	var key := "M" + profile
+	if not _doc.made.has(key):
+		_doc.made[key] = PackedColorArray()
+		var steps: int = {1: 65, 3: 9, 4: 7}[s.n]
+		var all := int(pow(steps, s.n))
+		var raw := PackedByteArray()
+		var wide := steps if s.n < 4 else steps * steps
+		for i in all:
+			var k := i
+			for j in s.n:
+				raw.append(roundi(k % steps * 255.0 / (steps - 1)))
+				k /= steps
+		var img := _drawn({"Type": "/XObject", "Subtype": "/Image", "Width": str(wide), "Height": str(all / wide), "BitsPerComponent": "8", "ColorSpace": "[/ICCBased %s]" % profile}, raw)
+		if img != null:
+			var got := PackedColorArray()
+			for i in all:
+				got.append(Color(img.get_pixel(i % wide, i / wide), 1.0))
+			_doc.made[key] = got
+	if not (_doc.made[key] as PackedColorArray).is_empty():
+		s.seen = _doc.made[key]
+		s.steps = {1: 65, 3: 9, 4: 7}[s.n]
+
+
 # A set of settings
 func _state(w: Walk, name_: String) -> void:
 	var d := PdfColors.dict(get_text(_names(w.res, "ExtGState").get(name_, "")))
 	var st := w.st
+	var again := false
 	if d.has("ca") or d.has("CA"):
 		if d.has("ca"):
 			st.a = clampf(float(get_text(d["ca"])), 0.0, 1.0)
@@ -1394,6 +2033,10 @@ func _state(w: Walk, name_: String) -> void:
 			st.mode = "Normal"
 		# How it mixes gets set right before something is painted.
 		d.erase("BM")
+		again = true
+	for k: String in ["TR", "TR2", "HT", "BG", "BG2", "UCR", "UCR2"]:
+		again = d.erase(k) or again         # made for the colors there were, and for printers
+	if again:
 		_name(w.res, "ExtGState", name_, PdfColors.text(d))
 
 
@@ -1561,7 +2204,7 @@ func _under(w: Walk, s: Shape, holes: bool) -> int:
 	var r := s.box.intersection(w.st.clip)
 	if r.size.x <= 0.0 or r.size.y <= 0.0:
 		return maxi(0, w.map.at(s.box.get_center()))
-	if s.square or r.size.x < 3.0 or r.size.y < 3.0:
+	if s.square or r.size.x < 3.0 or r.size.y < 3.0 or _rough and r.get_area() < 2000.0:
 		return _most_in(w.map, r)
 	_spans(s, holes, w.st.clip)
 	var many := s.spans.size() / 3
@@ -1580,8 +2223,9 @@ func _most_in(map: Canvas, r: Rect2) -> int:
 	_sure = true
 	if map.plain:
 		return map.ground
-	var nx := clampi(ceili(r.size.x), 1, 7)
-	var ny := clampi(ceili(r.size.y), 1, 7)
+	var most := 7 if not _rough else 3
+	var nx := clampi(ceili(r.size.x), 1, most)
+	var ny := clampi(ceili(r.size.y), 1, most)
 	var count := {}
 	for y in ny:
 		for x in nx:
@@ -1643,7 +2287,33 @@ func _along(w: Walk, s: Shape) -> int:
 				if w.st.clip.has_point(q):
 					var id := w.map.at(q)
 					count[id] = count.get(id, 0) + 1
-	return _winner(count)
+	var most := _winner(count)
+	if w.st.s.pat == "" and w.st.sa > 0.9 and s.polys.size() < 40 and _near(_from[most], w.st.s.c) > 0.02:
+		# A line in the color of what is on one side of it belongs to that: white beside a box on white paper.
+		var side := maxf(w.st.wide * _scale(w.st.at) * 0.5, 0.5) + 1.0
+		for way: float in [-side, side]:
+			var by := {}
+			var all := 0
+			for p in s.polys:
+				for k in range(0, p.size() - 1, maxi(1, (p.size() - 1) / 12)):
+					var off := (p[k + 1] - p[k]).orthogonal().normalized() * way
+					var n := clampi(int(p[k].distance_to(p[k + 1]) / 3.0), 1, 10)
+					for j in n:
+						var q := p[k].lerp(p[k + 1], (j + 0.5) / n) + off
+						if w.st.clip.grow(2.0).has_point(q):
+							var id := w.map.at(q)
+							all += 1
+							if id >= 0 and _near(_from[id], w.st.s.c) < 0.012:
+								by[id] = by.get(id, 0) + 1
+			if all > 2:
+				var sum := 0
+				for id: int in by:
+					sum += by[id]
+				if sum * 10 >= all * 8:
+					var got := _winner(by)
+					_sure = true
+					return got
+	return most
 
 
 static func _scale(t: Transform2D) -> float:
@@ -1681,7 +2351,7 @@ func _fill(w: Walk, s: Shape, holes: bool, id: int, shading: Shading = null, bac
 		return
 	var c := map.mark(id)
 	if st.hole == null and bands == 1:
-		if s.square:
+		if s.square or _rough and px.get_area() < 200:
 			map.img.fill_rect(px, c)
 			return
 		_spans(s, holes, st.clip)
@@ -1769,6 +2439,11 @@ func _clip(w: Walk, s: Shape, holes: bool) -> void:
 # Notes down that something is painted right before `at`. big: how much of the map it covers, for areas
 func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size := -1.0, big := 0.0) -> Hit:
 	var st := w.st
+	if kind != AREA and not w.todo.is_empty() and w.todo[-1][0] == HIT:
+		# Often it goes on with the same color, on the same ground. Then there is nothing to change.
+		var was: Hit = w.todo[-1][3]
+		if was.line == line and was.ink == (st.s if line else st.f) and was.under == maxi(under, 0) and was.kind == kind and is_equal_approx(was.size, size) and was.fill <= 0 and was.a == (st.sa if line else st.a) and was.mask == st.mask and was.one == _sure and was.map == w.map:
+			return was
 	var h := Hit.new()
 	h.kind = kind
 	h.ink = st.s if line else st.f
@@ -1782,6 +2457,7 @@ func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size 
 	var c := h.ink.c
 	if h.ink.pat != "":
 		h.look = _pattern(w, h.ink.pat, h.under)
+		_blind = _blind or h.look == null
 		if h.look != null and not h.look.bare:
 			c = h.look.c
 	w.todo.append([HIT, at, at, h])
@@ -1791,10 +2467,6 @@ func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size 
 	_order.append(h)
 	if kind == LINE:
 		_lines[c.to_rgba32()] = true
-	if kind == TEXT and not h.ink.handed:
-		# A dark box with light text on it stays dark.
-		if PdfLook.oklab(c).x > PdfLook.oklab(_from[h.under]).x + 0.25:
-			_light_on[h.under] = 1
 	if kind == AREA:
 		var b := _from[h.under]
 		var bands := 1
@@ -1805,11 +2477,24 @@ func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size 
 			var id := _new_fill(b.lerp(_blend(h.mode, b, one), h.a * (0.5 if st.mask else 1.0)), Color.BLACK, _as_is[h.under] if h.a < 0.6 or st.mask else 0)
 			if i == 0:
 				h.fill = id
+				_hit_of[id] = h
+		if _is_marker(w, h, c, box):
+			h.over_text = true
 		if w.map == _map and (big > w.map.size.x * w.map.size.y * 0.3 or size > 3.0 and (part.size.x > w.map.size.x * 0.9 or part.size.y > w.map.size.y * 0.9)):
 			_light_on[h.fill] = 1
 		if h.look == null and size > 0.0 and size > _big.get(c.to_rgba32(), 0.0):
 			_big[c.to_rgba32()] = size
 	return h
+
+
+# A light color one can look through, painted over a text that is there already
+func _is_marker(w: Walk, h: Hit, c: Color, box: Rect2) -> bool:
+	if h.a > 0.95 or h.a < 0.05 or h.mask or h.mode != "Normal" or h.look != null or w.map != _map or c.get_luminance() < 0.45 or _from[h.under].get_luminance() < 0.6:
+		return false
+	for p in _spots:
+		if box.has_point(p):
+			return true
+	return false
 
 
 func _paint(w: Walk, from: int, path: String, op: String, clip_with: String) -> bool:
@@ -1819,7 +2504,10 @@ func _paint(w: Walk, from: int, path: String, op: String, clip_with: String) -> 
 	var holes := op.ends_with("*")
 	var s: Shape = null
 	var wide := st.wide * _scale(st.at)      # how thick the line is, in cells
-	if fills or clip_with != "" or not w.map.plain or wide >= 2.0:
+	var rough := _rough and lines and not fills and clip_with == "" and wide < 2.0
+	if rough:
+		pass
+	elif fills or clip_with != "" or not w.map.plain or wide >= 2.0:
 		s = _shape(path, st.at)
 		if op == "s" or op.begins_with("b"):
 			s.closed = true
@@ -1829,10 +2517,35 @@ func _paint(w: Walk, from: int, path: String, op: String, clip_with: String) -> 
 		var id := _under(w, s, holes)
 		var m := _measure(s)
 		var r := s.box.intersection(st.clip)
+		# Is what is under it only a frame around it? Then it lies on what the frame lies on.
+		for i in 3:
+			var p: Hit = _hit_of.get(id)
+			var mine := r.get_area() * w.map.unit * w.map.unit
+			if p == null or p.map != w.map or p.box.get_area() > w.map.size.x * w.map.size.y * w.map.unit * w.map.unit * 0.5 or mine < p.box.get_area() * 0.6 or mine > p.box.get_area() * 1.02:
+				break
+			id = p.under
 		fill = _hit(w, from, TEXT if st.by_text else AREA, false, id, s.box, m.x * 2.0 / m.y * w.map.unit, minf(m.x, r.get_area() if r.has_area() else 0.0))
+		fill.round = path.contains("c")
 	if lines:
-		draw = _hit(w, from, TEXT if st.by_text else LINE, true, _along(w, s) if s != null and not s.polys.is_empty() else w.map.ground, s.box.grow(wide * 0.5) if s != null else Rect2(), wide * w.map.unit)
+		var under := w.map.ground
+		if s != null and not s.polys.is_empty():
+			under = _along(w, s)
+		elif rough and not w.map.plain:
+			# Only where it starts
+			var n := _split(path.left(60).get_slice("m", 0))
+			under = maxi(0, w.map.at(st.at * Vector2(n[0], n[1]))) if n.size() >= 2 else under
+			_sure = true
+		draw = _hit(w, from, TEXT if st.by_text else LINE, true, under, s.box.grow(wide * 0.5) if s != null else Rect2(), wide * w.map.unit)
+	if fill != null and draw != null and draw != fill:
+		draw.mate = fill
+	if draw != null and draw.fill <= 0 and _area != null or fill != null and draw != null:
+		# An outline in the color of the area it goes around is a part of it.
+		var a := fill if fill != null else _area
+		if a.map == w.map and a.look == null and draw.look == null and a.ink.c == draw.ink.c and a.a == draw.a and s != null and (fill != null or (s.box.position - _area_box.position).abs().max(Vector2.ONE * 1.5) == Vector2.ONE * 1.5 and (s.box.end - _area_box.end).abs().max(Vector2.ONE * 1.5) == Vector2.ONE * 1.5):
+			draw.like = a
 	if fill != null and fill.fill > 0:
+		_area = fill
+		_area_box = s.box
 		_fill_hit(w, s, holes, fill)
 	if draw != null and wide >= 2.0 and s.polys.size() < 200:
 		draw.fill = _new_fill(_from[draw.under].lerp(draw.ink.c, draw.a))
@@ -1897,51 +2610,189 @@ func _find_groups(map: Canvas) -> void:
 			g.hits.append(_order[i])
 
 
+# The edges of a mesh are drawn with its faces, all in one color. Deciding for each against its own surroundings would
+# make some light and some dark: they all go by a face of middle lightness.
+func _find_meshes() -> void:
+	var by := {}
+	for h in _order:
+		if h.kind == LINE and h.mate != null and h.mate.fill > 0 and h.look == null and h.like == null:
+			by.get_or_add([h.ink.c.to_rgba32(), snappedf(h.size, 0.1)], []).append(h)
+	for l: Array in by.values():
+		var faces := {}
+		for h: Hit in l:
+			faces[_from[h.mate.fill].to_rgba32()] = h.mate.fill
+		if l.size() < 30 or faces.size() < 8:
+			continue
+		var order := faces.values()
+		order.sort_custom(func(a: int, b: int) -> bool: return _from[a].get_luminance() < _from[b].get_luminance())
+		for h: Hit in l:
+			h.under = order[order.size() / 2]
+
+
 # ---------------------------------------------------------------- Text
 
 func _show(w: Walk, from: int, tm: Transform2D, show: String, list: bool) -> void:
 	var st := w.st
 	var id := w.map.ground
 	_sure = true
+	var t := st.at * tm
+	var count := {}
+	var long := 0.0
+	var em := absf(st.size) * t.y.length()
 	if not w.map.plain:
-		var t := st.at * tm
-		var long := maxf(_wide(st, show, list), absf(st.size) * 0.3 * st.stretch)
-		var count := {}
+		long = maxf(_wide(st, show, list), absf(st.size) * 0.2 * st.stretch)
 		var n := clampi(int(long * t.x.length() / 2.0), 2, 14)
 		for i in n:
 			for up: float in [0.12, 0.45]:
 				var k := w.map.at(t * Vector2(long * (i + 0.5) / n, st.size * up))
 				count[k] = count.get(k, 0) + 1
 		id = _winner(count)
+	var hits: Array[Hit] = []
 	if st.draw in [0, 2, 4, 6]:
-		_hit(w, from, TEXT, false, id, Rect2())
+		hits.append(_hit(w, from, TEXT, false, id, Rect2()))
 	if st.draw in [1, 2, 5, 6]:
-		_hit(w, from, TEXT, true, id, Rect2())
+		hits.append(_hit(w, from, TEXT, true, id, Rect2()))
+	if w.sign or hits.is_empty() or _rough:
+		return
+	if hits.size() == 2 and _is_rim(hits[1].ink.c, hits[0].ink.c, hits[0].under):
+		hits[1].rims += 1
+	for h in hits:
+		h.texts += 1
+	if em > 0.0 and _shown.size() < 20000:
+		# The same letters in another color at the same place: the first ones are a rim.
+		var place := Vector2i((t.origin / (em * 0.25)).round())
+		var there: Array = _shown.get(place, [null])
+		var was: Hit = there[0]
+		if was != null and was.map == w.map and was != hits[0] and t.origin.distance_to(there[1]) < em * 0.1 and absf(em - float(there[2])) < em * 0.2 and _is_rim(was.ink.c, hits[0].ink.c, hits[0].under):
+			was.rims += 1
+			was.letters = hits[0]
+		_shown[place] = [hits[0], t.origin, em]
+	if w.map == _map and _spots.size() < 4000:
+		_spots.append(t * Vector2(long * 0.5, st.size * 0.3) if long > 0.0 else t * Vector2(st.size * 0.3, st.size * 0.3))
+	if w.map.plain:
+		_line = null
+		return
+	# Does it go on with the text before it?
+	var along := t.x.normalized()
+	if _line != null:
+		var gap := t.origin - _line.end
+		if _line.ink == hits[0].ink and absf(_line.size - em) < em * 0.05 and _line.along.dot(along) > 0.99 and absf(gap.cross(along)) < em * 0.15 and gap.dot(along) > -em * 0.6 and gap.dot(along) < em * 1.6 and (count.size() > 1 or _line.count.size() > 1 or _line.count.has(id)):
+			for k: int in count:
+				_line.count[k] = _line.count.get(k, 0) + count[k]
+		else:
+			_end_line()
+	if _line == null:
+		_line = Line.new()
+		_line.ink = hits[0].ink
+		_line.size = em
+		_line.along = along
+		_line.count = count
+	_line.end = t * Vector2(long, 0)
+	for h in hits:
+		if h.row == null:
+			h.row = _line
+			_line.hits.append(h)
+		elif h.row != _line:
+			h.row.hits.erase(h)       # stands for texts at several places, on the same ground
 
 
-# About how wide a text is. Not exact, but good enough to see what it lies on
+var _marked := {}          # fills with only a part of a text on them
+
+func _end_line() -> void:
+	if _line != null and _line.count.size() > 1:
+		var id := _winner(_line.count)
+		if _line.ink.c.get_luminance() < 0.4 and _line.ink.pat == "":
+			# One text on several grounds: in the dark they all have to be dark, or a part of it is lost.
+			var all := 0
+			for k: int in _line.count:
+				all += _line.count[k]
+			for k: int in _line.count:
+				if k > 0 and _line.count[k] * 100 >= all * 12 and _line.count[k] < all and _from[k].get_luminance() > 0.45:
+					_marked[k] = true
+		for h in _line.hits:
+			h.under = id
+			h.one = _sure
+	_line = null
+
+
+# Is it the letters one reads and not their rim? They are further from the ground, or on the other side of it.
+func _is_rim(rim: Color, letters: Color, under: int) -> bool:
+	var g := _from[under].get_luminance()
+	var a := rim.get_luminance() - g
+	var b := letters.get_luminance() - g
+	return absf(a) < absf(b) - 0.2 or a * b < 0.0 and absf(b) > 0.2 and absf(a) > 0.02
+
+
+# How wide a text is
 func _wide(st: State, show: String, list: bool) -> float:
-	var n := 0.0
+	var sum := Vector2.ZERO           # width in thousandths, letters
 	var back := 0.0
 	if list:
-		for m in PDFImporter._get_rx("(?s)(\\((?:[^()\\\\]++|\\\\.|(?1))*+\\))|<([0-9A-Fa-f\\s]*+)>|[-+.\\d]+").search_all(show):
+		for m in PDFImporter._get_rx("(?s)(\\((?:[^()\\\\]++|\\\\.|(?1))*+\\)|<[0-9A-Fa-f\\s]*+>)|[-+.\\d]+").search_all(show):
 			if m.get_string(1) != "":
-				n += _signs(m.get_string(1))
-			elif m.get_start(2) != -1:
-				n += (m.get_end(2) - m.get_start(2)) * 0.25
+				sum += _letters(st.font, m.get_string(1))
 			else:
 				back += m.get_string().to_float()
-	elif show.begins_with("<"):
-		n = (show.length() - 2) * 0.25
 	else:
-		n = _signs(show)
-	return (n * 0.5 - back / 1000.0) * st.size * st.stretch
+		sum = _letters(st.font, show)
+	return ((sum.x - back) / 1000.0 * st.size + sum.y * st.gap) * st.stretch
 
 
-func _signs(t: String) -> float:
-	var n := t.length() - 2.0 - t.count("\\") * 0.8
-	# Two bytes for each letter: many of them are 0 or strange.
-	return n * 0.5 if t.length() > 3 and t.unicode_at(1) in [32, 0x100] and t.unicode_at(3) in [32, 0x100] else n
+func _letters(f: Widths, t: String) -> Vector2:
+	if f == null or t.length() > 400:
+		var n := (t.length() - 2) * (0.25 if t.begins_with("<") else 1.0)
+		return Vector2(n * 500.0, n)
+	var b := PdfColors.bytes(t)
+	var sum := 0.0
+	if f.two:
+		for i in range(0, b.size() - 1, 2):
+			sum += f.some.get(b[i] << 8 | b[i + 1], f.other)
+		return Vector2(sum, b.size() / 2)
+	for c in b:
+		sum += f.list[c - f.first] if c >= f.first and c - f.first < f.list.size() else f.other
+	return Vector2(sum, b.size())
+
+
+func _widths(t: String) -> Widths:
+	var key := "W" + t
+	if _doc.made.has(key):
+		return _doc.made[key]
+	var f := Widths.new()
+	_doc.made[key] = f
+	var d := PdfColors.dict(get_text(t))
+	match d.get("Subtype", ""):
+		"/Type0":
+			f.two = true
+			f.other = 1000.0
+			var below := PdfColors.split(get_text(d.get("DescendantFonts", "[]")))
+			var c := PdfColors.dict(get_text(below[0])) if not below.is_empty() else {}
+			f.other = float(get_text(c.get("DW", "1000")))
+			var l := PdfColors.split(get_text(c.get("W", "[]")))
+			var i := 0
+			while i + 1 < l.size() and f.some.size() < 20000:
+				var a := int(l[i])
+				var next := get_text(l[i + 1]).strip_edges()
+				if next.begins_with("["):
+					for v in PdfColors.numbers(next):
+						f.some[a] = v
+						a += 1
+					i += 2
+				elif i + 2 < l.size():
+					var v := float(l[i + 2])
+					for k in range(a, mini(int(next), a + 5000) + 1):
+						f.some[k] = v
+					i += 3
+				else:
+					break
+		"/Type3":
+			var by := PdfColors.matrix(PdfColors.numbers(get_text(d.get("FontMatrix", "[0.001 0 0 0.001 0 0]")))).x.x * 1000.0
+			f.first = int(get_text(d.get("FirstChar", "0")))
+			for v in PdfColors.numbers(get_text(d.get("Widths", "[]"))):
+				f.list.append(v * by)
+		_:
+			f.first = int(get_text(d.get("FirstChar", "0")))
+			f.list = PdfColors.numbers(get_text(d.get("Widths", "[]")))
+	return f
 
 
 # Fonts whose letters are drawings with colors of their own
@@ -1949,6 +2800,7 @@ func _font(w: Walk, m: RegExMatch, name_: String) -> bool:
 	var t: String = _names(w.res, "Font").get(name_, "")
 	if t == "" or w.sign:
 		return true
+	w.st.font = _widths(t)
 	var key := "F" + t
 	if not _forms.has(key):
 		_forms[key] = {}
@@ -2384,7 +3236,7 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 			return true
 	var raw: Variant = _unpack(id)
 	if raw == null:
-		return _no("drawing packed")
+		return _no("drawing packed") if _doc.data.has(id) else true      # without data there is nothing to see
 	g = st.copy()
 	g.at = at
 	g.clip = clip
@@ -2468,33 +3320,55 @@ func _picture(w: Walk, m: RegExMatch, id: int, d: Dictionary, name_: String) -> 
 	if not _doc.pics.has(id):
 		# In a note on the page, or somewhere else nobody looked
 		var some: Array[int] = [id]
-		if not _judge(some, {id: d}, {}):
+		if not _judge(some, {id: d}, {id: true} if s.box.intersection(st.clip).get_area() > w.map.size.x * w.map.size.y * 0.55 else {}):
 			_no("pictures")
 			return
 	var known: Dictionary = _doc.pics[id]
+	if _tiles.has(id):
+		# One of the pieces of a picture: all of them alike
+		known = {"photo": _tiles[id], "whole": _tiles[id], "small": known["small"], "cols": known["cols"], "rows": known["rows"]}
 	var photo: bool = known["photo"] and _doc.look.get("photos", true)
 	if known.has("light") and s.box.get_area() > w.map.size.x * w.map.size.y * 0.1:
 		_no("paper under uneven light")      # the shader knows how to do that
 	var how := ""
 	if not photo or not known.get("whole", false):
 		how = _turnable(d)
-	if not photo and _doc.look.get("photos", true) and _stays(known, d):
+	if _tiles.has(id):
+		pass
+	elif known.get("smooth", false) and how == "" and not PdfColors.is_ref(d.get("Mask", "")) and (_seen(d).is_empty() or _seen(d).count(1) > SEEN * SEEN / 2):
+		# A light one behind everything has to get dark. The others are balls and buttons and stay.
+		var mean := _mean(known)
+		# So does one that is all white, however small: a card with soft edges.
+		photo = not (mean.get_luminance() > 0.6 and (s.box.intersection(st.clip).get_area() > w.map.size.x * w.map.size.y * 0.2 or _paper_part(known) > 0.9))
+		known = known.duplicate()
+		known["photo"] = photo
+		known["whole"] = photo
+		known["how"] = 0 if photo else 4
+		if not photo:
+			known.erase("marks")
+	elif not photo and _doc.look.get("photos", true) and (_stays(known, d) or known.get("shaded", false) and _mean(known).get_luminance() < 0.6):
 		photo = true
-		known = {"photo": true, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"]}
+		known = {"photo": true, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"], "veil": known.get("veil", PackedByteArray())}
+	if photo and how == "" and known.get("whole", false) and not d.has("SMask") and not d.has("Mask") and _paper_part(known) > 0.5:
+		known = known.duplicate()
+		known["whole"] = false
+		known["decide"] = true      # a logo or a thing in front of white, see _picture_name
+		known["torn"] = 1.0
+		known["marks"] = PackedByteArray([0])
 	if photo and how == "" and not known.get("whole", false):
 		var marks: PackedByteArray = known["marks"]
 		if known.get("torn", 0.0) > 0.1 or marks.count(PdfLook.M_PHOTO) < marks.size() / 50:
 			photo = false         # more a drawing than a photo
-		elif d.has("SMask") or d.has("Mask"):
+		elif (d.has("SMask") or d.has("Mask")) and not known.get("solid", false):
 			# It has a mask already: all or nothing
 			photo = marks.count(PdfLook.M_PHOTO) > marks.size() / 3
-			known = {"photo": photo, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"]}
+			known = {"photo": photo, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"], "veil": known.get("veil", PackedByteArray())}
 	if known.has("gain") and _from[under].get_luminance() < 0.96:
 		# On a gray page, gray paper doesn't get white.
 		known = known.duplicate()
 		known.erase("gain")
 	var ground := _from[under]
-	if not photo and not known.has("gain") and ground.get_luminance() > 0.8 and ground.get_luminance() < 0.995 and _spread(ground) < 0.12:
+	if not photo and not known.has("gain") and _paper_part(known) > 0.3 and ground.get_luminance() > 0.8 and ground.get_luminance() < 0.995 and _spread(ground) < 0.12:
 		# White paper on a card that is nearly white: hardly to be seen, but in the dark it would be a black box.
 		known = known.duplicate()
 		known["gain"] = ground
@@ -2510,6 +3384,26 @@ func _picture(w: Walk, m: RegExMatch, id: int, d: Dictionary, name_: String) -> 
 		_fill(w, s, false, _new_fill(Color.WHITE, Color.WHITE, 2))
 		return
 	w.todo.append([SWAP, from, m.get_end(), ["picture", id, d, name_, photo, known if how == "" else {"photo": photo, "whole": true}, st.a]])
+
+
+static func _mean(known: Dictionary) -> Color:
+	var small: PackedByteArray = known.get("small", PackedByteArray())
+	var sum := Vector3.ZERO
+	for i in range(0, small.size(), 3):
+		sum += Vector3(small[i], small[i + 1], small[i + 2])
+	sum /= maxf(1.0, small.size() / 3.0) * 255.0
+	return Color(sum.x, sum.y, sum.z)
+
+
+# How much of a picture is white paper. 0 to 1
+static func _paper_part(known: Dictionary) -> float:
+	var small: PackedByteArray = known.get("small", PackedByteArray())
+	var n := 0
+	for i in range(0, small.size(), 3):
+		var least := mini(small[i], mini(small[i + 1], small[i + 2]))
+		if least > 238 and maxi(small[i], maxi(small[i + 1], small[i + 2])) - least < 10:
+			n += 1
+	return n * 3.0 / maxi(1, small.size())
 
 
 # Something dark already, or a colorful thing without paper around it, like a logo. That is no drawing on white.
@@ -2537,6 +3431,14 @@ func _stays(known: Dictionary, d: Dictionary) -> bool:
 				paper += 1
 	if many < cols * rows * 0.15:
 		return false         # letters or lines
+	if float(known.get("rough", 0.0)) > 0.25:
+		# Rough close by, and all kinds of gray from far away: an engraving
+		var between := 0
+		for i in range(0, small.size(), 3):
+			var l := (small[i] * 0.21 + small[i + 1] * 0.72 + small[i + 2] * 0.07) / 255.0
+			between += 1 if l > 0.2 and l < 0.75 else 0
+		if between * 3.0 / small.size() > 0.35:
+			return true
 	if paper < many * 0.12 and light / many < 0.3 and seen.is_empty():
 		return true
 	return not seen.is_empty() and seen.count(0) > seen.size() * 0.05 and strong / many > 0.3 and paper < many * 0.12
@@ -2570,9 +3472,14 @@ func _seen(d: Dictionary) -> PackedByteArray:
 
 # Puts a picture on the map, with its colors in rough steps.
 func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: bool) -> void:
+	var how: int = known.get("how", 0)
 	var small: PackedByteArray = known.get("small", PackedByteArray())
-	var seen := _seen(d)
-	if _hidden > 0 or small.is_empty() and not seen.is_empty():
+	var veil: PackedByteArray = known.get("veil", PackedByteArray())
+	var seen := _seen(d) if veil.is_empty() else PackedByteArray()
+	if _hidden > 0:
+		return
+	if small.is_empty() and not seen.is_empty():
+		_blind = true
 		return
 	if small.is_empty():
 		_fill(w, s, false, _new_fill(Color.GRAY, _dimmed(Color.GRAY)) if photo else _new_fill(Color.WHITE, _paper()))
@@ -2585,6 +3492,12 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 	var n := clampi(int(maxf(s.box.size.x, s.box.size.y) / 4.0), 1, SEEN)
 	var ids := {}
 	var at := w.st.at
+	var there := {}
+	if (not veil.is_empty() or w.st.a < 0.99) and not w.map.plain:
+		# What shines through, before anything of it is painted
+		for y in n:
+			for x in n:
+				there[y * n + x] = maxi(0, w.map.at(at * Vector2((x + 0.5) / n, (n - y - 0.5) / n)))
 	for y in n:
 		var from := 0
 		var was := -1
@@ -2594,13 +3507,25 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 				var i := int((y + 0.5) * rows / n) * cols + int((x + 0.5) * cols / n)
 				var stays: bool = photo and (not mixed or marks[i] == PdfLook.M_PHOTO)
 				var c := Color8(small[i * 3], small[i * 3 + 1], small[i * 3 + 2])
+				var own := 1.0 if veil.is_empty() else veil[i] / 255.0
+				if own < 0.08:
+					own = 0.0
+				elif own < 0.99:
+					c = Color((c.r - 1.0 + own) / own, (c.g - 1.0 + own) / own, (c.b - 1.0 + own) / own).clamp()
+				own = snappedf(own * w.st.a, 0.05)
 				if not stays:
 					c = Color(c.r * gain.r, c.g * gain.g, c.b * gain.b).clamp()
 				c = Color(snappedf(c.r, 0.1), snappedf(c.g, 0.1), snappedf(c.b, 0.1))
-				var key := [c, stays]
-				if not ids.has(key):
-					ids[key] = _new_fill(c, _dimmed(c) if stays else (_paper() if c == Color.WHITE else _look_up(_table(0), c)))
-				id = ids[key]
+				var behind: int = there.get(y * n + x, w.map.ground) if own < 0.99 else -1
+				var key := [c, stays, own, behind]
+				if own > 0.0 and not ids.has(key):
+					var to := _dimmed(c) if stays else (_paper() if c == Color.WHITE else _look_up(_table(how), c))
+					if own < 0.99:
+						ids[key] = _new_fill(_from[behind].lerp(c, own), to, 1 if stays and own > 0.7 else 0)
+						_mixed[ids[key]] = [behind, to, own]
+					else:
+						ids[key] = _new_fill(c, to, 1 if stays else 0)
+				id = ids.get(key, -1)
 			if id != was:
 				if was > 0:
 					var part := Shape.new()
@@ -2642,32 +3567,48 @@ func _picture_inside(w: Walk, m: RegExMatch) -> bool:
 		all["Decode"] = d.get("D", d.get("Decode", ""))
 	w.todo.append([READY, m.get_start(), m.get_start(), [st.mode, st.a, st.sa, under, false, false]])
 	var space := _space(t, w.res)
-	if space == null or _turnable(all, space) != "":
+	if space == null or space.kind == PdfColors.PATTERN:
 		return true
 	_fill(w, s, false, _new_fill(Color.WHITE, _paper()))
-	w.todo.append([SWAP, m.get_start(7), m.get_end(7), ["inside", d, all, space]])
+	if _has_list(all, space):
+		w.todo.append([SWAP, m.get_start(7), m.get_end(7), ["inside", d, all, space]])
+		return true
+	# It becomes a picture of its own.
+	var filters := {"/AHx": "/ASCIIHexDecode", "/A85": "/ASCII85Decode", "/LZW": "/LZWDecode", "/Fl": "/FlateDecode", "/RL": "/RunLengthDecode", "/CCF": "/CCITTFaxDecode", "/DCT": "/DCTDecode"}
+	var f := str(all["Filter"])
+	var names_ := PackedStringArray()
+	for k in PdfColors.split(f) if f.begins_with("[") else PackedStringArray([f]):
+		names_.append(filters.get(k, k))
+	all["Filter"] = "[%s]" % " ".join(names_)
+	all["Width"] = d.get("W", d.get("Width", "1"))
+	all["Height"] = d.get("H", d.get("Height", "1"))
+	all["Type"] = "/XObject"
+	all["Subtype"] = "/Image"
+	if _names(w.res, "ColorSpace").has(t.substr(1)):
+		all["ColorSpace"] = _names(w.res, "ColorSpace")[t.substr(1)]
+	if d.has("DP") or d.has("DecodeParms"):
+		all["DecodeParms"] = d.get("DP", d.get("DecodeParms", ""))
+	if f == "":
+		all.erase("Filter")
+	w.todo.append([SWAP, m.get_start(), m.get_end(), ["inside too", all, w.raw.slice(m.get_end(7) + 4, m.get_end() - 2)]])
 	return true
 
 
 # Why the colors of a picture can't be changed. Empty when they can
 func _turnable(d: Dictionary, space: Space = null) -> String:
-	var f := get_text(d.get("Filter", ""))
-	if f.contains("JPX"):
-		return "JPX"
+	if get_text(d.get("Filter", "")).contains("JPX"):
+		return ""
 	if space == null:
 		space = _space(d.get("ColorSpace", ""), Res.new())
-	if space == null or space.kind == PdfColors.LAB or space.n > 4 or space.n < 1 or space.n == 2:
+	if space == null or space.kind == PdfColors.PATTERN:
 		return "space"
-	if space.kind == PdfColors.INDEXED and space.table.is_empty():
-		return "space"
-	if space.n < 3:
-		return ""
-	var way := _which_way()
-	if way == 0:
-		return "nothing works"
-	if int(get_text(d.get("Width", "1"))) * int(get_text(d.get("Height", "1"))) > (12_000_000 if way == 1 and space.n == 3 else 3_000_000):
-		return "too large"
 	return ""
+
+
+# Is it enough to change the list of its colors? Otherwise every point has to be changed.
+func _has_list(d: Dictionary, space: Space) -> bool:
+	var f := get_text(d.get("Filter", ""))
+	return space != null and space.n == 1 and space.kind != PdfColors.LAB and not f.contains("DCT") and not f.contains("JPX") and int(get_text(d.get("BitsPerComponent", "8"))) <= 8 and not (space.kind == PdfColors.INDEXED and space.table.is_empty())
 
 
 # A picture that is nothing but one color: [color, whether it is a soft shadow, whether it is made of letters or lines]. Empty: it isn't
@@ -2679,7 +3620,7 @@ func _one_color(id: int, d: Dictionary) -> Array:
 	var f := get_text(d.get("Filter", ""))
 	var many := int(get_text(d.get("Width", "1"))) * int(get_text(d.get("Height", "1")))
 	var bits := int(get_text(d.get("BitsPerComponent", "8")))
-	if f.contains("DCT") or f.contains("JPX") or f.contains("CCITT") or f.contains("JBIG2") or many > 3_000_000 or many < 1 or bits != 8 and many > 1:
+	if f.contains("DCT") or f.contains("JPX") or f.contains("CCITT") or f.contains("JBIG2") or many > 3_000_000 or many < 1 or bits != 8 and many > 400:
 		return []
 	var raw: Variant = _raw(id)
 	if raw == null or raw.size() > 20000 + many / 100:
@@ -2703,9 +3644,17 @@ func _one_color(id: int, d: Dictionary) -> Array:
 		elif data.size() > 200000 or data != _again(data.slice(0, n), data.size()):
 			return []
 	else:
-		for k in space.n:
-			var x := _bits(data, k * bits, bits) if (k + 1) * bits <= data.size() * 8 and bits <= 16 else 0
-			v.append(float(x) if space.kind == PdfColors.INDEXED else x / float((1 << bits) - 1))
+		var w := int(get_text(d.get("Width", "1")))
+		var row := (w * space.n * bits + 7) / 8 * 8
+		if bits > 16 or row / 8 * (many / w) > data.size():
+			return []
+		for i in many:
+			for k in space.n:
+				var x := _bits(data, i / w * row + (i % w * space.n + k) * bits, bits)
+				if i == 0:
+					v.append(float(x) if space.kind == PdfColors.INDEXED else x / float((1 << bits) - 1))
+				elif not is_equal_approx(v[k], float(x) if space.kind == PdfColors.INDEXED else x / float((1 << bits) - 1)):
+					return []
 	var dec := PdfColors.numbers(get_text(d.get("Decode", "")))
 	if dec.size() == space.n * 2 and space.kind != PdfColors.INDEXED:
 		for k in space.n:
@@ -2713,14 +3662,19 @@ func _one_color(id: int, d: Dictionary) -> Array:
 	var c := PdfColors.rgb(space, v)
 	var soft := false
 	var signs := false
-	if PdfColors.is_ref(d.get("SMask", "")) and c.get_luminance() < 0.4 and _spread(c) < 0.15:
-		# Mostly half clear: a shadow. Mostly solid: letters or a drawing
-		var md := PdfColors.dict(get_text(d["SMask"]))
-		var mask := unpacked(d["SMask"])
-		if get_text(md.get("BitsPerComponent", "8")) == "8" and not mask.is_empty():
+	if PdfColors.is_ref(d.get("SMask", d.get("Mask", ""))):
+		# Mostly half clear: a shadow. With sharp edges: letters or a drawing
+		var from: String = d.get("SMask", d.get("Mask", ""))
+		var md := PdfColors.dict(get_text(from))
+		var f2 := get_text(md.get("Filter", ""))
+		var mask := unpacked(from) if not f2.contains("DCT") and not f2.contains("JPX") and not f2.contains("CCITT") and not f2.contains("JBIG2") else PackedByteArray()
+		if not mask.is_empty():
 			var none := mask.count(0)
-			signs = none > mask.size() * 0.3 and _has_edges(mask, int(get_text(md.get("Width", "1"))))
-			soft = mask.count(255) < (mask.size() - none) * 0.45 and not signs
+			if get_text(md.get("ImageMask", "")) == "true" or get_text(md.get("BitsPerComponent", "8")) != "8":
+				signs = mini(none, mask.size() - mask.count(255)) > mask.size() * 0.2
+			else:
+				signs = none > mask.size() * 0.3 and _has_edges(mask, int(get_text(md.get("Width", "1"))))
+				soft = c.get_luminance() < 0.4 and _spread(c) < 0.15 and mask.count(255) < (mask.size() - none) * 0.45 and not signs
 	_doc.made[key] = [c, soft, signs]
 	return _doc.made[key]
 
@@ -2755,25 +3709,77 @@ func _look_at_pictures(page: int, r: Res) -> bool:
 	var fresh: Array[int] = []
 	for id: int in ids:
 		var got: Variant = _doc.pics.get(id)
-		if got == null or not got.has("small"):
+		if got == null or not got.has("rough"):
 			if _one_color(id, ids[id]).is_empty():
 				fresh.append(id)
 	if fresh.is_empty():
+		_find_tiles(page)
 		return true
 	var wide := {}
-	for p: Array in PdfLook.placed(_doc.b, page).get("pics", []):
+	var known := {"ctx": _doc.ctx, "pages": _doc.order}
+	for p: Array in PdfLook.placed(known, page).get("pics", []) if _doc.cipher == "" and _doc.file.get_path() == _doc.path else []:
 		if ((p[1] as Transform2D) * Rect2(0, 0, 1, 1)).intersection(p[2]).get_area() > 0.55:
 			wide[p[0]] = true
+	var many := 0
 	while not fresh.is_empty():
 		if _late():
 			return false
-		if not _judge(fresh.slice(0, 10), ids, wide):
+		# With that many of them, a quick look has to be enough for the rest.
+		many += 10
+		if not _judge(fresh.slice(0, 10), ids, wide, many > 40):
 			return _no("pictures")
 		fresh = fresh.slice(10)
 	var all := PdfLook.recall_pictures(_doc.path)
 	all.merge(_doc.pics, true)
 	PdfLook.remember_pictures(_doc.path, all)
+	_find_tiles(page)
 	return true
+
+
+var _tiles := {}                     # picture that is a piece of a larger one: whether all of that stays like a photo
+
+
+# Pictures that are laid edge to edge are one picture in pieces: a map, a scan in strips. They get one decision, the one
+# for most of what can be seen of them.
+func _find_tiles(page: int) -> void:
+	if _doc.cipher != "" or _doc.file.get_path() != _doc.path or not _doc.look.get("photos", true):
+		return
+	var ids: Array[int] = []
+	var at: Array[Rect2] = []
+	var seen: Array[float] = []
+	for p: Array in PdfLook.placed({"ctx": _doc.ctx, "pages": _doc.order}, page).get("pics", []):
+		var t: Transform2D = p[1]
+		if absf(t.x.y) + absf(t.y.x) < 0.001 * (absf(t.x.x) + absf(t.y.y)) and ids.size() < 400:
+			ids.append(int(p[0]))
+			at.append(t * Rect2(0, 0, 1, 1))
+			seen.append(at[-1].intersection(p[2]).get_area())
+	var root := range(ids.size())
+	for i in ids.size():
+		for k in i:
+			var a := at[i]
+			var b := at[k]
+			var near := minf(a.size.x, a.size.y) * 0.02
+			var beside := absf(a.position.y - b.position.y) < near and absf(a.size.y - b.size.y) < near and (absf(a.end.x - b.position.x) < near or absf(b.end.x - a.position.x) < near)
+			var above := absf(a.position.x - b.position.x) < near and absf(a.size.x - b.size.x) < near and (absf(a.end.y - b.position.y) < near or absf(b.end.y - a.position.y) < near)
+			if beside or above:
+				var from: int = root[i]
+				var to: int = root[k]
+				for j in ids.size():
+					if root[j] == from:
+						root[j] = to
+	var sum := {}     # group: [seen of photos, seen at all, members]
+	for i in ids.size():
+		var known: Dictionary = _doc.pics.get(ids[i], {})
+		if known.get("small", PackedByteArray()).is_empty():
+			continue
+		var g: Array = sum.get_or_add(root[i], [0.0, 0.0, 0])
+		g[0] += seen[i] if known["photo"] else 0.0
+		g[1] += seen[i]
+		g[2] += 1
+	for i in ids.size():
+		var g: Array = sum.get(root[i], [0.0, 0.0, 0])
+		if g[2] > 1 and not _doc.pics.get(ids[i], {}).get("small", PackedByteArray()).is_empty():
+			_tiles[ids[i]] = g[0] > g[1] * 0.5
 
 
 func _find_pictures(r: Res, ids: Dictionary, seen: Dictionary) -> void:
@@ -2792,7 +3798,7 @@ func _find_pictures(r: Res, ids: Dictionary, seen: Dictionary) -> void:
 
 
 # Lays pictures out on a page of their own, each one twice: as it is, and black to see where it is clear.
-func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary) -> bool:
+func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary, quick := false) -> bool:
 	const SIDE := 480.0
 	const CELL := SIDE / 3.0 + 4.0
 	var spots := {}
@@ -2812,17 +3818,10 @@ func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary) -> bool:
 		draw += "q %.4f 0 0 %.4f 0 %.4f cm /P%d Do Q\n" % [pt.x, pt.y, i * CELL, i]
 		if not black.is_empty():
 			black.merge({"Type": "/XObject", "Subtype": "/Image", "Width": "1", "Height": "1", "ColorSpace": "/DeviceRGB", "BitsPerComponent": "8"})
-			names += "/B%d %d 0 R" % [i, _stream(black, PackedByteArray([0, 0, 0]))]
+			names += "/B%d %d 0 R" % [i, _put_once(black, PackedByteArray([0, 0, 0]))]
 			draw += "q %.4f 0 0 %.4f %.4f %.4f cm /B%d Do Q\n" % [pt.x, pt.y, CELL, i * CELL, i]
-	var p := _new()
-	_put(p, "<</Type/Page/Parent %d 0 R/MediaBox[0 0 %.4f %.4f]/Resources<</XObject<<%s>>>>/Contents %d 0 R>>" % [_doc.tree, CELL * 2.0, CELL * ids.size(), names, _stream({}, draw.to_ascii_buffer())])
-	_doc.kids.append(p)
-	if not _write():
-		_doc.kids.pop_back()
-		_doc.made.clear()
-		return false
-	var img := PDFImporter.render_page(_doc.copy, _doc.kids.size() - 1, 3.0, 4800.0)
-	if img == null or img.is_empty():
+	var img := _draw_once("/MediaBox[0 0 %.4f %.4f]/Resources<</XObject<<%s>>>>/Contents %d 0 R" % [CELL * 2.0, CELL * ids.size(), names, _put_once({}, draw.to_ascii_buffer())], 3.0, 4800.0)
+	if img == null:
 		return false
 	var s := Vector2(img.get_size()) / Vector2(CELL * 2.0, CELL * ids.size())
 	for i in ids.size():
@@ -2830,13 +3829,17 @@ func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary) -> bool:
 		var y := (ids.size() - i) * CELL - pt.y
 		var r := Rect2i(Vector2i((Vector2(0, y) * s).ceil()), Vector2i((pt * s).floor())).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
 		if r.size.x < 6 or r.size.y < 6 or spots[ids[i]][2]:
-			_doc.pics[ids[i]] = {"photo": false, "small": PackedByteArray()}
+			_doc.pics[ids[i]] = {"photo": false, "small": PackedByteArray(), "rough": 0.0}
 			continue
 		var black: Image = null
 		if spots[ids[i]][1]:
 			black = img.get_region(Rect2i(r.position + Vector2i(roundi(CELL * s.x), 0), r.size))
 		var small := img.get_region(r)
-		var known := PdfLook.judge(img.get_region(r), black, wide.has(ids[i]))
+		small.convert(Image.FORMAT_RGB8)
+		var known := PdfLook.judge(img.get_region(r), black, wide.has(ids[i])) if not quick else {"photo": _paper_part({"small": small.get_data()}) < 0.4, "whole": true}
+		known["rough"] = _roughness(small)
+		known["smooth"] = _is_smooth(small)
+		known["shaded"] = _is_shaded(small)
 		# How it looks from far away, to know what is behind a text on it
 		var cols := int(known.get("w", 16)) if known.has("marks") else 16
 		var rows := int(known.get("h", 16)) if known.has("marks") else 16
@@ -2846,10 +3849,36 @@ func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary) -> bool:
 		known["small"] = small.get_data()
 		known["cols"] = cols
 		known["rows"] = rows
+		if black != null:
+			var veil := _veil(black, cols, rows)
+			if not veil.is_empty():
+				known["veil"] = veil
 		if known.has("marks"):
 			known["torn"] = _torn(known["marks"], known["small"], cols, rows)
 		_doc.pics[ids[i]] = known
 	return true
+
+
+# How strong a picture is that one can see through, cell by cell. Empty: it only has holes.
+static func _veil(black: Image, cols: int, rows: int) -> PackedByteArray:
+	var img := black.duplicate() as Image
+	img.convert(Image.FORMAT_L8)
+	var some := 0
+	var half := 0
+	var data := img.get_data()
+	for i in range(0, data.size(), maxi(1, data.size() / 4000)):
+		if data[i] < 235:
+			some += 1
+			if data[i] > 25:
+				half += 1
+	if half * 2 < some or some == 0:
+		return PackedByteArray()
+	img.resize(cols * 4, rows * 4, Image.INTERPOLATE_BILINEAR)
+	img.resize(cols, rows, Image.INTERPOLATE_TRILINEAR)
+	data = img.get_data()
+	for i in data.size():
+		data[i] = 255 - data[i]
+	return data
 
 
 # Would one see where a photo in a picture ends and its paper begins? That's where it is light and gray. 0 to 1
@@ -2877,8 +3906,8 @@ func _point(c: Color, how: int, text: bool) -> Color:
 	var paper := _paper()
 	var page := _paint_color(c, TEXT if text else LINE, white, paper)
 	# The light parts are areas: the ground of a picture has to match a box of the same color around it.
-	page = page.lerp(_paint_color(c, AREA, white, paper, 1000.0), smoothstep(0.45, 0.8, c.get_luminance()))
-	if how == 0:
+	page = page.lerp(_paint_color(c, AREA, white, paper, 1000.0), smoothstep(0.45, 0.8, c.get_luminance()) if how != 4 else 1.0)
+	if how == 0 or how == 4:
 		return page
 	var out := _dimmed(c)
 	var least := minf(c.r, minf(c.g, c.b))
@@ -2895,7 +3924,8 @@ func _point(c: Color, how: int, text: bool) -> Color:
 
 # Where colors are looked up for the tables of pictures. Closer together near white: that's where paper is.
 const KNOTS: Array[float] = [0.0, 0.15, 0.3, 0.45, 0.6, 0.72, 0.82, 0.9, 0.96, 1.0]
-const FINE := 33
+const FINE := 64
+const HALF := Color(0.0019, 0.0019, 0.0019, 0.0)
 
 static var _tables := {}      # look and kind: what KNOTS became, for gray and for all colors
 
@@ -2914,23 +3944,30 @@ func _table(how: int) -> PackedColorArray:
 	if FileAccess.file_exists(place):
 		var f := FileAccess.open(place, FileAccess.READ)
 		var there: Variant = f.get_var() if f != null and f.get_length() > 8 else null
-		if there is PackedColorArray and there.size() == (FINE if how == -1 else KNOTS.size() ** 3):
+		if there is PackedColorArray and there.size() == (33 if how == -1 else KNOTS.size() ** 3):
 			out = there
+	var tones := _tones
+	_tones = -100000        # the table itself has to be right
 	if not out.is_empty():
 		pass
 	elif how == -1:
-		for i in FINE:
-			var x := i / (FINE - 1.0)
+		for i in 33:
+			var x := i / 32.0
 			out.append(_point(Color(x, x, x), 0, true))
 	else:
 		for b in KNOTS:
 			for g in KNOTS:
 				for r in KNOTS:
 					out.append(_point(Color(r, g, b), how, false))
+	_tones = tones
 	if not FileAccess.file_exists(place) and DirAccess.dir_exists_absolute(_dir()):
 		var f := FileAccess.open(place, FileAccess.WRITE)
 		if f != null:
 			f.store_var(out)
+			var length := f.get_position()
+			f.close()
+			if FileAccess.get_size(place) != length:
+				DirAccess.remove_absolute(place)    # half a table would stay for good
 	_lock.lock()
 	if _tables.size() > 24:
 		_tables.clear()
@@ -2959,8 +3996,11 @@ static func _look_up(t: PackedColorArray, c: Color) -> Color:
 	return low.lerp(t[i].lerp(t[i + 1], r.y).lerp(t[i + n].lerp(t[i + n + 1], r.y), g.y), b.y)
 
 
-# The table for all colors with even steps, as bytes. PDFium needs many: it is sloppy in between.
-func _full_table(how: int, gain: Color) -> PackedByteArray:
+# The table for all colors with even steps: 64 for red, green and blue. Each one as a point of a picture (RGBA8)
+func _full_table(how: int, gain: Color) -> PackedInt32Array:
+	var key := ["full", how, gain]
+	if _doc.made.has(key):
+		return _doc.made[key]
 	var t := _table(how)
 	var n := KNOTS.size()
 	var size := Vector3i(n, n, n)
@@ -2982,178 +4022,220 @@ func _full_table(how: int, gain: Color) -> PackedByteArray:
 					to += 1
 		t = out
 		size[way] = FINE
-	var bytes := PackedByteArray()
-	bytes.resize(t.size() * 3)
-	var i := 0
-	for c in t:
-		bytes[i] = c.r8
-		bytes[i + 1] = c.g8
-		bytes[i + 2] = c.b8
-		i += 3
-	return bytes
+	for i in t.size():
+		t[i] += HALF               # what follows cuts off instead of rounding
+	var img := Image.create_from_data(FINE * FINE, FINE, false, Image.FORMAT_RGBAF, t.to_byte_array())
+	img.convert(Image.FORMAT_RGBA8)
+	var done := img.get_data().to_int32_array()
+	_doc.made[key] = done
+	return done
 
 
-# The same table as a color profile (ICC). Whoever shows PDFs is quick with those.
-static func _profile(t: PackedColorArray, gain: Color) -> PackedByteArray:
-	var n := KNOTS.size()
-	var lut := StreamPeerBuffer.new()
-	lut.big_endian = true
-	lut.put_data("mft2".to_ascii_buffer())
-	lut.put_u32(0)
-	lut.put_data(PackedByteArray([3, 3, n, 0]))
-	for i in 9:
-		lut.put_u32(0x10000 if i % 4 == 0 else 0)
-	lut.put_u16(256)
-	lut.put_u16(2)
-	# Where in the table a red, a green, a blue belongs
-	for g: float in [gain.r, gain.g, gain.b]:
-		for i in 256:
-			var k := _knot(i / 255.0 * g)
-			lut.put_u16(clampi(roundi((k.x + minf(k.y, 1.0)) / (n - 1.0) * 65535.0), 0, 65535))
-	# Its colors, as Lab. Red comes first, blue goes on fastest.
-	for r in n:
-		for g in n:
-			for b in n:
-				var c := t[(b * n + g) * n + r].srgb_to_linear()
-				# Little CMS takes a very dark gray for black and moves everything a bit. Here it gets moved the other way.
-				var x := _bend(lerpf(0.0034731, 1.0, (0.4360747 * c.r + 0.3850649 * c.g + 0.1430804 * c.b) / 0.9642))
-				var y := _bend(lerpf(0.0034731, 1.0, 0.2225045 * c.r + 0.7168786 * c.g + 0.0606169 * c.b))
-				var z := _bend(lerpf(0.0034731, 1.0, (0.0139322 * c.r + 0.0971045 * c.g + 0.7141733 * c.b) / 0.8249))
-				lut.put_u16(clampi(roundi((116.0 * y - 16.0) * 652.8), 0, 65535))
-				lut.put_u16(clampi(roundi((500.0 * (x - y) + 128.0) * 256.0), 0, 65535))
-				lut.put_u16(clampi(roundi((200.0 * (y - z) + 128.0) * 256.0), 0, 65535))
-	for i in 3:
-		lut.put_u16(0)
-		lut.put_u16(65535)
-	var name_ := StreamPeerBuffer.new()
-	name_.big_endian = true
-	name_.put_data("desc".to_ascii_buffer())
-	name_.put_u32(0)
-	name_.put_u32(5)
-	name_.put_data("Dark".to_ascii_buffer())
-	for i in 80:
-		name_.put_u8(0)
-	var right := "text".to_ascii_buffer()
-	right.append_array([0, 0, 0, 0, 45, 0, 0, 0])
-	var white := StreamPeerBuffer.new()
-	white.big_endian = true
-	white.put_data("XYZ ".to_ascii_buffer())
-	for v: int in [0, 0xF6D6, 0x10000, 0xD32D]:
-		white.put_u32(v)
-	var parts: Array = [["desc", name_.data_array], ["cprt", right], ["wtpt", white.data_array], ["A2B0", lut.data_array]]
-	var list := StreamPeerBuffer.new()
-	list.big_endian = true
-	var body := PackedByteArray()
-	list.put_u32(parts.size())
-	for p: Array in parts:
-		var data: PackedByteArray = p[1]
-		while data.size() % 4 != 0:
-			data.append(0)
-		list.put_data(str(p[0]).to_ascii_buffer())
-		list.put_u32(128 + 4 + parts.size() * 12 + body.size())
-		list.put_u32(data.size())
-		body.append_array(data)
-	var head := StreamPeerBuffer.new()
-	head.big_endian = true
-	head.put_u32(128 + list.data_array.size() + body.size())
-	head.put_u32(0)
-	head.put_u32(0x04200000)
-	head.put_data("scnr3CLRLab ".to_ascii_buffer())    # not RGB, or white would have to stay white
-	for v: int in [2026, 1, 1, 0, 0, 0]:
-		head.put_u16(v)
-	head.put_data("acsp".to_ascii_buffer())
-	while head.get_position() < 68:
-		head.put_u8(0)
-	for v: int in [0xF6D6, 0x10000, 0xD32D]:
-		head.put_u32(v)
-	while head.get_position() < 128:
-		head.put_u8(0)
-	var out := head.data_array
-	out.append_array(list.data_array)
-	out.append_array(body)
-	return out
+# Turns the points of a picture dark. Returns how many of them differ from the one before.
+func _turn_points(img: Image, how: int, gain: Color) -> float:
+	var table := _full_table(how, gain)
+	img.convert(Image.FORMAT_RGBA8)
+	var src := img.get_data().to_int32_array()
+	var parts := clampi(mini(OS.get_processor_count() - 1, src.size() / 500000), 1, 4)
+	var each := ceili(float(src.size()) / parts)
+	var pieces: Array[PackedInt32Array] = []
+	var counts := PackedInt32Array()
+	counts.resize(parts)
+	for i in parts:
+		pieces.append(src.slice(i * each, mini((i + 1) * each, src.size())))
+	var helpers: Array[Thread] = []
+	for i in range(1, parts):
+		var h := Thread.new()
+		if h.start(_turn_some.bind(pieces, counts, i, table)) == OK:
+			helpers.append(h)
+		else:
+			_turn_some(pieces, counts, i, table)
+	_turn_some(pieces, counts, 0, table)
+	for h in helpers:
+		h.wait_to_finish()
+	src.clear()
+	var sum := 0
+	for i in parts:
+		src.append_array(pieces[i])
+		sum += counts[i]
+	img.set_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, src.to_byte_array())
+	img.convert(Image.FORMAT_RGB8)
+	return float(sum) / maxi(1, src.size())
 
 
-static func _bend(x: float) -> float:
-	return pow(x, 1.0 / 3.0) if x > 0.008856 else 7.787 * x + 16.0 / 116.0
+func _turn_some(pieces: Array[PackedInt32Array], counts: PackedInt32Array, which: int, table: PackedInt32Array) -> void:
+	var p := pieces[which]
+	pieces[which] = PackedInt32Array()       # or it would be copied
+	var last := 0
+	var c := table[0]
+	var n := 0
+	var from := 0
+	while from < p.size() and not _doc.gone:
+		for i in range(from, mini(from + 65536, p.size())):
+			var v := p[i]
+			if v != last:
+				last = v
+				c = table[v >> 2 & 63 | v >> 4 & 4032 | v >> 6 & 258048]
+				n += 1
+			p[i] = c
+		from += 65536
+	pieces[which] = p
+	counts[which] = n
 
 
-static var _way := -1        # how pictures get other colors: 1: with a profile, 2: with inks, 0: not at all, -1: not tried yet
+# Does it say that it is made of light and color, like nearly all of them? Some hold their red, green and blue as they are.
+static func _is_plain_jpg(b: PackedByteArray) -> bool:
+	var i := 2
+	while i + 16 < b.size() and b[i] == 0xff:
+		var size := b[i + 2] << 8 | b[i + 3]
+		if b[i + 1] == 0xe0:
+			return true
+		if b[i + 1] == 0xee and size >= 14:
+			return b[i + 15] == 1
+		if b[i + 1] == 0xda:
+			return false
+		i += size + 2
+	return false
 
 
-# Tries once on some colors what works here.
-func _which_way() -> int:
-	if _way != -1:
-		return _way
-	var from := PackedColorArray([Color.WHITE, Color.BLACK, Color(0.5, 0.5, 0.5), Color(1, 0, 0), Color(0, 0.4, 0.9), Color(0.93, 0.93, 0.93), Color(1, 0.95, 0.5), Color(0.2, 0.6, 0.3)])
-	var data := PackedByteArray()
-	for c in from:
-		for i in 32:
-			data.append_array([c.r8, c.g8, c.b8])
-	data = data.compress(FileAccess.COMPRESSION_DEFLATE)
-	for way: int in [1, 2]:
-		var d := {"Type": "/XObject", "Subtype": "/Image", "Width": "8", "Height": "32", "BitsPerComponent": "8", "Filter": "/FlateDecode", "ColorSpace": "/DeviceRGB"}
-		d["ColorSpace"] = _dark_space(d, _space("/DeviceRGB", Res.new()), 0, Color.WHITE, way == 1)
-		var img := _drawn(d, data)
-		if _why != "":
-			return 0
-		var fine := img != null
-		if fine:
-			for i in from.size():
-				fine = fine and _near(img.get_pixel(4, i * 4 + 2), _look_up(_table(0), from[i])) < (0.015 if i == 0 else 0.05)     # paper has to be just like the one around it
-		if fine:
-			_way = way
-			return way
-	_way = 0
-	return 0
+# The points of a picture as they look on a white page. Its masks are left out, if masked isn't set. null: it can't be drawn
+func _points(d: Dictionary, raw: PackedByteArray, masked := false) -> Image:
+	var w := int(get_text(d.get("Width", "1")))
+	var h := int(get_text(d.get("Height", "1")))
+	var f := PdfColors.clean(get_text(d.get("Filter", ""))).replace("[", "").replace("]", "").strip_edges()
+	var space := _space(d.get("ColorSpace", ""), Res.new())
+	var simple := not masked and space != null and space.kind == PdfColors.RGB and not d.has("Decode") and not str(d.get("Mask", "")).begins_with("[") and get_text(d.get("BitsPerComponent", "8")) == "8" and w * h <= LARGEST
+	if simple and f == "/DCTDecode":
+		var img := Image.new()
+		if raw.size() > 20 and _is_plain_jpg(raw) and img.load_jpg_from_buffer(raw) == OK and img.get_size() == Vector2i(w, h) and img.get_format() == Image.FORMAT_RGB8:
+			return img
+	elif simple and f in ["/FlateDecode", ""] and not d.has("DecodeParms"):
+		var data := PDFImporter.unpack(raw) if f != "" else raw
+		if data.size() >= w * h * 3:
+			data.resize(w * h * 3)
+			return Image.create_from_data(w, h, false, Image.FORMAT_RGB8, data)
+	if masked:
+		return _drawn(d, raw)
+	var alone := d.duplicate()
+	alone.erase("SMask")
+	if not str(alone.get("Mask", "")).begins_with("["):
+		alone.erase("Mask")
+	return _drawn(alone, raw)
+
+
+# A mask for a picture with a color that is clear: drawn on white and on black, those points differ. 0: there is none
+func _clear_points(d: Dictionary, raw: PackedByteArray) -> int:
+	var a := _drawn(d, raw)
+	var b := _drawn(d, raw, Color.BLACK)
+	if a == null or b == null or a.get_width() * a.get_height() > 4_000_000:
+		return 0
+	a.convert(Image.FORMAT_L8)
+	b.convert(Image.FORMAT_L8)
+	var x := a.get_data()
+	var y := b.get_data()
+	for i in x.size():
+		x[i] = 255 - maxi(0, x[i] - y[i])
+	return _stream({"Type": "/XObject", "Subtype": "/Image", "Width": str(a.get_width()), "Height": str(a.get_height()), "ColorSpace": "/DeviceGray", "BitsPerComponent": "8"}, x)
+
+
+# How many points in a picture differ from the one before. 0 to 1
+static func _roughness(img: Image) -> float:
+	var w := img.get_width()
+	var h := img.get_height()
+	var n := 0
+	var all := 0
+	for y in range(h / 60, h, maxi(1, h / 30)):
+		var was := img.get_pixel(0, y)
+		for x in range(1, mini(w, 2000)):
+			var c := img.get_pixel(x, y)
+			if _near(c, was) > 0.02:
+				n += 1
+			was = c
+			all += 1
+	return float(n) / maxi(1, all)
+
+
+# A body with light and shade, like a ball: nearly everywhere the color changes a little, and there are few edges
+static func _is_shaded(img: Image) -> bool:
+	var w := img.get_width()
+	var h := img.get_height()
+	var all := 0
+	var edges := 0
+	var soft := 0
+	for y in range(h / 30, h, maxi(1, h / 14)):
+		for x in range(6, w - 2, 6):
+			var d := _near(img.get_pixel(x, y), img.get_pixel(x - 6, y))
+			all += 1
+			if d > 0.2:
+				edges += 1
+			elif d > 0.004:
+				soft += 1
+	return all > 100 and edges * 30 < all and soft * 10 > all * 7
+
+
+# Is there no edge at all in it? Many programs turn gradients into pictures.
+static func _is_smooth(img: Image) -> bool:
+	var w := img.get_width()
+	var h := img.get_height()
+	for y in range(h / 30, h, maxi(1, h / 14)):
+		for x in range(2, w - 2, 2):
+			if _near(img.get_pixel(x, y), img.get_pixel(x - 2, y)) > 0.07:
+				return false
+	return w > 8 and h > 8
+
+
+# Packs a picture again. Everybody can read these two ways. d: gets changed to fit. noisy: more than drawings are
+func _pack_points(d: Dictionary, img: Image, noisy: bool) -> PackedByteArray:
+	for k: String in ["Decode", "DecodeParms", "Metadata", "StructParent", "Alternates", "OPI", "Intent", "SMaskInData", "DL"]:
+		d.erase(k)
+	if str(d.get("Mask", "")).begins_with("["):
+		d.erase("Mask")
+	d["Type"] = "/XObject"
+	d["Subtype"] = "/Image"
+	d["Width"] = str(img.get_width())
+	d["Height"] = str(img.get_height())
+	d["ColorSpace"] = "/DeviceRGB"
+	d["BitsPerComponent"] = "8"
+	if noisy and img.get_width() * img.get_height() > 300000:
+		d["Filter"] = "/DCTDecode"
+		return img.save_jpg_to_buffer(0.94)
+	d["Filter"] = "/FlateDecode"
+	return img.get_data().compress(FileAccess.COMPRESSION_DEFLATE)
 
 
 # A color space that looks like another one turned dark. Returns how it is written.
-func _dark_space(d: Dictionary, space: Space, how: int, gain: Color, profile := false) -> String:
+# Only for spaces with one number for a color and up to 8 bits for it
+func _dark_space(d: Dictionary, space: Space, how: int, gain: Color) -> String:
 	var bits := int(get_text(d.get("BitsPerComponent", "8")))
 	var f := get_text(d.get("Filter", ""))
 	if f.contains("CCITT") or f.contains("JBIG2"):
 		bits = 1
 	gain = Color(snappedf(gain.r, 0.02), snappedf(gain.g, 0.02), snappedf(gain.b, 0.02))
-	var key := ["DS", space if space.kind != PdfColors.GRAY and space.kind != PdfColors.RGB else null, space.n, bits, f.contains("DCT"), how, gain, d.get("Decode", "") if space.n == 1 else "", profile]
+	var key := ["DS", space if space.kind != PdfColors.GRAY else null, bits, how, gain, d.get("Decode", "")]
 	if _doc.made.has(key):
 		return _doc.made[key]
-	var out := ""
-	var gray := _table(-1) if space.n == 1 and space.kind != PdfColors.INDEXED else PackedColorArray()
-	var turn := func(c: Color) -> Color:
+	var gray := _table(-1) if space.kind != PdfColors.INDEXED else PackedColorArray()
+	var many := space.table.size() if space.kind == PdfColors.INDEXED else 1 << bits
+	var dec := PdfColors.numbers(get_text(d.get("Decode", ""))) if space.kind != PdfColors.INDEXED else PackedFloat64Array()
+	var hex := PackedByteArray()
+	for i in many:
+		var c := Color()
+		if space.kind == PdfColors.INDEXED:
+			c = space.table[i]
+		else:
+			var v := i / float(many - 1)
+			if dec.size() >= 2:
+				v = lerpf(dec[0], dec[1], v)
+			c = PdfColors.rgb(space, PackedFloat64Array([v]))
 		c = Color(c.r * gain.r, c.g * gain.g, c.b * gain.b).clamp()
 		if how > 0 or gray.is_empty() or _spread(c) > 0.02:
-			return _look_up(_table(how), c)
-		var x := c.g * (FINE - 1.0)
-		var i := mini(int(x), FINE - 2)
-		return gray[i].lerp(gray[i + 1], x - i)
-	if space.kind == PdfColors.INDEXED or space.n == 1 and bits <= 8 and not f.contains("DCT"):
-		var many := space.table.size() if space.kind == PdfColors.INDEXED else 1 << bits
-		var dec := PdfColors.numbers(get_text(d.get("Decode", ""))) if space.kind != PdfColors.INDEXED else PackedFloat64Array()
-		var hex := PackedByteArray()
-		for i in many:
-			var c := Color()
-			if space.kind == PdfColors.INDEXED:
-				c = space.table[i]
-			else:
-				var v := i / float(many - 1)
-				if dec.size() >= 2:
-					v = lerpf(dec[0], dec[1], v)
-				c = PdfColors.rgb(space, PackedFloat64Array([v]))
-			c = turn.call(c)
-			hex.append_array([c.r8, c.g8, c.b8])
-		out = "[/Indexed /DeviceRGB %d <%s>]" % [many - 1, hex.hex_encode()]
-	elif space.n == 1:
-		# An imaginary ink: how much of it there is leads to a color by a table.
-		var table := PackedByteArray()
-		for i in 65:
-			var c: Color = turn.call(PdfColors.rgb(space, PackedFloat64Array([i / 64.0])))
-			table.append_array([c.r8, c.g8, c.b8])
-		out = "[/Separation /Dk0 /DeviceRGB %d 0 R]" % _stream({"FunctionType": "0", "Domain": "[0 1]", "Range": "[0 1 0 1 0 1]", "Size": "[65]", "BitsPerSample": "8"}, table)
-	elif profile:
-		out = "[/ICCBased %d 0 R]" % _stream({"N": "3", "Alternate": "/DeviceRGB"}, _profile(_table(how), gain))
-	else:
-		out = "[/DeviceN [/Dk0 /Dk1 /Dk2] /DeviceRGB %d 0 R]" % _stream({"FunctionType": "0", "Domain": "[0 1 0 1 0 1]", "Range": "[0 1 0 1 0 1]", "Size": "[%d %d %d]" % [FINE, FINE, FINE], "BitsPerSample": "8"}, _full_table(how, gain))
+			c = _look_up(_table(how), c)
+		else:
+			var x := c.g * (gray.size() - 1.0)
+			var k := mini(int(x), gray.size() - 2)
+			c = gray[k].lerp(gray[k + 1], x - k)
+		hex.append_array([c.r8, c.g8, c.b8])
+	var out := "[/Indexed /DeviceRGB %d <%s>]" % [many - 1, hex.hex_encode()]
 	_doc.made[key] = out
 	return out
 
@@ -3209,16 +4291,21 @@ func _annots(t: String, map: Canvas, first: State) -> Array:
 				w.st.at = w.st.at * Transform2D(Vector2(k.x, 0), Vector2(0, k.y), want.position - there.position * k) * turn
 			w.st.clip = w.st.clip.intersection(w.st.at * Rect2(n[0], n[1], n[2] - n[0], n[3] - n[1]).abs())
 			w.res.all = PdfColors.dict(get_text(w.form.get("Resources", "")))
-		elif kind == "/Highlight" and d.has("QuadPoints") and box.size() >= 4:
+		elif kind == "/Highlight" and d.has("QuadPoints") and PdfColors.numbers(get_text(d["QuadPoints"])).size() >= 8:
 			# A marker without a drawing of its own: whoever shows it would make it as for white paper.
 			var c := PdfColors.numbers(get_text(d.get("C", "[1 1 0]")))
 			var q := PdfColors.numbers(get_text(d["QuadPoints"]))
+			# Where it is, is said twice, and not always the same way.
+			var there := Rect2(q[0], q[1], 0, 0)
+			for i in range(0, q.size() - 1, 2):
+				there = there.expand(Vector2(q[i], q[i + 1]))
+			box = PackedFloat64Array([there.position.x, there.position.y, there.end.x, there.end.y])
+			d["Rect"] = "[%f %f %f %f]" % [box[0], box[1], box[2], box[3]]
 			var draw: String = " ".join(Array(c).map(func(x: float) -> String: return "%.4f" % x)) + {1: " g", 3: " rg", 4: " k"}.get(c.size(), " 1 1 0 rg") + "\n"
 			for i in range(0, q.size() - 7, 8):
 				draw += "%f %f m %f %f l %f %f l %f %f l h f\n" % [q[i], q[i + 1], q[i + 2], q[i + 3], q[i + 6], q[i + 7], q[i + 4], q[i + 5]]
 			w.raw = draw.to_ascii_buffer()
 			w.st.mode = "Multiply"
-			w.mode0 = "Multiply"
 			w.form = {"Type": "/XObject", "Subtype": "/Form", "BBox": "[%f %f %f %f]" % [box[0], box[1], box[2], box[3]]}
 		else:
 			out.append([d, null])
@@ -3296,16 +4383,39 @@ func _paint_color(c: Color, kind: int, b: Color, bd: Color, size := -1.0, panel 
 		size = 1000.0 if size >= 100.0 else exp(snappedf(log(maxf(size, 0.5)), 0.12))
 	var key := [Color(c, 1.0).to_rgba32(), kind, b.to_rgba32(), bd.to_rgba32(), size, panel]
 	var got: Variant = _doc.made.get(key)
+	if got == null and _tones > TONES and kind != TEXT and b == Color.WHITE and panel == 0.0:
+		return _look_up(_table(0), c)         # nearly the same
 	if got == null:
+		_tones += 1
 		got = Color(Policy.paint(Color(c, 1.0), kind, b, bd, _doc.look, size, panel), 1.0)
 		_doc.made[key] = got
 	return got
 
 
+# A white disk laid over a disk of a color, well inside it and with nothing written on it, cuts a hole out of it: that
+# has to become what is behind both.
+func _is_hole(h: Hit) -> bool:
+	var c := h.ink.c
+	if h.kind != AREA or not h.round or h.fill <= 0 or h.a < 0.995 or h.look != null or minf(c.r, minf(c.g, c.b)) < 0.985:
+		return false
+	var p: Hit = _hit_of.get(h.under)
+	if p == null or not p.round or p.map != h.map or _from[p.under].get_luminance() < 0.985:
+		return false
+	if _from[h.under].get_luminance() > 0.9 and _spread(_from[h.under]) < 0.1:
+		return false
+	var part := h.box.get_area() / maxf(p.box.get_area(), 0.001)
+	if part < 0.15 or part > 0.8 or not p.box.grow(1.0).encloses(h.box) or ((h.box.get_center() - p.box.get_center()) / p.box.size).length() > 0.2:
+		return false
+	for o in _order:
+		if o.under == h.fill and o.kind == TEXT or o.mate == h and _near(o.ink.c, c) > 0.02:
+			return false
+	return true
+
+
 # What to paint with instead: [how it is written, how it mixes, how solid it is]
 func _settle(w: Walk, h: Hit) -> Array:
 	var b := _from[h.under]
-	var bd := _to[h.under]
+	var bd := _dark(h.under)
 	var c := h.ink.c
 	var solid := h.a * (0.5 if h.mask else 1.0)
 	if h.ink.handed:
@@ -3319,7 +4429,8 @@ func _settle(w: Walk, h: Hit) -> Array:
 		return _settle_pattern(w, h)
 	var got := ["", "Normal", h.a]
 	var new := c
-	if _as_is[h.under] != 0:
+	if _as_is[h.under] == 2 or _as_is[h.under] == 1 and (h.kind != AREA or solid < 0.9):
+		# On a photo nothing changes, or it couldn't be read any more.
 		_set_to(h, b.lerp(_blend(h.mode, b, c), solid))
 		got[1] = h.mode
 	else:
@@ -3335,6 +4446,9 @@ func _settle(w: Walk, h: Hit) -> Array:
 		if gray and (h.mode == "Multiply" or h.mask):
 			got[1] = h.mode           # a shadow stays one
 			_set_to(h, bd.lerp(_blend(h.mode, bd, c), solid))
+		elif _is_hole(h):
+			new = _dark((_hit_of[h.under] as Hit).under)
+			_set_to(h, new)
 		elif h.mode != "Normal" and _near(b.lerp(full, h.a), b) < 0.015 and b.get_luminance() > 0.5:
 			new = Color.WHITE         # can't be seen, and that's how it stays
 			got[1] = "Multiply"
@@ -3347,8 +4461,21 @@ func _settle(w: Walk, h: Hit) -> Array:
 		elif h.mode != "Normal" and b.get_luminance() < 0.3 and bd.get_luminance() < 0.3:
 			got[1] = h.mode           # on something dark that stayed dark
 			_set_to(h, bd.lerp(_blend(h.mode, bd, c), solid))
+		elif h.rim or h.mode == "Normal" and not h.mask and h.group == null and (h.kind != TEXT or h.one and not _blind) and _near(b.lerp(c, h.a), b) < 0.012:
+			new = bd                  # a rim is there to look like the ground, and what couldn't be seen still can't
+			_set_to(h, bd)
+		elif h.like != null and h.like.fill > 0 and h.mode == "Normal":
+			new = h.like.got
+			_set_to(h, bd.lerp(new, solid))
+		elif h.over_text:
+			# A marker over a text: letters under it stay light.
+			var seen := b.lerp(c, h.a)
+			new = Policy.through(Color(seen.r / maxf(b.r, 0.01), seen.g / maxf(b.g, 0.01), seen.b / maxf(b.b, 0.01)).clamp(), b, bd, _doc.look)
+			got[1] = "Screen"
+			got[2] = 1.0
+			_set_to(h, _blend("Screen", bd, new))
 		else:
-			if h.kind != AREA and h.a < 0.995 and h.one and not h.mask and h.mode == "Normal":
+			if h.kind != AREA and h.a < 0.995 and h.a > 0.02 and h.one and not h.mask and h.mode == "Normal":
 				full = Policy.flat(c, h.a, b)
 				got[2] = 1.0
 				solid = 1.0
@@ -3357,17 +4484,40 @@ func _settle(w: Walk, h: Hit) -> Array:
 					var l := PackedColorArray()
 					for x in h.group.hits:
 						l.append(x.ink.c)
-					h.group.to = Policy.paint_ramp(l, _from[h.group.hits[0].under], _to[h.group.hits[0].under], _doc.look, 2)
+					h.group.to = Policy.paint_ramp(l, _from[h.group.hits[0].under], _dark(h.group.hits[0].under), _doc.look, 2)
 				new = h.group.to[h.nth]
 			else:
 				new = _paint_color(full, h.kind, b, bd, size if h.kind != TEXT else -1.0, panel)
+				if h.fill > 0 and h.size > 4.0 and _marked.has(h.fill) and PdfLook.oklab(bd).x < 0.5 and PdfLook.oklab(bd.lerp(new, solid)).x > 0.55:
+					# As a marker on white paper gets
+					var seen := b.lerp(full, solid)
+					new = _blend("Screen", bd, Policy.through(Color(seen.r / maxf(b.r, 0.01), seen.g / maxf(b.g, 0.01), seen.b / maxf(b.b, 0.01)).clamp(), b, bd, _doc.look))
+					got[2] = 1.0
+					solid = 1.0
 			_set_to(h, bd.lerp(new, solid))
+	if h.mate != null and h.mate.how == "Screen" and got[1] == "Normal" and h.kind == LINE:
+		# Drawn by the same command as its area, so it has to mix in the same way.
+		got[1] = "Screen"
+		new = Color(1.0 - (1.0 - new.r) / maxf(1.0 - bd.r, 0.01), 1.0 - (1.0 - new.g) / maxf(1.0 - bd.g, 0.01), 1.0 - (1.0 - new.b) / maxf(1.0 - bd.b, 0.01)).clamp()
+	h.how = got[1]
+	h.got = new
 	if h.look != null and h.look.bare:
 		_name(w.res, "ColorSpace", "DkInk", "[/Pattern /DeviceRGB]")
 		got[0] = "/DkInk %s " + _nums(new) + " /" + h.ink.pat + " %s "
 	else:
 		got[0] = _nums(new)
 	return got
+
+
+var _mixed := {}         # fill -> [what is behind, own dark color, strength]: half-clear pictures
+
+# What a fill looks like in the dark. What shines through is known only when its turn has come.
+func _dark(id: int) -> Color:
+	if _mixed.has(id):
+		var m: Array = _mixed[id]
+		_mixed.erase(id)
+		_to[id] = _dark(m[0]).lerp(m[1], m[2])
+	return _to[id]
 
 
 func _set_to(h: Hit, c: Color) -> void:
@@ -3377,7 +4527,7 @@ func _set_to(h: Hit, c: Color) -> void:
 
 func _settle_pattern(w: Walk, h: Hit) -> Array:
 	var b := _from[h.under]
-	var bd := _to[h.under]
+	var bd := _dark(h.under)
 	var p := h.look
 	var d := p.dict.duplicate()
 	var solid := h.a * (0.5 if h.mask else 1.0)
@@ -3408,7 +4558,17 @@ func _settle_pattern(w: Walk, h: Hit) -> Array:
 			d["Resources"] = _res_text(p.tile.res)
 			p.tile.made = str(_stream(d, body))
 		id = int(p.tile.made)
-		_set_to(h, bd.lerp(_paint_color(p.c, AREA, b, bd), solid))
+		# What it became, from far away
+		var sum := PackedColorArray()
+		var kept := 0
+		for y in 6:
+			for x in 6:
+				var k := maxi(0, p.tile.map.at(Vector2(p.tile.map.size) * Vector2((x + 0.5) / 6.0, (y + 0.5) / 6.0)))
+				sum.append(_dark(k))
+				kept += 1 if _as_is[k] == 1 else 0
+		_set_to(h, bd.lerp(_middle(sum), solid))
+		if kept > 18 and h.fill > 0 and solid > 0.6:
+			_as_is[h.fill] = 1
 	_name(w.res, "Pattern", "DkP%d" % id, "%d 0 R" % id)
 	return ["/Pattern %s /DkP" + str(id) + " %s ", mode, h.a]
 
@@ -3529,6 +4689,8 @@ func _rewrite(w: Walk) -> PackedByteArray:
 
 
 func _set_mode(w: Walk, mode: String) -> String:
+	if mode == "HardLight":
+		_no("blend")       # made for what lies under it, which changes: the old way shows it better
 	_name(w.res, "ExtGState", "DkM" + mode, "<</Type/ExtGState/BM/%s>>" % mode)
 	return "/DkM%s gs " % mode
 
@@ -3572,7 +4734,7 @@ func _swap(w: Walk, what: Array) -> String:
 		"sh":
 			var h: Hit = what[1]
 			var b := _from[h.under]
-			var bd := _to[h.under]
+			var bd := _dark(h.under)
 			var s := h.look.shading
 			if s == null or _as_is[h.under] != 0:
 				_set_to(h, b)
@@ -3592,13 +4754,24 @@ func _swap(w: Walk, what: Array) -> String:
 			var b := _from[h.under]
 			var c := h.ink.c
 			if _as_is[h.under] == 0:
-				c = _paint_color(c, TEXT, b, _to[h.under]) if h.kind == TEXT else _paint_color(c, AREA, b, _to[h.under], 1000.0, float(_light_on[h.fill]))
-			_set_to(h, _to[h.under].lerp(c, h.a))
+				c = _paint_color(c, TEXT, b, _dark(h.under)) if h.kind == TEXT else _paint_color(c, AREA, b, _dark(h.under), 1000.0, float(_light_on[h.fill]))
+			_set_to(h, _dark(h.under).lerp(c, h.a))
 			var id := _stream(d, PackedByteArray([c.r8, c.g8, c.b8]))
 			_name(w.res, "XObject", "DkX%d" % id, "%d 0 R" % id)
 			return "/DkX%d Do" % id
 		"picture":
 			return _picture_text(w, what)
+		"inside too":
+			var d: Dictionary = what[1]
+			var img := _points(d, what[2])
+			if img == null:
+				_no("picture data")
+				return ""
+			var noise := _turn_points(img, 0, Color.WHITE)
+			var data := _pack_points(d, img, noise > 0.2)
+			var id := _stream_like(d, data)
+			_name(w.res, "XObject", "DkX%d" % id, "%d 0 R" % id)
+			return "/DkX%d Do" % id
 		"inside":
 			var d: Dictionary = (what[1] as Dictionary).duplicate()
 			var t := _dark_space(what[2], what[3], 0, Color.WHITE)
@@ -3624,7 +4797,7 @@ func _picture_text(w: Walk, what: Array) -> String:
 	var photo: bool = what[4]
 	var known: Dictionary = what[5]
 	if not photo:
-		return "/%s Do" % _picture_name(w, id, d, 0, known.get("gain", Color.WHITE))
+		return "/%s Do" % _picture_name(w, id, d, 3 if known.has("decide") else int(known.get("how", 0)), known.get("gain", Color.WHITE))
 	var light := float(_doc.look.get("photo_light", 0.9)) * float(what[6])
 	var dim := _set_alpha(w, "ca", light) if light < 0.995 else ""
 	if known.get("whole", false):
@@ -3661,103 +4834,74 @@ func _soft_mask(marks: PackedByteArray, w: int, h: int, kind: int) -> int:
 
 
 # The name of a picture with other colors
-# how: see _point. -1: its own colors. only: a mask for what can be seen of it, 0: all
+# how: see _point. -1: its own colors, 3: like 0 or like 1. only: a mask for what can be seen of it, 0: all
 func _picture_name(w: Walk, id: int, d: Dictionary, how: int, gain: Color, only := 0) -> String:
 	var key := "I%d|%d|%s|%d" % [id, how, gain, only]
 	if not _doc.made.has(key):
-		var space := _space(d["ColorSpace"], Res.new())
 		var out := d.duplicate()
 		var raw: Variant = _raw(id)
 		if raw == null:
 			_no("picture data")
 			return ""
+		var space := _space(d.get("ColorSpace", ""), Res.new())
+		var mixed := false
 		if PdfColors.is_ref(d.get("SMask", "")):
 			var mask := PdfColors.dict(get_text(d["SMask"]))
 			if mask.has("Matte"):
 				# Its soft edges are mixed with a color already. They get mixed with white instead: that turns into paper.
-				raw = _bake(out, raw)
-				if raw == null:
-					_no("picture data")
-					return ""
+				mixed = true
 				mask.erase("Matte")
 				out["SMask"] = "%d 0 R" % _stream_like(mask, _raw(PdfColors.ref(d["SMask"])))
-				space = _space("/DeviceRGB", Res.new())
-		if only > 0:
-			out["SMask"] = "%d 0 R" % only
 		if how == -1:
-			_doc.made[key] = _stream_like(out, raw)
-			_name(w.res, "XObject", "DkX%d" % _doc.made[key], "%d 0 R" % _doc.made[key])
-			return "DkX%d" % _doc.made[key]
-		if space.n == 4 or space.n == 3 and space.kind == PdfColors.INK:
-			# Many inks: as they look on the screen first
-			var rest := {}
-			for k: String in ["SMask", "Mask"]:
-				if out.has(k):
-					rest[k] = out[k]
-					out.erase(k)
-			raw = _bake(out, raw)
-			if raw == null:
+			pass
+		elif _has_list(d, space) and not mixed:
+			how = how if how != 3 else 1 if space.kind == PdfColors.INDEXED and space.table.size() > 60 else 0
+			out["ColorSpace"] = _dark_space(out, space, how, gain)
+			if space.kind != PdfColors.INDEXED:
+				out.erase("Decode")
+		else:
+			var img := _points(d, raw, mixed)
+			if img == null:
 				_no("picture data")
 				return ""
-			out.merge(rest)
-			space = _space("/DeviceRGB", Res.new())
-		var plain := space.kind == PdfColors.RGB or space.kind == PdfColors.CALRGB
-		out["ColorSpace"] = _dark_space(out, space, how, gain, plain and _which_way() == 1)
-		if str(out["ColorSpace"]).begins_with("[/Indexed") and space.kind != PdfColors.INDEXED:
-			out.erase("Decode")
-		for k: String in ["Metadata", "StructParent", "Alternates", "OPI", "Intent"]:
-			out.erase(k)
-		# Imaginary inks take PDFium long. So it does that once.
-		if space.n >= 3 and int(get_text(out.get("Width", "1"))) * int(get_text(out.get("Height", "1"))) > 40000 and not str(out["ColorSpace"]).begins_with("[/ICC") and not str(d.get("Mask", "")).begins_with("["):
-			var alone := out.duplicate()
-			alone.erase("SMask")
-			alone.erase("Mask")
-			var got: Variant = _bake(alone, raw)
-			if got != null:
-				raw = got
-				for k: String in ["SMask", "Mask"]:
-					if out.has(k):
-						alone[k] = out[k]
-				out = alone
-			if _why != "":
+			if str(d.get("Mask", "")).begins_with("["):
+				# One of its colors is clear. The new ones say so with a mask.
+				var clear := _clear_points(d, raw)
+				if clear > 0:
+					out["SMask"] = "%d 0 R" % clear
+			if how == 3:
+				# Even colors: a drawing. Else a photo of something: only the white around it turns dark.
+				how = 0 if _roughness(img) < 0.12 else 1
+			var noise := _turn_points(img, how, Color(snappedf(gain.r, 0.02), snappedf(gain.g, 0.02), snappedf(gain.b, 0.02)))
+			if _late():
 				return ""
+			raw = _pack_points(out, img, noise > 0.2)
+		if only > 0:
+			out["SMask"] = "%d 0 R" % only
+			out.erase("Mask")
 		_doc.made[key] = _stream_like(out, raw)
 	_name(w.res, "XObject", "DkX%d" % _doc.made[key], "%d 0 R" % _doc.made[key])
 	return "DkX%d" % _doc.made[key]
 
 
 # Has a picture drawn once, point by point.
-func _drawn(d: Dictionary, raw: PackedByteArray) -> Image:
+func _drawn(d: Dictionary, raw: PackedByteArray, ground := Color.WHITE) -> Image:
 	if _late():
 		return null
 	var w := int(get_text(d.get("Width", "1")))
 	var h := int(get_text(d.get("Height", "1")))
-	if w > 8000 or h > 8000 or w * h > 12_000_000:
+	if w < 1 or h < 1:
 		return null
-	var id := _stream_like(d.duplicate(), raw)
-	var p := _new()
-	_put(p, "<</Type/Page/Parent %d 0 R/MediaBox[0 0 %d %d]/Resources<</XObject<</P %d 0 R>>>>/Contents %d 0 R>>" % [_doc.tree, w, h, id, _stream({}, ("q %d 0 0 %d 0 0 cm /P Do Q" % [w, h]).to_ascii_buffer())])
-	_doc.kids.append(p)
-	if not _write():
-		_no("writing")
-		return null
-	var img := PDFImporter.render_page(_doc.copy, _doc.kids.size() - 1, 1.0, 1.0)
-	if img == null or img.is_empty():
+	if w * h > LARGEST or w > 8000 or h > 8000:
+		var less := minf(sqrt(float(LARGEST) / (float(w) * h)), 8000.0 / maxi(w, h))
+		w = maxi(1, int(w * less))
+		h = maxi(1, int(h * less))
+	var id := _put_once(d.duplicate(), raw)
+	var back := "" if ground == Color.WHITE else "%s rg 0 0 %d %d re f " % [_nums(ground), w, h]
+	var img := _draw_once("/MediaBox[0 0 %d %d]/Resources<</XObject<</P %d 0 R>>>>/Contents %d 0 R" % [w, h, id, _put_once({}, ("%sq %d 0 0 %d 0 0 cm /P Do Q" % [back, w, h]).to_ascii_buffer())], 1.0, 1.0)
+	if img == null:
 		return null
 	if img.get_size() != Vector2i(w, h):
 		img.resize(w, h, Image.INTERPOLATE_BILINEAR)
 	img.convert(Image.FORMAT_RGB8)
 	return img
-
-
-# The same, packed to be used in its place. d: gets changed to fit. null: it doesn't work
-func _bake(d: Dictionary, raw: PackedByteArray) -> Variant:
-	var img := _drawn(d, raw)
-	if img == null:
-		return null
-	for k: String in ["Decode", "DecodeParms", "SMask", "Mask"]:
-		d.erase(k)
-	d["ColorSpace"] = "/DeviceRGB"
-	d["BitsPerComponent"] = "8"
-	d["Filter"] = "/FlateDecode"
-	return img.get_data().compress(FileAccess.COMPRESSION_DEFLATE)

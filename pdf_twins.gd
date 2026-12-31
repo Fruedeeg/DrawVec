@@ -8,7 +8,7 @@ extends RefCounted
 
 const PdfDark := preload("res://pdf_dark.gd")
 const PdfLook := preload("res://pdf_look.gd")
-const VERSION := 1               # counts up when what is on the disk means something else
+const VERSION := 2               # counts up when what is on the disk means something else
 const CELL := 2                  # halvings from a preview to the grid that says where colors stay
 
 class Twin:
@@ -29,6 +29,7 @@ static var _known := {}          # "path|page|stamp": a Twin, or false when ther
 static var _shades := {}         # the same: a Shade
 static var _small := {}          # the same: a preview that was just drawn
 static var _engine := -1
+static var _times := {}          # path: how often it was closed. What was found out before that is not true any more
 
 
 ## A number for a look. Pictures of another number are out of date.
@@ -62,6 +63,7 @@ static func shade(path: String, page: int, stamp: int) -> Shade:
 static func forget(path: String) -> void:
 	var any := false
 	_lock.lock()
+	_times[path] = int(_times.get(path, 0)) + 1
 	for d: Dictionary in [_known, _shades, _small]:
 		for k: String in d.keys():
 			if k.begins_with(path + "|"):
@@ -70,6 +72,19 @@ static func forget(path: String) -> void:
 	_lock.unlock()
 	if any:
 		WorkerThreadPool.add_task(PdfDark.drop.bind(path))
+
+
+static func _time_of(path: String) -> int:
+	_lock.lock()
+	var n: int = _times.get(path, 0)
+	_lock.unlock()
+	return n
+
+
+# Remembers whether a page has a twin, unless its file was closed since then.
+static func _settle(path: String, page: int, stamp: int, what: Variant, time: int) -> void:
+	if _time_of(path) == time:
+		_put(_known, _key(path, page, stamp), what, 1500)
 
 
 static func _put(d: Dictionary, key: String, what: Variant, most: int) -> void:
@@ -81,10 +96,23 @@ static func _put(d: Dictionary, key: String, what: Variant, most: int) -> void:
 
 
 ## Finds or makes the twin of a page: a Twin or false.
-static func make(path: String, page: int, look: Dictionary, stamp: int) -> Variant:
+## seen: its preview is known already, from the disk
+static func make(path: String, page: int, look: Dictionary, stamp: int, seen := false) -> Variant:
+	var time := _time_of(path)
 	var got: Variant = known(path, page, stamp)
 	if got != null:
 		return got
+	if seen:
+		var known_before: Variant = PdfDark.of(path, page, look)
+		if known_before is Dictionary:
+			var t := Twin.new()
+			t.file = known_before["file"]
+			t.page = int(known_before["page"])
+			t.rest = known_before.get("rest", [])
+			if not t.rest.is_empty():
+				PdfLook.look_at(path, page, PDFImporter.load_or_render_thumb_image(path, page))
+			_settle(path, page, stamp, t, time)
+			return t
 	var small := PDFImporter.load_cached_thumb_image(path, page)
 	if small == null:
 		small = PDFImporter.render_page(path, page, PDFImporter.THUMB_SCALE)
@@ -115,12 +143,13 @@ static func make(path: String, page: int, look: Dictionary, stamp: int) -> Varia
 			break
 	if got is Twin and not (got as Twin).rest.is_empty() or got is bool:
 		PdfLook.look_at(path, page, small)    # the shader has to know what is there
-	_put(_known, _key(path, page, stamp), got, 1500)
+	_settle(path, page, stamp, got, time)
 	return got
 
 
 ## A picture of a twin: {"img", "rest": [[picture of the light page, which part of the page]]}. Empty: use the light page.
 static func whole(path: String, page: int, scale: float, look: Dictionary, stamp: int) -> Dictionary:
+	var time := _time_of(path)
 	for i in 3:
 		var t: Variant = make(path, page, look, stamp)
 		if not t is Twin:
@@ -128,14 +157,14 @@ static func whole(path: String, page: int, scale: float, look: Dictionary, stamp
 		var img := PDFImporter.render_page(t.file, t.page, scale) if FileAccess.file_exists(t.file) else null
 		if img != null and not img.is_empty():
 			return {"img": img, "rest": _rest_of(PDFImporter.render_page(path, page, scale) if not t.rest.is_empty() else null, t.rest)}
-		_lost(path, page, stamp)
-	_put(_known, _key(path, page, stamp), false, 1500)
+		_lost(path, page, stamp, t.file)
+	_settle(path, page, stamp, false, time)
 	return {}
 
 
 ## The same for a part of it, see render_page_region() in pdf_importer.gd, with its "uv_rect" and "scale".
 static func part(path: String, page: int, scale: float, size: Vector2, uv: Rect2, look: Dictionary, stamp: int) -> Dictionary:
-	for i in 2:
+	for i in 3:
 		var t: Variant = make(path, page, look, stamp)
 		if not t is Twin:
 			return {}
@@ -147,15 +176,16 @@ static func part(path: String, page: int, scale: float, size: Vector2, uv: Rect2
 			if t.rest.any(func(r: Rect2) -> bool: return r.intersects(here)):
 				got["rest"] = _rest_of(PDFImporter.render_page_region(path, page, scale, size, uv).get("img"), t.rest, here)
 			return got
-		if FileAccess.file_exists(t.file) and i > 0:
+		if FileAccess.file_exists(t.file) and i > 1:
 			t.parts = false
 			return {}
-		_lost(path, page, stamp)
+		_lost(path, page, stamp, t.file)
 	return {}
 
 
-# Its file is gone: it has to be made again.
-static func _lost(path: String, page: int, stamp: int) -> void:
+# Its file is gone, or was opened just before it grew: from the start again.
+static func _lost(path: String, page: int, stamp: int, file: String) -> void:
+	PDFImporter.close_doc(file)
 	_lock.lock()
 	_known.erase(_key(path, page, stamp))
 	_lock.unlock()
@@ -376,18 +406,24 @@ static func _save(path: String, page: int, stamp: int, pic: Dictionary) -> void:
 	if f == null:
 		return
 	f.store_var(what)
+	var length := f.get_position()
 	f.close()
-	if DirAccess.rename_absolute(tmp, _place(path, page)) != OK:
+	# A full disk may have taken only a part of it.
+	if FileAccess.get_size(tmp) != length or DirAccess.rename_absolute(tmp, _place(path, page)) != OK:
 		DirAccess.remove_absolute(tmp)
 
 
-static func _packed(img: Image) -> PackedByteArray:
-	return img.save_webp_to_buffer()
+# As small as a WebP without loss, in a tenth of the time
+static func _packed(img: Image) -> Array:
+	var raw := img.get_data()
+	return [img.get_width(), img.get_height(), img.get_format(), raw.size(), raw.compress(FileAccess.COMPRESSION_ZSTD)]
 
 
-static func _unpacked(b: PackedByteArray) -> Image:
-	var img := Image.new()
-	return img if img.load_webp_from_buffer(b) == OK else null
+static func _unpacked(a: Variant) -> Image:
+	if not a is Array or a.size() != 5 or not a[4] is PackedByteArray:
+		return null
+	var raw: PackedByteArray = a[4].decompress(a[3], FileAccess.COMPRESSION_ZSTD)
+	return Image.create_from_data(a[0], a[1], false, a[2], raw) if raw.size() == a[3] and not raw.is_empty() else null
 
 
 static func _load(path: String, page: int, stamp: int) -> Dictionary:

@@ -27,6 +27,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var pendingEvents: [[String: Any]] = []
 	private var nextEventId: Int = 1
 	private var pdfDocs: [String: CGPDFDocument] = [:]
+	private var pdfClosed: [String: Int] = [:]   // path: how often it was closed, guarded by lock
 	private var activePickTag: String = ""
 	private var syncBgTaskId: UIBackgroundTaskIdentifier = .invalid
 	private var attachedViews = NSHashTable<UIView>.weakObjects()
@@ -418,6 +419,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let path = req["path"] as? String ?? ""
 			lock.lock()
 			pdfDocs.removeValue(forKey: path)
+			pdfClosed[path, default: 0] += 1
 			lock.unlock()
 			textDocLock.lock()
 			if textDocPath == path {
@@ -1236,6 +1238,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			lock.unlock()
 			return existing
 		}
+		let closed = pdfClosed[path, default: 0]
 		lock.unlock()
 
 		let url = URL(fileURLWithPath: path) as CFURL
@@ -1245,7 +1248,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		if pdfDocs.count >= 16 {
 			pdfDocs.removeAll()
 		}
-		pdfDocs[path] = doc
+		// Closed while it was being opened: the file may have grown, so this one is not kept.
+		if pdfClosed[path, default: 0] == closed {
+			pdfDocs[path] = doc
+		}
 		lock.unlock()
 		return doc
 	}

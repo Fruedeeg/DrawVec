@@ -2,7 +2,7 @@ extends RefCounted
 ## The colors of a dark page, by what is painted: text, lines, areas, gradients. Pure functions, safe in threads.
 ## How to call it: INTERFACE.md. The same in Python for tries: dark_policy.py
 
-const VERSION := 2       # counts up when colors change
+const VERSION := 5       # counts up when colors change
 
 const TEXT := 0
 const LINE := 1
@@ -10,8 +10,10 @@ const AREA := 2
 const STOP := 3
 
 const TOP := 0.60        # how light an area can get
+const GROUND := 0.178    # the most light under white text: 4.6 : 1
+const SHINE := 0.84      # how light yellow, green and cyan stay
 const COLORFUL := 2.2    # how much a strong color counts beside lightness
-const ENOUGH := 0.605     # as much light as a strong color needs to be read well. More: easier to read, but paler
+const ENOUGH := 0.625     # as much light as a strong color needs to be read well. More: easier to read, but paler
 
 # What the settings say, worked out once per call
 const LOW := 0           # how light the paper is (Oklab), and the text
@@ -122,9 +124,42 @@ static func _color(l: float, v: Vector3, s: PackedFloat64Array) -> Color:
 
 # ---------------------------------------------------------------- Lightness
 
-# Yellow, light green, pink: markers
+# Strong and light: pink, orange
 static func _vivid(v: Vector3) -> float:
-	return _smooth(0.10, 0.19, Vector2(v.y, v.z).length()) * _smooth(0.60, 0.74, v.x)
+	return _smooth(0.08, 0.16, Vector2(v.y, v.z).length()) * _smooth(0.60, 0.74, v.x)
+
+
+# Hues (degrees) and how light the purest color of each is that a screen can show
+const HUES: Array[float] = [-32.0, 29.2, 109.8, 142.5, 194.8, 264.1, 328.0]
+const PURE: Array[float] = [0.702, 0.628, 0.968, 0.866, 0.905, 0.452, 0.702]
+
+
+## 0..1: yellow, green and cyan are light by nature. A dark yellow is no yellow any more, it is olive. A dark blue is still blue.
+static func _bright_hue(v: Vector3) -> float:
+	var much := _smooth(0.088, 0.125, Vector2(v.y, v.z).length()) * _smooth(0.74, 0.84, v.x)
+	if much <= 0.0:
+		return 0.0
+	var h := rad_to_deg(atan2(v.z, v.y))
+	if h < HUES[0]:
+		h += 360.0
+	var i := 1
+	while i < 6 and h > HUES[i]:
+		i += 1
+	return much * _smooth(0.70, 0.84, lerpf(PURE[i - 1], PURE[i], clampf((h - HUES[i - 1]) / (HUES[i] - HUES[i - 1]), 0.0, 1.0)))
+
+
+# Yellow that gets darker looks greenish. A little towards orange it stays yellow.
+static func _warm(v: Vector3, l: float) -> Vector3:
+	var t := -deg_to_rad(13.0) * clampf(1.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 108.0) / 30.0, 0.0, 1.0) * clampf((v.x - l) / 0.45, 0.0, 1.0)
+	return Vector3(v.x, v.y * cos(t) - v.z * sin(t), v.y * sin(t) + v.z * cos(t))
+
+
+static func _reddish(v: Vector3) -> float:
+	return _smooth(0.0, 1.0, 1.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 27.0) / 45.0)
+
+
+static func _sized(a: float, b: float, size: float) -> float:
+	return _smooth(log(a), log(b), log(maxf(size, 0.1)))
 
 
 static func _strong(v: Vector3) -> float:
@@ -139,8 +174,9 @@ static func _turned(c: Color, v: Vector3, s: PackedFloat64Array) -> float:
 
 
 ## Lightness of a line or letter. A strong color gets no more light than reading needs, or a dark blue would end up pale.
-static func _mark(f: float, v: Vector3, s: PackedFloat64Array) -> float:
-	var e := pow(ENOUGH, s[BEND])
+static func _mark(f: float, v: Vector3, s: PackedFloat64Array, kind := TEXT) -> float:
+	# Red turns to salmon sooner than blue turns pale.
+	var e := pow(ENOUGH - (0.135 if kind == TEXT else 0.20) * _reddish(v), s[BEND])
 	f = lerpf(f, minf(f, e + (f - e) * 0.12), _strong(v))
 	var y := pow(lerpf(pow(s[PAPER_Y], 0.62), pow(s[TEXT_Y], 0.62), f), 1.0 / 0.62)
 	var lo := 0.0
@@ -151,20 +187,44 @@ static func _mark(f: float, v: Vector3, s: PackedFloat64Array) -> float:
 			lo = m
 		else:
 			hi = m
-	return lerpf(s[LOW], minf((lo + hi) * 0.5, s[HIGH]), minf(1.0, f * 50.0))
+	var l := lerpf(s[LOW], minf((lo + hi) * 0.5, s[HIGH]), minf(1.0, f * 50.0))
+	return lerpf(l, maxf(l, SHINE), _bright_hue(v))
 
 
 ## The same for an area: it gets less light, so that nothing glares and text on it stays easy to read
-static func _calm(f: float, v: Vector3, s: PackedFloat64Array) -> float:
-	# Yellow and light green need some light to stay what they are.
-	return s[LOW] + (TOP - s[LOW]) * pow(f, 0.65) + 0.14 * _vivid(v)
+static func _calm(f: float, v: Vector3, s: PackedFloat64Array, size := 30.0, panel := 0.0) -> float:
+	var l := s[LOW] + (TOP - s[LOW]) * pow(f, 0.65) + 0.14 * _vivid(v)
+	# A strong color can stay about as light as it is, then dark red is still darker than red. Only the very dark ones need more light.
+	l = lerpf(l, pow(pow(maxf(v.x, 0.0), 6.0) + pow(0.44, 6.0), 1.0 / 6.0), _strong(v) * (1.0 - _smooth(0.60, 0.72, v.x)))
+	var y := _lum(_color(l, v, s))
+	if y > GROUND:
+		l *= pow(GROUND / y, 1.0 / 3.0)      # white text must be readable on it
+	# Yellow, green, cyan stay light, with dark text on them. Very large ones a bit less.
+	return lerpf(l, lerpf(SHINE, 0.70, _sized(30.0, 110.0, size)), _bright_hue(v) * (1.0 - panel * (1.0 - _sized(50.0, 100.0, size))))
 
 
 ## An area on a dark ground, or a dark one with light text on it: stays, but never darker than the page and never glaring
-static func _kept(l: float, s: PackedFloat64Array) -> float:
-	var cap := 0.53 + 0.03 * _smooth(0.6, 1.0, l)
+static func _kept(l: float, s: PackedFloat64Array, size: float) -> float:
+	var cap := lerpf(0.90, 0.56, _sized(24.0, 80.0, size))
 	l = (log(1.0 + exp(cap * 14.0)) - log(1.0 + exp((cap - l) * 14.0))) / 14.0
-	return pow(pow(maxf(l, 0.0), 4.0) + pow(s[LOW] + 0.05, 4.0), 0.25)
+	var far := _sized(60.0, 110.0, size)
+	var soft := pow(pow(maxf(l, 0.0), 4.0) + pow(s[LOW] + lerpf(0.10, 0.05, far), 4.0), 0.25)
+	# Near the paper a step that is seen, without moving the others.
+	return maxf(soft, pow(pow(maxf(l, 0.0), 8.0) + pow(s[LOW] + lerpf(0.17, 0.05, far), 8.0), 0.125))
+
+
+## A shaded shape: light stays light. shine: 1 with yellow, green or cyan in it
+static func _dimmed(l: float, s: PackedFloat64Array, shine := 0.0, top := 0.0) -> float:
+	return s[LOW] + 0.02 + (TOP - 0.05 + lerpf(top, 0.29, shine) - s[LOW]) * pow(l, 1.2)
+
+
+## 1 on a shaded shape that was dimmed and not turned: what is lighter than it is a highlight
+static func _lit(ground: Color, dark: Color, s: PackedFloat64Array) -> float:
+	var v := lab(ground)
+	var l := lab(dark).x
+	var f := _turned(ground, v, s)
+	var off := minf(absf(l - _calm(f, v, s)), minf(absf(l - _calm(f, v, s, 30.0, 1.0)), absf(l - _calm(f, v, s, 1000.0))))
+	return _smooth(0.03, 0.08, off - absf(l - _dimmed(v.x, s))) * _smooth(0.35, 0.5, v.x)
 
 
 ## Moves the lightness as far as needed to be read as well as before
@@ -173,26 +233,28 @@ static func _readable(l: float, v: Vector3, c: Color, kind: int, ground: Color, 
 	var seen := apca(c, ground)
 	var want := minf(4.6 if kind == TEXT else 3.0, was)
 	# APCA sees no difference between two very dark colors.
-	var need := minf(0.5 if kind == TEXT else 0.3, seen) * _smooth(0.08, 0.16, seen)
+	var need := minf(0.5 - 0.035 * _reddish(v) * _strong(v) if kind == TEXT else 0.3, seen) * _smooth(0.08, 0.16, seen)
 	if kind == AREA:
 		need *= _smooth(1.8, 3.0, was)     # a light disc on a light plate has nothing to be read
 	var here := _color(l, v, s)
 	if ratio(here, dark) >= want and apca(here, dark) >= need:
 		return l
 	var top := _color(1.0, v, s)
-	var bottom := _color(0.12, v, s)
+	var least := 0.0 if kind == TEXT else 0.12
+	var bottom := _color(least, v, s)
 	var up := apca(top, dark)
 	var down := apca(bottom, dark)
 	var can_up := ratio(top, dark) >= want and up >= need
-	var can_down := ratio(bottom, dark) >= want and down >= need
+	# Black on a middling color has a low APCA, but it is better than white with 3 : 1.
+	var can_down := ratio(bottom, dark) >= want and down >= (minf(need, 0.35) if kind == TEXT else need)
 	if v.x < lab(ground).x:
 		# Something dark on a dark ground: whether it turns light must not depend on how dark exactly it was.
 		can_down = can_down and ratio(bottom, dark) >= lerpf(was, 3.0 if kind == TEXT else 2.5, _smooth(1.3, 1.8, was))
 	var light := can_up and not can_down or up >= down and not can_down
 	if l >= lab(dark).x:
-		light = light or can_up or up >= 0.65
+		light = light or can_up or up >= 0.65 and ratio(top, dark) >= 4.0
 	var near := l
-	var far := 1.0 if light else 0.12
+	var far := 1.0 if light else least
 	for i in 12:
 		var m := (near + far) * 0.5
 		var q := _color(m, v, s)
@@ -206,6 +268,14 @@ static func _readable(l: float, v: Vector3, c: Color, kind: int, ground: Color, 
 ## 1 on a dark ground that stayed dark
 static func _held(ground: Color, dark: Color) -> float:
 	return (1.0 - _smooth(0.42, 0.54, lab(ground).x)) * (1.0 - _smooth(0.50, 0.60, lab(dark).x))
+
+
+# White lettering or a small white sign on a field of a strong color that stayed a color: it stays white, also where the
+# field got a little lighter and dark would be read better. A logo, a banner and a button are made of the two.
+static func _on_field(c: Color, v: Vector3, behind: Color, behind_dark: Color, s: PackedFloat64Array) -> bool:
+	if v.x < 0.93 or _strong(v) > 0.3 or _strong(lab(behind)) < 0.9 or lab(behind_dark).x < s[LOW] + 0.2:
+		return false
+	return ratio(c, behind) >= 2.3 and ratio(c, behind_dark) >= 2.3
 
 
 # ---------------------------------------------------------------- What others call
@@ -222,36 +292,50 @@ static func paint(c: Color, kind: int, behind: Color, behind_dark: Color, look: 
 	var v := lab(c)
 	if size < 0.0:
 		size = 0.0 if kind < AREA else 1000.0
+	if (kind != AREA or size < 40.0) and _on_field(c, v, behind, behind_dark, s):
+		return _color(s[HIGH], v, s)
 	if kind == LINE:
 		size *= 0.5
 	var big := 0.0 if kind == TEXT else _smooth(log(3.0), log(9.0), log(maxf(size, 0.1)))
 	var held := _held(behind, behind_dark)
 	var f := _turned(c, v, s)
 	var out := 0.0
+	var shiny := _lit(behind, behind_dark, s) * _smooth(0.04, 0.12, v.x - lab(behind).x) if kind != TEXT else 0.0
+	# Dark on something that stayed light: stays dark
+	var there := lab(behind_dark).x
+	var above := _smooth(0.58, 0.65, there) * _smooth(0.0, 0.1, lab(behind).x - v.x)
 	if big > 0.0:
-		var card := _smooth(log(50.0), log(100.0), log(size)) * _smooth(0.8, 0.95, v.x)     # a white sheet on a dark slide
-		var kept := _kept(v.x, s) + 0.12 * _vivid(v)
+		# A white sheet on a dark slide, or a pale box on a frame that is a larger filled box itself
+		var card := maxf(_sized(45.0, 75.0, size), _sized(8.0, 16.0, size) * _strong(lab(behind))) * _smooth(0.8, 0.95, v.x)
+		var kept := _kept(v.x, s, size)
 		# Black: ink while it is a symbol, a dark area with a visible edge when it is large, never a mid gray
 		var black := (1.0 - _smooth(0.25, 0.45, v.x)) * (1.0 - _strong(v))
-		var calm := _calm(f, v, s)
+		var calm := _calm(f, v, s, size, panel)
 		if black > 0.0:
-			calm = lerpf(calm, lerpf(_mark(f, v, s), s[LOW] + 0.13, _smooth(log(14.0), log(40.0), log(size))), black)
+			calm = lerpf(calm, lerpf(_mark(f, v, s, kind), s[LOW] + 0.16, _sized(17.0, 26.0, size)), black)
+		calm = lerpf(calm, _dimmed(v.x, s), shiny)
+		calm = lerpf(calm, minf(v.x, there), above)
 		var l := lerpf(calm, kept, panel * (1.0 - _smooth(0.60, 0.72, v.x)))
 		out += big * lerpf(l, kept, held * (1.0 - card))
 	if big < 1.0:
 		var r := ratio(c, behind)
 		var stay := held * (1.0 - _smooth(2.2, 2.8, r))
 		if v.x > lab(behind).x:
-			stay = _smooth(1.1, 1.4, r) if kind == TEXT else (_smooth(1.4, 2.2, r) if kind == LINE else _smooth(2.4, 3.4, r))
+			# On a strong color a label goes like text. A thin fill is an arrowhead and goes like its line.
+			var solid := _strong(lab(behind)) * _sized(3.0, 6.0, size)
+			stay = _smooth(1.1, 1.4, r) if kind == TEXT else (_smooth(1.4, 2.2, r) if kind == LINE else _smooth(2.0 - 0.4 * solid, 2.7 - 0.5 * solid, r))
 			stay = maxf(held, stay * (1.0 - _smooth(0.58, 0.70, lab(behind_dark).x)))
-		var l := _mark(f, v, s)
+		var l := _mark(f, v, s, kind)
 		if kind == AREA:
 			# Lighter than its ground: gets darker than it, like a large one.
 			l = lerpf(l, _calm(f, v, s), _smooth(0.0, 0.04, v.x - lab(behind).x))
+			l = lerpf(l, _dimmed(v.x, s), shiny)
 		l = lerpf(l, minf(v.x, s[HIGH]), stay)
-		l = lerpf(l, _kept(v.x, s), panel * _strong(v) * (1.0 - _smooth(0.60, 0.72, v.x)))
+		l = lerpf(l, minf(v.x, there), above)
+		l = lerpf(l, _kept(v.x, s, size), panel * _strong(v) * (1.0 - _smooth(0.60, 0.72, v.x)))
 		out += (1.0 - big) * _readable(l, v, c, kind, behind, behind_dark, s)
-	return _color(out, v, s)
+	# What had the color of its ground keeps the color of its ground: hidden text, the outline of a shape in its own color
+	return _color(out, _warm(v, out), s).lerp(behind_dark, 1.0 - _smooth(0.015, 0.04, v.distance_to(lab(behind))))
 
 
 ## All colors of one gradient, in order. shape: 0 from one side to the other, 1 round (the last is outside), 2 any order
@@ -273,15 +357,45 @@ static func paint_ramp(colors: PackedColorArray, behind: Color, behind_dark: Col
 		apart.sort()
 		d = apart[int(apart.size() * 0.3)]
 	# One that ends in what is behind it goes on doing so. One with a border of its own is a shaded shape: light stays light.
-	var melts := 1.0 - _smooth(0.03, 0.06, d)
+	var shine := 0.0
+	var most := 0.0
+	var lo := Vector2(9, 9)
+	var hi := Vector2(-9, -9)
+	var darkest := 1.0
+	var lightest := 0.0
+	var tint := Vector2.ZERO
+	for v in vs:
+		var ab := Vector2(v.y, v.z)
+		lo = lo.min(ab)
+		hi = hi.max(ab)
+		tint += ab / vs.size()
+		darkest = minf(darkest, v.x)
+		lightest = maxf(lightest, v.x)
+		shine = maxf(shine, _bright_hue(v))
+		most = maxf(most, Vector2(v.y, v.z).length())
+	# Many colors: a colored map or a rainbow, they have to stay as bright as they can. One color: a shaded body, that is dimmed.
+	var many := _smooth(0.12, 0.20, (hi - lo).length())
+	shine = maxf(shine, many)
+	var gray := 1.0 - _smooth(0.04, 0.08, most)      # soft shadows often end just before white
+	var melts := 1.0 - _smooth(0.03 + 0.02 * gray, 0.06 + 0.04 * gray, d)
+	if shape == 2:
+		# A gray net that reaches the color of the page anywhere is a soft shadow.
+		melts = maxf(melts, (1.0 - _smooth(0.05, 0.10, apart[int(apart.size() * 0.02)])) * gray)
 	var held := _held(behind, behind_dark)
+	# All of it light: a large light area like others. From dark to light: a round body, it needs its highlight.
+	var pale := _smooth(0.78, 0.88, darkest)
+	var wide := _smooth(0.55, 0.95, lightest - darkest)
+	var top := lerpf(0.10 * _smooth(0.15, 0.35, lightest - darkest) + 0.16 * wide, -0.20, pale)
 	for i in colors.size():
 		var v := vs[i]
-		var l := s[LOW] + 0.02 + (TOP - 0.05 - s[LOW]) * pow(v.x, 1.2)
+		var l := _dimmed(v.x, s, shine, top)
 		if melts > 0.0:
-			l = lerpf(l, lerpf(_calm(_turned(colors[i], v, s), v, s), _kept(v.x, s), held), melts)
-		var k := 1.0 + 0.9 * _smooth(0.6, 0.95, v.x) * (1.0 - melts)     # a light color looks paler in the dark
-		out.append(_color(l, Vector3(v.x, v.y * k, v.z * k), s))
+			l = lerpf(l, lerpf(s[LOW] + (TOP + 0.25 * wide - s[LOW]) * pow(_turned(colors[i], v, s), 0.65), _kept(v.x, s, 30.0), held), melts)
+		var k := 1.0 + 0.9 * _smooth(0.6, 0.95, v.x) * (1.0 - melts) * (1.0 - many) * (1.0 - 0.6 * pale)     # a light color looks paler in the dark
+		# The white of a blue body becomes a dark blue, not a gray.
+		var t := 0.4 * _smooth(0.6, 0.95, v.x) * (1.0 - melts) * (1.0 - many)
+		v = _warm(v, l)
+		out.append(_color(l, Vector3(v.x, v.y * k + tint.x * t, v.z * k + tint.y * t), s))
 	return out
 
 
@@ -298,7 +412,16 @@ static func flat(c: Color, alpha: float, behind: Color) -> Color:
 
 ## The color for /Screen that does in the dark what this one does with /Multiply on a light page
 static func through(c: Color, behind: Color, behind_dark: Color, look: Dictionary) -> Color:
-	var w := paint(Color(c.r * behind.r, c.g * behind.g, c.b * behind.b), AREA, behind, behind_dark, look)
+	# The letters under it are light by now, so it can't be.
+	var s := _read(look)
+	var both := Color(c.r * behind.r, c.g * behind.g, c.b * behind.b)
+	var v := lab(both)
+	var l := lerpf(_calm(_turned(both, v, s), Vector3(0.0, v.y, v.z), s), 0.565, _bright_hue(v))
+	var w := _color(l, _warm(v, l), s)
+	var less := minf(1.0, pow(GROUND / maxf(_lum(w), 0.000001), 1.0 / 2.3))
+	w = Color(w.r * less, w.g * less, w.b * less)
+	# Black is no marker but ink.
+	w = w.lerp(_color(_mark(_turned(both, v, s), v, s), v, s), (1.0 - _smooth(0.25, 0.45, v.x)) * (1.0 - _strong(v)))
 	return Color(1.0 - (1.0 - w.r) / maxf(1.0 - behind_dark.r, 0.01), 1.0 - (1.0 - w.g) / maxf(1.0 - behind_dark.g, 0.01), 1.0 - (1.0 - w.b) / maxf(1.0 - behind_dark.b, 0.01)).clamp()
 
 

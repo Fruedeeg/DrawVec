@@ -10,6 +10,7 @@ const LAYERS := Color(6, 6, 6, 1)        # four pictures in one, see layers() in
 const PANEL := Color(7, 7, 7, 1)         # a dark box with light text on it: already as it should be
 const PANEL_EDGE := Color(8, 0, 0, 1)    # the same where the page around it begins. Green and blue tell the color of the box
 const READY := Color(12, 12, 12, 1)       # a page that is dark already, see dark_pages.gd
+const TWIN := Color(13, 13, 13, 1)        # the same for one that comes from a PDF, whose letters may have colored edges, see pdf_twins.gd
 ## How to draw a page. wide: how many points of the picture the whole page would have from left to right
 static func page(wide: float) -> Color:
 	return Color(10, clampf(wide * 0.0045, 1.6, 40.0), 0, 1)
@@ -26,7 +27,7 @@ const M_SHADOW := 3    # the same with a soft shadow
 
 static var _lock := Mutex.new()
 const LIGHT := Vector2i(40, 56)
-const VERSION := 1             # counts up when pages are looked at in another way
+const VERSION := 2             # counts up when pages are looked at in another way
 static var _photos := {}                 # "path|page": see may_have_photos()
 static var _light := {}                  # "path|page": see light_at()
 static var _keep := {}                   # "path|page": [[Rect2 from 0 to 1 across the page, KEEP, CUT or how much brighter]]
@@ -143,7 +144,7 @@ const SAMPLE_BODY := """
 		s = textureGrad(TEXTURE, uv, dx, dy);
 	} else {
 		s = _crisp(TEXTURE, uv, sz, dx, dy, foot);
-		if (foot <= 1.18 && fringes > 0.5 && _v_mod.r < 11.0 && min(s.r, min(s.g, s.b)) < 0.995) {
+		if (foot <= 1.18 && fringes > 0.5 && (_v_mod.r < 11.0 || _v_mod.r > 12.5) && min(s.r, min(s.g, s.b)) < 0.995) {
 			vec2 px = vec2(1.0 / sz.x, 0.0);
 			vec3 l = textureLod(TEXTURE, uv - px, 0.0).rgb;
 			vec3 r = textureLod(TEXTURE, uv + px, 0.0).rgb;
@@ -153,8 +154,28 @@ const SAMPLE_BODY := """
 			plain_ = 1.0 - edge;
 			if (edge > 0.0) {
 				// The color of the surroundings instead of the one the edge has.
-				vec3 near = (s.rgb + l + r + textureLod(TEXTURE, uv - px * 2.0, 0.0).rgb + textureLod(TEXTURE, uv + px * 2.0, 0.0).rgb) * 0.2;
+				vec3 l2 = textureLod(TEXTURE, uv - px * 2.0, 0.0).rgb;
+				vec3 r2 = textureLod(TEXTURE, uv + px * 2.0, 0.0).rgb;
+				vec3 near = (s.rgb + l + r + l2 + r2) * 0.2;
 				float plain = 1.0 - smoothstep(0.10, 0.18, _spread(near));
+				if (_v_mod.r > 12.5) {
+					// Colored letters on a dark page: something between the darkest and the lightest color around
+					vec3 low_ = s.rgb;
+					vec3 high_ = s.rgb;
+					vec3 all_[4] = { l, r, l2, r2 };
+					for (int i = 0; i < 4; i++) {
+						float t = dot(all_[i], third);
+						if (t < dot(low_, third)) {
+							low_ = all_[i];
+						}
+						if (t > dot(high_, third)) {
+							high_ = all_[i];
+						}
+					}
+					float a = dot(low_, third);
+					vec3 mixed = mix(low_, high_, clamp((g - a) / max(dot(high_, third) - a, 0.01), 0.0, 1.0));
+					s.rgb = mix(s.rgb, mixed, edge * (1.0 - plain));
+				}
 				s.rgb = mix(s.rgb, clamp(near + vec3(g - dot(near, third)), 0.0, 1.0), edge * plain);
 			}
 		}
@@ -707,6 +728,10 @@ static func _inside_picture(img: Image, r: Rect2) -> Array:
 ## "gain": how much brighter the paper should be}. black: the picture as a black shape on white, if it has clear parts
 ## sheet: it fills most of the page, like a scan
 static func judge(img: Image, black: Image, sheet := false) -> Dictionary:
+	if not sheet:
+		var banner := _banner(img, black)
+		if not banner.is_empty():
+			return banner
 	var lit := {}
 	var out := _judge(img, black, lit, sheet)
 	if lit.has("light"):
@@ -715,6 +740,73 @@ static func judge(img: Image, black: Image, sheet := false) -> Dictionary:
 			out = {"photo": false}
 		out["light"] = lit["light"]
 	return out
+
+
+# Much of it one field of a strong color, like a banner: what is written on it is made for that color, so that part keeps
+# its colors. White beside the field is still paper. {} if it isn't one.
+static func _banner(img: Image, black: Image) -> Dictionary:
+	const W := 96
+	var h := clampi(roundi(W * float(img.get_height()) / img.get_width()), 4, W * 2)
+	var part := img.duplicate() as Image
+	part.resize(W * 2, h * 2, Image.INTERPOLATE_NEAREST)
+	part.convert(Image.FORMAT_RGB8)
+	var d := part.get_data()
+	if black != null:
+		var m := black.duplicate() as Image
+		m.resize(W, h, Image.INTERPOLATE_NEAREST)
+		m.convert(Image.FORMAT_L8)
+		var holes := 0
+		for v in m.get_data():
+			if v > 6:
+				holes += 1
+		if holes > W * h / 20:
+			return {}
+	var strong := PackedByteArray()
+	strong.resize(W * h)
+	var many := 0
+	var white := 0
+	for i in W * h * 4:
+		var r := d[i * 3]
+		var g := d[i * 3 + 1]
+		var b := d[i * 3 + 2]
+		var l := (r * 54 + g * 183 + b * 19) >> 8
+		if maxi(r, maxi(g, b)) - mini(r, mini(g, b)) > 90 and l < 170:
+			strong[(i / (W * 2) / 2) * W + (i % (W * 2)) / 2] += 1
+			many += 1
+		elif l > 240:
+			white += 1
+	if many <= W * h * 2:
+		return {}
+	if white < W * h * 2 / 5:
+		return {"photo": true, "whole": true}
+	# The cells of the field, and what lies inside of it: between two of its cells across and above or below one.
+	var marks := PackedByteArray()
+	marks.resize(W * h)
+	for y in h:
+		for x in W:
+			var sides := [false, false, false, false]
+			for k in W:
+				if strong[y * W + k] >= 2:
+					sides[0 if k <= x else 1] = true
+					if k == x:
+						sides[1] = true
+			for k in h:
+				if strong[k * W + x] >= 2:
+					sides[2 if k <= y else 3] = true
+			if strong[y * W + x] >= 2 or sides[0] and sides[1] and (sides[2] and sides[3]):
+				marks[y * W + x] = M_PHOTO
+	return {"photo": true, "whole": false, "marks": marks, "w": W, "h": h, "size": Vector2(W, h), "solid": true}
+
+
+# Is much of it black in large pieces, not just in strokes? Then it shows a thing, like the panels of a satellite.
+static func _dark_masses(lum: PackedByteArray, w: int, h: int) -> bool:
+	var inner := 0
+	for y in range(1, h - 1):
+		for x in range(1, w - 1):
+			var i := y * w + x
+			if lum[i] < 48 and lum[i - 1] < 48 and lum[i + 1] < 48 and lum[i - w] < 48 and lum[i + w] < 48:
+				inner += 1
+	return inner > w * h * 0.22
 
 
 static func _judge(img: Image, black: Image, lit: Dictionary, sheet := false) -> Dictionary:
@@ -748,6 +840,10 @@ static func _judge(img: Image, black: Image, lit: Dictionary, sheet := false) ->
 	var h := part.get_height()
 	var n := w * h
 	var light_on := _paper(d, w, h, sheet) if black == null and n > 4000 else {}
+	if light_on.has("even"):
+		# Gray or yellowed paper with something written on it. The tones of the letter edges don't make it a photo.
+		var c: Color = light_on["even"]
+		return {"photo": false, "gain": Color(minf(1.5, 1.03 / c.r), minf(1.5, 1.03 / c.g), minf(1.5, 1.03 / c.b), 1.0)}
 	if not light_on.is_empty():
 		_flatten(d, w, h, light_on)
 		lit["light"] = light_on
@@ -922,10 +1018,16 @@ static func _judge(img: Image, black: Image, lit: Dictionary, sheet := false) ->
 				flat += 1
 			if by < 26:
 				soft += 1
-		var is_photo := rich and flat < n * 0.7 and soft > n * 0.6
+		var is_photo := (rich and flat < n * 0.7 and soft > n * 0.6) or (not sheet and _bright_photo(lum, w, h))
 		return {"photo": is_photo, "whole": is_photo}
+	# A thing with large black parts in front of white: flat as they are, they belong to a photo and are not ink.
+	if white and rich and black == null and not sheet and in_photos < n * 0.3 and _dark_masses(lum, w, h):
+		for k in cw * ch:
+			if paper[k] + plain[k] <= 3 and kind[k] == 0:
+				kind[k] = 1
+				in_photos += C * C
 	if in_photos == 0:
-		if photo and not white:
+		if (photo and not white) or (not sheet and _bright_photo(lum, w, h)):
 			return {"photo": true, "whole": true}
 		# With nothing but lines on it, everything light is paper, also inside of a closed line.
 		for i in n:
@@ -975,6 +1077,46 @@ static func _judge(img: Image, black: Image, lit: Dictionary, sheet := false) ->
 		if shade[k] == 1:
 			marks[k] = 3
 	return _brighter({"photo": true, "whole": false, "marks": marks, "w": cw, "h": ch, "size": Vector2(w, h) / C}, papers, n, red, green, blue)
+
+
+# Snow, clouds, a pale or washed out photo: hardly anything dark or strong, so nothing above sees it. But there is no
+# white ground, no sharp edge as letters and lines have them, and light goes up and down in a way no plain change of
+# color does. Not for pictures that fill a page: those may be the texture of the paper.
+static func _bright_photo(lum: PackedByteArray, w: int, h: int) -> bool:
+	const B := 8
+	if w < B * 4 or h < B * 4:
+		return false
+	var white := 0
+	var sharp := 0
+	var dark := 0
+	for i in w * h:
+		var v := lum[i]
+		if v >= 250:
+			white += 1
+		elif v < 100:
+			dark += 1
+		if i % w < w - 1 and absi(v - lum[i + 1]) > 40:
+			sharp += 1
+	if white > w * h * 0.3 or sharp > w * h * 0.012 or dark > w * h * 0.2:
+		return false
+	var bw := w / B
+	var bh := h / B
+	var mean := PackedFloat32Array()
+	mean.resize(bw * bh)
+	for y in bh * B:
+		for x in bw * B:
+			mean[y / B * bw + x / B] += float(lum[y * w + x]) / (B * B)
+	var bends := PackedFloat32Array()
+	for y in bh:
+		for x in bw:
+			var k := y * bw + x
+			if x > 0 and x < bw - 1:
+				bends.append(absf(mean[k - 1] - 2.0 * mean[k] + mean[k + 1]))
+			if y > 0 and y < bh - 1:
+				bends.append(absf(mean[k - bw] - 2.0 * mean[k] + mean[k + bw]))
+	# In the middle of them all: a drawing on a plain ground bends only where its lines are.
+	bends.sort()
+	return not bends.is_empty() and bends[bends.size() / 2] > 2.0
 
 
 # The same for a picture with clear parts. Its maker already cut it out, so it is a photo as a whole or not at all.
@@ -1055,7 +1197,7 @@ static func _judge_shape(d: PackedByteArray, clear: PackedByteArray, w: int, h: 
 
 
 # A sheet of paper under uneven light: how light and what color it is in each part of the picture.
-# {} if it isn't paper, or if the light is the same all over. d: its points, three bytes each
+# {} if it isn't paper, or white paper. {"even": Color} if the light is the same all over. d: its points, three bytes each
 static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionary:
 	var bw := clampi(w / 8, 6, 20)
 	var bh := clampi(h / 8, 6, 20)
@@ -1160,8 +1302,9 @@ static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionar
 		tints += _tint(c).distance_to(tint) / n
 	if least < 0.1 or tints > 0.1 or steps > pairs * 0.1 or maxf(tint.x, maxf(tint.y, tint.z)) - minf(tint.x, minf(tint.y, tint.z)) > 0.4:
 		return {}
-	if least > 0.93 or (least > 0.72 and top_ - least < 0.05) or (not sheet and (least > 0.7 or top_ > 0.98)):
-		return {}                    # even enough, see _brighter()
+	var even := least > 0.72 and top_ - least < 0.05
+	if least > 0.93 or (not even and not sheet and (least > 0.7 or top_ > 0.98)):
+		return {}                    # white enough, see _brighter()
 	# Most of it has to be bare paper, with something thin on it.
 	var bare := 0
 	var ink := 0
@@ -1188,6 +1331,11 @@ static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionar
 			written += 1
 	if written < n * 0.1 or bare < tested * 0.6 or ink < tested * 0.004 or thick > ink * 0.25:
 		return {}
+	if even:
+		var mean := Vector3.ZERO
+		for c in tone:
+			mean += c / n
+		return {"even": Color(maxf(0.05, mean.x), maxf(0.05, mean.y), maxf(0.05, mean.z))}
 	var gains := PackedColorArray()
 	for c in tone:
 		gains.append(Color(minf(6.0, 1.03 / maxf(0.05, c.x)), minf(6.0, 1.03 / maxf(0.05, c.y)), minf(6.0, 1.03 / maxf(0.05, c.z))))
@@ -1512,14 +1660,19 @@ static func _matrix(s: String) -> Transform2D:
 static func stream(ctx: Dictionary, id: int) -> String:
 	var dict := _body(ctx, id)
 	var filter := PDFImporter._get_rx("/Filter\\s*(?:\\[([^\\]]*)\\]|/(\\w+))").search(dict)
-	var packed := ""
+	var packed := PackedStringArray()
 	if filter != null:
-		packed = (filter.get_string(1) + filter.get_string(2)).replace("/", "").strip_edges()
-	if not packed in ["", "FlateDecode"] or dict.find("/Predictor") != -1:
+		packed = (filter.get_string(1) + " " + filter.get_string(2)).replace("/", " ").replace("\r", " ").replace("\n", " ").split(" ", false)
+	if dict.find("/Predictor") != -1:
 		return ""
 	var raw := raw_stream(ctx, id)
-	if packed != "":
-		raw = PDFImporter.unpack(raw)
+	for how: String in packed:
+		if how == "FlateDecode" or how == "Fl":
+			raw = PDFImporter.unpack(raw)
+		elif how == "ASCII85Decode" or how == "A85":
+			raw = load("res://pdf_dark.gd")._unpack_85(raw)
+		else:
+			return ""
 	# Text may have zeros in it, and a text ends at the first one. So: piece by piece
 	var out := PackedStringArray()
 	var from := 0

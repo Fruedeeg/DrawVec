@@ -2,8 +2,6 @@ extends RefCounted
 ## The colors of PDFs: reads color spaces and functions, and says what a color looks like on a screen.
 ## res: see Pick below. Everything is static, what was read is kept by whoever asked.
 
-const PdfParts := preload("res://pdf_parts.gd")
-
 # What PDFium makes of cyan, magenta, yellow and black at 0, 25, 50, 75 and 100 % each. In between it is nearly straight.
 const CMYK := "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"
 
@@ -24,6 +22,8 @@ class Space:
 	var gamma := Vector3.ONE
 	var mix := PackedFloat64Array([1, 0, 0, 0, 1, 0, 0, 0, 1])
 	var bounds := PackedFloat64Array()
+	var seen := PackedColorArray()      # what whoever shows it makes of a grid of its colors, the first number goes on fastest
+	var steps := 0                      # how many of them for each number
 
 	func first() -> PackedFloat64Array:
 		var v := PackedFloat64Array()
@@ -268,6 +268,33 @@ static func from_cmyk(c: float, m: float, y: float, k: float) -> Color:
 	return Color(r / 255.0, g / 255.0, b / 255.0)
 
 
+static func _from_seen(s: Space, v: PackedFloat64Array) -> Color:
+	var at := 0
+	var step := 1
+	var part := PackedFloat64Array()
+	for i in s.n:
+		var x := clampf(v[i], 0.0, 1.0) * (s.steps - 1)
+		var k := mini(int(x), s.steps - 2)
+		part.append(x - k)
+		at += k * step
+		step *= s.steps
+	var out := Color(0, 0, 0)
+	for c in 1 << s.n:
+		var w := 1.0
+		var i := at
+		step = 1
+		for k in s.n:
+			if c >> k & 1:
+				w *= part[k]
+				i += step
+			else:
+				w *= 1.0 - part[k]
+			step *= s.steps
+		if w > 0.0:
+			out += s.seen[i] * w
+	return Color(out, 1.0)
+
+
 static func _xyz(x: float, y: float, z: float) -> Color:
 	# Everything in PDFs is meant for paper white (D50). This turns it into screen white and sRGB in one go.
 	return Color(
@@ -281,6 +308,8 @@ static func rgb(s: Space, v: PackedFloat64Array) -> Color:
 	if v.size() < s.n:
 		v = v.duplicate()
 		v.resize(s.n)
+	if s.steps > 1:
+		return _from_seen(s, v)
 	match s.kind:
 		GRAY:
 			var g := clampf(v[0], 0.0, 1.0)
@@ -441,7 +470,8 @@ static func bytes(t: String) -> PackedByteArray:
 	return out
 
 
-## Reads a color space. of: has get_text(reference or text) -> String and unpacked(reference) -> PackedByteArray
+## Reads a color space. of: has get_text(reference or text) -> String, unpacked(reference) -> PackedByteArray and
+## measure(space, reference to its profile)
 ## names: the color spaces the page has given names. null: not one we know
 static func space(t: String, names: Dictionary, of: RefCounted, deep := 0) -> Space:
 	if deep > 6:
@@ -512,6 +542,7 @@ static func space(t: String, names: Dictionary, of: RefCounted, deep := 0) -> Sp
 				3: s.kind = RGB
 				4: s.kind = CMYK4
 				_: return null
+			of.measure(s, l[1])
 			return s
 		"/Indexed", "/I":
 			if l.size() < 4:

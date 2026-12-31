@@ -316,6 +316,19 @@ static func pdf_render_part(global_path: String, page_index: int, whole: Vector2
 	return pdf_render_page(global_path, page_index, 1.0, {"full_w": whole.x, "full_h": whole.y, "x": part.position.x, "y": part.position.y, "w": part.size.x, "h": part.size.y})
 
 
+# A file that grows (pdf_dark.gd) gets closed after that. If somebody was just opening it, the old state of it may have
+# been kept after all: then it is closed once more.
+static var _closed := {}         # path: how often it was closed
+static var no_parts := false     # the native part is too old to draw parts of pages
+
+
+static func _times_closed(path: String) -> int:
+	_tmp_mutex.lock()
+	var n: int = _closed.get(path, 0)
+	_tmp_mutex.unlock()
+	return n
+
+
 static func pdf_render_page(global_path: String, page_index: int, scale: float, part := {}) -> Image:
 	if not is_available() or global_path.is_empty():
 		return null
@@ -338,7 +351,12 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float, 
 	}
 	if not part.is_empty():
 		ask["part"] = part
+	var before := _times_closed(gp)
 	var res := _rpc_call(ask, 15000)
+	if _times_closed(gp) != before:
+		_rpc_call({"cmd": "pdf_close", "path": gp}, 1500)
+	if not part.is_empty() and bool(res.get("ok", false)) and not bool(res.get("part", false)):
+		no_parts = true
 	var img: Image = null
 	if bool(res.get("ok", false)) and (part.is_empty() or bool(res.get("part", false))) and FileAccess.file_exists(out_path):
 		if bool(res.get("raw", false)):
@@ -371,7 +389,11 @@ static func pdf_page_words(global_path: String, page_index: int) -> Array:
 static func pdf_close(global_path: String) -> void:
 	if not is_available() or global_path.is_empty():
 		return
-	_rpc_call({"cmd": "pdf_close", "path": ProjectSettings.globalize_path(global_path)}, 1500)
+	var gp := ProjectSettings.globalize_path(global_path)
+	_tmp_mutex.lock()
+	_closed[gp] = int(_closed.get(gp, 0)) + 1
+	_tmp_mutex.unlock()
+	_rpc_call({"cmd": "pdf_close", "path": gp}, 1500)
 
 
 static func open_photo_picker(tag: String = "insert_image") -> bool:

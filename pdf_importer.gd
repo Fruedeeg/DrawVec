@@ -80,7 +80,7 @@ static func render_page_region(global_path: String, page_index: int, scale: floa
 	if OS.get_name() == "iOS":
 		var part := IOSBridge.pdf_render_part(global_path, page_index, Vector2i(full_w, full_h), Rect2i(px, py, pw, ph))
 		if part == null or part.is_empty():
-			_no_parts = true
+			_no_parts = IOSBridge.no_parts    # or just this once: the file was changing
 			return {}
 		return {"img": part, "uv_rect": actual_uv, "scale": scale}
 	if ClassDB.class_exists("PDFDocument"):
@@ -1119,11 +1119,12 @@ static func _parse_xref_stream(ctx: Dictionary, offset: int, visited: Dictionary
 	var file_len: int = int(ctx["file_len"])
 	var xref: Dictionary = ctx["xref"]
 	f.seek(offset)
-	var hdr_buf := f.get_buffer(mini(2048, file_len - offset))
+	# The list of numbers in it can be long.
+	var hdr_buf := f.get_buffer(mini(1 << 16, file_len - offset))
 	var st_rel := _find_ascii_in_bytes(hdr_buf, "stream", 0)
 	if st_rel == -1:
 		return
-	var hdr_txt := _bytes_to_safe_ascii(hdr_buf.slice(0, st_rel))
+	var hdr_txt := _bytes_to_safe_ascii(hdr_buf.slice(0, st_rel)).replace("\r", " ").replace("\n", " ").replace("\t", " ")
 	if int(ctx["root_id"]) <= 0:
 		var rid := _pdf_ref_for_key(hdr_txt, "Root")
 		if rid > 0:
@@ -1335,12 +1336,12 @@ static func _load_objstm_by_num(ctx: Dictionary, stm_obj_num: int) -> void:
 	var n_val := _pdf_int_for_key(hdr_txt, "N")
 	var first_off := _pdf_int_for_key(hdr_txt, "First")
 	var length_val := _pdf_int_for_key(hdr_txt, "Length")
-	if length_val <= 0:
-		var len_ref := _pdf_ref_for_key(hdr_txt, "Length")
-		if len_ref > 0:
-			var lt := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, len_ref)).strip_edges()
-			if lt.is_valid_int():
-				length_val = int(lt)
+	# "/Length 12 0 R" reads as the number 12, too, so ask for a reference first.
+	var len_ref := _pdf_ref_for_key(hdr_txt, "Length")
+	if len_ref > 0:
+		var lt := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, len_ref)).strip_edges()
+		if lt.is_valid_int():
+			length_val = int(lt)
 	if n_val <= 0 or first_off <= 0 or length_val <= 0:
 		return
 	var abs_s := offset + st_rel + 6
