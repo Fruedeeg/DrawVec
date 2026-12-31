@@ -29,7 +29,7 @@ const LONGEST := 12000         # a page that takes this many milliseconds won't 
 const LARGEST := 12_000_000   # points of a picture. Larger ones get smaller
 const MAP := 420              # how many cells the longer side of a page has on the map
 const FILES := 6
-const VERSION := 6            # counts up when twins turn out in another way. See version()
+const VERSION := 8            # counts up when twins turn out in another way. See version()
 const ROOM := 300 << 20       # this much of them is kept for the next time
 
 const PDF_FIRST := "%PDF-1.7\n%\u00e2\u00e3\u00cf\u00d3\n"
@@ -147,6 +147,8 @@ class Hit:
 	var like: Hit = null          # an area of the same color it goes around
 	var over_text := false        # a marker, painted after the text
 	var got := Color.BLACK        # the color it got
+	var corners := PackedVector2Array()     # of a flat shape with a few straight sides, in points
+	var face := false             # one side of a solid, `got` is its color already
 
 
 ## A piece of text that was painted letter by letter, or word by word. All of it lies on the same thing.
@@ -717,6 +719,8 @@ func _page(page: int) -> Variant:
 			_panels[[h.ink.c.to_rgba32(), h.a]] = true
 	_find_groups(map)
 	_find_meshes()
+	_find_solids(map)
+	_find_marks(map)
 	for r: Rect2 in _rest:
 		if r.get_area() > 0.7:
 			_no("one large picture")     # nothing won, and the old way knows more about pictures
@@ -2525,7 +2529,10 @@ func _paint(w: Walk, from: int, path: String, op: String, clip_with: String) -> 
 				break
 			id = p.under
 		fill = _hit(w, from, TEXT if st.by_text else AREA, false, id, s.box, m.x * 2.0 / m.y * w.map.unit, minf(m.x, r.get_area() if r.has_area() else 0.0))
-		fill.round = path.contains("c")
+		# As compact as a disk or an oval, not only drawn with curves like a sign or a letter
+		fill.round = path.contains("c") and 4.0 * PI * m.x > 0.8 * m.y * m.y
+		if not fill.round and s.polys.size() == 1 and s.polys[0].size() <= 9:
+			fill.corners = Transform2D.IDENTITY.scaled(Vector2.ONE * w.map.unit) * s.polys[0]
 	if lines:
 		var under := w.map.ground
 		if s != null and not s.polys.is_empty():
@@ -2608,6 +2615,144 @@ func _find_groups(map: Canvas) -> void:
 			_order[i].group = g
 			_order[i].nth = g.hits.size()
 			g.hits.append(_order[i])
+
+
+# Blocks and plates drawn as flat sides: shapes of one hue in different lightness that share edges, not all of them
+# upright rectangles. Each alone would turn the pale side darkest, so they go together and keep their order.
+func _find_solids(map: Canvas) -> void:
+	var sides: Array[Hit] = []
+	var labs := PackedVector3Array()
+	for h in _order:
+		if h.kind != AREA or h.corners.size() < 3 or h.fill <= 0 or h.group != null or h.look != null or h.ink.handed or h.a < 0.995 or h.mode != "Normal" or h.mask or h.map != map or _as_is[h.under] != 0:
+			continue
+		var v := Policy.lab(h.ink.c)
+		if Vector2(v.y, v.z).length() > 0.02 and v.x < 0.97 and _sizable(h.corners):
+			sides.append(h)
+			labs.append(v)
+	var n := sides.size()
+	if n < 3 or n > 600:
+		return
+	var root := PackedInt32Array(range(n))
+	for i in n:
+		for j in range(i + 1, n):
+			if not _touching(sides[i].box, sides[j].box) or absf(angle_difference(atan2(labs[i].z, labs[i].y), atan2(labs[j].z, labs[j].y))) > 0.45:
+				continue
+			if _on_outline(sides[i].corners, sides[j].corners) >= 2 or _on_outline(sides[j].corners, sides[i].corners) >= 2:
+				var a := i
+				while root[a] != a:
+					a = root[a]
+				var b := j
+				while root[b] != b:
+					b = root[b]
+				root[b] = a
+	var solids := {}
+	for i in n:
+		var a := i
+		while root[a] != a:
+			a = root[a]
+		solids.get_or_add(a, []).append(i)
+	for l: Array in solids.values():
+		if l.size() < 3 or l.size() > 40:
+			continue
+		var tones := {}
+		var lo := 1.0
+		var hi := 0.0
+		var slanted := false
+		var colors := PackedColorArray()
+		for i: int in l:
+			tones[sides[i].ink.c.to_rgba32()] = true
+			colors.append(sides[i].ink.c)
+			lo = minf(lo, labs[i].x)
+			hi = maxf(hi, labs[i].x)
+			var p := sides[i].corners
+			for k in p.size():
+				var d := (p[(k + 1) % p.size()] - p[k]).abs()
+				slanted = slanted or minf(d.x, d.y) > 2.0 and minf(d.x, d.y) > 0.15 * maxf(d.x, d.y)
+		if not slanted or tones.size() < 3 or hi - lo < 0.15:
+			continue
+		var to := Policy.faces(colors, _doc.look)
+		for k in l.size():
+			sides[l[k]].face = true
+			sides[l[k]].got = to[k]
+
+
+# A side of a solid and no arrowhead or shaft: large enough and not thin
+static func _sizable(p: PackedVector2Array) -> bool:
+	var twice := 0.0
+	var around := 0.0
+	for k in p.size():
+		var q := p[(k + 1) % p.size()]
+		twice += p[k].cross(q)
+		around += p[k].distance_to(q)
+	return absf(twice) > 180.0 and absf(twice) / maxf(around, 1.0) > 2.5
+
+
+static func _touching(a: Rect2, b: Rect2) -> bool:
+	return a.grow(1.0).intersects(b)
+
+
+# How many corners of one shape lie on the outline of another
+static func _on_outline(a: PackedVector2Array, b: PackedVector2Array) -> int:
+	var found: Array[Vector2] = []
+	for p in a:
+		if found.any(func(q: Vector2) -> bool: return q.distance_to(p) < 3.0):
+			continue
+		for k in b.size():
+			if Geometry2D.get_closest_point_to_segment(p, b[k], b[(k + 1) % b.size()]).distance_to(p) < 1.0:
+				found.append(p)
+				break
+	return found.size()
+
+
+# Strokes and small fills of one strong dark color that touch are one mark, like an arrow with its head. Where its
+# parts lie on different grounds, each alone could end up light here and dark there: all of it gets one light color.
+func _find_marks(map: Canvas) -> void:
+	var by := {}
+	for h in _order:
+		if h.kind == TEXT or h.kind > AREA or h.look != null or h.ink.handed or h.a < 0.995 or h.mode != "Normal" or h.mask or h.map != map or h.face or h.group != null:
+			continue
+		if h.kind == AREA and (maxf(h.box.size.x, h.box.size.y) > 60.0 or h.box.get_area() > 150.0 or _sizable(h.corners)):
+			continue
+		var v := Policy.lab(h.ink.c)
+		if v.x < 0.65 and Vector2(v.y, v.z).length() > 0.08:
+			by.get_or_add(h.ink.c.to_rgba32(), []).append(h)
+	for l: Array in by.values():
+		if l.size() < 2 or l.size() > 400:
+			continue
+		var left: Array = l.duplicate()
+		while not left.is_empty():
+			var one: Array[Hit] = [left.pop_back()]
+			var i := 0
+			while i < one.size():
+				var near := one[i].box.grow(4.0)
+				for k in range(left.size() - 1, -1, -1):
+					var o: Hit = left[k]
+					if near.intersects(o.box):
+						one.append(o)
+						left.remove_at(k)
+				i += 1
+			# The palest ground on the page is the darkest one in the dark: what reads there is the color for all of it.
+			var base: Hit = null
+			for h in one:
+				var y := _from[h.under].get_luminance()
+				if base == null or y > _from[base.under].get_luminance() + 0.02 or y > _from[base.under].get_luminance() - 0.02 and h.kind == LINE:
+					base = h
+			if one.size() < 4 and not one.any(func(h: Hit) -> bool: return h.kind == LINE):
+				continue          # no shaft, drawn or dashed: a few small parts of a body are not a mark
+			var ground := _from[base.under]
+			var others: Array[Hit] = []
+			for h in one:
+				# On a ground that was dark and turned light a dark mark stays dark.
+				if _near(_from[h.under], ground) > 0.02 and Policy.lab(_from[h.under]).x > 0.5 and maxf(h.box.size.x, h.box.size.y) <= 60.0:
+					others.append(h)
+			if others.is_empty():
+				continue
+			var dark := _paper() if ground.get_luminance() > 0.985 else _paint_color(ground, AREA, Color.WHITE, _paper(), 1000.0)
+			var to := _paint_color(base.ink.c, base.kind, ground, dark, base.size)
+			if Policy.lab(to).x > 0.6:
+				for h in others:
+					h.face = true
+					h.got = to
 
 
 # The edges of a mesh are drawn with its faces, all in one color. Deciding for each against its own surroundings would
@@ -4377,17 +4522,17 @@ static func _spread(c: Color) -> float:
 	return maxf(c.r, maxf(c.g, c.b)) - minf(c.r, minf(c.g, c.b))
 
 
-func _paint_color(c: Color, kind: int, b: Color, bd: Color, size := -1.0, panel := 0.0) -> Color:
+func _paint_color(c: Color, kind: int, b: Color, bd: Color, size := -1.0, panel := 0.0, opaque := true) -> Color:
 	# Sizes in steps, so that what is known can be used again more often.
 	if size > 0.0:
 		size = 1000.0 if size >= 100.0 else exp(snappedf(log(maxf(size, 0.5)), 0.12))
-	var key := [Color(c, 1.0).to_rgba32(), kind, b.to_rgba32(), bd.to_rgba32(), size, panel]
+	var key := [Color(c, 1.0).to_rgba32(), kind, b.to_rgba32(), bd.to_rgba32(), size, panel, opaque]
 	var got: Variant = _doc.made.get(key)
 	if got == null and _tones > TONES and kind != TEXT and b == Color.WHITE and panel == 0.0:
 		return _look_up(_table(0), c)         # nearly the same
 	if got == null:
 		_tones += 1
-		got = Color(Policy.paint(Color(c, 1.0), kind, b, bd, _doc.look, size, panel), 1.0)
+		got = Color(Policy.paint(Color(c, 1.0), kind, b, bd, _doc.look, size, panel, opaque), 1.0)
 		_doc.made[key] = got
 	return got
 
@@ -4474,6 +4619,9 @@ func _settle(w: Walk, h: Hit) -> Array:
 			got[1] = "Screen"
 			got[2] = 1.0
 			_set_to(h, _blend("Screen", bd, new))
+		elif h.face:
+			new = h.got
+			_set_to(h, new)
 		else:
 			if h.kind != AREA and h.a < 0.995 and h.a > 0.02 and h.one and not h.mask and h.mode == "Normal":
 				full = Policy.flat(c, h.a, b)
@@ -4487,7 +4635,7 @@ func _settle(w: Walk, h: Hit) -> Array:
 					h.group.to = Policy.paint_ramp(l, _from[h.group.hits[0].under], _dark(h.group.hits[0].under), _doc.look, 2)
 				new = h.group.to[h.nth]
 			else:
-				new = _paint_color(full, h.kind, b, bd, size if h.kind != TEXT else -1.0, panel)
+				new = _paint_color(full, h.kind, b, bd, size if h.kind != TEXT else -1.0, panel, h.a >= 0.995 and not h.mask)
 				if h.fill > 0 and h.size > 4.0 and _marked.has(h.fill) and PdfLook.oklab(bd).x < 0.5 and PdfLook.oklab(bd.lerp(new, solid)).x > 0.55:
 					# As a marker on white paper gets
 					var seen := b.lerp(full, solid)

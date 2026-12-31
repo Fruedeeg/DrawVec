@@ -2,7 +2,7 @@ extends RefCounted
 ## The colors of a dark page, by what is painted: text, lines, areas, gradients. Pure functions, safe in threads.
 ## How to call it: INTERFACE.md. The same in Python for tries: dark_policy.py
 
-const VERSION := 5       # counts up when colors change
+const VERSION := 7       # counts up when colors change
 
 const TEXT := 0
 const LINE := 1
@@ -158,6 +158,11 @@ static func _reddish(v: Vector3) -> float:
 	return _smooth(0.0, 1.0, 1.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 27.0) / 45.0)
 
 
+# Red proper, not orange or pink
+static func _red(v: Vector3) -> float:
+	return _smooth(0.0, 0.6, 1.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 28.0) / 25.0) * _strong(v)
+
+
 static func _sized(a: float, b: float, size: float) -> float:
 	return _smooth(log(a), log(b), log(maxf(size, 0.1)))
 
@@ -176,7 +181,7 @@ static func _turned(c: Color, v: Vector3, s: PackedFloat64Array) -> float:
 ## Lightness of a line or letter. A strong color gets no more light than reading needs, or a dark blue would end up pale.
 static func _mark(f: float, v: Vector3, s: PackedFloat64Array, kind := TEXT) -> float:
 	# Red turns to salmon sooner than blue turns pale.
-	var e := pow(ENOUGH - (0.135 if kind == TEXT else 0.20) * _reddish(v), s[BEND])
+	var e := pow(ENOUGH - (0.135 if kind == TEXT else 0.20) * _reddish(v) - (0.06 * _red(v) if kind == TEXT else 0.0), s[BEND])
 	f = lerpf(f, minf(f, e + (f - e) * 0.12), _strong(v))
 	var y := pow(lerpf(pow(s[PAPER_Y], 0.62), pow(s[TEXT_Y], 0.62), f), 1.0 / 0.62)
 	var lo := 0.0
@@ -200,7 +205,8 @@ static func _calm(f: float, v: Vector3, s: PackedFloat64Array, size := 30.0, pan
 	if y > GROUND:
 		l *= pow(GROUND / y, 1.0 / 3.0)      # white text must be readable on it
 	# Yellow, green, cyan stay light, with dark text on them. Very large ones a bit less.
-	return lerpf(l, lerpf(SHINE, 0.70, _sized(30.0, 110.0, size)), _bright_hue(v) * (1.0 - panel * (1.0 - _sized(50.0, 100.0, size))))
+	var yellow := clampf(2.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 102.0) / 10.0, 0.0, 1.0)
+	return lerpf(l, lerpf(SHINE, 0.70 + 0.07 * yellow, _sized(30.0, 110.0, size)), _bright_hue(v) * (1.0 - panel * (1.0 - _sized(50.0, 100.0, size))))
 
 
 ## An area on a dark ground, or a dark one with light text on it: stays, but never darker than the page and never glaring
@@ -233,7 +239,7 @@ static func _readable(l: float, v: Vector3, c: Color, kind: int, ground: Color, 
 	var seen := apca(c, ground)
 	var want := minf(4.6 if kind == TEXT else 3.0, was)
 	# APCA sees no difference between two very dark colors.
-	var need := minf(0.5 - 0.035 * _reddish(v) * _strong(v) if kind == TEXT else 0.3, seen) * _smooth(0.08, 0.16, seen)
+	var need := minf(0.5 - (0.035 * _reddish(v) + 0.09 * _red(v)) * _strong(v) if kind == TEXT else 0.3, seen) * _smooth(0.08, 0.16, seen)
 	if kind == AREA:
 		need *= _smooth(1.8, 3.0, was)     # a light disc on a light plate has nothing to be read
 	var here := _color(l, v, s)
@@ -286,8 +292,8 @@ static func paper(look: Dictionary) -> Color:
 
 
 ## kind: 0 text, 1 line, 2 area. behind: what lies under it, behind_dark: what that became. size: how thick it is, in points.
-## panel: 1 for an area with light text on it
-static func paint(c: Color, kind: int, behind: Color, behind_dark: Color, look: Dictionary, size := -1.0, panel := 0.0) -> Color:
+## panel: 1 for an area with light text on it. opaque: nothing shines through it
+static func paint(c: Color, kind: int, behind: Color, behind_dark: Color, look: Dictionary, size := -1.0, panel := 0.0, opaque := true) -> Color:
 	var s := _read(look)
 	var v := lab(c)
 	if size < 0.0:
@@ -300,7 +306,9 @@ static func paint(c: Color, kind: int, behind: Color, behind_dark: Color, look: 
 	var held := _held(behind, behind_dark)
 	var f := _turned(c, v, s)
 	var out := 0.0
-	var shiny := _lit(behind, behind_dark, s) * _smooth(0.04, 0.12, v.x - lab(behind).x) if kind != TEXT else 0.0
+	# A flat area in the white of the paper is no highlight but a hole or a gap, cut out of what is under it.
+	var cut := kind == AREA and opaque and minf(c.r, minf(c.g, c.b)) >= 0.985
+	var shiny := _lit(behind, behind_dark, s) * _smooth(0.04, 0.12, v.x - lab(behind).x) if kind != TEXT and not cut else 0.0
 	# Dark on something that stayed light: stays dark
 	var there := lab(behind_dark).x
 	var above := _smooth(0.58, 0.65, there) * _smooth(0.0, 0.1, lab(behind).x - v.x)
@@ -324,6 +332,10 @@ static func paint(c: Color, kind: int, behind: Color, behind_dark: Color, look: 
 			# On a strong color a label goes like text. A thin fill is an arrowhead and goes like its line.
 			var solid := _strong(lab(behind)) * _sized(3.0, 6.0, size)
 			stay = _smooth(1.1, 1.4, r) if kind == TEXT else (_smooth(1.4, 2.2, r) if kind == LINE else _smooth(2.0 - 0.4 * solid, 2.7 - 0.5 * solid, r))
+			# A cut-out on anything but a strong color: a sign only where it stands out well, else a gap.
+			# Thin strokes are lettering or a drawing, never a gap.
+			if cut and _strong(lab(behind)) < 0.9:
+				stay = lerpf(stay, _smooth(2.4, 3.4, r), _sized(2.0, 4.0, size))
 			stay = maxf(held, stay * (1.0 - _smooth(0.58, 0.70, lab(behind_dark).x)))
 		var l := _mark(f, v, s, kind)
 		if kind == AREA:
@@ -391,11 +403,28 @@ static func paint_ramp(colors: PackedColorArray, behind: Color, behind_dark: Col
 		var l := _dimmed(v.x, s, shine, top)
 		if melts > 0.0:
 			l = lerpf(l, lerpf(s[LOW] + (TOP + 0.25 * wide - s[LOW]) * pow(_turned(colors[i], v, s), 0.65), _kept(v.x, s, 30.0), held), melts)
+		if shape == 1 and melts < 1.0:
+			# A highlight in the middle of a ball stays about as much lighter than the rim as it was, or the ball goes flat.
+			var rim := vs[-1].x
+			var more := _smooth(0.12, 0.25, vs[0].x - rim) * (1.0 - pale) * (1.0 - many) * (1.0 - melts)
+			l = lerpf(l, maxf(l, minf(_dimmed(rim, s, shine, top) + 0.8 * (v.x - rim), 0.90)), more)
 		var k := 1.0 + 0.9 * _smooth(0.6, 0.95, v.x) * (1.0 - melts) * (1.0 - many) * (1.0 - 0.6 * pale)     # a light color looks paler in the dark
 		# The white of a blue body becomes a dark blue, not a gray.
 		var t := 0.4 * _smooth(0.6, 0.95, v.x) * (1.0 - melts) * (1.0 - many)
 		v = _warm(v, l)
 		out.append(_color(l, Vector3(v.x, v.y * k + tint.x * t, v.z * k + tint.y * t), s))
+	return out
+
+
+## The flat sides of one solid. The lighter a side is on the page, the lighter it stays.
+static func faces(colors: PackedColorArray, look: Dictionary) -> PackedColorArray:
+	var s := _read(look)
+	var out := PackedColorArray()
+	for c in colors:
+		var v := lab(c)
+		var l := lerpf(s[LOW] + 0.14, TOP, clampf((v.x - 0.35) / 0.55, 0.0, 1.0))
+		var k := 1.0 + 0.9 * _smooth(0.6, 0.95, v.x)     # a light color looks paler in the dark
+		out.append(_color(l, _warm(Vector3(v.x, v.y * k, v.z * k), l), s))
 	return out
 
 
