@@ -12,6 +12,7 @@ extends RefCounted
 ## To know what lies behind something, the areas painted so far are kept as a small map of the page (Canvas).
 
 const PdfLook := preload("res://pdf_look.gd")
+const PictureJudge := preload("res://picture_judge.gd")
 const PdfColors := preload("res://pdf_colors.gd")
 const Policy := preload("res://dark_policy.gd")
 const Space := PdfColors.Space
@@ -29,7 +30,7 @@ const LONGEST := 12000         # a page that takes this many milliseconds won't 
 const LARGEST := 12_000_000   # points of a picture. Larger ones get smaller
 const MAP := 420              # how many cells the longer side of a page has on the map
 const FILES := 6
-const VERSION := 8            # counts up when twins turn out in another way. See version()
+const VERSION := 9            # counts up when twins turn out in another way. See version()
 const ROOM := 300 << 20       # this much of them is kept for the next time
 
 const PDF_FIRST := "%PDF-1.7\n%\u00e2\u00e3\u00cf\u00d3\n"
@@ -210,6 +211,7 @@ class State:
 	var by_text := false                    # clipped by letters
 	var a := 1.0
 	var sa := 1.0
+	var through := 1.0                      # of the drawing it is in, see _form
 	var mask := false
 	var mode := "Normal"
 	var size := 1.0
@@ -231,6 +233,7 @@ class State:
 		n.by_text = by_text
 		n.a = a
 		n.sa = sa
+		n.through = through
 		n.mask = mask
 		n.mode = mode
 		n.size = size
@@ -692,6 +695,8 @@ func _page(page: int) -> Variant:
 	w.st = st
 	w.raw = raw
 	_all.append(w)
+	var text := _latin(raw) if raw.size() < 3000000 else ""
+	_written = text.count("Tj") + text.count("TJ") > 25
 	_layers()
 	# Reading: what is painted where
 	var first := st.copy()
@@ -2015,10 +2020,10 @@ func _state(w: Walk, name_: String) -> void:
 	var again := false
 	if d.has("ca") or d.has("CA"):
 		if d.has("ca"):
-			st.a = clampf(float(get_text(d["ca"])), 0.0, 1.0)
+			st.a = clampf(float(get_text(d["ca"])), 0.0, 1.0) * st.through
 		if d.has("CA"):
-			st.sa = clampf(float(get_text(d["CA"])), 0.0, 1.0)
-		w.todo.append([ALPHA, 0, 0, [st.a if d.has("ca") else -1.0, st.sa if d.has("CA") else -1.0]])
+			st.sa = clampf(float(get_text(d["CA"])), 0.0, 1.0) * st.through
+		w.todo.append([ALPHA, 0, 0, [st.a / maxf(st.through, 0.001) if d.has("ca") else -1.0, st.sa / maxf(st.through, 0.001) if d.has("CA") else -1.0]])
 	if d.has("LW"):
 		st.wide = float(get_text(d["LW"]))
 	if d.has("SMask"):
@@ -3370,9 +3375,16 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 	var own := d.has("Group")          # it is painted on its own first, and then put on the page
 	var g := State.new()
 	var under := _most_in(w.map, clip if clip.has_area() else Rect2(st.clip.position, Vector2.ONE))
-	var key := [id, st.f.c, st.s.c, st.f.pat, st.s.pat, 1.0 if own else st.a, 1.0 if own else st.sa, "" if own else st.mode, st.mask, under, roundi(_scale(at) * 50.0), st.by_text]
+	# A drawing one can see through: with a few things in it, each of them gets see-through instead. Then it's clear what lies
+	# behind the text on it.
+	var through := 1.0
+	if own and st.a < 0.98 and st.mode == "Normal" and not st.mask:
+		var text: Variant = _unpack(id)
+		if text != null and text.size() < 4000 and not d.get("Resources", "").contains("/XObject"):
+			through = maxf(st.a, 0.001)
+	var key := [id, through, st.f.c, st.s.c, st.f.pat, st.s.pat, 1.0 if own else st.a, 1.0 if own else st.sa, "" if own else st.mode, st.mask, under, roundi(_scale(at) * 50.0), st.by_text]
 	var one := _sure or minf(clip.size.x, clip.size.y) < 4.0
-	var ready := [st.mode, st.a, st.sa, under]
+	var ready := [st.mode, st.a if through == 1.0 else 1.0, st.sa if through == 1.0 else 1.0, under]
 	w.todo.append([READY, m.get_start(), m.get_start(), ready])
 	if one and _forms.has(key):
 		var was: Walk = _forms[key]
@@ -3386,8 +3398,9 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 	g.at = at
 	g.clip = clip
 	if own:
-		g.a = 1.0
-		g.sa = 1.0
+		g.through = through
+		g.a = through
+		g.sa = through
 		g.mode = "Normal"
 		g.mask = false
 	var o := Walk.new()
@@ -3397,8 +3410,8 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 	o.map = w.map
 	o.st = g
 	o.sign = w.sign
-	o.a0 = g.a
-	o.sa0 = g.sa
+	o.a0 = g.a if not own else 1.0
+	o.sa0 = g.sa if not own else 1.0
 	o.mode0 = "Normal" if own else st.mode
 	o.res = Res.new()
 	o.res.all = PdfColors.dict(get_text(d["Resources"])) if d.has("Resources") else w.res.all.duplicate()
@@ -3470,44 +3483,36 @@ func _picture(w: Walk, m: RegExMatch, id: int, d: Dictionary, name_: String) -> 
 			return
 	var known: Dictionary = _doc.pics[id]
 	if _tiles.has(id):
-		# One of the pieces of a picture: all of them alike
-		known = {"photo": _tiles[id], "whole": _tiles[id], "small": known["small"], "cols": known["cols"], "rows": known["rows"]}
-	var photo: bool = known["photo"] and _doc.look.get("photos", true)
+		known = _tiles[id]       # one of the pieces of a picture
+	if known["photo"] and not _doc.look.get("photos", true):
+		known = known.duplicate()
+		known["photo"] = false
+		known["whole"] = true
 	if known.has("light") and s.box.get_area() > w.map.size.x * w.map.size.y * 0.1:
 		_no("paper under uneven light")      # the shader knows how to do that
+	if not known.get("whole", false) and (d.has("Mask") or d.has("SMask") and _own_mask(d) == null):
+		# It has a mask that can't be joined with another one: all or nothing
+		known = known.duplicate()
+		known["photo"] = float(known.get("turn", 0.0)) <= 0.5
+		known["whole"] = true
+	var photo: bool = known["photo"]
 	var how := ""
-	if not photo or not known.get("whole", false):
+	if not photo or not known["whole"]:
 		how = _turnable(d)
-	if _tiles.has(id):
-		pass
-	elif known.get("smooth", false) and how == "" and not PdfColors.is_ref(d.get("Mask", "")) and (_seen(d).is_empty() or _seen(d).count(1) > SEEN * SEEN / 2):
-		# A light one behind everything has to get dark. The others are balls and buttons and stay.
+	if not _tiles.has(id) and known.get("smooth", false) and not known.has("shade") and how == "" and not PdfColors.is_ref(d.get("Mask", "")) and (_seen(d).is_empty() or _seen(d).count(1) > SEEN * SEEN / 2):
+		# Many programs turn gradients into pictures. A light one behind everything has to get dark. The others are balls and
+		# buttons and stay.
 		var mean := _mean(known)
 		# So does one that is all white, however small: a card with soft edges.
 		photo = not (mean.get_luminance() > 0.6 and (s.box.intersection(st.clip).get_area() > w.map.size.x * w.map.size.y * 0.2 or _paper_part(known) > 0.9))
 		known = known.duplicate()
 		known["photo"] = photo
-		known["whole"] = photo
+		known["whole"] = true
 		known["how"] = 0 if photo else 4
-		if not photo:
-			known.erase("marks")
-	elif not photo and _doc.look.get("photos", true) and (_stays(known, d) or known.get("shaded", false) and _mean(known).get_luminance() < 0.6):
-		photo = true
-		known = {"photo": true, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"], "veil": known.get("veil", PackedByteArray())}
-	if photo and how == "" and known.get("whole", false) and not d.has("SMask") and not d.has("Mask") and _paper_part(known) > 0.5:
+	if photo and how != "":
 		known = known.duplicate()
-		known["whole"] = false
-		known["decide"] = true      # a logo or a thing in front of white, see _picture_name
-		known["torn"] = 1.0
-		known["marks"] = PackedByteArray([0])
-	if photo and how == "" and not known.get("whole", false):
-		var marks: PackedByteArray = known["marks"]
-		if known.get("torn", 0.0) > 0.1 or marks.count(PdfLook.M_PHOTO) < marks.size() / 50:
-			photo = false         # more a drawing than a photo
-		elif (d.has("SMask") or d.has("Mask")) and not known.get("solid", false):
-			# It has a mask already: all or nothing
-			photo = marks.count(PdfLook.M_PHOTO) > marks.size() / 3
-			known = {"photo": photo, "whole": true, "small": known["small"], "cols": known["cols"], "rows": known["rows"], "veil": known.get("veil", PackedByteArray())}
+		known["whole"] = true      # can't be divided
+		how = ""
 	if known.has("gain") and _from[under].get_luminance() < 0.96:
 		# On a gray page, gray paper doesn't get white.
 		known = known.duplicate()
@@ -3528,7 +3533,7 @@ func _picture(w: Walk, m: RegExMatch, id: int, d: Dictionary, name_: String) -> 
 			_rest.append(r)
 		_fill(w, s, false, _new_fill(Color.WHITE, Color.WHITE, 2))
 		return
-	w.todo.append([SWAP, from, m.get_end(), ["picture", id, d, name_, photo, known if how == "" else {"photo": photo, "whole": true}, st.a]])
+	w.todo.append([SWAP, from, m.get_end(), ["picture", id, d, name_, photo, known, st.a]])
 
 
 static func _mean(known: Dictionary) -> Color:
@@ -3549,44 +3554,6 @@ static func _paper_part(known: Dictionary) -> float:
 		if least > 238 and maxi(small[i], maxi(small[i + 1], small[i + 2])) - least < 10:
 			n += 1
 	return n * 3.0 / maxi(1, small.size())
-
-
-# Something dark already, or a colorful thing without paper around it, like a logo. That is no drawing on white.
-func _stays(known: Dictionary, d: Dictionary) -> bool:
-	var small: PackedByteArray = known.get("small", PackedByteArray())
-	if small.is_empty():
-		return false
-	var seen := _seen(d)
-	var cols: int = known["cols"]
-	var rows: int = known["rows"]
-	var many := 0
-	var light := 0.0
-	var strong := 0.0
-	var paper := 0
-	for y in rows:
-		for x in cols:
-			if not seen.is_empty() and seen[int((y + 0.5) * SEEN / rows) * SEEN + int((x + 0.5) * SEEN / cols)] == 0:
-				continue
-			var i := (y * cols + x) * 3
-			var c := Color8(small[i], small[i + 1], small[i + 2])
-			many += 1
-			light += c.get_luminance()
-			strong += _spread(c)
-			if c.get_luminance() > 0.85 and _spread(c) < 0.1:
-				paper += 1
-	if many < cols * rows * 0.15:
-		return false         # letters or lines
-	if float(known.get("rough", 0.0)) > 0.25:
-		# Rough close by, and all kinds of gray from far away: an engraving
-		var between := 0
-		for i in range(0, small.size(), 3):
-			var l := (small[i] * 0.21 + small[i + 1] * 0.72 + small[i + 2] * 0.07) / 255.0
-			between += 1 if l > 0.2 and l < 0.75 else 0
-		if between * 3.0 / small.size() > 0.35:
-			return true
-	if paper < many * 0.12 and light / many < 0.3 and seen.is_empty():
-		return true
-	return not seen.is_empty() and seen.count(0) > seen.size() * 0.05 and strong / many > 0.3 and paper < many * 0.12
 
 
 # Which parts of a picture can be seen: 24 by 24 cells with a 1 or 0. Empty: all of them, or nobody knows
@@ -3627,7 +3594,7 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 		_blind = true
 		return
 	if small.is_empty():
-		_fill(w, s, false, _new_fill(Color.GRAY, _dimmed(Color.GRAY)) if photo else _new_fill(Color.WHITE, _paper()))
+		_fill(w, s, false, _new_fill(Color.GRAY, _dimmed(Color.GRAY, known.get("dim", 1.0))) if photo else _new_fill(Color.WHITE, _paper()))
 		return
 	var cols: int = known["cols"]
 	var rows: int = known["rows"]
@@ -3650,7 +3617,11 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 			var id := -1
 			if x < n and (seen.is_empty() or seen[int((y + 0.5) * SEEN / n) * SEEN + int((x + 0.5) * SEEN / n)] == 1):
 				var i := int((y + 0.5) * rows / n) * cols + int((x + 0.5) * cols / n)
-				var stays: bool = photo and (not mixed or marks[i] == PdfLook.M_PHOTO)
+				var stays := photo
+				if mixed:
+					var mw: int = known["w"]
+					var mh: int = known["h"]
+					stays = marks[int((y + 0.5) * mh / n) * mw + int((x + 0.5) * mw / n)] == PictureJudge.PHOTO
 				var c := Color8(small[i * 3], small[i * 3 + 1], small[i * 3 + 2])
 				var own := 1.0 if veil.is_empty() else veil[i] / 255.0
 				if own < 0.08:
@@ -3664,7 +3635,7 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 				var behind: int = there.get(y * n + x, w.map.ground) if own < 0.99 else -1
 				var key := [c, stays, own, behind]
 				if own > 0.0 and not ids.has(key):
-					var to := _dimmed(c) if stays else (_paper() if c == Color.WHITE else _look_up(_table(how), c))
+					var to := _dimmed(c, known.get("dim", 1.0)) if stays else (_paper() if c == Color.WHITE else _look_up(_table(how), c))
 					if own < 0.99:
 						ids[key] = _new_fill(_from[behind].lerp(c, own), to, 1 if stays and own > 0.7 else 0)
 						_mixed[ids[key]] = [behind, to, own]
@@ -3682,8 +3653,8 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 				from = x
 
 
-func _dimmed(c: Color) -> Color:
-	var k := float(_doc.look.get("photo_light", 0.9))
+func _dimmed(c: Color, more := 1.0) -> Color:
+	var k := float(_doc.look.get("photo_light", 0.9)) * more
 	return Color(c.r * k, c.g * k, c.b * k)
 
 
@@ -3854,77 +3825,334 @@ func _look_at_pictures(page: int, r: Res) -> bool:
 	var fresh: Array[int] = []
 	for id: int in ids:
 		var got: Variant = _doc.pics.get(id)
-		if got == null or not got.has("rough"):
+		if got == null or not got.has("turn"):
 			if _one_color(id, ids[id]).is_empty():
 				fresh.append(id)
+	var laid := _lay_out(page)
 	if fresh.is_empty():
-		_find_tiles(page)
+		_find_tiles()
 		return true
 	var wide := {}
-	var known := {"ctx": _doc.ctx, "pages": _doc.order}
-	for p: Array in PdfLook.placed(known, page).get("pics", []) if _doc.cipher == "" and _doc.file.get_path() == _doc.path else []:
+	for p: Array in laid:
 		if ((p[1] as Transform2D) * Rect2(0, 0, 1, 1)).intersection(p[2]).get_area() > 0.55:
 			wide[p[0]] = true
+		var side: Vector2 = (p[1] as Transform2D).x
+		if absf(side.y) > absf(side.x) * 4.0:
+			_lying[p[0]] = side.y > 0.0
 	var many := 0
 	while not fresh.is_empty():
 		if _late():
 			return false
 		# With that many of them, a quick look has to be enough for the rest.
-		many += 10
+		many += fresh.slice(0, 10).filter(func(id: int) -> bool: return not _coarse.has(id)).size()
 		if not _judge(fresh.slice(0, 10), ids, wide, many > 40):
 			return _no("pictures")
 		fresh = fresh.slice(10)
 	var all := PdfLook.recall_pictures(_doc.path)
 	all.merge(_doc.pics, true)
 	PdfLook.remember_pictures(_doc.path, all)
-	_find_tiles(page)
+	_find_tiles()
 	return true
 
 
-var _tiles := {}                     # picture that is a piece of a larger one: whether all of that stays like a photo
+var _tiles := {}                     # picture that is a piece of a larger one: what to do with it, like in _doc.pics
 
 
-# Pictures that are laid edge to edge are one picture in pieces: a map, a scan in strips. They get one decision, the one
-# for most of what can be seen of them.
-func _find_tiles(page: int) -> void:
-	if _doc.cipher != "" or _doc.file.get_path() != _doc.path or not _doc.look.get("photos", true):
-		return
+var _laid := {}                      # the pictures of the page: "ids", "at": where, "how", "root": the same for those that belong together
+var _covers := {}                    # those that fill the page
+var _coarse := {}                    # those that needn't be looked at closely
+
+
+# Where the pictures of the page are, and which ones are laid edge to edge
+func _lay_out(page: int) -> Array:
+	var there := PdfLook.placed({"ctx": _doc.ctx, "pages": _doc.order}, page) if _doc.cipher == "" and _doc.file.get_path() == _doc.path else _placed()
 	var ids: Array[int] = []
 	var at: Array[Rect2] = []
-	var seen: Array[float] = []
-	for p: Array in PdfLook.placed({"ctx": _doc.ctx, "pages": _doc.order}, page).get("pics", []):
+	var how: Array[Transform2D] = []
+	for p: Array in there.get("pics", []):
 		var t: Transform2D = p[1]
 		if absf(t.x.y) + absf(t.y.x) < 0.001 * (absf(t.x.x) + absf(t.y.y)) and ids.size() < 400:
 			ids.append(int(p[0]))
 			at.append(t * Rect2(0, 0, 1, 1))
-			seen.append(at[-1].intersection(p[2]).get_area())
+			how.append(t)
 	var root := range(ids.size())
 	for i in ids.size():
 		for k in i:
 			var a := at[i]
 			var b := at[k]
-			var near := minf(a.size.x, a.size.y) * 0.02
-			var beside := absf(a.position.y - b.position.y) < near and absf(a.size.y - b.size.y) < near and (absf(a.end.x - b.position.x) < near or absf(b.end.x - a.position.x) < near)
-			var above := absf(a.position.x - b.position.x) < near and absf(a.size.x - b.size.x) < near and (absf(a.end.y - b.position.y) < near or absf(b.end.y - a.position.y) < near)
+			var near := maxf(minf(a.size.x, a.size.y) * 0.02, 0.0012)
+			var beside := absf(a.position.y - b.position.y) < near and absf(a.size.y - b.size.y) < near and (_joins(a.end.x - b.position.x, near) or _joins(b.end.x - a.position.x, near))
+			var above := absf(a.position.x - b.position.x) < near and absf(a.size.x - b.size.x) < near and (_joins(a.end.y - b.position.y, near) or _joins(b.end.y - a.position.y, near))
+			if not beside and not above and ids.size() > 40 and absf(a.size.x - b.size.x) < near and absf(a.size.y - b.size.y) < near:
+				# Many small ones of the same size in rows: one figure
+				var way := (a.position - b.position).abs()
+				beside = way.y < near and way.x < a.size.x * 1.25 or way.x < near and way.y < a.size.y * 1.25
 			if beside or above:
 				var from: int = root[i]
 				var to: int = root[k]
 				for j in ids.size():
 					if root[j] == from:
 						root[j] = to
-	var sum := {}     # group: [seen of photos, seen at all, members]
+	_laid = {"ids": ids, "at": at, "how": how, "root": root, "size": there.get("size", Vector2.ONE)}
+	var big := {}
+	var alone := {}
 	for i in ids.size():
-		var known: Dictionary = _doc.pics.get(ids[i], {})
-		if known.get("small", PackedByteArray()).is_empty():
+		if at[i].get_area() > 0.002:
+			big[ids[i]] = true
+		if at[i].get_area() > 0.8:
+			_covers[ids[i]] = true
+		if root.count(root[i]) == 1:
+			alone[ids[i]] = true
+	for id in ids:
+		if not big.has(id) and ids.size() > 12 or not alone.has(id):
+			_coarse[id] = true
+	return there.get("pics", [])
+
+
+# Strips may overlap a little, but there is no gap between them.
+static func _joins(over: float, near: float) -> bool:
+	return over > -minf(near, 0.004) and over < near * 3.0
+
+
+# The same for files that are locked: only what the page itself draws
+func _placed() -> Dictionary:
+	var walk: Walk = _all[0]
+	var names := _names(walk.res, "XObject")
+	var t: Transform2D = walk.st.at
+	var back: Array[Transform2D] = []
+	var out := []
+	var sheet := Rect2(0, 0, 1, 1)
+	for m in PDFImporter._get_rx("(?<![^\\s])(?:(q)|(Q)|((?:[-+.\\d]+\\s+){6})cm|/([^\\s/\\[\\]<>()]+)\\s+Do)(?![^\\s])").search_all(_latin(walk.raw)):
+		if m.get_start(1) >= 0:
+			back.append(t)
+		elif m.get_start(2) >= 0:
+			t = back.pop_back() if not back.is_empty() else t
+		elif m.get_start(3) >= 0:
+			t = t * PdfColors.matrix(PdfColors.numbers(m.get_string(3)))
+		else:
+			var ref: String = names.get(m.get_string(4), "")
+			if PdfColors.is_ref(ref) and get_text(PdfColors.dict(get_text(PdfColors.ref(ref))).get("Subtype", "")).ends_with("Image"):
+				var on: Transform2D = _to_page * t
+				if (on * sheet).intersects(sheet):
+					out.append([PdfColors.ref(ref), on, sheet])
+	return {"pics": out, "size": _box.size if absf(_to_page.x.x) > absf(_to_page.x.y) else Vector2(_box.size.y, _box.size.x)}
+
+
+# Pictures that are laid edge to edge are one picture in pieces: a map, a scan in strips. All of it is looked at as one.
+func _find_tiles() -> void:
+	if not _doc.look.get("photos", true) or _laid.is_empty():
+		return
+	var ids: Array[int] = _laid["ids"]
+	var at: Array[Rect2] = _laid["at"]
+	var how: Array[Transform2D] = _laid["how"]
+	var root: Array = _laid["root"]
+	var size: Vector2 = _laid["size"]
+	_find_layers(ids, at, how, size)
+	var groups := {}
+	for i in ids.size():
+		groups.get_or_add(root[i], []).append(i)
+	for g: Array in groups.values():
+		if g.size() < 2:
 			continue
-		var g: Array = sum.get_or_add(root[i], [0.0, 0.0, 0])
-		g[0] += seen[i] if known["photo"] else 0.0
-		g[1] += seen[i]
-		g[2] += 1
+		var all := at[g[0]]
+		var key := []
+		for i: int in g:
+			all = all.merge(at[i])
+			key.append([ids[i], at[i]])
+		var name_ := "tiles%d" % hash(key)
+		if not _doc.pics.has(name_):
+			_doc.pics[name_] = _judge_tiles(g, ids, how, all, size)
+		var plan: Dictionary = _doc.pics[name_]
+		if plan.is_empty() or g.any(func(i: int) -> bool: return _stacked.has(ids[i])):
+			continue
+		for i: int in g:
+			var known: Dictionary = _doc.pics.get(ids[i], {})
+			if known.get("small", PackedByteArray()).is_empty():
+				continue
+			known = {"turn": plan["turn"], "photo": plan["photo"], "whole": plan["whole"], "small": known["small"], "cols": known["cols"], "rows": known["rows"], "dim": plan.get("dim", 1.0)}
+			if not plan["whole"]:
+				var part := Rect2((at[i].position - all.position) / all.size, at[i].size / all.size)
+				_cut_marks(plan, part, known)
+				if _tiles.has(ids[i]) and _tiles[ids[i]].get("marks") != known.get("marks"):
+					# The same one is used in several places.
+					known["photo"] = plan["turn"] <= 0.5
+					known["whole"] = true
+					known.erase("marks")
+			_tiles[ids[i]] = known
+	# A piece laid on a drawing that is turned goes with it, unless it's clearly a photo.
 	for i in ids.size():
-		var g: Array = sum.get(root[i], [0.0, 0.0, 0])
-		if g[2] > 1 and not _doc.pics.get(ids[i], {}).get("small", PackedByteArray()).is_empty():
-			_tiles[ids[i]] = g[0] > g[1] * 0.5
+		var below: Dictionary = _tiles.get(ids[i], _doc.pics.get(ids[i], {}))
+		if below.get("photo", true) or not below.has("turn") or at[i].get_area() < 0.02:
+			continue
+		for k in range(i + 1, ids.size()):
+			var known: Dictionary = _tiles.get(ids[k], _doc.pics.get(ids[k], {}))
+			if known.get("photo", false) and float(known.get("turn", 0.0)) > 0.2 and at[i].intersection(at[k]).get_area() > at[k].get_area() * 0.8:
+				known = known.duplicate()
+				known["photo"] = false
+				known["whole"] = true
+				known.erase("marks")
+				_tiles[ids[k]] = known
+	if not _stacked.is_empty():
+		# The other way of showing the page has to know it too.
+		var all := PdfLook.recall_pictures(_doc.path)
+		for id: int in _stacked:
+			all[id] = _tiles[id]
+		PdfLook.remember_pictures(_doc.path, all)
+
+
+var _stacked := {}                   # picture that lies right on another one: true
+
+
+# Scanners take a page apart: the paper with its photos, and letters with a mask on top. That is one picture: what is
+# done with one layer is done with all of them.
+func _find_layers(ids: Array[int], at: Array[Rect2], how: Array[Transform2D], page: Vector2) -> void:
+	for i in ids.size():
+		if at[i].get_area() < 0.02:
+			continue
+		var l: Array[int] = [ids[i]]
+		var g := [i]
+		for k in range(i + 1, ids.size()):
+			if ids[k] != ids[i] and at[i].intersection(at[k]).get_area() > at[i].merge(at[k]).get_area() * 0.9:
+				l.append(ids[k])
+				g.append(k)
+		if l.size() < 2 or _stacked.has(ids[i]):
+			continue
+		var name_ := "layers%d" % hash(l)
+		if not _doc.pics.has(name_):
+			_doc.pics[name_] = _judge_tiles(g, ids, how, at[i], page, true)
+		var plan: Dictionary = _doc.pics[name_]
+		if plan.is_empty():
+			continue
+		var stays: bool = plan["photo"] and not (plan.has("marks") and float(plan["turn"]) > 0.5)
+		for id in l:
+			var known: Dictionary = _doc.pics.get(id, {})
+			if known.is_empty():
+				continue
+			known = known.duplicate()
+			known["photo"] = stays
+			known["whole"] = true
+			known["dim"] = plan.get("dim", 1.0)
+			known.erase("marks")
+			if id == ids[i] and plan.has("marks") and float(plan["turn"]) > 0.5:
+				# The dark table around the page: it's in the lowest layer.
+				known["marks"] = plan["marks"]
+				known["w"] = plan["w"]
+				known["h"] = plan["h"]
+				known["whole"] = false
+				known["photo"] = true
+			_tiles[id] = known
+			_stacked[id] = true
+
+
+func _judge_tiles(g: Array, ids: Array[int], how: Array[Transform2D], all: Rect2, page: Vector2, solid := false) -> Dictionary:
+	var k := 160.0 / maxf(all.size.x * page.x, all.size.y * page.y)
+	var size := (all.size * page * k).max(Vector2.ONE)
+	var scale := Vector2(size.x / all.size.x, size.y / all.size.y)
+	var draw := ""
+	var names := ""
+	for i: int in g:
+		var t := how[i]
+		names += "/P%d %d 0 R" % [i, ids[i]]
+		draw += "q %.5f 0 0 %.5f %.5f %.5f cm /P%d Do Q\n" % [t.x.x * scale.x, -t.y.y * scale.y, (t.origin.x - all.position.x) * scale.x, size.y - (t.origin.y - all.position.y) * scale.y, i]
+	var img := _draw_once("/MediaBox[0 0 %.4f %.4f]/Resources<</XObject<<%s>>>>/Contents %d 0 R" % [size.x, size.y, names, _put_once({}, draw.to_ascii_buffer())], 3.0, 4800.0)
+	if img == null or img.get_width() < 6 or img.get_height() < 6:
+		return {}
+	img.convert(Image.FORMAT_RGB8)
+	var plan := PictureJudge.plan(img, solid)
+	if all.get_area() > 0.55:
+		_is_sheet(plan, img, _written)
+		if all.get_area() > 0.8:
+			_is_cover(plan)
+	_dim(plan, img)
+	return plan
+
+
+# Light pictures that stay, though it was no clear case: maps, colored drawings. Less light, so that they don't glare.
+static func _dim(known: Dictionary, img: Image) -> void:
+	if not known["photo"] or not known["whole"]:
+		return
+	var small := img.get_region(Rect2i(Vector2i.ZERO, img.get_size()))
+	small.convert(Image.FORMAT_L8)
+	small.resize(16, 16, Image.INTERPOLATE_TRILINEAR)
+	var light := 0
+	for v in small.get_data():
+		light += v
+	light /= 256
+	if light > 205 or light > 150 and float(known["turn"]) > 0.15:
+		known["dim"] = 0.8
+
+
+# Whether things in a picture can't be told apart any more once it is dark: letters of a logo on a color of their own
+func _loses(img: Image) -> bool:
+	const N := 56
+	var w := img.get_width()
+	var h := img.get_height()
+	var was := PackedColorArray()
+	var now := PackedColorArray()
+	var t := _table(0)
+	for y in N:
+		for x in N:
+			var c := img.get_pixel((x * 2 + 1) * w / (N * 2), (y * 2 + 1) * h / (N * 2))
+			was.append(c)
+			now.append(_look_up(t, c))
+	var strong := 0
+	var lost := 0
+	for y in N - 1:
+		for x in N - 1:
+			var i := y * N + x
+			for k: int in [i + 1, i + N]:
+				var a := absf(was[i].get_luminance() - was[k].get_luminance())
+				if a < 0.25:
+					continue
+				strong += 1
+				if absf(sqrt(now[i].get_luminance()) - sqrt(now[k].get_luminance())) < 0.13:
+					lost += 1
+	return strong > 20 and lost * 3 > strong
+
+
+var _written := false                # is there a lot of text on the page?
+
+
+# A picture that fills the page and is nearly all light is paper, even with nothing on it: it has to be a clear case to stay.
+static func _is_sheet(plan: Dictionary, img: Image, written: bool) -> void:
+	if float(plan["turn"]) > 0.5 or float(plan["turn"]) < 0.02:
+		return
+	var d := img.get_data()
+	var light := 0
+	var all := 0
+	for i in range(0, d.size() - 2, 3 * maxi(1, d.size() / 12000)):
+		all += 1
+		if mini(d[i], mini(d[i + 1], d[i + 2])) > 128 and (d[i] * 54 + d[i + 1] * 183 + d[i + 2] * 19) >> 8 > 185:
+			light += 1
+	if light > all * (0.55 if written or float(plan["turn"]) > 0.3 else 0.8):
+		plan["turn"] = 0.51
+		plan["photo"] = false
+		plan["whole"] = true
+		plan.erase("marks")
+
+
+# The cover of a magazine is one picture, with the words on it.
+static func _is_cover(plan: Dictionary) -> void:
+	if plan["photo"] and not plan["whole"] and float(plan["turn"]) <= 0.5 and plan.get("words", false):
+		plan["whole"] = true
+		plan.erase("marks")
+
+
+# A part of what was found out about a picture
+static func _cut_marks(plan: Dictionary, part: Rect2, known: Dictionary) -> void:
+	var w: int = plan["w"]
+	var h: int = plan["h"]
+	var from := Vector2i((part.position * Vector2(w, h) + Vector2(0.5, 0.5)).floor()).clamp(Vector2i.ZERO, Vector2i(w - 1, h - 1))
+	var to := Vector2i((part.end * Vector2(w, h) + Vector2(0.5, 0.5)).floor()).clamp(from + Vector2i.ONE, Vector2i(w, h))
+	var out := PackedByteArray()
+	for y in range(from.y, to.y):
+		out.append_array((plan["marks"] as PackedByteArray).slice(y * w + from.x, y * w + to.x))
+	known["photo"] = out.has(PictureJudge.PHOTO) or out.has(PictureJudge.RIM) or out.has(PictureJudge.SHADE)
+	known["whole"] = out.count(PictureJudge.PHOTO) == out.size() or not known["photo"]
+	if not known["whole"]:
+		known["marks"] = out
+		known["w"] = to.x - from.x
+		known["h"] = to.y - from.y
 
 
 func _find_pictures(r: Res, ids: Dictionary, seen: Dictionary) -> void:
@@ -3974,20 +4202,41 @@ func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary, quick := false
 		var y := (ids.size() - i) * CELL - pt.y
 		var r := Rect2i(Vector2i((Vector2(0, y) * s).ceil()), Vector2i((pt * s).floor())).intersection(Rect2i(Vector2i.ZERO, img.get_size()))
 		if r.size.x < 6 or r.size.y < 6 or spots[ids[i]][2]:
-			_doc.pics[ids[i]] = {"photo": false, "small": PackedByteArray(), "rough": 0.0}
+			_doc.pics[ids[i]] = {"turn": 1.0, "photo": false, "whole": true, "small": PackedByteArray()}
 			continue
 		var black: Image = null
 		if spots[ids[i]][1]:
 			black = img.get_region(Rect2i(r.position + Vector2i(roundi(CELL * s.x), 0), r.size))
 		var small := img.get_region(r)
 		small.convert(Image.FORMAT_RGB8)
-		var known := PdfLook.judge(img.get_region(r), black, wide.has(ids[i])) if not quick else {"photo": _paper_part({"small": small.get_data()}) < 0.4, "whole": true}
-		known["rough"] = _roughness(small)
+		# The net has seen them with a dark or a white page behind them, as they are laid there.
+		var known := {}
+		if quick or _coarse.has(ids[i]):
+			# Small pictures by the hundred: photos or signs. Or pieces of a larger one, which is looked at later.
+			var few := small.get_region(Rect2i(Vector2i.ZERO, small.get_size()))
+			few.resize(16, 16, Image.INTERPOLATE_TRILINEAR)
+			var stays := _paper_part({"small": few.get_data()}) < 0.4
+			known = {"turn": 0.3 if stays else 0.7, "photo": stays, "whole": true}
+		else:
+			known = PictureJudge.plan(small) if not _lying.has(ids[i]) else _plan_lying(small, _lying[ids[i]])
+			if known["whole"] and not known["photo"] and _loses(small):
+				known = PictureJudge.plan(small, false, true)
+		if wide.has(ids[i]):
+			_is_sheet(known, small, _written)
+			if _covers.has(ids[i]):
+				_is_cover(known)
+		if not quick and not _coarse.has(ids[i]):
+			_dim(known, small)
 		known["smooth"] = _is_smooth(small)
-		known["shaded"] = _is_shaded(small)
+		if not known["photo"] and not quick:
+			# Gray or yellow paper, or paper under uneven light
+			var paper := PdfLook.judge(img.get_region(r), black, wide.has(ids[i]))
+			for k: String in ["gain", "light"]:
+				if paper.has(k):
+					known[k] = paper[k]
 		# How it looks from far away, to know what is behind a text on it
-		var cols := int(known.get("w", 16)) if known.has("marks") else 16
-		var rows := int(known.get("h", 16)) if known.has("marks") else 16
+		var cols := 16 if known["whole"] else 32
+		var rows := cols
 		small.convert(Image.FORMAT_RGB8)
 		small.resize(cols * 4, rows * 4, Image.INTERPOLATE_BILINEAR)
 		small.resize(cols, rows, Image.INTERPOLATE_TRILINEAR)
@@ -3998,10 +4247,32 @@ func _judge(ids: Array[int], dicts: Dictionary, wide: Dictionary, quick := false
 			var veil := _veil(black, cols, rows)
 			if not veil.is_empty():
 				known["veil"] = veil
-		if known.has("marks"):
-			known["torn"] = _torn(known["marks"], known["small"], cols, rows)
 		_doc.pics[ids[i]] = known
 	return true
+
+
+# Pictures that are laid on the page turned by 90 degrees are looked at like that too.
+var _lying := {}                     # which ones: true when turned clockwise
+
+
+static func _plan_lying(img: Image, clockwise: bool) -> Dictionary:
+	var up: Image = img.duplicate()
+	up.rotate_90(CLOCKWISE if clockwise else COUNTERCLOCKWISE)
+	var plan := PictureJudge.plan(up)
+	if plan["whole"]:
+		return plan
+	var from: PackedByteArray = plan["marks"]
+	var w: int = plan["h"]
+	var h: int = plan["w"]
+	var out := PackedByteArray()
+	out.resize(w * h)
+	for y in h:
+		for x in w:
+			out[y * w + x] = from[x * h + h - 1 - y] if clockwise else from[(w - 1 - x) * h + y]
+	plan["marks"] = out
+	plan["w"] = w
+	plan["h"] = h
+	return plan
 
 
 # How strong a picture is that one can see through, cell by cell. Empty: it only has holes.
@@ -4024,24 +4295,6 @@ static func _veil(black: Image, cols: int, rows: int) -> PackedByteArray:
 	for i in data.size():
 		data[i] = 255 - data[i]
 	return data
-
-
-# Would one see where a photo in a picture ends and its paper begins? That's where it is light and gray. 0 to 1
-static func _torn(marks: PackedByteArray, small: PackedByteArray, w: int, h: int) -> float:
-	var all := 0
-	var light := 0
-	for y in h:
-		for x in w:
-			var i := y * w + x
-			if marks[i] != PdfLook.M_PHOTO:
-				continue
-			if x > 0 and marks[i - 1] != PdfLook.M_PHOTO or x < w - 1 and marks[i + 1] != PdfLook.M_PHOTO or y > 0 and marks[i - w] != PdfLook.M_PHOTO or y < h - 1 and marks[i + w] != PdfLook.M_PHOTO:
-				all += 1
-				var least := mini(small[i * 3], mini(small[i * 3 + 1], small[i * 3 + 2]))
-				var most := maxi(small[i * 3], maxi(small[i * 3 + 1], small[i * 3 + 2]))
-				if least > 130 and most - least < 32:
-					light += 1
-	return float(light) / maxi(all, 1)
 
 
 # The color of a point of a drawing or a scan. how: 0: all of it is page, 1: a photo with white around it that belongs to
@@ -4298,24 +4551,6 @@ static func _roughness(img: Image) -> float:
 			was = c
 			all += 1
 	return float(n) / maxi(1, all)
-
-
-# A body with light and shade, like a ball: nearly everywhere the color changes a little, and there are few edges
-static func _is_shaded(img: Image) -> bool:
-	var w := img.get_width()
-	var h := img.get_height()
-	var all := 0
-	var edges := 0
-	var soft := 0
-	for y in range(h / 30, h, maxi(1, h / 14)):
-		for x in range(6, w - 2, 6):
-			var d := _near(img.get_pixel(x, y), img.get_pixel(x - 6, y))
-			all += 1
-			if d > 0.2:
-				edges += 1
-			elif d > 0.004:
-				soft += 1
-	return all > 100 and edges * 30 < all and soft * 10 > all * 7
 
 
 # Is there no edge at all in it? Many programs turn gradients into pictures.
@@ -4945,8 +5180,8 @@ func _picture_text(w: Walk, what: Array) -> String:
 	var photo: bool = what[4]
 	var known: Dictionary = what[5]
 	if not photo:
-		return "/%s Do" % _picture_name(w, id, d, 3 if known.has("decide") else int(known.get("how", 0)), known.get("gain", Color.WHITE))
-	var light := float(_doc.look.get("photo_light", 0.9)) * float(what[6])
+		return "/%s Do" % _picture_name(w, id, d, int(known.get("how", 0)), known.get("gain", Color.WHITE))
+	var light := float(_doc.look.get("photo_light", 0.9)) * float(what[6]) * float(known.get("dim", 1.0))
 	var dim := _set_alpha(w, "ca", light) if light < 0.995 else ""
 	if known.get("whole", false):
 		return "q %s/%s Do Q" % [dim, what[3]]
@@ -4959,30 +5194,65 @@ func _picture_text(w: Walk, what: Array) -> String:
 	for kind: int in [PdfLook.M_PAGE, PdfLook.M_CUT, PdfLook.M_SHADOW, PdfLook.M_PHOTO]:
 		if not there.has(kind):
 			continue
-		var mask := 0 if out == "" else _soft_mask(marks, known["w"], known["h"], kind)
+		var mask := 0 if out == "" else _soft_mask(marks, known["w"], known["h"], kind, _own_mask(d))
 		match kind:
 			PdfLook.M_PAGE:
 				out += "/%s Do " % _picture_name(w, id, d, 0, Color.WHITE)
 			PdfLook.M_PHOTO:
+				if mask > 0 and dim != "":
+					# The turned one mustn't shine through.
+					var c := _paper()
+					var dot := _stream({"Type": "/XObject", "Subtype": "/Image", "Width": "1", "Height": "1", "ColorSpace": "/DeviceRGB", "BitsPerComponent": "8", "SMask": "%d 0 R" % mask}, PackedByteArray([c.r8, c.g8, c.b8]))
+					_name(w.res, "XObject", "DkX%d" % dot, "%d 0 R" % dot)
+					out += "/DkX%d Do " % dot
 				out += "q %s/%s Do Q " % [dim, _picture_name(w, id, d, -1, Color.WHITE, mask) if mask > 0 else what[3]]
 			_:
 				out += "/%s Do " % _picture_name(w, id, d, 1 if kind == PdfLook.M_CUT else 2, Color.WHITE, mask)
 	return out
 
 
-# Where a picture is of one kind, as a mask that fades out softly
-func _soft_mask(marks: PackedByteArray, w: int, h: int, kind: int) -> int:
+# Where a picture is of one kind, as a mask that fades out softly. own: the mask it has already
+func _soft_mask(marks: PackedByteArray, w: int, h: int, kind: int, own: Image = null) -> int:
 	var b := PackedByteArray()
 	b.resize(w * h)
 	for i in w * h:
 		b[i] = 255 if marks[i] == kind else 0
 	var img := Image.create_from_data(w, h, false, Image.FORMAT_L8, b)
-	img.resize(w * 8, h * 8, Image.INTERPOLATE_CUBIC)
-	return _stream({"Type": "/XObject", "Subtype": "/Image", "Width": str(w * 8), "Height": str(h * 8), "ColorSpace": "/DeviceGray", "BitsPerComponent": "8", "Interpolate": "true"}, img.get_data())
+	var more := clampi(1200 / maxi(w, h), 2, 8)
+	var size := Vector2i(w, h) * more
+	img.resize(size.x, size.y, Image.INTERPOLATE_CUBIC)
+	b = img.get_data()
+	if own != null:
+		var o := own.duplicate() as Image
+		if o.get_width() > size.x * 2 or o.get_height() > size.y * 2:
+			o.resize(size.x * 2, size.y * 2, Image.INTERPOLATE_BILINEAR)
+		o.resize(size.x, size.y, Image.INTERPOLATE_BILINEAR)
+		var c := o.get_data()
+		for i in b.size():
+			if c[i] < 255:
+				b[i] = b[i] * c[i] / 255
+	return _stream({"Type": "/XObject", "Subtype": "/Image", "Width": str(size.x), "Height": str(size.y), "ColorSpace": "/DeviceGray", "BitsPerComponent": "8", "Interpolate": "true"}, b)
+
+
+# The soft mask of a picture as a gray picture. null: there is none, or it can't be read
+func _own_mask(d: Dictionary) -> Image:
+	var with: String = d.get("SMask", "")
+	if not PdfColors.is_ref(with):
+		return null
+	var key := "own" + with
+	if not _doc.made.has(key):
+		var img: Image = null
+		var md := PdfColors.dict(get_text(with))
+		if not md.has("Matte"):
+			img = _drawn(md, _raw(PdfColors.ref(with)))
+			if img != null:
+				img.convert(Image.FORMAT_L8)
+		_doc.made[key] = img
+	return _doc.made[key]
 
 
 # The name of a picture with other colors
-# how: see _point. -1: its own colors, 3: like 0 or like 1. only: a mask for what can be seen of it, 0: all
+# how: see _point. -1: its own colors. only: a mask for what can be seen of it, 0: all
 func _picture_name(w: Walk, id: int, d: Dictionary, how: int, gain: Color, only := 0) -> String:
 	var key := "I%d|%d|%s|%d" % [id, how, gain, only]
 	if not _doc.made.has(key):
@@ -5003,7 +5273,6 @@ func _picture_name(w: Walk, id: int, d: Dictionary, how: int, gain: Color, only 
 		if how == -1:
 			pass
 		elif _has_list(d, space) and not mixed:
-			how = how if how != 3 else 1 if space.kind == PdfColors.INDEXED and space.table.size() > 60 else 0
 			out["ColorSpace"] = _dark_space(out, space, how, gain)
 			if space.kind != PdfColors.INDEXED:
 				out.erase("Decode")
@@ -5017,9 +5286,6 @@ func _picture_name(w: Walk, id: int, d: Dictionary, how: int, gain: Color, only 
 				var clear := _clear_points(d, raw)
 				if clear > 0:
 					out["SMask"] = "%d 0 R" % clear
-			if how == 3:
-				# Even colors: a drawing. Else a photo of something: only the white around it turns dark.
-				how = 0 if _roughness(img) < 0.12 else 1
 			var noise := _turn_points(img, how, Color(snappedf(gain.r, 0.02), snappedf(gain.g, 0.02), snappedf(gain.b, 0.02)))
 			if _late():
 				return ""

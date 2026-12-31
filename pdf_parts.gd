@@ -219,6 +219,7 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 		PdfLook.remember_pictures(path, doc.pics)
 	var clean := []
 	var shown: Array = []
+	var full := false            # a photo behind everything
 	var at := Rect2()
 	for p: Array in pics:
 		var known: Dictionary = doc.pics[p[0]]
@@ -229,6 +230,7 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 			clean.append(PdfLook.lit(known["light"], p[1], r))
 		if known["photo"]:
 			shown.append(p)
+			full = full or known.get("whole", false) and r.get_area() > 0.97
 			at = r if not at.has_area() else at.merge(r)
 		elif not known.has("light") and known.has("gain") and r.size.x > 0.02 and r.size.y > 0.015:
 			clean.append([r, known["gain"]])
@@ -245,7 +247,7 @@ static func _take_apart(path: String, page: int, doc: Doc) -> Variant:
 	)
 	if ok != true or not _append(doc, add):
 		return null
-	var out := {"black": twins[0], "white": twins[1], "at": at, "clean": clean}
+	var out := {"black": twins[0], "white": twins[1], "at": at, "clean": clean, "full": full}
 	out["grid"] = _grid(doc, shown, at, size, out)
 	return out if out["grid"] != null else {"clean": clean}
 

@@ -27,7 +27,7 @@ const M_SHADOW := 3    # the same with a soft shadow
 
 static var _lock := Mutex.new()
 const LIGHT := Vector2i(40, 56)
-const VERSION := 2             # counts up when pages are looked at in another way
+const VERSION := 3             # counts up when pages are looked at in another way
 static var _photos := {}                 # "path|page": see may_have_photos()
 static var _light := {}                  # "path|page": see light_at()
 static var _keep := {}                   # "path|page": [[Rect2 from 0 to 1 across the page, KEEP, CUT or how much brighter]]
@@ -481,8 +481,12 @@ static func look_at(path: String, page: int, img: Image) -> void:
 		apart = load("res://pdf_parts.gd").of(path, page)
 		if apart != null:
 			out = apart.get("clean", [])
+		if apart != null and apart.get("full", false) and Array(_tones(img, all, 28)).filter(func(v: float) -> bool: return v < 0.5).size() > 28 * 28 * 0.6:
+			# A dark photo behind everything: what is on it was made for it.
+			out = [[all, WHOLE]]
+		var done: bool = out.size() == 1 and out[0][1] == WHOLE
 		var sheets := out.filter(func(k: Array) -> bool: return k[1] == LIT)
-		for k: Array in load("res://pdf_areas.gd").find(img, path, page, apart):
+		for k: Array in load("res://pdf_areas.gd").find(img, path, page, apart) if not done else []:
 			for s: Array in sheets:
 				if (s[0] as Rect2).has_point((k[0] as Rect2).get_center()):
 					# Under uneven light a box needs both: more light and its own way of getting dark.
