@@ -2218,7 +2218,6 @@ func _has_pending_write(note_path: String) -> bool:
 
 
 func _reap_completed_write_tasks() -> void:
-	_reap_helper_tasks()
 	var to_reap: Array[int] = []
 	_write_mutex.lock()
 	for i in range(_active_write_entries.size() - 1, -1, -1):
@@ -2261,8 +2260,7 @@ func schedule_note_write(note_path: String, payload: Dictionary, folder: String,
 	_write_mutex.unlock()
 
 
-static var _helper_tids: Array[int] = []
-static var _helper_mutex := Mutex.new()
+const Jobs := preload("res://jobs.gd")
 
 
 # Runs job(0..n-1) on the calling thread while idle pool threads help out. Unlike waiting
@@ -2292,21 +2290,9 @@ static func _run_chunks_with_helpers(n: int, job: Callable) -> void:
 	var cores := OS.get_processor_count()
 	var helpers := mini(clampi(cores - 2, 1 if cores >= 2 else 0, 3), n - 1) if n >= 3 else 0
 	for _h in helpers:
-		var tid := WorkerThreadPool.add_task(work, false, "note_helper")
-		_helper_mutex.lock()
-		_helper_tids.append(tid)
-		_helper_mutex.unlock()
+		Jobs.run(work)
 	work.call()
 	sem.wait()
-
-
-static func _reap_helper_tasks() -> void:
-	_helper_mutex.lock()
-	for i in range(_helper_tids.size() - 1, -1, -1):
-		if WorkerThreadPool.is_task_completed(_helper_tids[i]):
-			WorkerThreadPool.wait_for_task_completion(_helper_tids[i])
-			_helper_tids.remove_at(i)
-	_helper_mutex.unlock()
 
 
 # DVBIN2 caches lacked groups, closed curves and grid dimensions, so they are ignored
@@ -2348,6 +2334,10 @@ static func _json_header_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 	var head := _json_header_plain(snap)
 	if not (snap.get("textures", {}) as Dictionary).is_empty():
 		head["textures"] = snap["textures"]
+	if snap.has("ink_words"):
+		head["ink_words"] = snap["ink_words"]
+	if snap.has("practice"):
+		head["_practice"] = snap["practice"]   # the keys are sorted, so this one is at the very start
 	return head
 
 
@@ -2543,6 +2533,7 @@ static func pack_fast_snapshot_v2(snap: Dictionary, json_mtime: int, json_size: 
 		"custom_outline": snap.get("custom_outline", []),
 		"layers": snap.get("layers", []),
 		"active_layer_id": str(snap.get("active_layer_id", "")),
+		"ink_words": snap.get("ink_words", []),
 		"s_pts": s_pts,
 		"s_ws": s_ws,
 		"s_offs": s_offs,
@@ -3618,6 +3609,7 @@ func _forget_dark_preview(note_p: String) -> void:
 const VIEW_ALL := "view:all"
 const VIEW_RECENT := "view:recent"
 const VIEW_PINNED := "view:pinned"
+const VIEW_PRACTICE := "view:practice"   # notes with answers below tape that were practised, see practice.gd
 const VIEW_TRASH := "view:trash"
 const TOUCH := 40.0                 # smallest comfortable target for a finger
 const LAYOUTS := ["large", "small", "list"]
@@ -3921,7 +3913,7 @@ func _build_sidebar(parent: Control) -> void:
 	_smart_box = VBoxContainer.new()
 	_smart_box.add_theme_constant_override("separation", 2)
 	col.add_child(_smart_box)
-	for d in [[VIEW_ALL, "library", "All Notes"], [VIEW_RECENT, "clock", "Recent"], [VIEW_PINNED, "pin", "Pinned"], [VIEW_TRASH, "trash", "Recently Deleted"]]:
+	for d in [[VIEW_ALL, "library", "All Notes"], [VIEW_RECENT, "clock", "Recent"], [VIEW_PINNED, "pin", "Pinned"], [VIEW_PRACTICE, "cards", "Practice"], [VIEW_TRASH, "trash", "Recently Deleted"]]:
 		var r := _SmartRow.new(self, d[0], d[1], d[2])
 		_smart_rows.append(r)
 		_smart_box.add_child(r)
@@ -4219,6 +4211,17 @@ func _current_notes() -> Array[Dictionary]:
 				if n["pinned"]:
 					out.append(n)
 			_sort_notes(out, get_sort_mode(), false)
+		VIEW_PRACTICE:
+			for n in get_all_notes():
+				if _practice.has(n["path"]):
+					var e := n.duplicate()
+					e["due"] = Practice.count_due(_practice[n["path"]])
+					e["snippet"] = _practice_text(_practice[n["path"]])
+					out.append(e)
+			_sort_notes(out, get_sort_mode(), false)
+			var due := out.filter(func(e: Dictionary) -> bool: return e["due"] > 0)
+			due.append_array(out.filter(func(e: Dictionary) -> bool: return e["due"] == 0))
+			out.assign(due)
 		VIEW_TRASH:
 			pass
 		_:
@@ -4302,6 +4305,17 @@ func _set_layout(l: String) -> void:
 const PDFText := preload("res://pdf_text.gd")
 ## What was searched for when a note was opened, so that it can be shown there
 var opened_with := ""
+var opened_to_practice := false
+const Handwriting := preload("res://handwriting.gd")
+
+
+## The words of this note have to be looked at again when somebody searches.
+func forget_text_of(path: String) -> void:
+	_text_index_times.erase(path)
+
+
+const Practice := preload("res://practice.gd")
+var _practice: Dictionary = {}          # note path -> the day each of its answers is due
 const TEXT_INDEX_PATH := "user://.note_text_index_2.json"
 var _text_index: Dictionary = {}        # note path -> lower-case typed text
 var _text_index_times: Dictionary = {}  # note path -> file time the text was read at
@@ -4318,7 +4332,7 @@ func _load_text_index() -> void:
 	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(TEXT_INDEX_PATH))
 	if d is Dictionary:
 		for k in d:
-			if d[k] is Array and d[k].size() == 2:
+			if d[k] is Array and d[k].size() >= 2:
 				_text_index_times[k] = int(d[k][0])
 				_text_index[k] = str(d[k][1])
 
@@ -4370,7 +4384,12 @@ func _index_missing_note_texts() -> void:
 				var t: Variant = JSON.parse_string(m.get_string(1))
 				if t is String:
 					parts.append(t)
-			var body := " ".join(parts).to_lower().left(20000)
+			# Handwriting that was read after the note was saved
+			var aside: Variant = Handwriting.set_aside(e[0])
+			if aside is Array:
+				for b: Dictionary in aside:
+					parts.append(b["text"])
+			var body := " ".join(parts).to_lower().left(100000)
 			# The text of its PDFs
 			var pdfs := {}
 			for m in pdf_rx.search_all(raw):
@@ -4395,6 +4414,75 @@ func _on_texts_indexed(found: Dictionary) -> void:
 	atomic_write_text(TEXT_INDEX_PATH, JSON.stringify(out))
 	if visible and _search != "":
 		_rebuild_notes_grid()
+
+
+var _practice_times: Dictionary = {}    # note path -> file time it was read at
+var _practice_busy := false
+
+
+# Looks into notes that changed for what is to be practised, away from the main thread.
+func _find_practice() -> void:
+	if _practice_busy:
+		return
+	var todo: Array = []
+	var seen := {}
+	for n in get_all_notes():
+		seen[n["path"]] = true
+		if int(_practice_times.get(n["path"], -1)) != int(n["modified_at"]):
+			todo.append([n["path"], int(n["modified_at"])])
+	for k in _practice_times.keys():
+		if not seen.has(k):
+			_practice_times.erase(k)
+			_practice.erase(k)
+	if todo.is_empty():
+		return
+	_practice_busy = true
+	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+		var found := {}
+		for e: Array in todo:
+			found[e[0]] = [e[1], _practice_in(e[0])]
+		_on_practice_found.call_deferred(found)
+	))
+
+
+func _on_practice_found(found: Dictionary) -> void:
+	_practice_busy = false
+	var changed := false
+	for k: String in found:
+		_practice_times[k] = found[k][0]
+		if found[k][1] != _practice.get(k, []):
+			changed = true
+			if found[k][1].is_empty():
+				_practice.erase(k)
+			else:
+				_practice[k] = found[k][1]
+	if changed and visible and folder_tree_box != null:
+		_update_folder_tree_selection()
+		if _view == VIEW_PRACTICE:
+			_rebuild_notes_grid()
+
+
+# What a note says about practising. That is the first thing in its file, so the rest need not be read.
+static func _practice_in(path: String) -> Array:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return []
+	var start := f.get_buffer(64).get_string_from_ascii()
+	var at := start.find("\"_practice\":[")
+	if at < 0:
+		return []
+	f.seek(0)
+	var t := f.get_buffer(200000).get_string_from_ascii()
+	var end := t.find("]", at)
+	var d: Variant = JSON.parse_string(t.substr(at + 12, end - at - 11)) if end > 0 else null
+	return d if d is Array else []
+
+
+static func _practice_text(days: Array) -> String:
+	var n := Practice.count_due(days)
+	if n > 0:
+		return "%d to practice" % n
+	return "Next %s" % Practice.in_days(int(days.min()) - Practice.today())
 
 
 # ---------------------------------------------------------------- Creating things
@@ -4641,6 +4729,8 @@ func _open_grid_context_menu(at: Variant = null) -> void:
 
 func _open_note(folder: String, title: String) -> void:
 	opened_with = _search if _search != "" and not title.to_lower().contains(_search) else ""
+	var path := get_note_path(folder, title)
+	opened_to_practice = _view == VIEW_PRACTICE and _search == "" and _practice.has(path) and Practice.count_due(_practice[path]) > 0
 	close_manager(true)
 	mark_note_opened(folder, title)
 	note_opened.emit(folder, title)
@@ -5917,6 +6007,7 @@ func refresh_dialog(rebuild_tree: bool = true) -> void:
 	ensure_notebooks_structure()
 	_load_text_index()
 	_all_notes_valid = false
+	_find_practice()
 	if not DirAccess.dir_exists_absolute(get_folder_dir(selected_manager_notebook)):
 		var all_f := get_all_folders()
 		_set_selected_folder(all_f[0] if not all_f.is_empty() else DEFAULT_FOLDER, true)
@@ -5964,7 +6055,16 @@ func _update_folder_tree_selection() -> void:
 			row.set_selected(_is_folder_view() and row.folder_path == selected_manager_notebook)
 			row.set_multi_selected(_selected_folders.has(row.folder_path))
 			row.set_count(int(counts.get(row.folder_path, 0)))
-	var smart := {VIEW_ALL: get_all_notes().size(), VIEW_RECENT: 0, VIEW_PINNED: pinned, VIEW_TRASH: _trash_entries().size()}
+	var ask := 0
+	var any := false
+	for n in get_all_notes():
+		if _practice.has(n["path"]):
+			any = true
+			ask += Practice.count_due(_practice[n["path"]])
+	for r in _smart_rows:
+		if r.view == VIEW_PRACTICE:
+			r.visible = any or _view == VIEW_PRACTICE
+	var smart := {VIEW_PRACTICE: ask, VIEW_ALL: get_all_notes().size(), VIEW_RECENT: 0, VIEW_PINNED: pinned, VIEW_TRASH: _trash_entries().size()}
 	for r in _smart_rows:
 		r.set_selected(_search == "" and _view == r.view)
 		r.set_count(smart[r.view])
@@ -5978,7 +6078,7 @@ func _update_header(notes: int, subs: int) -> void:
 	if _search != "":
 		title = "Results for \"%s\"" % _search_edit.text.strip_edges()
 	elif _view != "":
-		title = {VIEW_ALL: "All Notes", VIEW_RECENT: "Recent", VIEW_PINNED: "Pinned", VIEW_TRASH: "Recently Deleted"}[_view]
+		title = {VIEW_ALL: "All Notes", VIEW_RECENT: "Recent", VIEW_PINNED: "Pinned", VIEW_PRACTICE: "Practice", VIEW_TRASH: "Recently Deleted"}[_view]
 	_lbl_title.text = title
 	_title_glyph.visible = _is_folder_view()
 	_title_glyph.set_color(get_folder_color(selected_manager_notebook))
@@ -6025,12 +6125,17 @@ func _show_empty_state(show: bool) -> void:
 	if _search != "":
 		icon = "search"
 		_empty_title.text = "Nothing found"
-		_empty_text.text = "Search looks at names, folders and typed text."
+		_empty_text.text = "Search looks at names, folders, typed text, PDFs and handwriting your iPad has read."
 		btn = "Clear Search"
 	elif _view == VIEW_PINNED:
 		icon = "pin"
 		_empty_title.text = "No pinned notes"
 		_empty_text.text = "Hold a note and choose Pin to keep it here."
+		btn = ""
+	elif _view == VIEW_PRACTICE:
+		icon = "cards"
+		_empty_title.text = "Nothing to practice"
+		_empty_text.text = "Cover answers with tape and start Practice in All Tools."
 		btn = ""
 	elif _view == VIEW_TRASH:
 		icon = "trash"
@@ -6099,7 +6204,7 @@ func _rebuild_notes_grid() -> void:
 	_displayed_note_keys = keys
 	_rendered_folder = _view_id()
 	_rendered_sig = sig
-	_parts_on = Tuning.nb_months > 0.5 and _search == "" and not trash and (get_sort_mode() != SORT_NAME or _view == VIEW_RECENT)
+	_parts_on = Tuning.nb_months > 0.5 and _search == "" and not trash and _view != VIEW_PRACTICE and (get_sort_mode() != SORT_NAME or _view == VIEW_RECENT)
 	_part_now = ""
 	_grid_now = null
 	_part_grids.clear()

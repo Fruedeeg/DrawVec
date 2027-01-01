@@ -798,6 +798,18 @@ static func is_tape(s: Stroke) -> bool:
 	return s.look.has("tape")
 
 
+## The look of tape that is turned over. Keeps how well the answer below is known, see practice.gd.
+static func turned(s: Stroke, covers: bool, box := -1, due := -1) -> Dictionary:
+	var l: Dictionary = (Brush.TAPE_ON if covers else Brush.TAPE_OFF).duplicate()
+	var b := box if box >= 0 else int(s.look.get("box", 0))
+	var d := due if due >= 0 else int(s.look.get("due", 0))
+	if b > 0:
+		l["box"] = b
+	if d > 0:
+		l["due"] = d
+	return l
+
+
 func tape_at(p: Vector2) -> Stroke:
 	for i in range(c.strokes.size() - 1, -1, -1):
 		var s: Stroke = c.strokes[i]
@@ -826,7 +838,7 @@ func set_tapes(list: Array, on: Variant) -> void:
 		var covers := int(s.look["tape"]) == 1
 		var want: bool = not covers if on == null else on
 		if want != covers:
-			change.append([s, s.look, Brush.TAPE_ON if want else Brush.TAPE_OFF])
+			change.append([s, s.look, turned(s, want)])
 	c.change_looks(change)
 
 

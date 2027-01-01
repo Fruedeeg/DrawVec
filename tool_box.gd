@@ -29,6 +29,7 @@ const TOOLS := {
 	"graph": ["graph", "Graph", "Graph", 1, "Draw formulas and measured points"],
 	"elements": ["elements", "Periodic Table", "Elements", 1, "All elements with their numbers"],
 	"timer": ["timer", "Timer", "Timer", 1, "Focus, breaks, countdown, stopwatch"],
+	"practice": ["cards", "Practice", "Practice", 1, "Goes through what you covered with tape and asks again when it is time"],
 	"dice": ["dice", "Random", "Random", 1, "Dice, coin, numbers and names"],
 	"laser": ["laser", "Laser Pointer", "Laser", 2, "Writes and fades away"],
 	"spot": ["spot", "Spotlight", "Spotlight", 2, "Dims all but one spot or line"],
@@ -52,10 +53,10 @@ const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
 ## While one of these is on, the pen does something else.
 const MODES := ["laser", "tape", "pick", "gauge", "spot"]
 
-const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "timer", "dice", "laser", "spot", "tape", "snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend", "share", "share_box"]
+const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "practice", "timer", "dice", "laser", "spot", "tape", "snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend", "share", "share_box"]
 const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge", "snap", "multi", "fill_in", "auto_shape", "press_sw", "share", "share_box"]
 const NOTE_GROUPS := [
-	["Study", ["find", "words", "calc", "convert", "graph", "elements", "timer", "dice"]],
+	["Study", ["find", "words", "calc", "convert", "graph", "elements", "practice", "timer", "dice"]],
 	["Present & Review", ["laser", "spot", "tape"]],
 	["Switches", SWITCHES],
 	["Share", ["share", "share_box"]],

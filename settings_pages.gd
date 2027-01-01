@@ -1411,6 +1411,8 @@ func _general(p: VBoxContainer) -> void:
 	var s := card(p, "Startup & Saving")
 	segment(s, "Start With", [["last", "Last Notes"], ["browser", "All Notes"], ["new", "New Note"]], func() -> String: return str(_v("startup", "last")), func(v: String): ws.workspace_settings["startup"] = v)
 	toggle(s, "Autosave", func() -> bool: return bool(_v("autosave_enabled", true)), func(on: bool): ws.workspace_settings["autosave_enabled"] = on, "Saves whenever the pen rests")
+	if preload("res://handwriting.gd").can():
+		toggle(s, "Read Handwriting", func() -> bool: return bool(_v("read_ink", true)), func(on: bool): ws.workspace_settings["read_ink"] = on, "So that it can be found by searching. Stays on this device and in your notes")
 	toggle(s, "Keep Screen On", func() -> bool: return bool(_v("keep_screen_on", true)), func(on: bool):
 		ws.workspace_settings["keep_screen_on"] = on
 		DisplayServer.screen_set_keep_on(on)

@@ -418,7 +418,8 @@ func _tape() -> void:
 	_box.add_child(h)
 	ui.button(h, "Cover All", func(): _c().aids.set_tapes(_c().aids.tapes(), true))
 	ui.button(h, "Uncover All", func(): _c().aids.set_tapes(_c().aids.tapes(), false))
-	ui.hint(_box, "Tap tape to look under it.")
+	ui.button(_box, "Practice", func(): ws.toggle_tool_window("practice"))
+	ui.hint(_box, "Tap tape to look under it. Practice goes through it and asks again when it is time.")
 
 
 # ---------------------------------------------------------------- Graph

@@ -1467,7 +1467,7 @@ func _get_default_settings() -> Dictionary:
 			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
-			"text_v": 6,
+			"text_v": 7,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 		}
 	}
@@ -2933,21 +2933,55 @@ const SAVE_ANYWAY := 45000
 # Autosave once the pen has rested for a moment. Slow writes (big note, slow storage)
 # space themselves out so saving never takes more than a few percent of the time.
 func _autosave_tick() -> void:
-	if not bool(workspace_settings.get("autosave_enabled", true)) or notes_manager == null:
+	if notes_manager == null:
 		return
 	var now := Time.get_ticks_msec()
 	if _is_app_paused:
 		return
+	var saves := bool(workspace_settings.get("autosave_enabled", true))
 	var rests := now - _last_activity_msec >= Tuning.save_rest * 1000.0
 	var gap := maxi(int(Tuning.save_gap * 1000.0), mini(notes_manager.last_note_write_msec * 25, 180000))
 	for c in canvases:
+		if is_instance_valid(c) and c.visible and now - _last_activity_msec >= 3500 and not _is_app_unfocused and bool(workspace_settings.get("read_ink", true)):
+			c.read_handwriting()
 		# Who writes on and on without ever pausing that long is saved between two strokes.
-		if is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= (gap if rests else maxi(gap, SAVE_ANYWAY)):
+		if saves and is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= (gap if rests else maxi(gap, SAVE_ANYWAY)):
 			c.autosave()
+
+
+# While nobody touches the app, the handwriting of older notes is read as well, one note after the other.
+func _read_older_notes() -> void:
+	if notes_manager == null or _is_app_paused or _is_app_unfocused or not Handwriting.can() or not bool(workspace_settings.get("read_ink", true)):
+		return
+	var since := Time.get_ticks_msec() - _last_activity_msec
+	if since < 8000 or Handwriting.busy() or Time.get_ticks_msec() < _older_rest:
+		return
+	var open_ones := {}
+	for c in canvases:
+		if is_instance_valid(c):
+			open_ones[notes_manager.get_note_path(c.current_notebook, c.current_note)] = true
+			if c._ink_reading:
+				return
+	if _older_notes.is_empty():
+		_older_notes = notes_manager.get_all_notes().map(func(n: Dictionary) -> Array: return [n["path"], int(n["modified_at"])])
+	var touched := _last_activity_msec
+	var me: WeakRef = weakref(self)
+	if not Handwriting.read_another(_older_notes.filter(func(n: Array) -> bool: return not open_ones.has(n[0])), func() -> bool:
+		var w: Variant = me.get_ref()
+		return w != null and w._last_activity_msec == touched and not w._is_app_paused
+	, notes_manager.forget_text_of):
+		_older_notes = []
+		_older_rest = Time.get_ticks_msec() + 600000   # all done: looks for new ones in ten minutes
+
+
+const Handwriting := preload("res://handwriting.gd")
+var _older_notes: Array = []
+var _older_rest := 0
 
 
 func _update_power_state() -> void:
 	_autosave_tick()
+	_read_older_notes()
 	var is_ios := (OS.get_name() == "iOS")
 	var is_mobile := is_ios or (OS.get_name() == "Android")
 	if is_ios:
@@ -4841,6 +4875,16 @@ func _get_popup_toolbar_config() -> Dictionary:
 				d["selection_scopes"][k] = some + ["look"]
 				if sc_out.has(k):
 					sc_out[k].append("look")
+	if d.has("selection") and int(d.get("text_v", 1)) < 7:
+		if d["selection"] is Array and not "to_text" in d["selection"]:
+			d["selection"] = (d["selection"] as Array) + ["to_text"]
+		var ink_ones: Variant = d["selection_scopes"].get("stroke") if d.get("selection_scopes") is Dictionary else null
+		if ink_ones is Array and not "to_text" in ink_ones:
+			d["selection_scopes"]["stroke"] = ink_ones + ["to_text"]
+			if sc_out.has("stroke"):
+				sc_out["stroke"].append("to_text")
+	if d.get("touch") is Array and int(d.get("text_v", 1)) < 7 and not "to_text" in d["touch"]:
+		d["touch"] = (d["touch"] as Array) + ["to_text"]
 	if d.get("text", null) is Array and int(d.get("text_v", 1)) < 2:
 		d["text"] = (d["text"] as Array).duplicate()
 		for id: String in ["formula", "markdown"]:
@@ -4849,7 +4893,7 @@ func _get_popup_toolbar_config() -> Dictionary:
 	if d.get("touch") is Array and int(d.get("text_v", 1)) < 4 and str(d["touch"]) == str(["copy", "cut", "delete", "paste"]):
 		d["touch"] = InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 	var cfg := {
-		"text_v": 6,
+		"text_v": 7,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -15928,6 +15972,9 @@ func _on_note_opened_from_manager(nb: String, title: String) -> void:
 		var what := notes_manager.opened_with
 		notes_manager.opened_with = ""
 		(func(): open_find(what)).call_deferred()
+	if notes_manager.opened_to_practice:
+		notes_manager.opened_to_practice = false
+		open_practice.call_deferred()
 	var existing := _find_open_tab(nb, title)
 	if existing != -1:
 		if existing == active_tab_idx and notes_manager != null:
@@ -18363,12 +18410,51 @@ func open_find(what := "") -> void:
 	_sync_toolbar()
 
 
+const Practice := preload("res://practice.gd")
+var _practice: Practice
+
+
+func open_practice() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	if c._is_editing_text():
+		c._commit_text_edit()
+	if c._has_selection():
+		c._clear_selection()
+	if _tool_windows.has("tape") and _tool_windows["tape"].visible:
+		_tool_windows["tape"].close()
+	if c.aids.special == "tape":
+		c.aids.use("")
+	if c.aids.tapes().is_empty():
+		_assist.notify_user("Cover answers with tape first")
+		if c.aids.special != "tape":
+			toggle_tool_window("tape")
+		return
+	if _practice == null:
+		_practice = Practice.new()
+		_practice.visible = false
+		canvas_area.add_child(_practice)
+		_practice.closed.connect(_sync_toolbar)
+	_practice.add_theme_stylebox_override("panel", _make_hud_style(12, 10, 8))
+	_practice.ring = Color(_get_active_theme_def().get("accent", Color("3b82f6")), 1.0)
+	_practice.lift = 24.0
+	if floating_toolbox != null and floating_toolbox.visible:
+		var t := Rect2(floating_toolbox.global_position - canvas_area.global_position, floating_toolbox.size * floating_toolbox.scale)
+		if t.position.y > canvas_area.size.y * 0.6 and t.size.x > t.size.y:
+			_practice.lift = canvas_area.size.y - t.position.y + 12.0
+	_practice.open(c)
+	_sync_toolbar()
+
+
 func _tool_window_on(id: String) -> bool:
 	var c := get_active_canvas()
 	if id == "layers":
 		return layers_popup != null and layers_popup.visible
 	if id == "find":
 		return _find_bar != null and _find_bar.visible
+	if id == "practice":
+		return _practice != null and _practice.visible
 	if id == "words":
 		return c != null and c.text_pick.on
 	if id in ToolBox.SWITCHES:
@@ -18428,6 +18514,13 @@ func toggle_tool_window(id: String) -> void:
 			_find_bar.close()
 		else:
 			open_find()
+		return
+	if id == "practice":
+		_hide_all_popups()
+		if _practice != null and _practice.visible:
+			_practice.close()
+		else:
+			open_practice()
 		return
 	if id == "words":
 		_hide_all_popups()
@@ -18577,7 +18670,7 @@ func open_tool_settings(id: String) -> void:
 	_hide_all_popups()
 	if id in ["pick", "toolbox", "share", "share_box"] or id in ToolBox.SWITCHES and id != "snap":
 		return
-	if id in ["find", "words"]:
+	if id in ["find", "words", "practice"]:
 		if not _tool_window_on(id):
 			toggle_tool_window(id)
 		return

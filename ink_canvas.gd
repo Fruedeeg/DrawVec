@@ -7,6 +7,9 @@ enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
 enum GridType { NONE, DOTS, LINES, GRID, ISO, ISO_DOTS, HEX, ENGINEERING, MILLIMETER, SEMI_LOG, LOG_LOG, MUSIC, NOTEBOOK, HANDWRITING, STORYBOARD, POLAR }
 const Markdown := preload("res://markdown.gd")
+const Practice := preload("res://practice.gd")
+const Handwriting := preload("res://handwriting.gd")
+const Jobs := preload("res://jobs.gd")
 const FineToggle := preload("res://fine_toggle.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
@@ -480,6 +483,7 @@ var btn_sel_lock_pdf: Button
 var btn_sel_lock_img: Button
 var btn_sel_crop: Button
 var btn_sel_look: Button
+var btn_sel_text: Button
 var btn_sel_add_more: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
@@ -548,7 +552,7 @@ const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
 	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp", "use_brush",
-	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "look", "arrange_grid"
+	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "look", "to_text", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
 const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
@@ -586,6 +590,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "lock_img", "label": "Lock Images", "icon": "lock", "scopes": ["image"]},
 	{"id": "crop", "label": "Crop", "icon": "crop", "scopes": ["image"]},
 	{"id": "look", "label": "Dark or Original Colors", "icon": "moon", "scopes": ["pdf", "image"]},
+	{"id": "to_text", "label": "Handwriting to Text", "icon": "text", "scopes": ["stroke"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -612,7 +617,7 @@ const TEXT_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
 	{"id": "delete", "label": "Delete", "icon": "trash"}
 ]
-const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "duplicate", "paste", "color", "bring_front", "send_back", "share", "delete"]
+const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "duplicate", "paste", "color", "bring_front", "send_back", "share", "to_text", "delete"]
 const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "copy", "label": "Copy", "icon": "copy"},
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
@@ -631,6 +636,7 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "add_more", "label": "Add to Selection", "icon": "select_add"},
 	{"id": "crop", "label": "Crop", "icon": "crop"},
 	{"id": "look", "label": "Dark or Original Colors", "icon": "moon"},
+	{"id": "to_text", "label": "Handwriting to Text", "icon": "text"},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group"},
 	{"id": "save_stamp", "label": "Save as Sticker", "icon": "sticker"},
 	{"id": "select_same_color", "label": "Select Same Color", "icon": "select_similar"},
@@ -4797,6 +4803,7 @@ func _wait_chunk_jobs() -> void:
 	_wash_ready(true)
 	for tid in _chunk_jobs:
 		WorkerThreadPool.wait_for_task_completion(tid)
+		_chunk_jobs[tid]["entries"].clear()   # the message that it is done still holds on to it
 	_chunk_jobs.clear()
 	_chunk_want.clear()
 
@@ -8273,7 +8280,151 @@ func _on_touch_hold_timeout() -> void:
 	_refresh()
 
 
+# ---------------------------------------------------------------- Handwriting that can be searched, see handwriting.gd
+
+var ink_words: Array = []
+var _ink_read: Array = []                # the state of the page that was looked at last
+var _ink_reading := false
+var _ink_turn := 0
+
+
+func _take_ink_words(path: String, saved: Variant) -> void:
+	var aside: Variant = Handwriting.set_aside(path)
+	ink_words = aside if aside is Array else Handwriting.tidy(saved)
+	_ink_read = []
+	_ink_turn += 1
+
+
+func _ink_state() -> Array:
+	return [strokes.size(), undo_stack.size(), redo_stack.size(), strokes.back().get_instance_id() if not strokes.is_empty() else 0, hash(undo_stack.back().get("type", "")) if not undo_stack.is_empty() else 0]
+
+
+## Called while nobody writes: reads the ink that is new. Where nothing can read it, it only keeps the places right.
+func read_handwriting() -> void:
+	if _ink_reading or _is_disposed or _deferred_disk_load or notes_manager == null or is_interacting() or not (Handwriting.can() or not ink_words.is_empty()):
+		return
+	var state := _ink_state()
+	if state == _ink_read or _autosave_running:
+		return
+	_ink_read = state
+	_ink_reading = true
+	_ink_turn += 1
+	var turn := _ink_turn
+	# A few strokes in each frame, so that a full page does not make the app stutter.
+	var all := strokes.duplicate()
+	var ink: Array = []
+	for i in range(0, all.size(), 800):
+		if i > 0:
+			await get_tree().process_frame
+			if turn != _ink_turn or _is_disposed or not is_inside_tree() or _ink_state() != state:
+				_ink_reading = false
+				if turn == _ink_turn:
+					_ink_read = []
+				return
+		ink.append_array(Handwriting.ink_of(all.slice(i, i + 800)))
+	var known := ink_words.duplicate()
+	var me: WeakRef = weakref(self)
+	Jobs.run(func() -> void:
+		var got: Variant = Handwriting.update(ink, known, func() -> bool:
+			var c: Variant = me.get_ref()
+			return c != null and c._ink_turn == turn
+		)
+		(func() -> void:
+			var c: Variant = me.get_ref()
+			if c != null:
+				c._on_ink_read(turn, got)
+		).call_deferred()
+	)
+
+
+func _on_ink_read(turn: int, got: Variant) -> void:
+	_ink_reading = false
+	if turn != _ink_turn or got == null or _is_disposed or notes_manager == null:
+		return
+	ink_words = got
+	var path := notes_manager.get_note_path(current_notebook, current_note)
+	# Opening a note must not make it a changed one. What was read waits beside it until it is saved for another reason.
+	if not _is_content_dirty() and FileAccess.file_exists(path):
+		Handwriting.put_aside(path, got)
+	notes_manager.forget_text_of(path)
+
+
+## Puts typed text in the place of the selected handwriting.
+func handwriting_to_text() -> void:
+	var list: Array = selected_strokes.filter(func(s: Stroke) -> bool: return is_item_editable(s))
+	var ink := Handwriting.ink_of(list)
+	if ink.is_empty() or not Handwriting.can():
+		_say_later("There is no handwriting in the selection")
+		return
+	var parts := Handwriting.blocks(ink)
+	var turn := [_ink_state()]
+	var me: WeakRef = weakref(self)
+	Jobs.run(func() -> void:
+		var got: Array = []
+		for b: Dictionary in parts:
+			var lines: Variant = Handwriting.read(b)
+			if lines is Array and not (lines as Array).is_empty():
+				got.append([b, lines])
+		(func() -> void:
+			var c: Variant = me.get_ref()
+			if c != null and not c._is_disposed and turn[0] == c._ink_state():
+				c._put_text_for_ink(got)
+		).call_deferred()
+	)
+
+
+func _can_read_selection() -> bool:
+	return app_mode != "art" and Handwriting.can() and selected_strokes.any(func(s: Stroke) -> bool: return not s.is_highlighter and s.shape_type == "" and not s.look.has("tape"))
+
+
+func _put_text_for_ink(got: Array) -> void:
+	if got.is_empty():
+		_say_later("This handwriting could not be read")
+		return
+	var step := {"type": "partial_erase", "old_strokes": strokes.duplicate(), "old_order": draw_order.duplicate(), "old_texts": texts.duplicate()}
+	_clear_selection()
+	var new_texts: Array[NoteText] = []
+	for e: Array in got:
+		var b: Dictionary = e[0]
+		var lines := PackedStringArray()
+		var tall := 0.0
+		for l: Array in e[1]:
+			lines.append(" ".join(l.map(func(w: Array) -> String: return w[0])))
+			tall += float(l[0][1].size.y)
+		var ink_color := Color.BLACK
+		for x: Array in b["ink"]:
+			ink_color = Color((x[3] as Stroke).color, 1.0)
+			strokes.erase(x[3])
+			draw_order.erase(x[3])
+		var t := NoteText.new()
+		t.position = Vector2(b["x"], b["y"])
+		t.font_size = clampf(snappedf(tall / (e[1] as Array).size() * 0.72, 0.5), 8.0, 200.0)
+		t.color = ink_color
+		t.layer_id = _open_layer_id()
+		var st := NoteText.make_style(t.font_size, t.color)
+		st["text"] = "\n".join(lines)
+		t.set_runs([st])
+		texts.append(t)
+		draw_order.append(t)
+		new_texts.append(t)
+	step["new_strokes"] = strokes.duplicate()
+	step["new_order"] = draw_order.duplicate()
+	step["new_texts"] = texts.duplicate()
+	undo_stack.append(step)
+	redo_stack.clear()
+	_invalidate_render_batches()
+	mark_content_dirty()
+	selected_texts.assign(new_texts)
+	_set_tool_quietly(Tool.LASSO_SELECT)
+	_recalculate_selection_bounds()
+	_refresh()
+	tool_changed.emit()
+
+
 func _clear_canvas_for_new_note() -> void:
+	ink_words = []
+	_ink_read = []
+	_ink_turn += 1
 	_cancel_async_asset_tasks(false)
 	_stop_pan_inertia()
 	_cancel_text_edit()
@@ -8407,7 +8558,7 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 	for i in range(_lost_items.size() - 1, -1, -1):
 		var e: Dictionary = _lost_items[i]
 		items_out.insert(clampi(int(e["at"]), 0, items_out.size()), {"t": "i", "d": e["d"]})
-	return {
+	var out := {
 		"version": 4,
 		"notebook": current_notebook,
 		"title": current_note,
@@ -8435,6 +8586,12 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		"active_layer_id": active_layer_id,
 		"textures": _textures_in(items_out)
 	}
+	var practice: Array = Practice.days(strokes)
+	if not practice.is_empty():
+		out["practice"] = practice           # for the notes browser
+	if not ink_words.is_empty():
+		out["ink_words"] = ink_words
+	return out
 
 
 ## The selected strokes in black on nothing, for a tip of one's own. Null if there are none.
@@ -8793,6 +8950,7 @@ func load_notes() -> void:
 		pdf_locked = bool(cached_snap.get("pdf_locked", false))
 		images_locked = bool(cached_snap.get("images_locked", false))
 		saved_pen_preset_size = float(cached_snap.get("pen_preset_size", -1.0))
+		_take_ink_words(path, cached_snap.get("ink_words"))
 		_load_custom_outline(cached_snap.get("custom_outline", []))
 		_load_layers(cached_snap.get("layers", []), str(cached_snap.get("active_layer_id", "")))
 		origin = cached_snap.get("view_origin", Vector2.ZERO)
@@ -8928,6 +9086,7 @@ func load_notes() -> void:
 		pdf_locked = bool(parsed.get("pdf_locked", false))
 		images_locked = bool(parsed.get("images_locked", false))
 		saved_pen_preset_size = float(parsed.get("pen_preset_size", -1.0))
+		_take_ink_words(path, parsed.get("ink_words"))
 		_load_custom_outline(parsed.get("custom_outline", []))
 		_load_layers(parsed.get("layers", []), str(parsed.get("active_layer_id", "")))
 
@@ -10730,6 +10889,7 @@ func run_selection_action(id: String, at := Vector2.ZERO) -> void:
 			_update_selection_menu()
 		"crop": crop_selected_image()
 		"look": toggle_dark_look()
+		"to_text": handwriting_to_text()
 		"group": group_or_ungroup_selection()
 		"save_stamp": save_sticker_requested.emit()
 		"select_same_color": select_same_color_as_selection()
@@ -10770,6 +10930,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 			"add_outline": ok = app_mode != "art" and has_outline_addable_selection()
 			"crop": ok = selected_images.size() == 1 and selected_strokes.is_empty() and selected_texts.is_empty() and not selected_images[0].is_pdf_document_page()
 			"look": ok = dark_mode and not selected_images.is_empty()
+			"to_text": ok = _can_read_selection()
 			"group": ok = selected_strokes.size() + selected_images.size() + selected_texts.size() > 1 or bool(_get_selection_group_state()["any_grouped"])
 		if not ok:
 			continue
@@ -23432,6 +23593,8 @@ func _update_selection_menu() -> void:
 			btn_sel_lock_pdf.visible = active_items.has("lock_pdf") and has_pdf_sel and not pdf_locked
 		if btn_sel_crop != null:
 			btn_sel_crop.visible = active_items.has("crop") and selected_images.size() == 1 and non_pdf_count == 1
+		if btn_sel_text != null:
+			btn_sel_text.visible = active_items.has("to_text") and _can_read_selection()
 		if btn_sel_look != null:
 			btn_sel_look.visible = active_items.has("look") and dark_mode and not selected_images.is_empty()
 			if btn_sel_look.visible:
@@ -24249,6 +24412,14 @@ func _setup_gui() -> void:
 	btn_sel_crop.pressed.connect(crop_selected_image)
 	m_hbox.add_child(btn_sel_crop)
 
+	btn_sel_text = Button.new()
+	btn_sel_text.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_text, "text", 18.0)
+	btn_sel_text.focus_mode = Control.FOCUS_NONE
+	btn_sel_text.tooltip_text = "Handwriting to Text"
+	btn_sel_text.visible = false
+	btn_sel_text.pressed.connect(handwriting_to_text)
+	m_hbox.add_child(btn_sel_text)
 	btn_sel_look = Button.new()
 	btn_sel_look.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_look, "moon", 18.0)
@@ -24439,6 +24610,7 @@ func _setup_gui() -> void:
 		"lock_img": btn_sel_lock_img,
 		"crop": btn_sel_crop,
 		"look": btn_sel_look,
+		"to_text": btn_sel_text,
 		"arrange_grid": btn_sel_arrange_grid,
 		"group": btn_sel_group,
 		"add_outline": btn_sel_add_outline,

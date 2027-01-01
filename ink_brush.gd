@@ -492,6 +492,9 @@ static func tidy(look: Dictionary, layer := false) -> Dictionary:
 			t.erase(k)
 	if look.has("tape"):
 		t["tape"] = clampi(int(look["tape"]), 1, 2)
+		for k: String in ["box", "due"]:     # how well the answer below is known, see practice.gd
+			if int(look.get(k, 0)) > 0:
+				t[k] = int(look[k])
 	if look.has("art") and (int(t.get("shape", 0)) == 20 or int(t.get("shape_b", 0)) == 21):
 		t["art"] = str(look["art"])
 	if look.has("grit_own") and value(t, "tooth") + value(t, "settle") + value(t, "weave") > 0.0:

@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 import CoreGraphics
 import ImageIO
 import PDFKit
+import Vision
 import Darwin
 import ObjectiveC
 
@@ -415,6 +416,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let path = req["path"] as? String ?? ""
 			let pageIdx = req["page"] as? Int ?? 0
 			return getPDFWords(path: path, pageIndex: pageIdx)
+		case "read_ink":
+			let path = req["path"] as? String ?? ""
+			return readInk(path: path, width: req["w"] as? Int ?? 0, height: req["h"] as? Int ?? 0)
 		case "pdf_close":
 			let path = req["path"] as? String ?? ""
 			lock.lock()
@@ -1343,6 +1347,94 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			}
 		}
 		return ["ok": true, "words": words]
+	}
+
+	// Reads handwriting. The file holds the ink as a list of strokes, each [half width, x, y, x, y, ...].
+	private func readInk(path: String, width: Int, height: Int) -> [String: Any] {
+		guard width > 0, height > 0, width <= 4096, height <= 4096,
+			let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+			let strokes = (try? JSONSerialization.jsonObject(with: data)) as? [[NSNumber]] else {
+			return ["ok": false, "error": "no_ink"]
+		}
+		var lines: [[[Any]]] = []
+		var failed = false
+		autoreleasepool {
+			guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+				space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+				failed = true
+				return
+			}
+			ctx.setFillColor(gray: 1.0, alpha: 1.0)
+			ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+			ctx.translateBy(x: 0, y: CGFloat(height))
+			ctx.scaleBy(x: 1, y: -1)
+			ctx.setStrokeColor(gray: 0.0, alpha: 1.0)
+			ctx.setLineCap(.round)
+			ctx.setLineJoin(.round)
+			for s in strokes where s.count >= 3 {
+				ctx.setLineWidth(CGFloat(s[0].doubleValue * 2.0))
+				let first = CGPoint(x: s[1].doubleValue, y: s[2].doubleValue)
+				ctx.move(to: first)
+				if s.count < 5 {
+					ctx.addLine(to: CGPoint(x: first.x + 0.1, y: first.y))
+				}
+				var i = 3
+				while i + 1 < s.count {
+					ctx.addLine(to: CGPoint(x: s[i].doubleValue, y: s[i + 1].doubleValue))
+					i += 2
+				}
+				ctx.strokePath()
+			}
+			guard let image = ctx.makeImage() else {
+				failed = true
+				return
+			}
+			let request = VNRecognizeTextRequest()
+			request.recognitionLevel = .accurate
+			request.usesLanguageCorrection = true
+			if #available(iOS 15.0, *) {
+				let can = (try? request.supportedRecognitionLanguages()) ?? []
+				var use: [String] = []
+				for want in Locale.preferredLanguages + ["en-US"] {
+					let short = want.split(separator: "-").first.map(String.init) ?? want
+					if let hit = can.first(where: { $0 == want }) ?? can.first(where: { $0.hasPrefix(short) }), !use.contains(hit) {
+						use.append(hit)
+					}
+				}
+				if !use.isEmpty {
+					request.recognitionLanguages = use
+				}
+			}
+			do {
+				try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+			} catch {
+				failed = true
+				return
+			}
+			for seen in (request.results ?? []).compactMap({ $0 as? VNRecognizedTextObservation }) {
+				guard let best = seen.topCandidates(1).first else { continue }
+				let text = best.string
+				var words: [[Any]] = []
+				var at = text.startIndex
+				while at < text.endIndex {
+					if text[at].isWhitespace {
+						at = text.index(after: at)
+						continue
+					}
+					var end = at
+					while end < text.endIndex && !text[end].isWhitespace {
+						end = text.index(after: end)
+					}
+					let box = (try? best.boundingBox(for: at..<end))?.boundingBox ?? seen.boundingBox
+					words.append([String(text[at..<end]), Double(box.minX), Double(1.0 - box.maxY), Double(box.width), Double(box.height)])
+					at = end
+				}
+				if !words.isEmpty {
+					lines.append(words)
+				}
+			}
+		}
+		return failed ? ["ok": false, "error": "read_failed"] : ["ok": true, "lines": lines]
 	}
 
 	private func collectPDFOutlineItems(_ node: PDFOutline, doc: PDFDocument, depth: Int, out: inout [[String: Any]]) {

@@ -386,6 +386,15 @@ static func pdf_page_words(global_path: String, page_index: int) -> Array:
 	return out
 
 
+## Reads handwriting. file: the ink as a list of strokes, each [half width, x, y, x, y, ...] in pixels of a picture of this
+## size. Returns lines, each a list of [word, x, y, width, height] in parts of the picture, or null.
+static func read_ink(file: String, w: int, h: int) -> Variant:
+	if not is_available():
+		return null
+	var res := _rpc_call({"cmd": "read_ink", "path": ProjectSettings.globalize_path(file), "w": w, "h": h}, 20000)
+	return res.get("lines") if bool(res.get("ok", false)) else null
+
+
 static func pdf_close(global_path: String) -> void:
 	if not is_available() or global_path.is_empty():
 		return

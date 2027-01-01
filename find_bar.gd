@@ -1,7 +1,8 @@
 extends PanelContainer
-## Finds text in the open note: in PDFs and in text boxes.
+## Finds text in the open note: in PDFs, in text boxes and in handwriting that was read.
 
 const PDFText := preload("res://pdf_text.gd")
+const Handwriting := preload("res://handwriting.gd")
 
 signal closed
 
@@ -110,6 +111,8 @@ func _search() -> void:
 		while p >= 0:
 			found.append([t, _in_text(t, p, p + low.length()), t.position.y])
 			p = all.find(low, p + low.length())
+	for rects: Array in Handwriting.find(c.ink_words, low):
+		found.append([null, rects, rects[0].position.y])
 	c.text_pick.hits = found
 	var todo: Array = []
 	for img: NoteImage in c._cached_pdf_pages:
