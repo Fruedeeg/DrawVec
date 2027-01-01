@@ -116,14 +116,16 @@ var pdf_page_box: HBoxContainer
 var edit_pdf_page: LineEdit
 var lbl_pdf_page_total: Label
 var _pdf_total_pages: int = 1
-const OutlinePanel := preload("res://outline_panel.gd")
-const LayersPanel := preload("res://layers_panel.gd")
+static var OutlinePanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://outline_panel.gd")
+static var LayersPanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://layers_panel.gd")
 const PopupSheet := preload("res://popup_sheet.gd")
 var btn_pdf_outline: Button
 var chk_ol_show_top_add: CheckButton
-var pdf_outline_popup: OutlinePanel
+var pdf_outline_popup: PanelContainer
 var btn_layers: Button
-var layers_popup: LayersPanel
+var layers_popup: PanelContainer
 var _add_sel_outline_slot: Control
 var btn_add_sel_to_outline: Button
 var _top_right_sep: VSeparator
@@ -259,14 +261,15 @@ var _tabbar_hold_active := false
 var _tabbar_hold_pos := Vector2.ZERO
 var _syncing_pdf_page_edit := false
 var btn_settings: Button
-var stamp_popup: StickerPanel
+var stamp_popup: PanelContainer
 var stamp_image_dialog: FileDialog
 var tool_preset_buttons: Dictionary = {}
 var _active_tool_preset_id: String = ""
 var _saved_main_tool_settings: Dictionary = {}
 var _last_used_preset_by_kind: Dictionary = {}
 const InkSample := preload("res://ink_sample.gd")
-const PresetsPanel := preload("res://tool_presets_panel.gd")
+static var PresetsPanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://tool_presets_panel.gd")
 var _rename_popover: PanelContainer
 var _dirty_pen_edits: Dictionary = {}      # pen_key ("s:..." / "o:...") -> working settings dict
 var _active_pen_key: String = ""
@@ -845,8 +848,9 @@ var _toolbox_drag_offset := Vector2.ZERO
 var _tab_panel_style: StyleBoxFlat
 
 # Tool / Preset Popup
-const ToolPanel := preload("res://tool_settings_panel.gd")
-var tool_popup: ToolPanel
+static var ToolPanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://tool_settings_panel.gd")
+var tool_popup: PanelContainer
 var _tool_settings_dirty := false
 var _active_shape_slot: int = 0
 var _popup_anchor_btn: Control = null
@@ -2302,8 +2306,9 @@ func _finger_step(c: InkCanvas, what: String, way: int, at: Vector2) -> void:
 var _drag_page := 1
 var _drag_page_msec := 0
 var _quick_at := Vector2.ZERO            # where on the screen the last quick action was asked for
-const QuickMenu := preload("res://quick_menu.gd")
-var _quick_menu: QuickMenu
+static var QuickMenu: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://quick_menu.gd")
+var _quick_menu: Control
 
 
 func _add_pencil_action_row(parent: VBoxContainer, text: String, key: String, with_system: bool) -> void:
@@ -2670,17 +2675,20 @@ func _exit_tree() -> void:
 	UiIcons.clear_cache()
 	NoteImage.clear_static_caches()
 	NoteText.clear_static_caches()
-	load("res://pdf_parts.gd").tidy(true)
+	var LetGo: GDScript = load("res://let_go.gd")
+	if LetGo.was_read("pdf_parts"):
+		load("res://pdf_parts.gd").tidy(true)
 	PDFImporter.clear_static_caches()
-	load("res://pdf_dark.gd").tidy(true)
+	if LetGo.was_read("pdf_dark"):
+		load("res://pdf_dark.gd").tidy(true)
 	Jobs.finish()
-	load("res://let_go.gd").all()
+	LetGo.all()
 	for sec_entry in _dropdown_sections:
 		var margin: MarginContainer = sec_entry["margin"]
 		if is_instance_valid(margin) and margin.get_parent() == null:
 			margin.free()
 	_dropdown_sections.clear()
-	load("res://let_go.gd").waiting_nodes()
+	LetGo.waiting_nodes()
 
 
 const ACTIVE_SLEEP_USEC := 1000
@@ -2688,10 +2696,29 @@ const ACTIVE_SLEEP_USEC := 1000
 
 # While nothing is going on, windows are prepared one small step at a time, so that opening them
 # later is instant.
+## Scripts that are not needed to show a note. Reading all of them would make the start a good third longer.
+const LATER := ["res://settings_pages.gd", "res://tool_settings_panel.gd", "res://tool_presets_panel.gd", "res://quick_menu.gd", "res://sticker_panel.gd", "res://outline_panel.gd",
+	"res://layers_panel.gd", "res://tool_windows.gd", "res://brush_shelf.gd", "res://page_order.gd", "res://crop_view.gd", "res://pdf_dark.gd", "res://latex.gd", "res://note_export.gd", "res://versions_panel.gd"]
+var _later: Array = []                   # keeps them
+
+
 func _warm_up() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	await get_tree().create_timer(1.2).timeout
+	# What was not read at the start is read now, by another thread and one after the other.
+	for file: String in LATER:
+		if ResourceLoader.has_cached(file):
+			_later.append(load(file))
+			continue
+		await _quiet_moment()
+		if not is_inside_tree() or ResourceLoader.load_threaded_request(file) != OK:
+			return
+		while ResourceLoader.load_threaded_get_status(file) == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			await get_tree().process_frame
+			if not is_inside_tree():
+				return
+		_later.append(ResourceLoader.load_threaded_get(file))
 	var steps: Array[Callable] = [
 		func():
 			if settings_popup == null:
@@ -8820,10 +8847,11 @@ const SETTINGS_ICONS := {
 }
 ## The headings in the list, above the page they come before
 const SETTINGS_GROUPS := {"Appearance": "Look", "Pen & Eraser": "Writing", "Selection & Layers": "Editing", "General": "App"}
-const SettingsPages := preload("res://settings_pages.gd")
+static var SettingsPages: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://settings_pages.gd")
 const FileBox := preload("res://file_box.gd")
 const DropList := preload("res://drop_list.gd")
-var _settings_pages: SettingsPages
+var _settings_pages: RefCounted
 const OwnThemes := preload("res://own_themes.gd")
 var own_themes := OwnThemes.new(self)
 var _settings_page: VBoxContainer
@@ -8926,7 +8954,7 @@ var _fold_all: Button                    # opens or folds every group on the pag
 func _sync_fold_all() -> void:
 	if _fold_all == null or _settings_current < 0:
 		return
-	var cards := _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
+	var cards: Array = _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
 	_fold_all.visible = cards.size() > 2
 	_fold_all.text = "Open All" if cards.any(func(k: Control) -> bool: return k.folded) else "Fold All"
 
@@ -9441,7 +9469,7 @@ func _setup_settings_popup() -> void:
 	_fold_all.add_theme_font_size_override("font_size", 13)
 	_fold_all.modulate.a = 0.75
 	_fold_all.pressed.connect(func():
-		var cards := _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
+		var cards: Array = _settings_pages.cards_of(_dropdown_sections[_settings_current]["content"])
 		var open: bool = cards.any(func(k: Control) -> bool: return k.folded)
 		for k: Control in cards:
 			k.folded = not open
@@ -9467,7 +9495,7 @@ func _setup_settings_popup() -> void:
 	)
 
 	# Sync, backup and storage
-	var sec_sync := _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (WebDAV)")
+	var sec_sync: VBoxContainer = _settings_pages.card(_make_settings_dropdown(_settings_root_vbox, "Sync & Storage"), "Cloud Sync (WebDAV)")
 
 	chk_sync_enabled = FineToggle.new()
 	chk_sync_enabled.text = "Sync Automatically"
@@ -9607,7 +9635,7 @@ func _setup_settings_popup() -> void:
 	lbl_sync_status.modulate = Color(0.85, 0.88, 0.94, 0.85)
 	sec_sync.add_child(lbl_sync_status)
 
-	var sec_backup := _settings_pages.card(_dropdown_sections[-1]["content"], "Backup")
+	var sec_backup: VBoxContainer = _settings_pages.card(_dropdown_sections[-1]["content"], "Backup")
 
 	btn_backup_all_settings = Button.new()
 	UiIcons.apply_button_icon(btn_backup_all_settings, "backup", 16.0, "Back Up All Notes...")
@@ -11762,7 +11790,7 @@ func _hide_all_popups(force_outline: bool = false) -> void:
 		layers_popup.visible = false
 
 
-var _tb_pages: SettingsPages
+var _tb_pages: RefCounted
 
 
 # Everything about the toolbar as a whole, in one window at its grip.
@@ -11808,7 +11836,7 @@ func _setup_toolbar_settings_popup() -> void:
 		b.pressed.connect(e[2])
 		g.add_child(b)
 
-	var place := _tb_pages.card(v, "Position")
+	var place: VBoxContainer = _tb_pages.card(v, "Position")
 	_tb_pages.segment(place, "", [["", "Free"], ["top", "Top"], ["left", "Left"], ["right", "Right"], ["bottom", "Bottom"]], func() -> String: return _toolbox_dock_edge, _put_toolbar_at)
 	_tb_pages.segment(place, "Direction", [[false, "Horizontal"], [true, "Vertical"]], func() -> bool: return toolbox_vertical, func(up: bool):
 		if up != toolbox_vertical:
@@ -11820,8 +11848,8 @@ func _setup_toolbar_settings_popup() -> void:
 		_relayout_toolbar()
 	)
 
-	var look := _tb_pages.card(v, "Size")
-	var sc := _tb_pages.slider(look, "Buttons", 0.5, 2.0, 0.05, func() -> float: return float(workspace_settings.get("toolbar_scale", 1.0)), func(val: float): _apply_toolbar_scale(val), SettingsPages._pct, _tb_pages._usual_of("toolbar_scale"))
+	var look: VBoxContainer = _tb_pages.card(v, "Size")
+	var sc: Dictionary = _tb_pages.slider(look, "Buttons", 0.5, 2.0, 0.05, func() -> float: return float(workspace_settings.get("toolbar_scale", 1.0)), func(val: float): _apply_toolbar_scale(val), SettingsPages._pct, _tb_pages._usual_of("toolbar_scale"))
 	sc["slider"].drag_started.connect(func(): _toolbar_scale_dragging = true)
 	sc["slider"].drag_ended.connect(func(_changed: bool):
 		_toolbar_scale_dragging = false
@@ -13626,7 +13654,7 @@ func _on_tool_panel_action(id: String) -> void:
 
 # The "..." of the tool window opens beside the window, which stays visible where it fits.
 func _open_tool_menu() -> void:
-	var anchor := tool_popup._btn_more.get_global_rect()
+	var anchor: Rect2 = tool_popup._btn_more.get_global_rect()
 	if tool_popup.preset_id != "":
 		_open_preset_menu(tool_popup.preset_id, anchor, tool_popup)
 		return
@@ -14890,6 +14918,8 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	c.link_followed.connect(func(was: Vector2, z: float):
 		_assist.notify_user("Followed a link", "Back", func(): c.animate_view_to(was, z), false, 8.0)
 	)
+	c.note_link_followed.connect(follow_note_link)
+	c.note_wanted.connect(_ask_for_note.bind(c))
 	c.brush_shape_requested.connect(_use_selection_as_brush)
 	c.shortcut_action.connect(func(id: String): _on_shortcut_action(id, c))
 	c.layer_blocked.connect(func(msg: String): if _assist != null: _assist.notify_user(msg))
@@ -15886,6 +15916,73 @@ func _scroll_together() -> void:
 
 
 ## Opens a note next to the one that is open.
+# ---------------------------------------------------------------- Links between notes, see note_links.gd
+
+const NoteLinks := preload("res://note_links.gd")
+var _note_picker: NoteLinks
+
+
+func follow_note_link(url: String, beside := false) -> void:
+	var l: Array = NoteLinks.parts(url)
+	var to := notes_manager.find_linked(l[0], l[1])
+	if to.is_empty():
+		_assist.notify_user("The note \"%s\" is not here" % l[1])
+		return
+	var from := get_active_canvas()
+	var back := [from.current_notebook, from.current_note, from.origin, from.zoom] if from != null else []
+	if beside:
+		open_beside(to[0], to[1])
+	else:
+		var idx := _find_open_tab(to[0], to[1])
+		_activate_tab(idx if idx != -1 else _create_canvas_tab(to[0], to[1], true))
+		notes_manager.mark_note_opened(to[0], to[1])
+	if not is_nan(l[2]):
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var i := _find_open_tab(to[0], to[1])
+		if i != -1:
+			var c := canvases[i]
+			c.animate_view_to(Vector2(c.origin.x, float(l[2]) - c.view_px.y * 0.2 / c.zoom), c.zoom)
+	if not beside and not back.is_empty():
+		_assist.notify_user("Followed a link", "Back", func() -> void:
+			var i := _find_open_tab(back[0], back[1])
+			_activate_tab(i if i != -1 else _create_canvas_tab(back[0], back[1], true))
+			var c := get_active_canvas()
+			if c != null and i != -1:
+				c.animate_view_to(back[2], back[3])
+		, false, 8.0)
+
+
+# [[ was typed: which note shall it be?
+func _ask_for_note(c: InkCanvas) -> void:
+	if _note_picker == null:
+		_note_picker = NoteLinks.new()
+		_note_picker.visible = false
+		canvas_area.add_child(_note_picker)
+		_note_picker.picked.connect(func(folder: String, title: String) -> void:
+			var cv := get_active_canvas()
+			if cv != null and cv._is_editing_text():
+				cv.text_editor.grab_focus()
+				cv.text_editor.put_note_link(folder, title)
+		)
+		_note_picker.closed.connect(func() -> void:
+			var cv := get_active_canvas()
+			if cv != null and cv._is_editing_text():
+				cv.text_editor.grab_focus()
+		)
+	_note_picker.add_theme_stylebox_override("panel", _make_hud_style(10, 8, 8))
+	var all := notes_manager.get_all_notes().filter(func(n: Dictionary) -> bool: return n["folder"] != c.current_notebook or n["title"] != c.current_note)
+	all.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["last_opened_at"] > b["last_opened_at"])
+	_note_picker.open(all.map(func(n: Dictionary) -> Array: return [n["folder"], n["title"]]), Color(_get_active_theme_def().get("accent", Color("3b82f6")), 1.0))
+	# Beside the text, above the keyboard of a tablet.
+	var w := Vector2(300, 340)
+	var at: Rect2 = c.text_editor.get_global_rect()
+	var p := at.position - canvas_area.global_position + Vector2(0, at.size.y + 8.0)
+	if p.y + w.y > canvas_area.size.y * (0.55 if OS.has_feature("mobile") else 1.0):
+		p = Vector2(at.end.x - canvas_area.global_position.x + 12.0, minf(p.y, 60.0))
+	_note_picker.position = p.clamp(Vector2(8, 8), (canvas_area.size - w - Vector2(8, 8)).max(Vector2(8, 8))).round()
+
+
 func open_beside(folder: String, title: String) -> void:
 	if notes_manager.visible:
 		notes_manager.close_manager(true)
@@ -16004,7 +16101,8 @@ func _on_new_note_from_manager(nb: String, title: String) -> void:
 	_activate_tab(idx)
 
 
-const NpImporter := preload("res://np_importer.gd")
+static var NpImporter: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://np_importer.gd")
 
 
 ## Several files or whole folders at once. Folders stay folders.
@@ -17010,7 +17108,7 @@ func _run_backup_to_path(dest_path: String) -> Dictionary:
 	notes_manager._collect_backup_files(root, "", entries)
 	_busy_begin("Backing up notes")
 	var tmp := ProjectSettings.globalize_path("user://.backup_tmp.zip")
-	var res := await _exporter.pack(entries, tmp)
+	var res: Dictionary = await _exporter.pack(entries, tmp)
 	busy.finish()
 	if bool(res["ok"]) and not _move_file(tmp, dest_path):
 		res = {"ok": false, "error": "Can't save there"}
@@ -17036,12 +17134,24 @@ static func _move_file(from: String, to: String) -> bool:
 # ---------------------------------------------------------------- Progress, export, import of exports
 
 const BusyView := preload("res://busy_view.gd")
-const NoteExport := preload("res://note_export.gd")
+static var NoteExport: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://note_export.gd")
 const ExportPanel := preload("res://export_panel.gd")
-const VersionsPanel := preload("res://versions_panel.gd")
+static var VersionsPanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://versions_panel.gd")
 const EXPORT_TMP := "user://.export_tmp"
 var busy: BusyView
-var _exporter: NoteExport
+var _exporter: Node:
+	get:
+		if _exporter == null:
+			_exporter = NoteExport.new()
+			_exporter.notes = notes_manager
+			_exporter.busy = busy
+			_exporter.setup_canvas = func(c: InkCanvas):
+				c.set_palette(palette_colors)
+				_apply_all_settings_to_canvas(c, true)
+			add_child(_exporter)
+		return _exporter
 var _export_panel: ExportPanel
 var _export_shade: ColorRect
 var _export_save_dialog: FileDialog
@@ -17050,13 +17160,6 @@ var _export_save_dialog: FileDialog
 func _setup_busy() -> void:
 	busy = BusyView.new()
 	add_child(busy)
-	_exporter = NoteExport.new()
-	_exporter.notes = notes_manager
-	_exporter.busy = busy
-	_exporter.setup_canvas = func(c: InkCanvas):
-		c.set_palette(palette_colors)
-		_apply_all_settings_to_canvas(c, true)
-	add_child(_exporter)
 	var t := Timer.new()
 	t.wait_time = 0.25
 	t.autostart = true
@@ -17109,7 +17212,7 @@ func _export_open_pdf(c: InkCanvas, path: String) -> Dictionary:
 
 
 func _ask_export(folders: Array, note_keys: Array) -> void:
-	var list := _exporter.collect(folders, note_keys)
+	var list: Array = _exporter.collect(folders, note_keys)
 	if list.is_empty():
 		notes_manager.show_status_message("No notes to export")
 		return
@@ -17245,7 +17348,7 @@ func _run_export(list: Array, opts: Dictionary, name_: String, keep_folder: Stri
 			one = {"abs": files[0]["abs"], "name": str(files[0]["rel"]).get_file()}
 		elif opts["format"] == "zip" or bool(opts["pack"]) or on_mobile:
 			busy.begin("Packing")
-			var z := await _exporter.pack(files, tmp + "/export.zip")
+			var z: Dictionary = await _exporter.pack(files, tmp + "/export.zip")
 			if bool(z["ok"]):
 				one = {"abs": tmp + "/export.zip", "name": name_.validate_filename() + ".zip"}
 			else:
@@ -17359,7 +17462,7 @@ func _import_notes_zip(path: String, parent: String, title: String) -> void:
 		notes_manager.show_status_message("No InkNotes notes in this ZIP", true)
 		return
 	_busy_begin("Importing notes")
-	var folder := await _exporter.import_zip(path, parent, title)
+	var folder: String = await _exporter.import_zip(path, parent, title)
 	busy.finish()
 	if folder == "":
 		notes_manager.show_status_message("Import failed", true)
@@ -17460,7 +17563,7 @@ func _draw_preset_badge(ov: Control) -> void:
 		return
 	var c := get_active_canvas()
 	var ui_dark := not UiIcons.light_ui_mode
-	var col := PresetsPanel.ink_of(pr, ui_dark if hex == "" else c != null and c.dark_mode)
+	var col: Color = PresetsPanel.ink_of(pr, ui_dark if hex == "" else c != null and c.dark_mode)
 	var st: Dictionary = pr.get("settings", {})
 	var s := ov.size
 	var u := s.y / 34.0
@@ -18138,7 +18241,8 @@ func _update_active_preset_from_canvas() -> void:
 			return
 
 
-const StickerPanel := preload("res://sticker_panel.gd")
+static var StickerPanel: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://sticker_panel.gd")
 var _sticker_at: Variant = null       # where the page was held when stickers were asked for
 
 
@@ -18375,8 +18479,10 @@ const EXTRA_TOOLS := {
 var _extra_tool_btns: Dictionary = {}
 
 
-const ToolWindow := preload("res://tool_windows.gd")
-const BrushShelf := preload("res://brush_shelf.gd")
+static var ToolWindow: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://tool_windows.gd")
+static var BrushShelf: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://brush_shelf.gd")
 const PageAids := preload("res://page_aids.gd")
 var _tool_windows := {}
 var _aids_save: Timer
@@ -18436,6 +18542,17 @@ func open_practice() -> void:
 		_practice.visible = false
 		canvas_area.add_child(_practice)
 		_practice.closed.connect(_sync_toolbar)
+		_practice.next_note = func() -> Array:
+			var c_now := get_active_canvas()
+			return notes_manager.most_to_practice(c_now.current_notebook, c_now.current_note) if c_now != null else []
+		_practice.next_asked.connect(func(folder: String, title: String) -> void:
+			_practice.close()
+			var i := _find_open_tab(folder, title)
+			_activate_tab(i if i != -1 else _create_canvas_tab(folder, title, true))
+			notes_manager.mark_note_opened(folder, title)
+			open_practice.call_deferred()
+		)
+		notes_manager._find_practice()
 	_practice.add_theme_stylebox_override("panel", _make_hud_style(12, 10, 8))
 	_practice.ring = Color(_get_active_theme_def().get("accent", Color("3b82f6")), 1.0)
 	_practice.lift = 24.0

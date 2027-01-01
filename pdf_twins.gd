@@ -6,9 +6,11 @@ extends RefCounted
 ## where a dark page is still light or as colorful as before: ink there keeps the color it was written in.
 ## Everything with a look in its arguments takes a while and belongs on a worker thread.
 
-const PdfDark := preload("res://pdf_dark.gd")
+static var PdfDark: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://pdf_dark.gd")
 const PdfLook := preload("res://pdf_look.gd")
 const Jobs := preload("res://jobs.gd")
+const Policy := preload("res://dark_policy.gd")
 const VERSION := 2               # counts up when what is on the disk means something else
 const CELL := 2                  # halvings from a preview to the grid that says where colors stay
 
@@ -36,7 +38,7 @@ static var _times := {}          # path: how often it was closed. What was found
 ## A number for a look. Pictures of another number are out of date.
 static func stamp_of(look: Dictionary) -> int:
 	if _engine < 0:
-		_engine = PdfDark.version()
+		_engine = Policy.version()
 	return maxi(1, hash([VERSION, _engine, look]))
 
 
@@ -71,7 +73,7 @@ static func forget(path: String) -> void:
 				d.erase(k)
 				any = true
 	_lock.unlock()
-	if any:
+	if any and ResourceLoader.has_cached("res://pdf_dark.gd"):
 		Jobs.run(PdfDark.drop.bind(path))
 
 

@@ -27,7 +27,8 @@ const FileBox := preload("res://file_box.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
 const PictureLook := preload("res://picture_look.gd")
-const PageTurn := preload("res://page_turn.gd")
+static var PageTurn: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://page_turn.gd")
 const PdfLook := preload("res://pdf_look.gd")
 const PdfTwins := preload("res://pdf_twins.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
@@ -1794,6 +1795,7 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 
 		var old_key := _note_key(src_clean, title_clean)
 		var new_key := _note_key(dst_clean, final_title)
+		_remember_move(old_key, new_key)
 		if notes_dict.has(old_key):
 			notes_dict[new_key] = notes_dict[old_key]
 			notes_dict.erase(old_key)
@@ -2151,6 +2153,55 @@ func duplicate_note_to(src_folder: String, note_title: String, dst_folder: Strin
 	return final_title
 
 
+# ---- Links between notes
+
+const NoteLinks := preload("res://note_links.gd")
+
+
+# Links keep the name a note had. Where it went is remembered, so that they still lead there.
+func _remember_move(old_key: String, new_key: String) -> void:
+	if not _meta.get("moved") is Dictionary:
+		_meta["moved"] = {}
+	var moved: Dictionary = _meta["moved"]
+	moved.erase(new_key)
+	moved[old_key] = new_key
+	while moved.size() > 2000:
+		moved.erase(moved.keys()[0])
+	_save_meta()
+
+
+## Where the note of a link is now: [folder, title], or empty if it can't be found.
+func find_linked(folder: String, title: String) -> Array:
+	_load_meta()
+	var key := _note_key(folder, title)
+	var moved: Dictionary = _meta["moved"] if _meta.get("moved") is Dictionary else {}
+	for _i in 50:
+		if FileAccess.file_exists(get_note_path(key.get_base_dir(), key.get_file())):
+			return [key.get_base_dir(), key.get_file()]
+		if not moved.has(key):
+			break
+		key = str(moved[key])
+	# Renamed on another device, or its folder was: the only one with this name will be it.
+	var same := get_all_notes().filter(func(n: Dictionary) -> bool: return str(n["title"]) == key.get_file() or str(n["title"]) == title)
+	return [same[0]["folder"], same[0]["title"]] if same.size() == 1 else []
+
+
+var _links: Dictionary = {}              # note path -> the notes it links to, as folder/title
+
+
+## The notes with a link to this one, as folder/title. As far as they were looked at, see _find_practice.
+func linked_from(folder: String, title: String) -> Array:
+	var me := _note_key(folder, title)
+	var out: Array = []
+	for n in get_all_notes():
+		for k: String in _links.get(n["path"], []):
+			var to := find_linked(k.get_base_dir(), k.get_file()) if k != me else [folder, title]
+			if to == [folder, title] and _note_key(n["folder"], n["title"]) != me:
+				out.append(_note_key(n["folder"], n["title"]))
+				break
+	return out
+
+
 func rename_note(nb_name: String, old_title: String, new_title: String) -> String:
 	_load_meta()
 	var clean_folder := sanitize_folder_path(nb_name)
@@ -2181,6 +2232,7 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 			notes_dict.erase(old_key)
 			_save_meta()
 
+		_remember_move(old_key, new_key)
 		_relocate_preview(old_p, new_p)
 		if rewrote_json:
 			_invalidate_note_cache(new_p)
@@ -2336,6 +2388,8 @@ static func _json_header_from_fast_snapshot(snap: Dictionary) -> Dictionary:
 		head["textures"] = snap["textures"]
 	if snap.has("ink_words"):
 		head["ink_words"] = snap["ink_words"]
+	if snap.has("links"):
+		head["_links"] = snap["links"]
 	if snap.has("practice"):
 		head["_practice"] = snap["practice"]   # the keys are sorted, so this one is at the very start
 	return head
@@ -3326,7 +3380,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		if rel_p != "":
 			var gp := ProjectSettings.globalize_path(base_dir + "/" + rel_p)
 			if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
-				var turned := PageTurn.file(gp, int(idata.get("turn", 0)))
+				var turned: String = PageTurn.file(gp, int(idata.get("turn", 0)))
 				gp = turned if turned != "" else gp
 				if not dark.is_empty() and int(idata.get("look", 0)) != NoteImage.Look.KEEP:
 					var pic := PdfTwins.preview(gp, int(idata.get("page", idata.get("pdf_page", 0))), dark["look"], dark["stamp"]) if FileAccess.file_exists(gp) else {}
@@ -4434,15 +4488,27 @@ func _find_practice() -> void:
 		if not seen.has(k):
 			_practice_times.erase(k)
 			_practice.erase(k)
+			_links.erase(k)
 	if todo.is_empty():
 		return
 	_practice_busy = true
 	_preview_task_ids.append(WorkerThreadPool.add_task(func():
 		var found := {}
 		for e: Array in todo:
-			found[e[0]] = [e[1], _practice_in(e[0])]
+			found[e[0]] = [e[1]] + _head_of(e[0])
 		_on_practice_found.call_deferred(found)
 	))
+
+
+## Another note than this one with something to practice today, the one with the most: [folder, title, how many]
+func most_to_practice(folder: String, title: String) -> Array:
+	var best: Array = []
+	for n in get_all_notes():
+		if _practice.has(n["path"]) and not (n["folder"] == folder and n["title"] == title):
+			var due := Practice.count_due(_practice[n["path"]])
+			if due > 0 and (best.is_empty() or due > int(best[2])):
+				best = [n["folder"], n["title"], due]
+	return best
 
 
 func _on_practice_found(found: Dictionary) -> void:
@@ -4450,6 +4516,7 @@ func _on_practice_found(found: Dictionary) -> void:
 	var changed := false
 	for k: String in found:
 		_practice_times[k] = found[k][0]
+		_links[k] = (found[k][2] as Array).map(func(u: Variant) -> String: return "/".join(NoteLinks.parts(str(u)).slice(0, 2)))
 		if found[k][1] != _practice.get(k, []):
 			changed = true
 			if found[k][1].is_empty():
@@ -4462,19 +4529,25 @@ func _on_practice_found(found: Dictionary) -> void:
 			_rebuild_notes_grid()
 
 
-# What a note says about practising. That is the first thing in its file, so the rest need not be read.
-static func _practice_in(path: String) -> Array:
+# What a note says about practising and where its links lead: [days, addresses]. Both are the first thing in its file,
+# so the rest need not be read.
+static func _head_of(path: String) -> Array:
 	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
-		return []
-	var start := f.get_buffer(64).get_string_from_ascii()
-	var at := start.find("\"_practice\":[")
-	if at < 0:
-		return []
+		return [[], []]
+	var start := f.get_buffer(32).get_string_from_ascii()
+	if not "\"_practice\":[" in start and not "\"_links\":[" in start:
+		return [[], []]
 	f.seek(0)
-	var t := f.get_buffer(200000).get_string_from_ascii()
-	var end := t.find("]", at)
-	var d: Variant = JSON.parse_string(t.substr(at + 12, end - at - 11)) if end > 0 else null
+	var t := f.get_buffer(300000).get_string_from_ascii()
+	return [_list_in(t, "_practice"), _list_in(t, "_links")]
+
+
+static func _list_in(t: String, key: String) -> Array:
+	var sign := "\"%s\":[" % key
+	var at := t.find(sign)
+	var end := t.find("]", at) if at >= 0 else -1
+	var d: Variant = JSON.parse_string(t.substr(at + sign.length() - 1, end - at - sign.length() + 2)) if end > 0 else null
 	return d if d is Array else []
 
 
@@ -4658,7 +4731,10 @@ func _prompt_named_note() -> void:
 func _open_note_context_menu(folder: String, title: String, anchor: Rect2) -> void:
 	var items := [["open", "book_open", "Open"], ["beside", "split_v", "Open Beside"], ["pin", "pin", "Unpin" if is_note_pinned(folder, title) else "Pin"], [],
 		["rename", "pen", "Rename"], ["move", "folder", "Move"], ["copy", "copy", "Copy"], ["dup", "drag_duplicate", "Duplicate"],
-		["export", "export_pdf", "Export"], ["versions", "history", "Older Versions"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
+		["export", "export_pdf", "Export"], ["versions", "history", "Older Versions"], ["link", "link", "Copy Link"], ["select", "check", "Select"], [], ["!del", "trash", "Delete"]]
+	var from := linked_from(folder, title)
+	if not from.is_empty():
+		items.insert(items.size() - 3, ["from", "arrow_left", "Linked From %d Note%s" % [from.size(), "" if from.size() == 1 else "s"]])
 	_sheet(anchor, items, _on_note_action.bind(folder, title), title)
 
 
@@ -4742,6 +4818,14 @@ func _on_note_action(id: String, f: String, t: String) -> void:
 			export_requested.emit([], [_note_key(f, t)])
 		"beside":
 			beside_requested.emit(f, t)
+		"link":
+			InkCanvas.selection_clipboard.clear()
+			DisplayServer.clipboard_set(NoteLinks.as_text(f, t))
+		"from":
+			var items: Array = []
+			for k: String in linked_from(f, t):
+				items.append([k, "file_text", k.get_file()])
+			_sheet(Rect2(get_global_mouse_position(), Vector2.ZERO), items, func(k: String) -> void: _open_note(k.get_base_dir(), k.get_file()), "Linked From")
 		"versions":
 			versions_requested.emit(f, t)
 		"open":

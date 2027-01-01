@@ -11,6 +11,7 @@ const BREAKS := [1, 3, 7, 16, 35, 90, 180]
 const NEAR := 1.3                        # tape on lines closer than this many heights belongs to one answer
 
 signal closed
+signal next_asked(folder: String, title: String)
 
 static var mixed := false
 
@@ -22,6 +23,8 @@ var _show_it: Button
 var _again: Button
 var _knew: Button
 var _once_more: Button
+var _onward: Button
+var next_note := Callable()               # () -> [folder, title, how many] of another note with something due, or empty
 var _mix: Button
 var _ring: Control
 var _todo: Array = []                    # the answers still to come, each a list of tapes
@@ -147,6 +150,11 @@ func _init() -> void:
 	_show_it = _button("eye", "Show Answer", "Or tap the tape (Space)", reveal)
 	_knew = _button("check", "Knew It", "(2 or Space)", grade.bind(true))
 	_once_more = _button("rotate_cw", "Practice All", "Also what is not due yet", func(): _begin(true))
+	_onward = _button("chevron_right", "Next Note", "", func() -> void:
+		var n: Array = next_note.call()
+		if not n.is_empty():
+			next_asked.emit(n[0], n[1])
+	)
 	_mix = _button("swap", "", "Mixed order", func():
 		mixed = _mix.button_pressed
 		if not _now.is_empty():
@@ -327,6 +335,10 @@ func _tell() -> void:
 	_mix.visible = asking
 	_count.visible = asking
 	_say.visible = not asking
+	var n: Array = next_note.call() if not asking and next_note.is_valid() else []
+	_onward.visible = not n.is_empty()
+	if _onward.visible:
+		_onward.text = "Next: %s (%d)" % [str(n[1]).left(24), n[2]]
 	_once_more.visible = not asking and _alive() and not _tapes().is_empty()
 	if asking:
 		_count.text = "%d left" % (_todo.size() + 1)

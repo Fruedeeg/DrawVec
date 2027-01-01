@@ -30,7 +30,7 @@ const LONGEST := 12000         # a page that takes this many milliseconds won't 
 const LARGEST := 12_000_000   # points of a picture. Larger ones get smaller
 const MAP := 420              # how many cells the longer side of a page has on the map
 const FILES := 6
-const VERSION := 11           # counts up when twins turn out in another way. See version()
+const VERSION := Policy.WRITER     # raise it there when twins turn out in another way
 const ROOM := 300 << 20       # this much of them is kept for the next time
 
 const PDF_FIRST := "%PDF-1.7\n%\u00e2\u00e3\u00cf\u00d3\n"
@@ -289,7 +289,7 @@ class Shape:
 
 ## Changes whenever dark pages may look different than before, for those who keep pictures of them.
 static func version() -> int:
-	return VERSION * 1000 + int((Policy as GDScript).get_script_constant_map().get("VERSION", 0))
+	return Policy.version()
 
 
 ## The dark twin of a page: {"file": path, "page": number in it, "rest": Rect2s (0 to 1) that still have to be turned}.

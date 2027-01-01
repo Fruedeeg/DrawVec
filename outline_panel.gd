@@ -1266,6 +1266,7 @@ func _open_row_menu(i: int, anchor: Rect2) -> void:
 	if str(e.get("thumb_b64", "")) != "":
 		items.append(["thumb", "text" if bool(e.get("show_thumb", true)) else "pen", "Show Text" if bool(e.get("show_thumb", true)) else "Show Handwriting"])
 	items.append(["dup", "drag_duplicate", "Duplicate"])
+	items.append(["link", "link", "Copy Link"])
 	items.append([])
 	items.append(["!del", "trash", "Delete"])
 	var s := PopupSheet.open(get_parent_control(), anchor, pal, items, InkCanvas.CUSTOM_OUTLINE_COLORS, r["color"])
@@ -1300,6 +1301,9 @@ func _on_row_action(id: String, i: int) -> void:
 			canvas.toggle_custom_outline_thumb(i)
 		"dup":
 			canvas.duplicate_custom_outline_entry(i)
+		"link":
+			InkCanvas.selection_clipboard.clear()
+			DisplayServer.clipboard_set(preload("res://note_links.gd").as_text(canvas.current_notebook, canvas.current_note, float(_rows[i]["e"].get("top_y", 0.0)), str(_rows[i]["title"])))
 		"del":
 			var next: Array[Dictionary] = []
 			next.assign(canvas.custom_outline.slice(0, i) + canvas.custom_outline.slice(i + n))

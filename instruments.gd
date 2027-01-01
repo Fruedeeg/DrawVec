@@ -39,10 +39,10 @@ func any() -> bool:
 
 
 ## Puts what has no place yet, or can't be seen, into view.
-func place(again := false) -> void:
+func place(again := false, also := "") -> void:
 	var n := 0
 	for k: String in LYING:
-		if not on(k):
+		if not on(k) and k != also:
 			continue
 		if again or not at.has(k):
 			at[k] = c.to_world(c.view_px * Vector2(0.5, 0.62 if k == "ruler" else 0.52) + Vector2(18, 18) * n)
@@ -350,6 +350,8 @@ func _label_at(k: String) -> Vector2:
 
 ## The whole circle, ellipse or curve at once.
 func whole(k: String) -> PackedVector2Array:
+	if not at.has(k):
+		place(false, k)                  # its window is open, but it does not lie on this page
 	if k == "compass":
 		var out := PackedVector2Array()
 		var n := clampi(int(radius * c.zoom * 0.6), 48, 240)

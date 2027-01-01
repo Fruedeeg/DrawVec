@@ -317,6 +317,19 @@ static func find(known: Array, what: String) -> Array:
 	return out
 
 
+## What is written inside a part of the page, as one line
+static func words_in(known: Array, area: Rect2) -> String:
+	var out := PackedStringArray()
+	for b: Dictionary in known:
+		var words := (b["text"] as String).split(" ", false)
+		var at: Array = b["at"]
+		for i in mini(words.size(), at.size() / 4):
+			var r := Rect2(float(b["x"]) + float(at[i * 4]), float(b["y"]) + float(at[i * 4 + 1]), float(at[i * 4 + 2]), float(at[i * 4 + 3]))
+			if area.has_point(r.get_center()):
+				out.append(words[i])
+	return " ".join(out)
+
+
 # ---------------------------------------------------------------- Notes nobody opens
 
 const DONE := FOLDER + "/done.json"

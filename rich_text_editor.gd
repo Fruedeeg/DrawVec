@@ -34,7 +34,8 @@ var _touch_word_anchor := Vector2i.ZERO
 var _drag_handle_mode: int = 0   # 0: none, 1: start handle, 2: end handle
 
 const Markdown := preload("res://markdown.gd")
-const Latex := preload("res://latex.gd")
+static var Latex: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://latex.gd")
 const Tuning := preload("res://tuning.gd")
 
 ## Shows the Markdown itself instead of what it looks like
@@ -345,7 +346,7 @@ func paste_text(plain := false) -> void:
 	if not plain and not inside and not as_source:
 		if _copied.get("text", "") == clip:
 			runs = _copied["runs"].duplicate(true)
-		elif Tuning.md_paste > 0.5:
+		elif Tuning.md_paste > 0.5 or NoteLinks.has_some(clip):
 			var got := Markdown.parse(clip.strip_edges(false, true) if "\n" in clip else clip, _base_style())
 			if got["styled"]:
 				runs = got["runs"]
@@ -521,8 +522,40 @@ func link_here() -> String:
 	return ""
 
 
+signal wants_note                        # [[ was typed
+signal note_link(url: String)
+
+const NoteLinks := preload("res://note_links.gd")
+
+
+## Puts a link in the place of the [[ that was just typed.
+func put_note_link(folder: String, title: String) -> void:
+	if target == null:
+		return
+	var to := sel_caret
+	var from := to
+	if to >= 2 and target.text.substr(to - 2, 2) == "[[":
+		from = to - 2
+	_remember()
+	target.fine = true
+	var st := typing_style.duplicate()
+	for k: String in Markdown.EXTRAS:
+		if k != "in" and k != "qt":
+			st.erase(k)
+	var r := st.duplicate()
+	r["text"] = title
+	r["link"] = NoteLinks.address(folder, title)
+	r["underline"] = true
+	_put_runs(from, to, [r])
+	typing_style = st
+	_changed_now()
+
+
 # Typed Markdown takes effect as soon as it is complete. Backspace brings back what was typed.
 func _live(ch: String) -> void:
+	if ch == "[" and not as_source and not typing_style.has("raw") and not typing_style.has("cb") and sel_caret >= 2 and target.text.substr(sel_caret - 2, 2) == "[[":
+		wants_note.emit()
+		return
 	if Tuning.md_type < 0.5 or as_source or not ch in " $*_~`" or typing_style.has("raw") or typing_style.has("cb"):
 		return
 	var line := target.line_around(sel_caret)
@@ -1108,7 +1141,11 @@ func _input(event: InputEvent) -> void:
 func _open_link_at(idx: int) -> bool:
 	if not target.fine or idx >= target.text.length() or not target._run_at(idx).has("link"):
 		return false
-	open_link(str(target._run_at(idx)["link"]))
+	var url := str(target._run_at(idx)["link"])
+	if NoteLinks.is_one(url):
+		note_link.emit(url)
+	else:
+		open_link(url)
 	return true
 
 
@@ -1570,8 +1607,8 @@ func _draw_preview(xform: Transform2D, dpi: float) -> void:
 	src = src.trim_prefix("$$" if disp else "$").trim_suffix("$$" if disp else "$").strip_edges()
 	if src == "":
 		return
-	var b := Latex.box(src, disp)
-	var em := maxf(target.font_size * view_zoom, 15.0) * Latex.LARGER
+	var b: RefCounted = Latex.box(src, disp)
+	var em: float = maxf(target.font_size * view_zoom, 15.0) * Latex.LARGER
 	var line: Dictionary = target.layout_lines[target.get_line_index_for_char(spot.y)]
 	var at := xform * Vector2(target.get_char_x_in_line(line, clampi(spot.x, int(line["char_start"]), int(line["char_end"]))), float(line["y"]) + float(line["height"]))
 	var gap := Vector2(10.0, 8.0)

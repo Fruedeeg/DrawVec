@@ -9,7 +9,8 @@ extends RefCounted
 ##   gap              height of an empty line between paragraphs
 ##   raw              the source of a formula or table that is being edited
 
-const Latex := preload("res://latex.gd")
+static var Latex: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://latex.gd")
 
 const EXTRAS := ["obj", "src", "disp", "in", "qt", "cb", "hd", "code", "link", "gap", "raw"]
 ## What belongs to a whole paragraph

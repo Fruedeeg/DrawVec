@@ -16,7 +16,8 @@ const Papers := preload("res://papers.gd")
 const PageMargins := preload("res://page_margins.gd")
 const TextPick := preload("res://text_pick.gd")
 const Sure := preload("res://sure.gd")
-const CropView := preload("res://crop_view.gd")
+static var CropView: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://crop_view.gd")
 const PictureLook := preload("res://picture_look.gd")
 const KeptMask := preload("res://kept_mask.gd")
 const DarkPages := preload("res://dark_pages.gd")
@@ -224,11 +225,19 @@ var left_handed := false                  # menus open away from the writing han
 @export var pdf_dual_page := false
 @export var pdf_cover_alone := false
 const PdfLinks := preload("res://pdf_links.gd")
-const PageOrder := preload("res://page_order.gd")
+const NoteLinks := preload("res://note_links.gd")
+static var PageOrder: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get:
+		if PageOrder == null:
+			PageOrder = load("res://page_order.gd")
+		return PageOrder
 const PdfLook := preload("res://pdf_look.gd")
-const PdfParts := preload("res://pdf_parts.gd")
+static var PdfParts: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://pdf_parts.gd")
 const PdfTwins := preload("res://pdf_twins.gd")
 signal link_followed(was: Vector2, z: float)   # the view before, to go back to
+signal note_link_followed(url: String, beside: bool)
+signal note_wanted                       # [[ was typed in a text
 const Snapper := preload("res://snapper.gd")
 var snapper := Snapper.new()
 var _drag_no := 0                        # counts drags, so that what to snap to is gathered once for each
@@ -5308,7 +5317,7 @@ static func _page_texture(path: String, page: int, img: Image, scale: float, sma
 	if img == null or img.is_empty():
 		return null
 	var whole := img.get_size()
-	var over := PdfParts.layers(path, page, img, func(f: String, p: int, r: Rect2i) -> Image:
+	var over: Dictionary = PdfParts.layers(path, page, img, func(f: String, p: int, r: Rect2i) -> Image:
 		var part := IOSBridge.pdf_render_part(f, p, whole, r) if IOSBridge.is_available() else null
 		return part if part != null else PDFImporter.render_page(f, p, scale)
 	)
@@ -5375,7 +5384,7 @@ func _send_light_tile(tcand: NoteImage, treq: Dictionary) -> void:
 			if t_img != null and not t_img.is_empty():
 				var whole := Vector2i((t_base_sz * t_scale).round()).max(Vector2i.ONE)
 				var corner := Vector2i(((tile_res["uv_rect"] as Rect2).position * Vector2(whole)).round())
-				var over := PdfParts.layers(t_gp, t_page_i, t_img, func(f: String, p: int, r: Rect2i) -> Image:
+				var over: Dictionary = PdfParts.layers(t_gp, t_page_i, t_img, func(f: String, p: int, r: Rect2i) -> Image:
 					if IOSBridge.is_available():
 						return IOSBridge.pdf_render_part(f, p, whole, Rect2i(corner + r.position, r.size))
 					return PDFImporter.render_page_region(f, p, t_scale, t_base_sz, t_uv).get("img")
@@ -6350,6 +6359,7 @@ func _load_custom_outline(raw: Variant) -> void:
 		if r_var is Array and (r_var as Array).size() == 4:
 			entry["rect"] = [float(r_var[0]), float(r_var[1]), float(r_var[2]), float(r_var[3])]
 		custom_outline.append(entry)
+	_name_outline_from_ink()
 
 
 func has_outline_addable_selection() -> bool:
@@ -6541,6 +6551,7 @@ func add_selection_to_custom_outline(depth: int = 0, color_hex: String = "") -> 
 	mark_content_dirty()
 	_last_reported_custom_outline_idx = -1
 	pdf_view_changed.emit()
+	_read_outline_entry(entry, selected_strokes)
 	return ins_idx
 
 
@@ -6672,6 +6683,9 @@ func toggle_custom_outline_thumb(idx: int) -> void:
 	if str(custom_outline[idx].get("thumb_b64", "")).is_empty():
 		return
 	custom_outline[idx]["show_thumb"] = not bool(custom_outline[idx].get("show_thumb", true))
+	if not custom_outline[idx]["show_thumb"]:
+		var area := _outline_area(custom_outline[idx])
+		_read_outline_entry(custom_outline[idx], strokes.filter(func(s: Stroke) -> bool: return area.has_point(s.bounds.get_center())))
 	_custom_outline_ver += 1
 	mark_content_dirty()
 	pdf_view_changed.emit()
@@ -8291,6 +8305,7 @@ var _ink_turn := 0
 func _take_ink_words(path: String, saved: Variant) -> void:
 	var aside: Variant = Handwriting.set_aside(path)
 	ink_words = aside if aside is Array else Handwriting.tidy(saved)
+	_name_outline_from_ink.call_deferred()
 	_ink_read = []
 	_ink_turn += 1
 
@@ -8342,6 +8357,7 @@ func _on_ink_read(turn: int, got: Variant) -> void:
 	if turn != _ink_turn or got == null or _is_disposed or notes_manager == null:
 		return
 	ink_words = got
+	_name_outline_from_ink()
 	var path := notes_manager.get_note_path(current_notebook, current_note)
 	# Opening a note must not make it a changed one. What was read waits beside it until it is saved for another reason.
 	if not _is_content_dirty() and FileAccess.file_exists(path):
@@ -8369,6 +8385,67 @@ func handwriting_to_text() -> void:
 			var c: Variant = me.get_ref()
 			if c != null and not c._is_disposed and turn[0] == c._ink_state():
 				c._put_text_for_ink(got)
+		).call_deferred()
+	)
+
+
+# ---- Handwriting in the outline is shown as it is. Its text is what was read, for "Show Text" and for finding it there.
+
+static func _is_unread_entry(e: Dictionary) -> bool:
+	var t := str(e.get("title", ""))
+	return str(e.get("thumb_b64", "")) != "" and (t == "Note" or t.begins_with("Note ") and t.substr(5).is_valid_int())
+
+
+static func _outline_area(e: Dictionary) -> Rect2:
+	var r: Variant = e.get("rect")
+	return Rect2(float(r[0]), float(r[1]), float(r[2]), float(r[3])).grow(2.0) if r is Array and (r as Array).size() == 4 else Rect2()
+
+
+func _name_outline_entry(thumb: String, text: String) -> bool:
+	var t := text.strip_edges()
+	if t.length() > 80:
+		t = t.left(77) + "..."
+	var any := false
+	if t != "":
+		for e: Dictionary in custom_outline:
+			if str(e.get("thumb_b64", "")) == thumb and _is_unread_entry(e):
+				e["title"] = t
+				any = true
+	if any:
+		_custom_outline_ver += 1
+		pdf_view_changed.emit()
+	return any
+
+
+## Gives handwriting in the outline the text that is known by now. Nothing the user did, so the note does not count as changed.
+func _name_outline_from_ink() -> void:
+	for e: Dictionary in custom_outline.duplicate():
+		if _is_unread_entry(e):
+			_name_outline_entry(str(e["thumb_b64"]), Handwriting.words_in(ink_words, _outline_area(e)))
+
+
+# Reads it at once, without waiting for a pause.
+func _read_outline_entry(e: Dictionary, list: Array) -> void:
+	if not _is_unread_entry(e):
+		return
+	var thumb := str(e["thumb_b64"])
+	if _name_outline_entry(thumb, Handwriting.words_in(ink_words, _outline_area(e))) or not Handwriting.can():
+		return
+	var parts := Handwriting.blocks(Handwriting.ink_of(list))
+	parts.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["y"] < b["y"])
+	var me: WeakRef = weakref(self)
+	Jobs.run(func() -> void:
+		var words := PackedStringArray()
+		for b: Dictionary in parts:
+			var lines: Variant = Handwriting.read(b)
+			if lines is Array:
+				for l: Array in lines:
+					for w: Array in l:
+						words.append(w[0])
+		(func() -> void:
+			var c: Variant = me.get_ref()
+			if c != null and not c._is_disposed and c._name_outline_entry(thumb, " ".join(words)):
+				c.mark_content_dirty()
 		).call_deferred()
 	)
 
@@ -8591,6 +8668,14 @@ func _snapshot_from_items(items_out: Array) -> Dictionary:
 		out["practice"] = practice           # for the notes browser
 	if not ink_words.is_empty():
 		out["ink_words"] = ink_words
+	var links := {}
+	for t: NoteText in texts:
+		if t.fine:
+			for r: Dictionary in t.runs:
+				if r.has("link") and NoteLinks.is_one(str(r["link"])):
+					links[str(r["link"]).get_slice("#", 0)] = true
+	if not links.is_empty():
+		out["links"] = links.keys()
 	return out
 
 
@@ -11185,6 +11270,8 @@ func _handle_touch_tap(screen_p: Vector2) -> void:
 	if aids.flip_tape(to_world(screen_p)):
 		return
 
+	if not _has_selection() and not texts.is_empty() and NoteLinks.tap(self, screen_p):
+		return
 	if current_tool == Tool.TEXT:
 		var wp := to_world(screen_p)
 		var existing := _find_text_at(wp)
@@ -11215,6 +11302,8 @@ func _on_button(e: InputEventMouseButton) -> void:
 				if not space_down and not _is_editing_text() and _lend_selection(e.position):
 					return
 				if e.is_command_or_control_pressed() and not _cached_pdf_pages.is_empty() and PdfLinks.tap(self, e.position):
+					return
+				if e.is_command_or_control_pressed() and not _is_editing_text() and NoteLinks.tap(self, e.position):
 					return
 				if _is_editing_text():
 					_commit_text_edit()
@@ -18608,7 +18697,7 @@ func paste_clipboard_image(override_world_center: Variant = null) -> void:
 	elif not clip_text.is_empty():
 		var world_pos := dst_world
 		var txt_item := NoteText.create(world_pos, clip_text, text_size, _safe_color(color_index), 0.0)
-		var got := NoteText.Markdown.parse(clip_text, NoteText.make_style(text_size, txt_item.color)) if Tuning.md_paste > 0.5 else {}
+		var got := NoteText.Markdown.parse(clip_text, NoteText.make_style(text_size, txt_item.color)) if Tuning.md_paste > 0.5 or NoteLinks.has_some(clip_text) else {}
 		if got.get("styled", false):
 			txt_item.fine = true
 			txt_item.set_runs(got["runs"])
@@ -24627,6 +24716,11 @@ func _setup_gui() -> void:
 	text_editor.content_changed.connect(_on_text_editor_changed)
 	text_editor.selection_changed.connect(_on_text_editor_selection_changed)
 	text_editor.commit_requested.connect(_commit_text_edit)
+	text_editor.wants_note.connect(note_wanted.emit)
+	text_editor.note_link.connect(func(url: String) -> void:
+		_commit_text_edit()
+		note_link_followed.emit(url, false)
+	)
 	_sync_text_editor_theme()
 	_turner.add_child(text_editor)
 
@@ -24866,7 +24960,12 @@ func _setup_gui() -> void:
 	btn_tf_link.visible = false
 	btn_tf_link.pressed.connect(func():
 		if _is_editing_text():
-			RichNoteTextEditor.open_link(text_editor.link_here())
+			var url := text_editor.link_here()
+			if NoteLinks.is_one(url):
+				_commit_text_edit()
+				note_link_followed.emit(url, false)
+			else:
+				RichNoteTextEditor.open_link(url)
 	)
 	tf_vbox.add_child(btn_tf_link)
 

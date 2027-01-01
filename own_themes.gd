@@ -4,7 +4,8 @@ extends RefCounted
 ## is missing on another device does no harm.
 
 const Tuning := preload("res://tuning.gd")
-const SettingsPages := preload("res://settings_pages.gd")
+static var SettingsPages: GDScript:          # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://settings_pages.gd")
 const PATH := "user://own_themes.json"
 ## What belongs to a theme besides the values under Interface: key -> usual value.
 const EXTRAS := {"icon_set": "lucide", "ui_font": "default", "thin_outlines": true, "theme_decorations": true, "theme_picture": true, "theme_tabs": true,

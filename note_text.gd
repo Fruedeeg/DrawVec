@@ -2,7 +2,8 @@ class_name NoteText
 extends RefCounted
 
 const Markdown := preload("res://markdown.gd")
-const Latex := preload("res://latex.gd")
+static var Latex: GDScript:              # read when it is needed, see LATER in note_workspace.gd
+	get: return load("res://latex.gd")
 
 const MEASURE_FONT_SIZE := 64
 const LINK_COLOR := Color(0.08, 0.36, 0.78)
@@ -1159,8 +1160,8 @@ func _object(r: Dictionary, room: float) -> Dictionary:
 	var em := float(r["size"])
 	match str(r["obj"]):
 		"math":
-			var b := Latex.box(str(r["src"]), bool(r.get("disp", false)))
-			var k := em * Latex.LARGER
+			var b: RefCounted = Latex.box(str(r["src"]), bool(r.get("disp", false)))
+			var k: float = em * Latex.LARGER
 			if b.w * k > room:
 				k = room / b.w
 			p["box"] = b

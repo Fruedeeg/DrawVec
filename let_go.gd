@@ -21,11 +21,19 @@ const WHAT := {
 }
 
 
+## Some scripts are only read when they are needed. Not for cleaning up after them.
+static func was_read(file: String) -> bool:
+	return ResourceLoader.has_cached("res://%s.gd" % file)
+
+
 static func all() -> void:
-	load("res://settings_pages.gd").finish()
+	if was_read("settings_pages"):
+		load("res://settings_pages.gd").finish()
 	load("res://ink_sheet.gd").finish()
 	for file: String in WHAT:
-		var script: Script = load("res://%s.gd" % file)       # all of them are loaded since the start
+		if not was_read(file):
+			continue
+		var script: Script = load("res://%s.gd" % file)
 		for key: String in WHAT[file]:
 			var was: Variant = script.get(key)
 			if was is Dictionary:

@@ -3,6 +3,13 @@ extends RefCounted
 ## How to call it: INTERFACE.md. The same in Python for tries: dark_policy.py
 
 const VERSION := 8       # counts up when colors change
+const WRITER := 11       # counts up when the twins written by pdf_dark.gd turn out in another way
+
+
+## Of everything that decides how a dark page looks. Here, because asking should not need all of pdf_dark.gd.
+static func version() -> int:
+	return WRITER * 1000 + VERSION
+
 
 const TEXT := 0
 const LINE := 1
