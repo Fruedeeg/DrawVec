@@ -284,6 +284,8 @@ func _two(o: String, a: float, b: float) -> float:
 			var r := 1.0
 			for k in int(minf(b, a - b)):
 				r = r * (a - k) / (k + 1)
+				if is_inf(r):
+					break
 			return roundf(r) if r < 1e15 else r
 		"gcd", "lcm":
 			var x := absi(int(a))

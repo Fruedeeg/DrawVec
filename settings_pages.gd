@@ -1130,7 +1130,7 @@ func _writing(p: VBoxContainer) -> void:
 	for n: Array in [["Three", 3], ["Four", 4], ["Five", 5]]:
 		for way: Array in [["Sideways", "h"], ["Up and Down", "v"]]:
 			var dk := "gesture_drag%d_%s" % [n[1], way[1]]
-			var dr := choice(g, "%s Fingers %s" % [n[0], way[0]], _c().fingers.DRAGS, func() -> String: return str(_v(dk, _c().fingers.KEYS[dk])), func(v: String): put(dk, v))
+			var dr := choice(g, "%s Fingers %s" % [n[0], way[0]], preload("res://finger_drag.gd").DRAGS, func() -> String: return str(_v(dk, preload("res://finger_drag.gd").KEYS[dk])), func(v: String): put(dk, v))
 			dr.set_meta("search", "gesture drag swipe fingers size tool %s" % way[0])
 	own(g, "Drag Speed", "gesture_drag_gain", 1.0, 0.3, 3.0, 0.1, func(v: float) -> String: return "%.1fx" % v)
 	if OS.get_name() == "iOS":
@@ -1370,6 +1370,8 @@ func _pdf(p: VBoxContainer) -> void:
 
 func _set_margin(what: String, v: Variant) -> void:
 	var c := _c()
+	if c == null:
+		return
 	c.margins.set(what, v)
 	if what in ["left", "right", "bottom"]:
 		ws.workspace_settings["pdf_margin_" + what] = v

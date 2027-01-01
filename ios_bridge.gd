@@ -291,7 +291,7 @@ static func pdf_page_sizes(global_path: String) -> PackedVector2Array:
 	var res := _rpc_call({"cmd": "pdf_page_sizes", "path": gp}, 10000)
 	if not bool(res.get("ok", false)):
 		return out
-	var flat: Array = res.get("sizes", [])
+	var flat: Array = res["sizes"] if res.get("sizes") is Array else []
 	var cnt := flat.size() / 2
 	out.resize(cnt)
 	for i in range(cnt):
@@ -320,6 +320,9 @@ static func pdf_render_part(global_path: String, page_index: int, whole: Vector2
 # been kept after all: then it is closed once more.
 static var _closed := {}         # path: how often it was closed
 static var no_parts := false     # the native part is too old to draw parts of pages
+
+
+static var _late: Array[String] = []    # pictures of pages that were not done in time
 
 
 static func _times_closed(path: String) -> int:
@@ -369,6 +372,18 @@ static func pdf_render_page(global_path: String, page_index: int, scale: float, 
 			img = Image.load_from_file(out_path)
 	if FileAccess.file_exists(out_path):
 		DirAccess.remove_absolute(out_path)
+	if res.is_empty():
+		# No answer in time, but the picture may still get written. Nobody else would remove it.
+		_tmp_mutex.lock()
+		_late.append(out_path)
+		_tmp_mutex.unlock()
+	elif not _late.is_empty():
+		_tmp_mutex.lock()
+		for i in range(_late.size() - 1, -1, -1):
+			if FileAccess.file_exists(_late[i]):
+				DirAccess.remove_absolute(_late[i])
+				_late.remove_at(i)
+		_tmp_mutex.unlock()
 	return img
 
 
@@ -587,24 +602,21 @@ static func _rpc_call_once(req: Dictionary, timeout_ms: int = 3000, port_overrid
 	var got_newline := false
 	while Time.get_ticks_msec() < deadline:
 		tcp.poll()
-		var avail := tcp.get_available_bytes()
+		var avail := tcp.get_available_bytes() if tcp.get_status() == StreamPeerTCP.STATUS_CONNECTED else 0
 		if avail > 0:
 			var chunk: Array = tcp.get_partial_data(avail)
 			if chunk.size() >= 2 and int(chunk[0]) == OK:
 				var bytes: PackedByteArray = chunk[1]
 				resp_bytes.append_array(bytes)
-				for b in bytes:
-					if b == 10:
-						got_newline = true
-						break
-				if got_newline:
+				if bytes.has(10):
+					got_newline = true
 					break
 		elif tcp.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 			break
 		OS.delay_msec(1)
 	tcp.disconnect_from_host()
 
-	if resp_bytes.is_empty():
+	if resp_bytes.is_empty() or not got_newline:
 		return {}
 	var txt := resp_bytes.get_string_from_utf8().strip_edges()
 	if txt.is_empty():

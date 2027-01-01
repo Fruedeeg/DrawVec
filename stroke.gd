@@ -972,6 +972,7 @@ func add_point(p: Vector2, w: float) -> void:
 
 
 func translate(delta: Vector2) -> void:
+	_runs_of = -1
 	if is_rich():
 		look_m = Transform2D(0.0, delta) * look_m
 	var by := Transform2D(0.0, delta)
@@ -1000,6 +1001,7 @@ func translate(delta: Vector2) -> void:
 
 
 func scale_around(pivot: Vector2, factor: Vector2) -> void:
+	_runs_of = -1
 	if look.has("near"):
 		var m := look_m.affine_inverse() * Transform2D(Vector2(factor.x, 0.0), Vector2(0.0, factor.y), pivot - pivot * factor) * look_m
 		look = look.duplicate()
@@ -1953,6 +1955,7 @@ func _rebuild_mesh() -> void:
 
 
 func _recalculate_bounds() -> void:
+	_runs_of = -1
 	if points.is_empty():
 		bounds = Rect2()
 		return

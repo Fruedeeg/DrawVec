@@ -438,6 +438,11 @@ var _bg_hl_had_content := false
 
 var _img_state: Dictionary = {"mutex": Mutex.new(), "gen": 0, "results": [], "active": 0}
 var _img_load_queue: Array[Dictionary] = []
+var _img_asked := {}                     # pictures that are in the queue or on their way
+var _pictures_msec := 0
+# This much of the pictures of a note stays in memory. iPads and phones close an app that takes too much.
+const PICTURES_KEPT := 320 << 20
+const SMALL_PAGES := 60                  # and so many small pictures of PDF pages
 var _img_task_ids: Array[int] = []
 const MAX_IMG_WORKERS := 2
 static var _detached_asset_tids: Array[int] = []
@@ -4081,7 +4086,11 @@ func nudge_selection(d: Vector2) -> void:
 	_end_selection_live_proxy()
 	_detach_selected_strokes_for_edit()
 	var now := Time.get_ticks_msec()
-	var join: bool = now - _nudge_msec < 800 and not undo_stack.is_empty() and undo_stack[-1].get("nudge", false)
+	var who: Array = []
+	who.append_array(selected_strokes)
+	who.append_array(selected_images)
+	who.append_array(selected_texts)
+	var join: bool = now - _nudge_msec < 800 and not undo_stack.is_empty() and undo_stack[-1].get("nudge", []) == who
 	if join:
 		_restore_orig_from_undo(undo_stack.pop_back())
 	else:
@@ -4089,7 +4098,7 @@ func nudge_selection(d: Vector2) -> void:
 	selection_move_offset = d
 	_apply_selection_move_offset()
 	_record_transform_undo()
-	undo_stack[-1]["nudge"] = true
+	undo_stack[-1]["nudge"] = who
 	_nudge_msec = now
 	selection_orig_strokes_data.clear()
 	selection_orig_images_data.clear()
@@ -5145,7 +5154,7 @@ func forget_page_jobs() -> void:
 	_forget_dark_jobs()
 
 
-func _cancel_async_asset_tasks(wait_all: bool = false) -> void:
+func _cancel_async_asset_tasks(wait_all: bool = false, pictures := true) -> void:
 	var p_mtx: Mutex = _pdf_state["mutex"]
 	p_mtx.lock()
 	_pdf_state["gen"] = int(_pdf_state["gen"]) + 1
@@ -5159,12 +5168,14 @@ func _cancel_async_asset_tasks(wait_all: bool = false) -> void:
 	_forget_dark_jobs()
 
 	var i_mtx: Mutex = _img_state["mutex"]
-	i_mtx.lock()
-	_img_state["gen"] = int(_img_state["gen"]) + 1
-	if wait_all:
-		(_img_state["results"] as Array).clear()
-	i_mtx.unlock()
-	_img_load_queue.clear()
+	if pictures:
+		i_mtx.lock()
+		_img_state["gen"] = int(_img_state["gen"]) + 1
+		if wait_all:
+			(_img_state["results"] as Array).clear()
+		i_mtx.unlock()
+		_img_load_queue.clear()
+		_img_asked.clear()
 
 	if wait_all:
 		for tid in _pdf_task_ids:
@@ -5744,6 +5755,8 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 	var total_bytes := 0
 	var far := _dark_far if dark_mode else keep_rect
 	var offscreen_hires: Array[NoteImage] = []
+	var small := 0
+	var far_small: Array[NoteImage] = []
 	var src: Array = _cached_pdf_pages if not _cached_pdf_pages.is_empty() else images
 	for img_var in src:
 		var item: NoteImage = img_var
@@ -5751,6 +5764,10 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 			continue
 		if item.dark_thumb != null and not item.rect.intersects(far):
 			item.dark_thumb = null    # the disk has it
+		if item.pdf_thumb != null:
+			small += 1
+			if not item.rect.intersects(_dark_far) and not item.rect.intersects(keep_rect):
+				far_small.append(item)
 		if item.pdf_tex_scale <= 0.0 and item.pdf_tile_tex == null and item.dark_tex == null and item.dark_tile == null:
 			continue
 		if not item.rect.intersects(keep_rect):
@@ -5771,6 +5788,14 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 		total_bytes += item.pdf_mem_bytes
 		if not item.rect.intersects(view):
 			offscreen_hires.append(item)
+	if small > SMALL_PAGES and NoteImage.small_device():
+		# The disk has the light ones too. All of a book with a few hundred pages come to half a gigabyte.
+		var mid := view.get_center()
+		far_small.sort_custom(func(a: NoteImage, b: NoteImage) -> bool: return a.rect.get_center().distance_squared_to(mid) > b.rect.get_center().distance_squared_to(mid))
+		for item in far_small.slice(0, small - SMALL_PAGES * 3 / 4):
+			if item.texture == item.pdf_thumb:
+				item.texture = NoteImage.get_pdf_placeholder_texture()
+			item.pdf_thumb = null
 	var budget_bytes := clampi(pdf_cache_mb, 24, 512) * 1024 * 1024
 	# A small device keeps one kind of each page only. For a moment, a snapshot needs the light one as well.
 	var one_kind := low_ram_mode
@@ -5803,6 +5828,48 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 	return evicted
 
 
+# Pictures that are not loaded come back when they are near, and where memory is short, those far away go.
+func _look_after_pictures(view: Rect2) -> void:
+	if _suppress_exit_save:
+		return    # a hidden canvas for exports needs all of them
+	var near := view.grow(maxf(view.size.x, view.size.y))
+	var none := NoteImage.get_pdf_placeholder_texture()
+	for item in images:
+		if item.texture == none and not item.is_pdf_page and item.rel_path != "" and not _img_asked.has(item) and item.get_bounds().intersects(near):
+			_img_asked[item] = true
+			_img_load_queue.append({"item": item, "path": _get_note_base_dir() + "/" + item.rel_path})
+	if NoteImage.small_device() and Time.get_ticks_msec() - _pictures_msec > 500:
+		_pictures_msec = Time.get_ticks_msec()
+		_let_pictures_go(near, PICTURES_KEPT if Time.get_ticks_msec() >= _tight_until else PICTURES_KEPT / 4)
+
+
+# Only pictures that can be read from their file again
+func _let_pictures_go(near: Rect2, most: int) -> void:
+	if _suppress_exit_save or not _bg_save_tasks.is_empty() or not _snap_jobs.is_empty():
+		return
+	var none := NoteImage.get_pdf_placeholder_texture()
+	var sum := 0
+	var far: Array[NoteImage] = []
+	for item in images:
+		if item.is_pdf_page or not item.texture is ImageTexture or item.texture == none:
+			continue
+		sum += int(item.texture.get_width() * item.texture.get_height() * 5.34)
+		if item.rel_path != "" and not item.texture.has_meta("parts") and not selected_images_map.has(item) and not item.get_bounds().intersects(near):
+			far.append(item)
+	if sum <= most or far.is_empty():
+		return
+	var c := near.get_center()
+	far.sort_custom(func(a: NoteImage, b: NoteImage) -> bool: return a.rect.get_center().distance_squared_to(c) > b.rect.get_center().distance_squared_to(c))
+	for item in far:
+		if sum <= most:
+			break
+		if not FileAccess.file_exists(_get_note_base_dir() + "/" + item.rel_path):
+			continue
+		sum -= int(item.texture.get_width() * item.texture.get_height() * 5.34)
+		item.texture = none
+		_img_asked.erase(item)
+
+
 var _tight_until := 0   # the system ran short of memory: until then less is kept
 
 
@@ -5814,8 +5881,17 @@ func spare_memory(tight: bool) -> void:
 		_tight_until = Time.get_ticks_msec() + 300000
 	if not visible:
 		unload_hires_pdf_textures()
+		if tight:
+			for item in images:
+				if item.is_pdf_page and item.pdf_thumb != null:
+					if item.texture == item.pdf_thumb:
+						item.texture = NoteImage.get_pdf_placeholder_texture()
+					item.pdf_thumb = null
+			_let_pictures_go(Rect2(), 0)
 		return
 	var view := _visible_world_rect()
+	if tight:
+		_let_pictures_go(view, 0)
 	if _evict_pdf_cache_if_needed(view, view):
 		_flat_invalidate()
 		_queue_base_layers_redraw()
@@ -5823,7 +5899,7 @@ func spare_memory(tight: bool) -> void:
 
 func unload_hires_pdf_textures() -> void:
 	_dark_pages.clear()
-	_cancel_async_asset_tasks(false)
+	_cancel_async_asset_tasks(false, false)
 	for item in images:
 		if not item.is_pdf_page:
 			continue
@@ -5903,6 +5979,10 @@ func cancel_all_active_inputs() -> void:
 		else:
 			_finger_drawing = false
 			_finger_draw_touch_idx = -1
+	_finish_drag_duplicate()
+	if selection_drag_mode != 0:
+		_lasso_released(Vector2.INF)   # keeps what was dragged so far
+	_unlend()
 	_cancel_live_drawing()
 	_cancel_touch_hold()
 	fingers.cancel()
@@ -6101,6 +6181,7 @@ func _update_pdf_pages() -> void:
 			_warm_up(item, warm_q, warm_make_q)
 	if _evict_pdf_cache_if_needed(view, keep_rect):
 		fell_back = true
+	_look_after_pictures(view)
 	if fell_back and viewport != null:
 		viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
 		_flat_invalidate()
@@ -7128,10 +7209,14 @@ func _process(delta: float) -> void:
 
 	for res in img_done:
 		var item: NoteImage = res["item"]
-		if int(res["gen"]) != cur_img_gen or not images.has(item):
+		if int(res["gen"]) != cur_img_gen:
+			continue
+		if not images.has(item):
+			_img_asked.erase(item)
 			continue
 		var im = res.get("img", null)
 		if im is Image and not (im as Image).is_empty():
+			_img_asked.erase(item)
 			item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
 			uploaded_any = true
 		else:
@@ -7225,6 +7310,7 @@ func _process(delta: float) -> void:
 		var iitem: NoteImage = ijob["item"]
 		var ipath := str(ijob["path"])
 		if not images.has(iitem):
+			_img_asked.erase(iitem)
 			continue
 		i_mtx.lock()
 		_img_state["active"] = int(_img_state["active"]) + 1
@@ -7239,7 +7325,7 @@ func _process(delta: float) -> void:
 			var live_igen := int(ist["gen"])
 			imtx.unlock()
 			if ig_id == live_igen:
-				loaded = Image.load_from_file(ipath)
+				loaded = NoteImage.load_file(ipath)
 				if loaded != null and not loaded.is_empty():
 					if not loaded.is_compressed() and not loaded.has_mipmaps():
 						loaded.generate_mipmaps()
@@ -9493,12 +9579,15 @@ func load_notes() -> void:
 				vis_imgs.append(entry)
 			else:
 				pitem.texture = NoteImage.get_pdf_placeholder_texture()
-				_img_load_queue.append(entry)
+				# With many pictures each is read when it comes near, see _look_after_pictures().
+				if _suppress_exit_save or pending_imgs.size() <= 12 or not NoteImage.small_device():
+					_img_load_queue.append(entry)
+					_img_asked[pitem] = true
 
 		if vis_imgs.size() == 1:
 			var entry: Dictionary = vis_imgs[0]
 			var item: NoteImage = entry["item"]
-			var im := Image.load_from_file(str(entry["path"]))
+			var im := NoteImage.load_file(str(entry["path"]))
 			if im != null and not im.is_empty():
 				item.texture = NoteImage.make_mipmapped_texture(item.cropped(im))
 			else:
@@ -9509,7 +9598,7 @@ func load_notes() -> void:
 			decoded.resize(n_imgs)
 			var gid := WorkerThreadPool.add_group_task(func(ti: int):
 				var p_str: String = vis_imgs[ti]["path"]
-				var im := Image.load_from_file(p_str)
+				var im := NoteImage.load_file(p_str)
 				if im != null and not im.is_empty():
 					if not im.is_compressed() and not im.has_mipmaps():
 						im.generate_mipmaps()
@@ -9534,7 +9623,7 @@ func load_notes() -> void:
 	_invalidate_render_batches()
 	_update_title_label()
 	_refresh()
-	if not pdf_pages_list.is_empty():
+	if not images.is_empty():
 		_update_pdf_pages()
 	else:
 		_update_process_state()
@@ -9645,14 +9734,15 @@ func _input(event: InputEvent) -> void:
 		if not event.pressed or event.is_canceled():
 			if _stylus_touch_idx != -1 and event.index == _stylus_touch_idx:
 				last_pen_time_msec = Time.get_ticks_msec()
-				_end_stylus_touch(from_global(event.position))
+				# A touch the system takes away says it ended at the corner of the screen: the last real place counts.
+				_end_stylus_touch(cursor_pos if event.is_canceled() else from_global(event.position))
 				_stylus_touch_idx = -1
 				get_viewport().set_input_as_handled()
 				return
 			if _finger_drawing and event.index == _finger_draw_touch_idx and (event.is_canceled() or not get_global_rect().has_point(event.position)):
 				active_touches.erase(event.index)
 				touch_last_seen.erase(event.index)
-				_finish_finger_draw_at(from_global(event.position))
+				_finish_finger_draw_at(cursor_pos if event.is_canceled() else from_global(event.position))
 				if active_touches.is_empty():
 					_finger_gesture_lock = false
 				get_viewport().set_input_as_handled()
@@ -10211,6 +10301,8 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			_cancel_touch_hold()
 			touch_drag_selection = false
 			touch_drag_handle = -1
+			if selection_drag_mode == 4 or _text_live_reflow_active:
+				_lasso_released(Vector2.INF)   # the shape or text is changed already: keep it, with its undo step
 			_text_live_reflow_active = false
 			if selection_drag_mode != 0:
 				selection_drag_mode = 0
@@ -10601,6 +10693,8 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 				overlay.queue_redraw()
 			else:
 				_begin_stroke(e.position)
+				if live == null:
+					return
 				pen_stroke = true
 				pressure = 0.75
 				_add_control(to_world(start_screen), _target_width())
@@ -10791,6 +10885,8 @@ func _begin_stylus_touch(screen_p: Vector2, raw_pressure: float) -> void:
 		_refresh_erase_mask(mask)
 	else:
 		_begin_stroke(screen_p)
+		if live == null:
+			return
 		pen_stroke = true
 		_stylus_start_width_provisional = true
 		var w0: float
@@ -14740,7 +14836,8 @@ func _finish_lasso_erase() -> void:
 	var extra_texts: Array[NoteText] = []
 
 	if test_poly.size() >= 3:
-		var cand_rect := _collect_candidate_strokes_in_rect(lasso_bounds, true, eraser_affects_highlighters)
+		var all_layers := Tuning.layers_erase > 0.5
+		var cand_rect: Array[Stroke] = _collect_candidate_strokes_in_rect(lasso_bounds, true, eraser_affects_highlighters).filter(func(s: Stroke) -> bool: return is_item_editable(s) and _in_scope(s, all_layers))
 		if not lasso_eraser_rect_mode and lasso_points.size() >= 3:
 			# Sweep the closing edge live so no remaining unerased stroke crosses test_poly;
 			# then any remaining stroke intersecting lasso_bounds is either 100% inside or 100% outside.
@@ -14762,7 +14859,7 @@ func _finish_lasso_erase() -> void:
 				mask |= _remove_stroke_from_batches(s)
 
 		for img in images:
-			if img.is_pdf_document_page():
+			if img.is_pdf_document_page() or not is_item_editable(img) or not _in_scope(img, all_layers):
 				continue
 			if img.get_bounds().intersects(lasso_bounds) and img.is_fully_inside_polygon(test_poly):
 				extra_images.append(img)
@@ -14771,7 +14868,7 @@ func _finish_lasso_erase() -> void:
 				mask |= 1
 
 		for txt in texts:
-			if _lasso_erased_set.has(txt):
+			if _lasso_erased_set.has(txt) or not is_item_editable(txt) or not _in_scope(txt, all_layers):
 				continue
 			if txt.get_bounds().intersects(lasso_bounds) and txt.is_touched_by_polygon(test_poly):
 				extra_texts.append(txt)
@@ -17990,6 +18087,11 @@ func _change_selected_corner_radius(new_r: float) -> void:
 	_refresh_selection_edit()
 	
 func _clone_image(img: NoteImage) -> NoteImage:
+	if not img.is_pdf_page and img.rel_path != "" and img.texture == NoteImage.get_pdf_placeholder_texture():
+		# Not loaded right now, and the copy has nobody to do it later.
+		var im := img.cropped(NoteImage.load_file(_get_note_base_dir() + "/" + img.rel_path))
+		if im != null and not im.is_empty():
+			img.texture = NoteImage.make_mipmapped_texture(im)
 	var cloned := NoteImage.new()
 	cloned.texture = img.texture
 	cloned.rel_path = img.rel_path
@@ -20717,6 +20819,8 @@ func import_pdf_file(pdf_source_path: String) -> void:
 
 	if PDFImporter.is_pdfium_available():
 		var sizes := PDFImporter.get_all_page_sizes(global_dest_pdf)
+		if sizes.is_empty():
+			wants_to_say.emit("This PDF could not be read. Please try again")
 		var placeholder_tex := NoteImage.get_pdf_placeholder_texture()
 		for i in range(sizes.size()):
 			var psize: Vector2 = sizes[i]
@@ -20900,12 +21004,16 @@ func undo() -> void:
 			mask |= 1
 		"add_stroke":
 			var s: Stroke = a["stroke"]
+			if selected_strokes.has(s):
+				_clear_selection()
 			a["places"] = _places_of([s])
 			_erase_from_back(strokes, s)
 			_erase_from_back(draw_order, s)
 			mask |= _remove_stroke_from_batches(s)
 		"add_image":
 			var img: NoteImage = a["image"]
+			if selected_images.has(img):
+				_clear_selection()
 			a["places"] = _places_of([img])
 			_erase_from_back(images, img)
 			_erase_from_back(draw_order, img)
@@ -21382,7 +21490,7 @@ func redo() -> void:
 			need_full_rebuild = _put_at(a.get("places", []))
 			if not a.has("quiet"):
 				selected_strokes.assign(a["strokes"])
-				selected_images.assign(a["images"])
+				selected_images.assign(a["images"].filter(func(i: NoteImage) -> bool: return not (pdf_locked and i.is_pdf_document_page())))
 				selected_texts.assign(a.get("texts", []))
 				_recalculate_selection_bounds()
 		"reorder":
@@ -26600,6 +26708,7 @@ func _change_selected_grid(new_rows: int, new_cols: int) -> void:
 	var gs := _get_selected_grid()
 	if gs == null:
 		return
+	_cache_selection_original_data()
 	if new_rows >= 1:
 		gs.grid_rows = clampi(new_rows, 1, 24)
 		gs.grid_row_fracs.clear()
@@ -26611,6 +26720,10 @@ func _change_selected_grid(new_rows: int, new_cols: int) -> void:
 	_selected_grid_line_axis = ""
 	_selected_grid_line_idx = -1
 	gs.rebuild_shape_geometry(-1.0, true)
+	_record_transform_undo()
+	selection_orig_strokes_data.clear()
+	selection_orig_images_data.clear()
+	selection_orig_texts_data.clear()
 	_invalidate_render_batches()
 	mark_content_dirty()
 	_refresh()

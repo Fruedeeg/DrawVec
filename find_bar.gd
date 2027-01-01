@@ -99,6 +99,10 @@ func _search() -> void:
 	_turn += 1
 	_first = true
 	_no_text = false
+	_busy = false
+	_lock.lock()
+	_got = []
+	_lock.unlock()
 	_count.text = ""
 	var q := _edit.text.strip_edges()
 	if q == "" or c == null or not is_instance_valid(c):
@@ -198,7 +202,7 @@ func step(by: int) -> void:
 		_wait.stop()
 		_search()
 		return
-	if c == null or c.text_pick.hits.is_empty():
+	if not is_instance_valid(c) or c.text_pick.hits.is_empty():
 		return
 	c.text_pick.hit = posmod(c.text_pick.hit + by, c.text_pick.hits.size())
 	_first = false

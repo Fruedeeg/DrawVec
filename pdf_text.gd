@@ -133,7 +133,10 @@ static func whole(path: String, most := 200000) -> String:
 		return ""
 	var parts := PackedStringArray()
 	var size := 0
-	for i in PDFImporter.page_count(gp):
+	var pages := PDFImporter.page_count(gp)
+	if pages <= 0:
+		return ""    # no answer: try again next time, don't keep an empty text
+	for i in pages:
 		var line := PackedStringArray()
 		for w: Array in PDFImporter.page_words(gp, i):
 			line.append(w[0])

@@ -75,17 +75,20 @@ static func _small(g: PackedByteArray) -> PackedFloat32Array:
 	return out
 
 
-static var _linear := PackedFloat32Array()
+static var _linear := _linear_table()    # made at once: several threads measure at the same time
+
+
+static func _linear_table() -> PackedFloat32Array:
+	var lin := PackedFloat32Array()
+	for i in 4081:
+		var v := i / 4080.0
+		lin.append(v / 12.92 if v <= 0.04045 else pow((v + 0.055) / 1.055, 2.4))
+	return lin
 
 
 # The same as feats() in feat2.py, or the net gets it wrong.
 static func _measure(g: PackedByteArray, a: PackedFloat32Array, size: Vector2i) -> PackedFloat64Array:
 	var lin := _linear
-	if lin.is_empty():
-		for i in 4081:
-			var v := i / 4080.0
-			lin.append(v / 12.92 if v <= 0.04045 else pow((v + 0.055) / 1.055, 2.4))
-		_linear = lin
 	var l := PackedFloat64Array()
 	var c := PackedFloat64Array()
 	l.resize(N)

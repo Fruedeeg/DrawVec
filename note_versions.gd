@@ -49,6 +49,10 @@ static func _keep(note_path: String, why: String) -> void:
 		return
 	f.store_buffer(data)
 	f.close()
+	# Cut off on a full disk: it must not push out a good one.
+	if read(tmp) != data:
+		DirAccess.remove_absolute(tmp)
+		return
 	DirAccess.rename_absolute(tmp, "%s/%d_%s%s.ver" % [dir, made, sum, "_" + why if why != "" else ""])
 	_thin(dir, now)
 

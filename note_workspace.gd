@@ -1970,6 +1970,8 @@ func _ready() -> void:
 	if warm_c != null:
 		warm_c.prewarm_dark_mode_shaders()
 	get_tree().root.files_dropped.connect(_on_workspace_files_dropped)
+	_one_press = preload("res://one_press.gd").new()
+	get_tree().root.add_child.call_deferred(_one_press)
 
 
 # The frame, the toolbar, the trail and the sounds take part in what happens on the page.
@@ -2738,7 +2740,12 @@ func _on_workspace_files_dropped(files: PackedStringArray, override_gpos: Varian
 	target.handle_dropped_entries(remaining, drop_world)
 
 
+var _one_press: Node
+
+
 func _exit_tree() -> void:
+	if is_instance_valid(_one_press):
+		_one_press.queue_free()
 	_save_workspace(true)
 	if notes_manager != null:
 		notes_manager.wait_pending_writes()
@@ -9796,7 +9803,7 @@ func _setup_settings_popup() -> void:
 	b_export_pdf.pressed.connect(_open_export_pdf_popup)
 	_settings_group_label("This Note")
 	_settings_root_vbox.add_child(b_export_pdf)
-	for e: Array in [["image", "Export as Picture...", ask_picture], ["history", "Older Versions...", func(): show_versions(get_active_canvas().current_notebook, get_active_canvas().current_note)]]:
+	for e: Array in [["image", "Export as Picture...", ask_picture], ["history", "Older Versions...", func(): if not canvases.is_empty(): show_versions(get_active_canvas().current_notebook, get_active_canvas().current_note)]]:
 		var eb := Button.new()
 		UiIcons.apply_button_icon(eb, e[0], 17.0, e[1])
 		eb.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -16239,7 +16246,9 @@ func import_many(paths: PackedStringArray, parent := "") -> void:
 	var zip := OS.get_cache_dir().path_join("_many_%d.zip" % Time.get_ticks_usec())
 	var n: int = await NpImporter.pack(paths, zip, busy.tick)
 	busy.finish()
-	if n > 0:
+	if busy.cancelled:
+		pass
+	elif n > 0:
 		var one := paths.size() == 1
 		await _import_bulk_np_archive(parent, zip, paths[0].trim_suffix("/").get_file() if one else "", one)
 	else:
@@ -16292,11 +16301,10 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 		_import_bulk_np_archive(nb, pdf_path)
 		return
 	var final_title := title
-	if _find_open_tab(nb, final_title) != -1:
-		var n := 2
-		while _find_open_tab(nb, "%s (%d)" % [title, n]) != -1:
-			n += 1
+	var n := 2
+	while _find_open_tab(nb, final_title) != -1 or notes_manager != null and FileAccess.file_exists(notes_manager.get_note_path(nb, final_title)):
 		final_title = "%s (%d)" % [title, n]
+		n += 1
 	var idx := _create_canvas_tab(nb, final_title, false)
 	var c := canvases[idx]
 	c._clear_canvas_for_new_note()
@@ -17393,6 +17401,9 @@ func show_versions(folder: String, title: String) -> void:
 	)
 	p.copy_requested.connect(func(file: String):
 		p.queue_free()
+		if NotesManager.Versions.fitting(file, notes_manager.get_note_path(folder, title)).is_empty():
+			_export_note("This version can't be read", true)
+			return
 		var copy := notes_manager.duplicate_note(folder, title)
 		if copy == "":
 			return
@@ -18581,6 +18592,10 @@ func _export_sticker_pack(pack: String, list: Array) -> void:
 			# From the library: write its picture to a file first.
 			var f_svg := "%s/%s.svg" % [tmp, str(d["name"]).validate_filename()]
 			var f := FileAccess.open(f_svg, FileAccess.WRITE)
+			if f == null:
+				_export_note("Export failed", true)
+				_clear_dir(tmp)
+				return
 			f.store_string(d["src"])
 			f.close()
 			d.erase("src")
@@ -19130,45 +19145,54 @@ func _on_canvas_send_to_formula_sheet_requested(bundle: Dictionary) -> void:
 	var target_note := "Formula Sheet"
 	for cv in canvases:
 		if cv != null and cv.current_notebook == nb and cv.current_note == target_note:
+			cv.ensure_loaded_from_disk()     # a tab not looked at yet is still empty and would not be saved
 			cv.append_bundle_below(bundle)
 			cv.save_notes(true)
 			return
+
 	var nb_dir := notes_manager.get_folder_dir(nb) if notes_manager != null else ("user://notebooks/" + nb)
 	if not DirAccess.dir_exists_absolute(nb_dir):
 		DirAccess.make_dir_recursive_absolute(nb_dir)
+
 	var note_path := notes_manager.get_note_path(nb, target_note) if notes_manager != null else nb_dir.path_join(target_note + ".json")
-	var data: Dictionary = {"strokes": [], "texts": [], "images": []}
+	var data: Dictionary = {"items": []}
+	if notes_manager != null:
+		notes_manager.wait_pending_writes(note_path)
 	if FileAccess.file_exists(note_path):
-		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(note_path))
-		if parsed is Dictionary:
-			data = parsed
+		var parsed: Variant = NotesManager.read_json(FileAccess.get_file_as_bytes(note_path))
+		if not NotesManager.is_note(parsed):
+			_assist.notify_user("Can't read the Formula Sheet")
+			return
+		data = parsed
+		NotesManager.drop_broken_items(data)
+	var items: Array = data.get("items", [])
+
 	var tmp_c := InkCanvas.new()
 	tmp_c.current_notebook = nb
 	tmp_c.current_note = target_note
-	for sd in data.get("strokes", []):
-		if sd is Dictionary:
-			var st := Stroke.from_dict(sd)
-			tmp_c.strokes.append(st)
-			tmp_c.draw_order.append(st)
-	for td in data.get("texts", []):
-		if td is Dictionary:
-			var nt := NoteText.from_dict(td)
-			tmp_c.texts.append(nt)
-			tmp_c.draw_order.append(nt)
+	# What is there already only says where the free room begins.
+	for it: Dictionary in items:
+		if it.get("t") == "s":
+			tmp_c.strokes.append(Stroke.from_dict(it["d"]))
+		elif it.get("t") == "t":
+			var nt := NoteText.from_dict(it["d"])
+			if nt != null:
+				tmp_c.texts.append(nt)
+	var had_strokes := tmp_c.strokes.size()
+	var had_texts := tmp_c.texts.size()
+
 	tmp_c.append_bundle_below(bundle)
-	var out_strokes: Array = []
-	for s in tmp_c.strokes:
-		out_strokes.append(s.to_dict())
-	var out_texts: Array = []
-	for t in tmp_c.texts:
-		out_texts.append(t.to_dict())
-	data["strokes"] = out_strokes
-	data["texts"] = out_texts
-	var f := FileAccess.open(note_path, FileAccess.WRITE)
-	if f != null:
-		f.store_string(JSON.stringify(data))
-		f.close()
+
+	for i in range(had_strokes, tmp_c.strokes.size()):
+		items.append({"t": "s", "d": tmp_c.strokes[i].to_dict()})
+	for i in range(had_texts, tmp_c.texts.size()):
+		items.append({"t": "t", "d": tmp_c.texts[i].to_dict()})
+	data["items"] = items
 	tmp_c.free()
+	if NotesManager.atomic_write_text(note_path, JSON.stringify(data), NotesManager.get_note_backup_path(note_path)) and notes_manager != null:
+		notes_manager.ensure_note_created(nb, target_note)
+		notes_manager.mark_preview_stale(nb, target_note)
+		notes_manager.local_files_changed.emit()
 
 
 # ---------------------------------------------------------------- Workspace Modes (Note Taking / Art / All)

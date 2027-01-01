@@ -117,6 +117,7 @@ static func take(canvas: Node, sets: Array, sharp: float, got: Callable) -> void
 			var rest := []
 			var at := Vector2i(GAP, GAP)
 			var row := 0
+			var wide := 0
 			for x: Array in left:
 				var px := Vector2i((x[1].size * x[2]).ceil())
 				if at.x + px.x + GAP > side:
@@ -128,8 +129,9 @@ static func take(canvas: Node, sets: Array, sharp: float, got: Callable) -> void
 				sheet.append(x + [Rect2i(at, px)])
 				at.x += px.x + GAP
 				row = maxi(row, px.y)
+				wide = maxi(wide, at.x)
 			left = rest
-			await _take_sheet(canvas, sheet, Vector2i(side, mini(side, at.y + row + GAP)), glaze, got)
+			await _take_sheet(canvas, sheet, Vector2i(mini(side, wide), mini(side, at.y + row + GAP)), glaze, got)
 
 
 static func _picture(size: Vector2i) -> SubViewport:
@@ -147,6 +149,10 @@ static func _take_sheet(canvas: Node, sheet: Array, size: Vector2i, glaze: bool,
 	ink.msaa_2d = Viewport.MSAA_4X
 	var clear := _picture(size)
 	clear.msaa_2d = Viewport.MSAA_4X
+	if size.x * size.y > 6_000_000 and OS.get_name() in ["iOS", "Android"]:
+		# Four times as smooth would take close to a gigabyte at this size.
+		ink.msaa_2d = Viewport.MSAA_2X
+		clear.msaa_2d = Viewport.MSAA_2X
 	clear.transparent_bg = true
 	clear.use_hdr_2d = true
 	# Ink and glazes take turns: [on the sheet, stroke] for each turn, the even ones are ink.

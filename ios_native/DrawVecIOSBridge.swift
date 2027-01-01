@@ -21,10 +21,13 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	private let lock = NSLock()
 	private let pdfRenderLock = NSLock()
+	private let socketLock = NSLock()           // only one at a time looks after the sockets
+	private let importLock = NSRecursiveLock()  // pictures are taken in one after the other: each needs a lot of memory
 	private var started = false
 	private var rpcSocket: Int32 = -1
 	private var rpcPort: UInt16 = 0
 	private var tcpServerAlive = false
+	private var tcpServerNo = 0   // counts the servers: a number of a socket may be used again
 	private var udpSocket: Int32 = -1
 	private var udpPort: UInt16 = 0
 	private var pendingEvents: [[String: Any]] = []
@@ -35,6 +38,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var activeScanTag: String = ""
 	private var scanSupported: Bool?   // asked on the main thread once, guarded by lock
 	private var syncBgTaskId: UIBackgroundTaskIdentifier = .invalid
+	private var saveBgTaskId: UIBackgroundTaskIdentifier = .invalid
 	private var attachedViews = NSHashTable<UIView>.weakObjects()
 	private weak var observedWindow: UIWindow?
 	private var hasSeenPencilRoll: Bool = false
@@ -72,10 +76,17 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		started = true
 		lock.unlock()
 
+		removeLeftovers()
 		prepareDirectories()
 		startUDPClientSocket()
 		startTCPServer()
 
+		NotificationCenter.default.addObserver(
+			self,
+			selector: #selector(onMemoryWarning),
+			name: UIApplication.didReceiveMemoryWarningNotification,
+			object: nil
+		)
 		NotificationCenter.default.addObserver(
 			self,
 			selector: #selector(onAppDidBecomeActive),
@@ -108,7 +119,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		)
 		NotificationCenter.default.addObserver(
 			self,
-			selector: #selector(onAppWillResignActive),
+			selector: #selector(onAppDidEnterBackground),
 			name: UIApplication.didEnterBackgroundNotification,
 			object: nil
 		)
@@ -119,6 +130,33 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			self.scanSupported = supported
 			self.lock.unlock()
 			self.scheduleAttachRetry(attempts: 25)
+		}
+	}
+
+	// Open PDFs keep their fonts and pictures in memory. They are opened again when they are needed.
+	@objc private func onMemoryWarning() {
+		DispatchQueue.global(qos: .userInitiated).async {
+			self.lock.lock()
+			self.pdfDocs.removeAll()
+			self.lock.unlock()
+			self.textDocLock.lock()
+			self.textDoc = nil
+			self.textDocPath = ""
+			self.textDocLock.unlock()
+		}
+	}
+
+	// Pages that nobody fetched and files that were brought in, all of them from before this start: whoever asked for them
+	// is gone. They are set aside first, so that nothing new gets mixed up with them.
+	private func removeLeftovers() {
+		let fm = FileManager.default
+		let trash = bridgeDir().appendingPathComponent("old", isDirectory: true)
+		try? fm.createDirectory(at: trash, withIntermediateDirectories: true)
+		for dir in [bridgeDir().appendingPathComponent("pdf_tmp", isDirectory: true), inboxDir()] {
+			try? fm.moveItem(at: dir, to: trash.appendingPathComponent(UUID().uuidString, isDirectory: true))
+		}
+		DispatchQueue.global(qos: .utility).async {
+			try? fm.removeItem(at: trash)
 		}
 	}
 
@@ -137,6 +175,28 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			"roll": Float(0.0),
 			"has_roll": hasSeenPencilRoll
 		], queueFallback: false)
+	}
+
+	// A few more seconds after the app was left, so that notes still being written get done.
+	@objc private func onAppDidEnterBackground() {
+		onAppWillResignActive()
+		endSaveTask()
+		let task = UIApplication.shared.beginBackgroundTask(withName: "InkNotesSave") { [weak self] in
+			self?.endSaveTask()
+		}
+		saveBgTaskId = task
+		DispatchQueue.main.asyncAfter(deadline: .now() + 10.0) {
+			if self.saveBgTaskId == task {
+				self.endSaveTask()
+			}
+		}
+	}
+
+	private func endSaveTask() {
+		if saveBgTaskId != .invalid {
+			UIApplication.shared.endBackgroundTask(saveBgTaskId)
+			saveBgTaskId = .invalid
+		}
 	}
 
 	@objc private func onAppWillEnterForeground() {
@@ -171,6 +231,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	}
 
 	private func ensureSocketsAlive(forceUDPRecreate: Bool = false) {
+		// Coming back to the app calls this several times at once. Without waiting, each of them opened sockets of its own
+		// and left them open, until there was no room for files any more.
+		socketLock.lock()
+		defer { socketLock.unlock() }
 		lock.lock()
 		let needUDP = forceUDPRecreate || (udpSocket < 0 || fcntl(udpSocket, F_GETFD) == -1)
 		let oldUDP = needUDP ? udpSocket : -1
@@ -239,8 +303,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			var one: Int32 = 1
 			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 			lock.lock()
+			let old = udpSocket
 			udpSocket = fd
 			lock.unlock()
+			if old >= 0 {
+				Darwin.close(old)
+			}
 		}
 	}
 
@@ -286,17 +354,19 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		rpcSocket = fd
 		rpcPort = port
 		tcpServerAlive = true
+		tcpServerNo += 1
+		let no = tcpServerNo
 		lock.unlock()
 
 		let portURL = bridgeDir().appendingPathComponent("rpc_port.txt")
 		try? "\(port)\n".write(to: portURL, atomically: true, encoding: .utf8)
 
 		DispatchQueue.global(qos: .userInitiated).async {
-			self.acceptLoop(serverFD: fd)
+			self.acceptLoop(serverFD: fd, no: no)
 		}
 	}
 
-	private func acceptLoop(serverFD: Int32) {
+	private func acceptLoop(serverFD: Int32, no: Int) {
 		while true {
 			var clientAddr = sockaddr_in()
 			var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
@@ -306,11 +376,16 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				}
 			}
 			if clientFD < 0 {
-				if errno == EINTR || errno == EAGAIN || errno == ECONNABORTED {
+				let err = errno
+				lock.lock()
+				let mine = tcpServerNo == no && rpcSocket == serverFD
+				lock.unlock()
+				if mine && (err == EINTR || err == EAGAIN || err == ECONNABORTED) {
+					usleep(20000)   // a socket the system took away may answer like this again and again
 					continue
 				}
 				lock.lock()
-				if rpcSocket == serverFD {
+				if tcpServerNo == no && rpcSocket == serverFD {
 					Darwin.close(rpcSocket)
 					rpcSocket = -1
 					tcpServerAlive = false
@@ -331,7 +406,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			var one: Int32 = 1
 			setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
 			DispatchQueue.global(qos: .userInitiated).async {
-				self.handleClient(fd: clientFD)
+				autoreleasepool {
+					self.handleClient(fd: clientFD)
+				}
 			}
 		}
 	}
@@ -362,8 +439,14 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		writeJSONResponse(fd: fd, obj: resp)
 	}
 
+	// A number that is none (NaN, infinite) in it would end the app: Swift can't catch what JSONSerialization throws then.
+	private func jsonData(_ obj: [String: Any]) -> Data? {
+		guard JSONSerialization.isValidJSONObject(obj) else { return nil }
+		return try? JSONSerialization.data(withJSONObject: obj)
+	}
+
 	private func writeJSONResponse(fd: Int32, obj: [String: Any]) {
-		guard var outData = try? JSONSerialization.data(withJSONObject: obj) else { return }
+		guard var outData = jsonData(obj) ?? jsonData(["ok": false, "error": "bad_answer"]) else { return }
 		outData.append(0x0A)
 		outData.withUnsafeBytes { rawBuf in
 			guard let base = rawBuf.baseAddress else { return }
@@ -405,7 +488,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			guard let doc = getOrOpenPDF(path: path) else {
 				return ["ok": false, "count": 0]
 			}
-			return ["ok": true, "count": doc.numberOfPages]
+			pdfRenderLock.lock()
+			let count = doc.numberOfPages
+			pdfRenderLock.unlock()
+			return ["ok": true, "count": count]
 		case "pdf_page_sizes":
 			let path = req["path"] as? String ?? ""
 			return getPDFPageSizes(path: path)
@@ -443,9 +529,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		case "set_status_bar_hidden":
 			let hidden = req["hidden"] as? Bool ?? true
 			let lightContent = req["light_content"] as? Bool ?? DrawVecIOSBridge.statusBarLightContent
-			DrawVecIOSBridge.interfaceStyle = req["style"] as? String ?? DrawVecIOSBridge.interfaceStyle
-			setStatusBarHidden(hidden, lightContent: lightContent)
-			return ["ok": true, "hidden": DrawVecIOSBridge.statusBarHidden]
+			setStatusBarHidden(hidden, lightContent: lightContent, style: req["style"] as? String)
+			return ["ok": true, "hidden": hidden]
 		case "get_status_bar_hidden":
 			return statusBarReport()
 		case "pick_photo":
@@ -525,8 +610,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		lock.unlock()
 		if port > 0 {
 			if queueFallback,
-			   let jsonData = try? JSONSerialization.data(withJSONObject: ev),
-			   jsonData.count > 1200 {
+			   let data = jsonData(ev),
+			   data.count > 1200 {
 				sendUDP(["event": "wake_poll"])
 			} else {
 				sendUDP(ev)
@@ -540,7 +625,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		let port = udpPort
 		lock.unlock()
 		guard fd >= 0, port > 0,
-			  let data = try? JSONSerialization.data(withJSONObject: payload) else {
+			  let data = jsonData(payload) else {
 			return
 		}
 		var dest = sockaddr_in()
@@ -769,13 +854,17 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		lock.unlock()
 	}
 
-	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool = true) {
-		DrawVecIOSBridge.statusBarHidden = hidden
-		DrawVecIOSBridge.statusBarLightContent = lightContent
-		UserDefaults.standard.set(hidden, forKey: "ink_bar_hidden")
-		UserDefaults.standard.set(lightContent, forKey: "ink_bar_light")
-		UserDefaults.standard.set(DrawVecIOSBridge.interfaceStyle, forKey: "ink_ui_style")
+	// The main thread reads these values whenever it likes, so only the main thread changes them.
+	private func setStatusBarHidden(_ hidden: Bool, lightContent: Bool, style: String?) {
 		DispatchQueue.main.async {
+			DrawVecIOSBridge.statusBarHidden = hidden
+			DrawVecIOSBridge.statusBarLightContent = lightContent
+			if let style = style {
+				DrawVecIOSBridge.interfaceStyle = style
+			}
+			UserDefaults.standard.set(hidden, forKey: "ink_bar_hidden")
+			UserDefaults.standard.set(lightContent, forKey: "ink_bar_light")
+			UserDefaults.standard.set(DrawVecIOSBridge.interfaceStyle, forKey: "ink_ui_style")
 			self.applyStatusBarUpdateOnMain()
 			DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
 				self.applyStatusBarUpdateOnMain()
@@ -1075,14 +1164,17 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 
 	func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
 		let tag = activePickTag
-		var outPaths: [String] = []
-		for url in urls {
-			if let saved = importURLToInbox(url, preferredExt: nil) {
-				outPaths.append(saved)
+		// Large files take a while, and the app must not stand still for that.
+		DispatchQueue.global(qos: .userInitiated).async {
+			var outPaths: [String] = []
+			for url in urls {
+				if let saved = self.importURLToInbox(url, preferredExt: nil) {
+					outPaths.append(saved)
+				}
 			}
-		}
-		if !outPaths.isEmpty {
-			pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
+			if !outPaths.isEmpty {
+				self.pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
+			}
 		}
 	}
 
@@ -1230,6 +1322,12 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	}
 
 	private func importImageURLToInbox(_ srcURL: URL, baseName: String) -> String? {
+		importLock.lock()
+		defer { importLock.unlock() }
+		return autoreleasepool { takeImage(srcURL, baseName: baseName) }
+	}
+
+	private func takeImage(_ srcURL: URL, baseName: String) -> String? {
 		prepareDirectories()
 		let didAccess = srcURL.startAccessingSecurityScopedResource()
 		defer {
@@ -1301,6 +1399,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	}
 
 	private func saveImageToInbox(_ image: UIImage, baseName: String) -> String? {
+		importLock.lock()
+		defer { importLock.unlock() }
 		prepareDirectories()
 		let maxSide = CGFloat(DrawVecIOSBridge.maxImportPixelDim)
 		let pxW = image.size.width * image.scale
@@ -1469,7 +1569,9 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 							break
 						}
 						if x.isFinite && y.isFinite && w.isFinite && h.isFinite {
-							let one: [Any] = [text.substring(with: range), x, y, w, h]
+							// By way of its bytes: half a sign, as some PDFs have them, can't be sent.
+							let word = String(decoding: Array(text.substring(with: range).utf16), as: UTF16.self)
+							let one: [Any] = [word, x, y, w, h]
 							words.append(one)
 						}
 					}
@@ -1568,11 +1670,16 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		return failed ? ["ok": false, "error": "read_failed"] : ["ok": true, "lines": lines]
 	}
 
-	private func collectPDFOutlineItems(_ node: PDFOutline, doc: PDFDocument, depth: Int, out: inout [[String: Any]]) {
-		if out.count >= 2000 {
+	private func collectPDFOutlineItems(_ node: PDFOutline, doc: PDFDocument, depth: Int, out: inout [[String: Any]], visits: inout Int) {
+		// A damaged file can have an outline that goes in circles.
+		if depth > 24 {
 			return
 		}
-		for i in 0..<node.numberOfChildren {
+		for i in 0..<max(0, node.numberOfChildren) {
+			if out.count >= 2000 || visits >= 20000 {
+				return
+			}
+			visits += 1
 			guard let ch = node.child(at: i) else { continue }
 			let title = (ch.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
 			var pageIdx = -1
@@ -1591,7 +1698,7 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 				out.append(["title": title, "page": pageIdx, "depth": depth])
 			}
 			if ch.numberOfChildren > 0 {
-				collectPDFOutlineItems(ch, doc: doc, depth: depth + 1, out: &out)
+				collectPDFOutlineItems(ch, doc: doc, depth: depth + 1, out: &out, visits: &visits)
 			}
 		}
 	}
@@ -1605,20 +1712,20 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			return ["ok": true, "items": []]
 		}
 		var items: [[String: Any]] = []
-		collectPDFOutlineItems(root, doc: doc, depth: 0, out: &items)
+		var visits = 0
+		collectPDFOutlineItems(root, doc: doc, depth: 0, out: &items, visits: &visits)
 		return ["ok": true, "items": items]
 	}
 
 	private func renderPDFPage(path: String, pageIndex: Int, scale: Double, outPath: String, rawMode: Bool = false, part: [String: Any]? = nil) -> [String: Any] {
-		guard !outPath.isEmpty,
-			  let doc = getOrOpenPDF(path: path),
-			  pageIndex >= 0,
-			  pageIndex < doc.numberOfPages else {
+		guard !outPath.isEmpty, pageIndex >= 0, scale.isFinite,
+			  let doc = getOrOpenPDF(path: path) else {
 			return ["ok": false]
 		}
 
+		// A PDF may only be asked one thing at a time, and the number of its pages is such a thing.
 		pdfRenderLock.lock()
-		guard let page = doc.page(at: pageIndex + 1) else {
+		guard pageIndex < doc.numberOfPages, let page = doc.page(at: pageIndex + 1) else {
 			pdfRenderLock.unlock()
 			return ["ok": false]
 		}
@@ -1627,7 +1734,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		if box.isEmpty {
 			box = page.getBoxRect(.mediaBox)
 		}
-		guard box.width > 0 && box.height > 0 else {
+		guard box.width > 0 && box.height > 0 && box.width.isFinite && box.height.isFinite
+			&& box.midX.isFinite && box.midY.isFinite else {
 			pdfRenderLock.unlock()
 			return ["ok": false]
 		}
@@ -1650,10 +1758,11 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			func num(_ key: String) -> Int {
 				return (part[key] as? NSNumber)?.intValue ?? 0
 			}
-			fullW = max(1, num("full_w"))
-			fullH = max(1, num("full_h"))
-			partX = num("x")
-			partY = num("y")
+			let most = 1 << 24
+			fullW = min(max(1, num("full_w")), most)
+			fullH = min(max(1, num("full_h")), most)
+			partX = min(max(-most, num("x")), most)
+			partY = min(max(-most, num("y")), most)
 			outW = min(max(1, num("w")), 4096)
 			outH = min(max(1, num("h")), 4096)
 		}

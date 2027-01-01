@@ -56,6 +56,28 @@ static func get_pdf_placeholder_texture() -> ImageTexture:
 	return _pdf_placeholder_tex
 
 
+## iPads and phones: the system closes apps that take too much memory.
+static func small_device() -> bool:
+	return OS.get_name() in ["iOS", "Android"]
+
+
+## A picture from a file, no larger than the graphics chip can take. From any thread, null if it can't be read.
+static func load_file(path: String) -> Image:
+	if not FileAccess.file_exists(path):
+		return null
+	var im := Image.load_from_file(path)
+	if im == null or im.is_empty():
+		return null
+	var most := 4096 if small_device() else 16384
+	var side := maxi(im.get_width(), im.get_height())
+	if side > most:
+		if im.is_compressed():
+			im.decompress()
+		im.clear_mipmaps()
+		im.resize(maxi(1, im.get_width() * most / side), maxi(1, im.get_height() * most / side), Image.INTERPOLATE_BILINEAR)
+	return im
+
+
 static func clear_static_caches() -> void:
 	PictureLook.finish()
 	_pdf_placeholder_tex = null
@@ -387,7 +409,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 			if FileAccess.file_exists(full_path):
 				if defer_asset_load:
 					return item
-				var img := Image.load_from_file(full_path)
+				var img := load_file(full_path)
 				if img != null and not img.is_empty():
 					item.texture = make_mipmapped_texture(item.cropped(img))
 

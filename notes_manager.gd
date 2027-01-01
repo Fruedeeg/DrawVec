@@ -986,7 +986,8 @@ static func _copy_file_chunked(src_path: String, dst_path: String) -> bool:
 		var buf := rf.get_buffer(CHUNK)
 		if buf.is_empty():
 			break
-		wf.store_buffer(buf)
+		if not wf.store_buffer(buf):
+			break
 		written += buf.size()
 	wf.flush()
 	wf.close()
@@ -1030,8 +1031,10 @@ func backup_all_notes_to_zip(dest_zip_path: String) -> Dictionary:
 			if FileAccess.file_exists(tmp_zip):
 				DirAccess.remove_absolute(tmp_zip)
 			return {"ok": false, "files": packed_count, "bytes": 0, "path": dest_zip_path, "error": "Failed to add file to zip: %s" % rel_f}
-		packer.write_file(bytes)
-		packer.close_file()
+		if packer.write_file(bytes) != OK or packer.close_file() != OK:
+			packer.close()
+			DirAccess.remove_absolute(tmp_zip)
+			return {"ok": false, "files": packed_count, "bytes": 0, "path": dest_zip_path, "error": "Failed to add file to zip: %s" % rel_f}
 		packed_count += 1
 
 	var close_err := packer.close()
@@ -1786,7 +1789,9 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 		var has_assets := DirAccess.dir_exists_absolute(old_assets)
 		var rewrote_json := false
 		if has_assets:
-			_move_dir(old_assets, new_assets)
+			# A folder of that name may have been left behind by a sync: then the files go into it.
+			if not _move_dir(old_assets, new_assets) and _copy_dir_recursive(old_assets, new_assets):
+				_remove_dir_recursive(old_assets)
 			var old_rel := title_clean.validate_filename() + "_assets"
 			var new_rel := final_title.validate_filename() + "_assets"
 			if old_rel != new_rel:
@@ -3390,7 +3395,7 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 				elif PDFImporter.is_pdfium_available() and FileAccess.file_exists(gp):
 					loaded_img = PDFImporter.load_or_render_thumb_image(gp, int(idata.get("page", idata.get("pdf_page", 0))))
 			elif FileAccess.file_exists(gp):
-				loaded_img = Image.load_from_file(gp)
+				loaded_img = NoteImage.load_file(gp)
 				var part := NoteImage.new()
 				part.crop = NoteImage.read_crop(idata)
 				loaded_img = part.cropped(loaded_img)
@@ -3399,12 +3404,21 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 			if scaled.is_compressed():
 				scaled.decompress()
 			scaled.clear_mipmaps()
-			while scaled.get_width() >= dst_w * 2 and scaled.get_height() >= dst_h * 2:
+			var to := Rect2i(dst_x, dst_y, dst_w, dst_h)
+			# Zoomed far in, the whole picture would be hundreds of megabytes: only the part that is seen is scaled.
+			if dst_w * dst_h > w * h * 4:
+				to = to.intersection(Rect2i(0, 0, w, h))
+				if not to.has_area():
+					continue
+				var per := Vector2(scaled.get_size()) / Vector2(dst_w, dst_h)
+				var from := Rect2i(Vector2i((Vector2(to.position - Vector2i(dst_x, dst_y)) * per).floor()), Vector2i((Vector2(to.size) * per).ceil()))
+				scaled = scaled.get_region(from.intersection(Rect2i(Vector2i.ZERO, scaled.get_size())))
+			while scaled.get_width() >= to.size.x * 2 and scaled.get_height() >= to.size.y * 2:
 				scaled.shrink_x2()
-			scaled.resize(dst_w, dst_h, Image.INTERPOLATE_BILINEAR)
+			scaled.resize(to.size.x, to.size.y, Image.INTERPOLATE_BILINEAR)
 			if scaled.get_format() != Image.FORMAT_RGBA8:
 				scaled.convert(Image.FORMAT_RGBA8)
-			img.blend_rect(scaled, Rect2i(0, 0, dst_w, dst_h), Vector2i(dst_x, dst_y))
+			img.blend_rect(scaled, Rect2i(Vector2i.ZERO, to.size), to.position)
 		else:
 			# Fallback crisp page placeholder rectangle
 			var page_fill := Color(0.95, 0.96, 0.98, 1.0)
@@ -6115,8 +6129,11 @@ func _restore_bucket(bucket: String) -> String:
 		for other in _trash_buckets():
 			var o := _read_bucket(other)
 			if not o.is_empty() and o["item"] == title.validate_filename() + "_assets" and str(o["origin"]).get_base_dir() == str(b["origin"]).get_base_dir() and absf(o["time"] - b["time"]) <= 5.0:
-				_move_dir(_trash_root() + "/" + other + "/" + o["item"], get_note_assets_dir(parent, final))
-				_remove_dir_recursive(_trash_root() + "/" + other)
+				var from: String = _trash_root() + "/" + other + "/" + o["item"]
+				var to := get_note_assets_dir(parent, final)
+				# After a sync the folder may still be there: then the files go into it.
+				if _move_dir(from, to) or _copy_dir_recursive(from, to):
+					_remove_dir_recursive(_trash_root() + "/" + other)
 				break
 		dst = get_note_path(parent, final)
 		if DirAccess.rename_absolute(src, dst) != OK:

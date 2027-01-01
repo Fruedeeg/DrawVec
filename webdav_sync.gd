@@ -1385,9 +1385,13 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 	if need_meta_fetch or (local_meta_changed and (not local_scoped_notes_meta.is_empty() or not local_scoped_colors.is_empty() or has_remote_meta)):
 		var remote_notes_meta: Dictionary = {}
 		var remote_colors: Dictionary = {}
+		var meta_unread := false
 		if has_remote_meta:
 			var m_res := http.request("GET", root_url + _encode_segment(".browser_meta.json"))
-			if bool(m_res.get("ok", false)) and int(m_res.get("code", 0)) == 200:
+			meta_unread = not bool(m_res.get("ok", false)) or int(m_res.get("code", 0)) != 200
+			if meta_unread:
+				errors.append("Could not read .browser_meta.json")
+			else:
 				var m_parsed: Variant = JSON.parse_string((m_res["body"] as PackedByteArray).get_string_from_utf8())
 				if m_parsed is Dictionary and m_parsed.has("notes") and typeof(m_parsed["notes"]) == TYPE_DICTIONARY:
 					remote_notes_meta = m_parsed["notes"]
@@ -1407,15 +1411,18 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 				DirAccess.make_dir_recursive_absolute(nb_root)
 			NotesManager.atomic_write_text(meta_abs, JSON.stringify(local_meta))
 			meta_updated = true
-		if bool(m_out["remote_changed"]) or colors_new_there or (not has_remote_meta and not merged_scoped_notes.is_empty()):
+		if meta_unread:
+			pass                          # writing now would drop what only the server has
+		elif bool(m_out["remote_changed"]) or colors_new_there or (not has_remote_meta and not merged_scoped_notes.is_empty()):
 			var up_body := JSON.stringify({"notes": merged_scoped_notes, "folder_colors": merged_colors}).to_utf8_buffer()
 			var up_m := http.request("PUT", root_url + _encode_segment(".browser_meta.json"), {"Content-Type": "application/json; charset=utf-8"}, up_body)
 			if bool(up_m.get("ok", false)) and (int(up_m.get("code", 0)) == 200 or int(up_m.get("code", 0)) == 201 or int(up_m.get("code", 0)) == 204):
 				new_meta_remote_etag = str(up_m.get("etag", ""))
 		else:
 			new_meta_remote_etag = remote_meta_etag
-		new_meta_notes_base = merged_scoped_notes.duplicate(true)
-		final_scoped_meta_hash = _meta_hash(merged_scoped_notes, merged_colors)
+		if not meta_unread:
+			new_meta_notes_base = merged_scoped_notes.duplicate(true)
+			final_scoped_meta_hash = _meta_hash(merged_scoped_notes, merged_colors)
 
 	# 8. Refresh final root ETag & save state
 	var final_root_etag := root_etag
@@ -1702,7 +1709,8 @@ class _WebDavHttp extends RefCounted:
 				_rbuf_pos += take
 				remain -= take
 				if sink_file != null:
-					sink_file.store_buffer(part)
+					if not sink_file.store_buffer(part):
+						return false
 				else:
 					_body_buf.append_array(part)
 			else:
@@ -1893,7 +1901,11 @@ class _WebDavHttp extends RefCounted:
 					conn_close = true
 
 			if sink_file != null:
+				# On a full disk the file can be cut off without a word until it is closed.
+				var length := sink_file.get_position()
 				sink_file.close()
+				if NotesManager._get_file_length(out_path) != length:
+					body_ok = false
 			if conn_close or not body_ok:
 				close()
 			if not body_ok:

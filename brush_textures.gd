@@ -19,12 +19,15 @@ static var _lock := Mutex.new()
 static func _load() -> void:
 	if _loaded:
 		return
-	_loaded = true
-	var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(DIR + "index.json")) if FileAccess.file_exists(DIR + "index.json") else null
-	if raw is Dictionary:
-		for id: String in raw:
-			if raw[id] is Dictionary and str(raw[id].get("k", "")) in SIDE:
-				_known[id] = raw[id]
+	_lock.lock()
+	if not _loaded:
+		var raw: Variant = JSON.parse_string(FileAccess.get_file_as_string(DIR + "index.json")) if FileAccess.file_exists(DIR + "index.json") else null
+		if raw is Dictionary:
+			for id: String in raw:
+				if raw[id] is Dictionary and str(raw[id].get("k", "")) in SIDE:
+					_known[id] = raw[id]
+		_loaded = true
+	_lock.unlock()
 
 
 static func _save() -> void:
@@ -88,7 +91,9 @@ static func _keep(kind: String, name: String, bytes: PackedByteArray, hidden: bo
 		f.close()
 		var little: Image = img.duplicate()
 		little.resize(1, 1, Image.INTERPOLATE_TRILINEAR)
+		_lock.lock()
 		_known[id] = {"k": kind, "n": name, "a": snappedf(little.get_pixel(0, 0).r, 0.001)}
+		_lock.unlock()
 		if hidden:
 			_known[id]["h"] = true
 		_save()

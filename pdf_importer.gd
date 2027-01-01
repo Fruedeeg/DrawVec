@@ -363,6 +363,8 @@ static func close_doc(global_path: String) -> void:
 	_pdf_mutex.lock()
 	_docs.erase(global_path)
 	_ios_sizes.erase(global_path)
+	_ios_open.erase(global_path)
+	_outline_cache.erase(global_path)
 	_forget_parts(global_path)
 	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
@@ -380,10 +382,17 @@ static func close_docs_under(global_dir_prefix: String) -> void:
 		var ks := str(k).simplify_path()
 		if ks == pref or ks.begins_with(pref_slash):
 			matched.append(str(k))
+	# The iPad keeps its files open on the other side, here it only says which ones it was asked about.
+	for k: String in _ios_open:
+		var ks := k.simplify_path()
+		if (ks == pref or ks.begins_with(pref_slash)) and not matched.has(k):
+			matched.append(k)
 	for k in matched:
 		_docs.erase(k)
+		_ios_open.erase(k)
 		_forget_parts(k)
 	_ios_sizes.clear()
+	_outline_cache.clear()
 	_pdf_mutex.unlock()
 	for k in matched:
 		load("res://pdf_twins.gd").forget(k)
@@ -401,8 +410,9 @@ static func _forget_parts(global_path: String) -> void:
 
 static func clear_static_caches() -> void:
 	_pdf_mutex.lock()
-	var keys := _docs.keys()
+	var keys := _docs.keys() + _ios_open.keys()
 	_docs.clear()
+	_ios_open.clear()
 	_singles.clear()
 	_outline_cache.clear()
 	_rx_mutex.lock()
@@ -418,6 +428,7 @@ static func page_count(global_path: String) -> int:
 	if ClassDB.class_exists("PDFDocument"):
 		return _locked(_count_unlocked.bind(global_path))
 	if IOSBridge.is_available():
+		_note_open(global_path)
 		return IOSBridge.pdf_page_count(global_path)
 	return 0
 
@@ -426,6 +437,7 @@ static func get_all_page_sizes(global_path: String) -> PackedVector2Array:
 	if ClassDB.class_exists("PDFDocument"):
 		return _locked(_sizes_unlocked.bind(global_path))
 	if IOSBridge.is_available():
+		_note_open(global_path)
 		return IOSBridge.pdf_page_sizes(global_path)
 	return PackedVector2Array()
 
@@ -443,15 +455,25 @@ static func render_page(global_path: String, page_index: int, scale: float, twic
 		var known: Variant = _ios_sizes.get(global_path)
 		_pdf_mutex.unlock()
 		if known == null:
+			_note_open(global_path)
 			known = IOSBridge.pdf_page_sizes(global_path)
-			_pdf_mutex.lock()
-			_ios_sizes[global_path] = known
-			_pdf_mutex.unlock()
+			if not (known as PackedVector2Array).is_empty():    # otherwise there was no answer in time
+				_pdf_mutex.lock()
+				_ios_sizes[global_path] = known
+				_pdf_mutex.unlock()
 		var sizes: PackedVector2Array = known
 		return IOSBridge.pdf_render_page(global_path, page_index, _bearable(scale, sizes[page_index]) if page_index >= 0 and page_index < sizes.size() else scale)
 	return null
 
 static var _ios_sizes := {}              # path: the sizes of its pages
+static var _ios_open := {}               # paths the iPad was asked about, and may have open
+
+
+static func _note_open(global_path: String) -> void:
+	_pdf_mutex.lock()
+	_ios_open[global_path] = true
+	_pdf_mutex.unlock()
+
 
 ## The words on a page in reading order: [text, Rect2], places from 0 to 1 across the page.
 static func page_words(global_path: String, page_index: int) -> Array:
@@ -693,14 +715,21 @@ static func get_outline(global_path: String) -> Array:
 	if global_path.is_empty():
 		return []
 	var gp := ProjectSettings.globalize_path(global_path)
-	if _outline_cache.has(gp):
-		return _outline_cache[gp]
+	_pdf_mutex.lock()
+	var had: Variant = _outline_cache.get(gp)
+	_pdf_mutex.unlock()
+	if had != null:
+		return had
+	if not FileAccess.file_exists(gp):
+		return []    # may still come along with the sync
 	var items: Array = []
 	if IOSBridge.is_available():
 		items = IOSBridge.pdf_outline(gp)
-	if items.is_empty() and FileAccess.file_exists(gp):
+	if items.is_empty():
 		items = _parse_pdf_outline_gdscript(gp)
+	_pdf_mutex.lock()
 	_outline_cache[gp] = items
+	_pdf_mutex.unlock()
 	return items
 
 
@@ -1065,7 +1094,7 @@ static func unpack(raw: PackedByteArray, most := 64 << 20) -> PackedByteArray:
 
 
 static func _load_xref_chain(ctx: Dictionary, offset: int, visited: Dictionary) -> void:
-	if offset < 0 or offset >= int(ctx["file_len"]) or visited.has(offset):
+	if offset < 0 or offset >= int(ctx["file_len"]) or visited.has(offset) or visited.size() > 150:
 		return
 	visited[offset] = true
 	var f: FileAccess = ctx["file"]
@@ -1417,8 +1446,8 @@ static func _pdf_int_for_key(body: String, key: String) -> int:
 	return int(m.get_string(1)) if m != null else -1
 
 
-static func _collect_pdf_page_ids_ctx(ctx: Dictionary, node_id: int, out: Array[int], visited: Dictionary) -> void:
-	if visited.has(node_id):
+static func _collect_pdf_page_ids_ctx(ctx: Dictionary, node_id: int, out: Array[int], visited: Dictionary, deep := 0) -> void:
+	if visited.has(node_id) or deep > 100:    # damaged files can go on without end
 		return
 	visited[node_id] = true
 	var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, node_id))
@@ -1440,7 +1469,7 @@ static func _collect_pdf_page_ids_ctx(ctx: Dictionary, node_id: int, out: Array[
 		return
 	var kids_str := body.substr(lb + 1, rb - lb - 1)
 	for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(kids_str):
-		_collect_pdf_page_ids_ctx(ctx, int(m.get_string(1)), out, visited)
+		_collect_pdf_page_ids_ctx(ctx, int(m.get_string(1)), out, visited, deep + 1)
 
 
 static func _collect_named_dests_from_dict(body: String, out: Dictionary) -> void:
@@ -1448,8 +1477,8 @@ static func _collect_named_dests_from_dict(body: String, out: Dictionary) -> voi
 		out[m.get_string(1)] = int(m.get_string(2))
 
 
-static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dictionary, visited: Dictionary) -> void:
-	if visited.has(node_id):
+static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dictionary, visited: Dictionary, deep := 0) -> void:
+	if visited.has(node_id) or deep > 100:
 		return
 	visited[node_id] = true
 	var body := _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, node_id))
@@ -1461,7 +1490,7 @@ static func _collect_name_tree_dests_ctx(ctx: Dictionary, node_id: int, out: Dic
 		var rb := body.find("]", lb) if lb != -1 else -1
 		if lb != -1 and rb != -1:
 			for m in _get_rx("(\\d+)\\s+\\d+\\s+R").search_all(body.substr(lb + 1, rb - lb - 1)):
-				_collect_name_tree_dests_ctx(ctx, int(m.get_string(1)), out, visited)
+				_collect_name_tree_dests_ctx(ctx, int(m.get_string(1)), out, visited, deep + 1)
 	var names_pos := body.find("/Names")
 	if names_pos != -1:
 		var lb := body.find("[", names_pos)
@@ -1628,6 +1657,8 @@ static func _resolve_outline_page_ctx(ctx: Dictionary, body: String, page_obj_to
 
 
 static func _walk_pdf_outline_ctx(ctx: Dictionary, cur_id: int, depth: int, page_obj_to_idx: Dictionary, named_dests: Dictionary, out: Array, visited: Dictionary) -> void:
+	if depth > 60:
+		return    # damaged
 	var id := cur_id
 	while id > 0 and not visited.has(id) and out.size() < 2000:
 		visited[id] = true

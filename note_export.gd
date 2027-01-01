@@ -207,7 +207,7 @@ func _load_note(folder: String, title: String) -> bool:
 	_canvas.load_notes()
 	# Off-screen pictures normally load when they scroll into view; here all are needed.
 	for e: Dictionary in _canvas._img_load_queue:
-		var im := Image.load_from_file(str(e["path"]))
+		var im := NoteImage.load_file(str(e["path"]))
 		if im != null and not im.is_empty():
 			(e["item"] as NoteImage).texture = NoteImage.make_mipmapped_texture((e["item"] as NoteImage).cropped(im))
 	_canvas._img_load_queue.clear()

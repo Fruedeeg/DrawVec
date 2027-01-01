@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 env:
-  GODOT_VERSION: 4.7.2-stable
-  TEMPLATE_VERSION: 4.7.2.stable
+  GODOT_VERSION: 4.8-stable
+  TEMPLATE_VERSION: 4.8.stable
   IOS_PRESET: iOS
   # The test branch builds an app of its own, which installs next to the real one.
   APP_NAME: ${{ github.ref_name == 'test' && 'InkNotesTest' || 'InkNotes' }}
@@ -47,7 +47,7 @@ jobs:
         if: steps.cache-godot.outputs.cache-hit != 'true'
         run: |
           curl -fSL \
-            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip" \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.arm64.zip" \
             -o godot.zip
           unzip -q godot.zip -d ~/godot_macos
           rm -f godot.zip
@@ -132,6 +132,8 @@ jobs:
           plutil -replace UIViewControllerBasedStatusBarAppearance -bool true "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           plutil -replace UIStatusBarHidden -bool false "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           plutil -replace NSCameraUsageDescription -string "InkNotes uses the camera to scan paper pages into your notes." "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
+          # Without this text, iOS ends the app when somebody taps "Save Image" in the share sheet.
+          plutil -replace NSPhotoLibraryAddUsageDescription -string "Saves pictures of your notes to your photo library." "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           grep -n -A 1 "UIRequiresFullScreen" "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
 
       - name: Build unsigned Xcode archive

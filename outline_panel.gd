@@ -1906,7 +1906,7 @@ func _collect_pages() -> void:
 		if _page_jobs.has(d[1]):
 			WorkerThreadPool.wait_for_task_completion(_page_jobs[d[1]])
 			_page_jobs.erase(d[1])
-		if canvas == null or d[0] != canvas.get_instance_id():
+		if not is_instance_valid(canvas) or d[0] != canvas.get_instance_id():
 			continue
 		if _page_tex.size() > 160:
 			_page_tex.clear()

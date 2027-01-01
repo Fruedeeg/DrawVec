@@ -290,10 +290,14 @@ static func _start(path: String, doc: Doc) -> bool:
 	doc.root = PDFImporter._get_rx("/Pages\\s+\\d+\\s+\\d+\\s+R").sub(str(known[1]).strip_edges(), "/Pages %d 0 R" % doc.tree)
 	var dir := OS.get_user_data_dir().path_join(".pdf_parts")
 	DirAccess.make_dir_recursive_absolute(dir)
-	if _count == 0:
-		tidy()
+	_lock.lock()    # other files get their copies at the same time
+	var first := _count == 0
 	_count += 1
-	doc.copy = dir.path_join("%d_%d.pdf" % [OS.get_process_id(), _count])
+	var number := _count
+	_lock.unlock()
+	if first:
+		tidy()
+	doc.copy = dir.path_join("%d_%d.pdf" % [OS.get_process_id(), number])
 	return DirAccess.copy_absolute(path, doc.copy) == OK
 
 
@@ -522,6 +526,7 @@ static func _grid(doc: Doc, shown: Array, at: Rect2, size: Vector2, entry: Dicti
 	for k: String in ["black", "white"]:
 		var t := PDFImporter.render_page(doc.copy, int(entry[k]), 1.0 / cell * 2.0)
 		if t == null or t.is_empty():
+			doc.bad = true    # not drawn this time: nothing about the page may be kept for good
 			return null
 		var s := Vector2(t.get_size())
 		t = t.get_region(Rect2i(Vector2i((at.position * s).floor()), Vector2i((at.size * s).ceil()).max(Vector2i.ONE)))
