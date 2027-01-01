@@ -1203,7 +1203,8 @@ func _selecting(p: VBoxContainer) -> void:
 	var md := card(p, "Markdown and Formulas")
 	tune(md, "md_paste")
 	tune(md, "md_type")
-	hint(md, "In text boxes. Tap a formula twice to edit it.")
+	tune(md, "math_wysiwyg")
+	hint(md, "In text boxes. In a formula, / makes a fraction, ^ and _ go up and down, and words like sqrt, pi or sum become signs. Backspace right after brings the word back.")
 
 	var ly := card(p, "Layers")
 	tune(ly, "layers_erase")

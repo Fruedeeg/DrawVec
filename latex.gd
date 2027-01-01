@@ -123,8 +123,16 @@ class Box:
 	var one := false                     # a single letter
 	var bad := false                     # something in it wasn't understood
 	var items: Array = []
+	# Only while it is being edited, see opened():
+	var stops: Array = []                # the places for the caret: [from, to, x, y, size, row, empty, above, below, text]
+	var loose: Array = []                # [from, to] of what stands without { } where they belong
 
 	func put(b: Box, dx: float, dy := 0.0) -> void:
+		for s: Array in b.stops:
+			var c := s.duplicate()
+			c[2] += dx
+			c[3] += dy
+			stops.append(c)
 		for i: Array in b.items:
 			var c := i.duplicate()
 			if i[0] == LINE:
@@ -189,6 +197,29 @@ static func box(src: String, display: bool) -> Box:
 		_done.clear()
 	_done[key] = b
 	return b
+
+
+## A formula that is being edited: with the places for the caret, and room for what is still missing.
+static func opened(src: String, display: bool) -> Box:
+	_load()
+	var p := new()
+	p._s = src
+	p._mark = true
+	var list: Array = p._list([])
+	if p._i < p._s.length():
+		p._bad = true
+	var e := Env.new()
+	e.style = 0 if display else 1
+	var b: Box = p._row(list, e)
+	b.bad = b.bad or p._bad
+	b.loose = p._loose
+	return b
+
+
+## What a sign or \name is: "b" operator, "r" relation, "p" comma, "o" and "c" brackets, "O" big sign, "" unknown
+static func kind_of(t: String) -> String:
+	_load()
+	return str(_symbols[t][0]) if _symbols.has(t) else ""
 
 
 static func font(at: int) -> Font:
@@ -330,15 +361,32 @@ func _take() -> String:
 
 
 # Everything up to one of the ends, which stays.
+var _mark := false
+var _loose: Array = []
+var _rows_n := 0
+
+
+func _spot(from: int, row: int) -> Dictionary:
+	_skip()
+	return {"t": "mark", "a": from, "z": _i, "row": row, "e": false}
+
+
 func _list(ends: Array) -> Array:
 	var out: Array = []
+	_rows_n += 1
+	var row := _rows_n
+	var was := _i
 	_deep += 1
 	if _deep > 60:
 		_bad = true
 		_i = _s.length()
 	while true:
 		var t := _peek()
+		if _mark:
+			out.append(_spot(was, row))
 		if t == "" or t == "}" or t in ends:
+			if _mark:
+				out[-1]["e"] = out.size() == 1
 			break
 		if t in ["\\over", "\\choose", "\\atop"]:
 			_take()
@@ -349,6 +397,7 @@ func _list(ends: Array) -> Array:
 			out.append_array(n)
 		elif n != null:
 			out.append(n)
+		was = _i
 	_deep -= 1
 	return out
 
@@ -367,7 +416,10 @@ func _arg() -> Array:
 	if t == "" or t == "}":
 		_bad = true
 		return []
+	var from := _i
 	var n: Variant = _nucleus(_take(), [])
+	if _mark:
+		_loose.append([from, _i])
 	return n if n is Array else ([n] if n != null else [])
 
 
@@ -468,6 +520,20 @@ func _scripts(base: Variant) -> Variant:
 	return {"t": "scr", "b": base, "up": up, "low": low, "lim": limits}
 
 
+# Text in which every sign stands for itself
+static func _is_plain(t: String) -> bool:
+	var i := 0
+	while i < t.length():
+		if t[i] == "\\":
+			if i + 1 >= t.length() or not t[i + 1] in "%#&_":
+				return false
+			i += 1
+		elif t[i] in "$#{}&^_~%":
+			return false
+		i += 1
+	return not ("--" in t or "``" in t or "''" in t)
+
+
 func _sign(t: String) -> Dictionary:
 	var s: Array = _symbols.get(t, [])
 	if s.is_empty():
@@ -481,12 +547,14 @@ func _grp(l: Array, cls := C.ORD) -> Dictionary:
 
 # Reads what a piece of LaTeX stands for.
 func _inside(src: String) -> Array:
-	var was := [_s, _i]
+	var was := [_s, _i, _mark]
 	_s = src
 	_i = 0
+	_mark = false
 	var l := _list([])
 	_s = was[0]
 	_i = was[1]
+	_mark = was[2]
 	return l
 
 
@@ -521,7 +589,15 @@ func _nucleus(t: String, ends: Array) -> Variant:
 	if OLD_FONTS.has(t):
 		return {"t": "font", "f": OLD_FONTS[t], "b": _list(ends)}
 	if TEXT_CMDS.has(t):
-		return {"t": "text", "s": _raw(), "f": TEXT_CMDS[t]}
+		var n := {"t": "text", "s": "", "f": TEXT_CMDS[t], "at": -1}
+		if _peek() == "{":
+			n["at"] = _i + 1
+		n["s"] = _raw()
+		_rows_n += 1
+		n["row"] = _rows_n
+		if not _mark or not _is_plain(n["s"]):
+			n["at"] = -1
+		return n
 	if ACCENTS.has(t):
 		return {"t": "acc", "c": ACCENTS[t], "b": _arg()}
 	if t in WIDE:
@@ -754,7 +830,7 @@ func _rows(kind: String, ends: Array) -> Dictionary:
 		else:
 			break
 	# A last empty row only comes from a line break at the end.
-	if rows.size() > 1 and rows[-1].size() == 1 and (rows[-1][0] as Array).is_empty():
+	if not _mark and rows.size() > 1 and rows[-1].size() == 1 and (rows[-1][0] as Array).is_empty():
 		rows.pop_back()
 	return {"t": "arr", "kind": kind, "rows": rows, "gaps": gaps, "lines": lines, "cols": ""}
 
@@ -808,6 +884,8 @@ static func _strange(c: int, e: Env, k: float) -> Box:
 func _row(list: Array, e: Env, first := C.NONE) -> Box:
 	var out := Box.new()
 	var boxes: Array = []
+	var marks: Array = []
+	var m := 0
 	e = e.with(e.style)
 	for n: Dictionary in list:
 		if n["t"] == "style":
@@ -816,6 +894,9 @@ func _row(list: Array, e: Env, first := C.NONE) -> Box:
 		if n["t"] == "ink":
 			if n["c"] != null:
 				e.col = n["c"]
+			continue
+		if n["t"] == "mark":
+			marks.append([boxes.size(), n, e.scale()])
 			continue
 		if n["t"] == "space":
 			boxes.append([null, n["w"] * e.scale()])
@@ -838,8 +919,12 @@ func _row(list: Array, e: Env, first := C.NONE) -> Box:
 		before.cls = C.ORD
 	var x := 0.0
 	prev = first
-	for p: Array in boxes:
+	for q in boxes.size():
+		var p: Array = boxes[q]
 		var b: Box = p[0]
+		while m < marks.size() and marks[m][0] <= q:
+			out.stops.append([marks[m][1]["a"], marks[m][1]["z"], x, 0.0, marks[m][2], marks[m][1]["row"], false, 0.0, 0.0, false])
+			m += 1
 		if b == null:
 			x += p[1]
 			continue
@@ -851,6 +936,20 @@ func _row(list: Array, e: Env, first := C.NONE) -> Box:
 		x += b.w
 		if b.cls != C.NONE:
 			prev = b.cls
+	while m < marks.size():
+		var empty: bool = marks[m][1]["e"]
+		var k: float = marks[m][2]
+		out.stops.append([marks[m][1]["a"], marks[m][1]["z"], x + (0.06 * k if empty else 0.0), 0.0, k, marks[m][1]["row"], empty, 0.0, 0.0, false])
+		if empty:
+			x += 0.56 * k
+			out.h = maxf(out.h, 0.62 * k)
+		m += 1
+	if not marks.is_empty():
+		var own: int = marks[0][1]["row"]
+		for s: Array in out.stops:
+			if s[5] == own:
+				s[7] = out.h
+				s[8] = out.d
 	out.w = x
 	if boxes.size() == 1 and boxes[0][0] != null:
 		out.one = boxes[0][0].one
@@ -880,7 +979,7 @@ func _build(n: Dictionary, e: Env) -> Box:
 			if n["c"] != null:
 				e2.col = n["c"]
 			return _row(n["b"], e2)
-		"text": return _text(n["s"], n["f"], e)
+		"text": return _text(n["s"], n["f"], e, n.get("at", -1), n.get("row", 0))
 		"name":
 			var b := Box.new()
 			b.cls = C.OP
@@ -972,7 +1071,7 @@ func _symbol(n: Dictionary, e: Env) -> Box:
 	return b
 
 
-func _text(s: String, f: int, e: Env) -> Box:
+func _text(s: String, f: int, e: Env, at := -1, row := 0) -> Box:
 	var out := Box.new()
 	var ff := f
 	if f < 0:
@@ -986,6 +1085,8 @@ func _text(s: String, f: int, e: Env) -> Box:
 	while i < s.length():
 		var ch := s[i]
 		var b: Box = null
+		if at >= 0:
+			out.stops.append([at + i, at + i, out.w, 0.0, e.scale(), row, false, 0.0, 0.0, true])
 		if ch == "$":
 			var end := s.find("$", i + 1)
 			if end < 0:
@@ -996,7 +1097,10 @@ func _text(s: String, f: int, e: Env) -> Box:
 			i = end + 1
 		elif ch in " \n\t~":
 			out.w += 0.25 * e.scale()
+			i += 1
 			while i < s.length() and s[i] in " \n\t~":
+				if at >= 0:
+					out.stops.append([at + i, at + i, out.w, 0.0, e.scale(), row, false, 0.0, 0.0, true])
 				i += 1
 			continue
 		elif ch in "{}":
@@ -1037,6 +1141,15 @@ func _text(s: String, f: int, e: Env) -> Box:
 		if b != null:
 			out.put(b, out.w)
 			out.w += b.w
+	if at >= 0:
+		var k := e.scale()
+		out.stops.append([at + i, at + i, out.w + (0.06 * k if i == 0 else 0.0), 0.0, k, row, i == 0, 0.0, 0.0, true])
+		if i == 0:
+			out.w += 0.56 * k
+			out.h = maxf(out.h, 0.62 * k)
+		for q: Array in out.stops:
+			q[7] = out.h
+			q[8] = out.d
 	return out
 
 

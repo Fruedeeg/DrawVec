@@ -37,6 +37,14 @@ const Markdown := preload("res://markdown.gd")
 static var Latex: GDScript:              # read when it is needed, see LATER in note_workspace.gd
 	get: return load("res://latex.gd")
 const Tuning := preload("res://tuning.gd")
+static var MathEdit: GDScript:
+	get: return load("res://math_edit.gd")
+
+## The formula with the caret in it, and its place in the text
+var math: RefCounted = null
+var math_at := -1
+var _math_drag := false
+var _math_new := ""                      # what was typed to start it
 
 ## Shows the Markdown itself instead of what it looks like
 var as_source := false
@@ -58,6 +66,7 @@ var _turning_back := false
 
 func _state() -> Dictionary:
 	return {"runs": target.runs_between(0, target.text.length()), "text": target.text, "caret": sel_caret, "anchor": sel_anchor, "style": typing_style.duplicate(), "source": as_source,
+		"math": {"at": math_at, "s": math.state()} if math != null else {},
 		"fine": target.fine, "size": target.font_size, "color": target.color, "font": target.font_id, "width": target.max_width}
 
 
@@ -79,8 +88,12 @@ func _record() -> void:
 	if same:
 		return
 	var kind := "other"
+	if math != null and not _now["math"].is_empty() and _now["math"]["at"] == math_at and math.kind != "other":
+		kind = "math " + math.kind
 	var more := text.length() - before.length()
-	if more == 1 and sel_caret > 0 and after["runs"].size() <= _now["runs"].size() + 1 and text.left(sel_caret - 1) == before.left(sel_caret - 1):
+	if kind != "other":
+		pass
+	elif more == 1 and sel_caret > 0 and after["runs"].size() <= _now["runs"].size() + 1 and text.left(sel_caret - 1) == before.left(sel_caret - 1):
 		kind = "type"
 	elif more == -1:
 		kind = "delete"
@@ -125,6 +138,8 @@ func redo() -> bool:
 func _go_to(s: Dictionary) -> void:
 	_turning_back = true
 	_now = s
+	math = null
+	target.open_formula = {}
 	_before = {}
 	_step_kind = ""
 	as_source = s["source"]
@@ -138,6 +153,11 @@ func _go_to(s: Dictionary) -> void:
 	sel_caret = clampi(s["caret"], 0, target.text.length())
 	sel_anchor = clampi(s["anchor"], 0, target.text.length())
 	typing_style = (s["style"] as Dictionary).duplicate()
+	if not s["math"].is_empty():
+		math = MathEdit.new()
+		math_at = s["math"]["at"]
+		math.go_to(s["math"]["s"])
+		_show_math()
 	_changed_now()
 	_turning_back = false
 
@@ -180,6 +200,9 @@ func show_virtual_keyboard() -> void:
 		return
 	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
 		var r := get_selection_range()
+		if math != null:
+			_fresh_keyboard()
+			return
 		DisplayServer.virtual_keyboard_show(
 			target.text,
 			get_global_rect(),
@@ -188,6 +211,13 @@ func show_virtual_keyboard() -> void:
 			r.x,
 			r.y
 		)
+
+
+# In a formula the keyboard of a tablet knows nothing of what is before the caret. It would otherwise correct "words" in it.
+# The digits are only there so that there is something to delete.
+func _fresh_keyboard() -> void:
+	if DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		DisplayServer.virtual_keyboard_show("1111", get_global_rect(), DisplayServer.KEYBOARD_TYPE_MULTILINE, -1, 4, 4)
 
 
 func hide_virtual_keyboard() -> void:
@@ -205,10 +235,14 @@ func begin_edit(item: NoteText, z: float, caret_world_pos: Vector2 = Vector2.INF
 	sel_caret = start_idx
 	typing_style = target.style_for_typing(start_idx)
 	as_source = false
+	math = null
+	target.open_formula = {}
 	_before = {}
 	visible = true
 	_start_history()
-	if caret_world_pos != Vector2.INF and _tap_object(start_idx, _spot(item, caret_world_pos), false):
+	if caret_world_pos != Vector2.INF and _tap_math(_spot(item, caret_world_pos), 1, false):
+		_math_drag = false
+	elif caret_world_pos != Vector2.INF and _tap_object(start_idx, _spot(item, caret_world_pos), false):
 		content_changed.emit.call_deferred()
 	_dragging = false
 	_reset_touch_state()
@@ -228,6 +262,7 @@ static func _spot(item: NoteText, world: Vector2) -> Vector2:
 func settle() -> void:
 	if target == null:
 		return
+	leave_math()
 	if as_source:
 		show_source(false)
 	target.close_sources()
@@ -242,6 +277,9 @@ func end_edit() -> void:
 		_blink_timer.stop()
 	if has_focus():
 		release_focus()
+	math = null
+	if target != null:
+		target.open_formula = {}
 	target = null
 	queue_redraw()
 
@@ -256,6 +294,7 @@ func _reset_touch_state() -> void:
 	_touch_word_mode = false
 	_touch_word_anchor = Vector2i.ZERO
 	_drag_handle_mode = 0
+	_math_drag = false
 
 
 func has_text_selection() -> bool:
@@ -341,6 +380,10 @@ func paste_text(plain := false) -> void:
 	if clip.is_empty():
 		return
 	_before = {}
+	if math != null:
+		if math.paste(clip):
+			_math_changed()
+		return
 	var inside := typing_style.has("raw") or typing_style.has("cb")
 	var runs: Array = []
 	if not plain and not inside and not as_source:
@@ -392,6 +435,7 @@ func copy_text(a: int, b: int) -> void:
 func show_source(on: bool) -> void:
 	if target == null or on == as_source:
 		return
+	leave_math()
 	_before = {}
 	var st := NoteText.make_style(target.font_size, target.color, false, false, false, false, target.font_id)
 	if on:
@@ -431,13 +475,17 @@ func edit_formula() -> void:
 	if target == null or as_source:
 		return
 	_before = {}
+	if math != null:
+		leave_math(1)
+		return
 	var r := get_selection_range()
 	if typing_style.has("raw"):
 		_close_source()
 		return
 	for at: int in [r.x, r.x - 1]:
 		if at >= 0 and at < target.text.length() and target._run_at(at).get("obj", "") in ["math", "table"] and r.y - r.x <= 1:
-			_open_source(at)
+			if not _open_math(at):
+				_open_source(at)
 			return
 	var st := _base_style()
 	for k: String in Markdown.OF_LINE:
@@ -445,7 +493,13 @@ func edit_formula() -> void:
 			st[k] = typing_style[k]
 	var picked := target.text.substr(r.x, r.y - r.x).strip_edges()
 	if picked != "" and not Markdown.OBJ in picked:
+		target.fine = true
 		_put_runs(r.x, r.y, [Markdown.object("math", picked.replace("\n", " "), st)])
+		if _open_math(r.x):
+			return
+	elif Tuning.math_wysiwyg > 0.5:
+		_start_math(r.x, r.y, st)
+		return
 	else:
 		st["raw"] = "math"
 		st["text"] = "$$"
@@ -457,6 +511,8 @@ func edit_formula() -> void:
 
 
 func _open_source(at: int) -> void:
+	leave_math()
+	at = mini(at, target.text.length() - 1)
 	var r := target._run_at(at).duplicate()
 	var kind: String = r["obj"]
 	var t: String = r["src"]
@@ -471,6 +527,413 @@ func _open_source(at: int) -> void:
 	sel_anchor = sel_caret
 	typing_style = target.style_for_typing(sel_caret)
 	_changed_now()
+
+
+# ---------------------------------------------------------------- The caret inside of a formula
+
+func in_formula() -> bool:
+	return math != null
+
+
+# An empty formula in place of a part of the text
+func _start_math(a: int, b: int, st: Dictionary, typed := "") -> void:
+	target.fine = true
+	target.replace_with_runs(a, b, [Markdown.object("math", "", st)])
+	_open_math(a)
+	_math_new = typed
+	_math_changed()
+
+
+## False when this is no formula, or one that can only be edited as LaTeX.
+func _open_math(at: int) -> bool:
+	if Tuning.math_wysiwyg < 0.5 or as_source or at < 0 or at >= target.text.length():
+		return false
+	var r := target._run_at(at)
+	if r.get("obj", "") != "math":
+		return false
+	var m: RefCounted = MathEdit.new()
+	if not m.open(str(r["src"]), bool(r.get("disp", false))):
+		return false
+	if math != null:
+		leave_math()
+	math = m
+	math_at = at
+	_math_new = ""
+	_before = {}
+	_show_math()
+	_after_math()
+	_fresh_keyboard()
+	return true
+
+
+# The caret goes from the text into the formula right beside it.
+func _step_into(right: bool) -> bool:
+	if has_text_selection() or not _open_math(sel_caret if right else sel_caret - 1):
+		return false
+	if right:
+		math.at = math._snapped(0)
+		math.anchor = math.at
+	return true
+
+
+# The page shows the formula as it is being edited.
+func _show_math() -> void:
+	target.open_formula = {"at": math_at, "box": math.box}
+	sel_caret = math_at + 1
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	target.recalculate_size()
+
+
+func _after_math() -> void:
+	_reset_blink()
+	selection_changed.emit()
+	queue_redraw()
+
+
+# After every key
+func _math_changed() -> void:
+	var r := target._run_at(math_at).duplicate()
+	target.open_formula = {"at": math_at, "box": math.box}
+	if r["src"] != math.src or bool(r.get("disp", false)) != math.disp:
+		r["src"] = math.src
+		r.erase("disp")
+		if math.disp:
+			r["disp"] = true
+		target.replace_with_runs(math_at, math_at + 1, [r])
+	_show_math()
+	_reset_blink()
+	content_changed.emit()
+	selection_changed.emit()
+	queue_redraw()
+
+
+## The formula is finished. side: 1 the caret goes behind it, -1 before it, 0 it stays where it is.
+func leave_math(side := 0) -> void:
+	if math == null:
+		return
+	var src: String = math.close()
+	var at := math_at
+	var typed := _math_new
+	var r := target._run_at(at).duplicate()
+	math = null
+	target.open_formula = {}
+	_math_new = ""
+	_math_drag = false
+	var caret := sel_caret
+	if src == "":
+		var back: Array = []
+		if typed != "":
+			var st := target.style_for_typing(at)
+			st["text"] = typed
+			back = [st]
+		target.replace_with_runs(at, at + 1, back)
+		caret = at + typed.length()
+	elif src != str(r["src"]):
+		r["src"] = src
+		target.replace_with_runs(at, at + 1, [r])
+	else:
+		target.recalculate_size()
+	if src != "":
+		caret = at if side < 0 else at + 1
+	sel_caret = clampi(caret, 0, target.text.length())
+	sel_anchor = sel_caret
+	typing_style = target.style_for_typing(sel_caret)
+	show_virtual_keyboard()
+	_changed_now()
+
+
+## Puts a sign or a part where the caret is, for the buttons. | is where the caret goes.
+func put_math(t: String) -> void:
+	if math != null:
+		math.put(t)
+		_math_changed()
+
+
+func math_do(what: String) -> void:
+	if math == null:
+		return
+	match what:
+		"resized":
+			selection_changed.emit()
+			return
+		"left":
+			if not math.move(false):
+				leave_math(-1)
+				return
+		"right":
+			if not math.move(true):
+				leave_math(1)
+				return
+		"next":
+			if not math.next():
+				leave_math(1)
+				return
+		"up": math.climb(false)
+		"down": math.climb(true)
+		"back": math.back()
+		"line": math.add_line()
+		"column": math.add_column()
+		"own_line": math.disp = not math.disp; math._read()
+		"code":
+			var at := math_at
+			leave_math(1)
+			if at < target.text.length() and target._run_at(at).get("obj", "") == "math":
+				_open_source(at)
+			return
+		"done":
+			leave_math(1)
+			return
+	_math_changed()
+
+
+# A key while the caret is in a formula. False when the text has to deal with it.
+func _math_key(k: InputEventKey) -> bool:
+	var ctrl := k.is_command_or_control_pressed()
+	if ctrl:
+		match k.keycode:
+			KEY_Z, KEY_Y, KEY_V, KEY_ENTER, KEY_KP_ENTER:
+				return false
+			KEY_A:
+				if math.has_all() or math.is_empty():
+					leave_math(1)
+					return false
+				math.select_all()
+				_after_math()
+				return true
+			KEY_C, KEY_X:
+				copy_math(k.keycode == KEY_X)
+				return true
+			KEY_LEFT, KEY_RIGHT, KEY_BACKSPACE, KEY_DELETE, KEY_HOME, KEY_END:
+				pass
+			_:
+				# Ctrl+Alt is how some keyboards type brackets and the backslash.
+				if not (k.alt_pressed and k.unicode >= 32):
+					return true
+	match k.keycode:
+		KEY_ESCAPE:
+			leave_math(1)
+			return true
+		KEY_ENTER, KEY_KP_ENTER:
+			if math.in_table() and not k.shift_pressed:
+				math.add_line()
+				_math_changed()
+			else:
+				leave_math(1)
+			return true
+		KEY_TAB:
+			if math.next(k.shift_pressed):
+				_math_changed()
+			else:
+				leave_math(-1 if k.shift_pressed else 1)
+			return true
+		KEY_BACKSPACE:
+			_math_back()
+			return true
+		KEY_DELETE:
+			if math.forward():
+				_math_changed()
+			else:
+				leave_math(1)
+			return true
+		KEY_LEFT, KEY_RIGHT:
+			var on := k.keycode == KEY_RIGHT
+			if ctrl or not math.move(on, k.shift_pressed):
+				if k.shift_pressed:
+					_grow_out(on)
+				else:
+					leave_math(1 if on else -1)
+			else:
+				_math_changed()
+			return true
+		KEY_UP, KEY_DOWN:
+			if math.climb(k.keycode == KEY_DOWN, k.shift_pressed):
+				_math_changed()
+				return true
+			if k.shift_pressed:
+				return true
+			leave_math(1)
+			return false
+		KEY_HOME, KEY_END:
+			math.to_end(k.keycode == KEY_END, k.shift_pressed)
+			_math_changed()
+			return true
+	if k.unicode == 8:
+		_math_back()
+		return true
+	if k.unicode == 10 or k.unicode == 13:
+		leave_math(1)
+		return true
+	if k.unicode >= 32:
+		_math_type(String.chr(k.unicode))
+		return true
+	return true
+
+
+func _math_type(ch: String) -> void:
+	if ch == "$":
+		if math.is_empty() and not math.disp:
+			# $$ : a line of its own
+			math.disp = true
+			math._read()
+			_math_new = "$$" if _math_new != "" else ""
+			_math_changed()
+		else:
+			leave_math(1)
+		return
+	if ch == " " and math.wants_out():
+		var was_new: bool = math.is_empty() and _math_new == ""
+		leave_math(1)
+		if not was_new:
+			_insert_text(" ")
+		return
+	math.type(ch)
+	_math_changed()
+	_fresh_keyboard()
+
+
+func _math_back() -> void:
+	if math.back():
+		_math_changed()
+		_fresh_keyboard()
+	else:
+		leave_math(-1)
+
+
+# Selecting beyond the formula: all of it, and on in the text
+func _grow_out(right: bool) -> void:
+	var at := math_at
+	leave_math(1)
+	if at < target.text.length() and target._run_at(at).get("obj", "") == "math":
+		sel_anchor = at if right else at + 1
+		sel_caret = at + 1 if right else at
+	_sync_typing_style_from_caret()
+	_after_math()
+
+
+func copy_math(cut := false) -> void:
+	var t: String = math.selected()
+	if t == "":
+		return
+	var r := target._run_at(math_at).duplicate()
+	r["src"] = t
+	r.erase("disp")
+	_copied = {"text": t, "runs": [r]}
+	DisplayServer.clipboard_set(t)
+	if cut:
+		math.cut_selected()
+		_math_changed()
+
+
+# Where the formula stands in the text: the start of its baseline, its measure, and the room it takes
+func _math_frame() -> Dictionary:
+	return _frame_of(math_at)
+
+
+func _frame_of(at: int) -> Dictionary:
+	if target.layout_lines.is_empty():
+		target.recalculate_size()
+	for l: Dictionary in target.layout_lines:
+		if at < int(l["char_start"]) or at > int(l["char_end"]):
+			continue
+		for s: Dictionary in l["segments"]:
+			if s.has("box") and int(s["char_start"]) == at:
+				var o := Vector2(float(s["x"]), float(l["y"]) + float(l["ascent"]))
+				return {"o": o, "em": float(s["em"]), "r": Rect2(o.x, o.y - float(s["ascent"]), float(s["width"]), float(s["ascent"]) + float(s["descent"]))}
+	return {}
+
+
+# A tap or press in a formula. taps: two take the part, three all of it. False when it was somewhere else.
+func _tap_math(spot: Vector2, taps: int, select: bool) -> bool:
+	if Tuning.math_wysiwyg < 0.5 or not target.fine or as_source:
+		return false
+	var em := target.font_size
+	if math != null:
+		var f := _math_frame()
+		if not f.is_empty() and (f["r"] as Rect2).grow(em * 0.3).has_point(spot):
+			if taps == 2:
+				math.select_part()
+			elif taps >= 3:
+				math.select_all()
+			else:
+				math.tap((spot - f["o"]) / f["em"], select)
+			_math_drag = taps < 2
+			_math_changed()
+			return true
+	for l: Dictionary in target.layout_lines:
+		for s: Dictionary in l["segments"]:
+			if s.get("obj", "") != "math" or math != null and int(s["char_start"]) == math_at:
+				continue
+			var f := _frame_of(int(s["char_start"]))
+			if not (f["r"] as Rect2).grow_individual(0.0, em * 0.2, 0.0, em * 0.2).has_point(spot):
+				continue
+			var at := int(s["char_start"])
+			if math != null:
+				# An empty one goes, and what comes after it moves up.
+				var n := target.text.length()
+				var was := math_at
+				leave_math()
+				if was < at:
+					at += target.text.length() - n
+			if not _open_math(at):
+				return false
+			f = _math_frame()
+			if not f.is_empty():
+				math.tap((spot - f["o"]) / f["em"])
+			_math_drag = true
+			_after_math()
+			return true
+	if math != null:
+		leave_math(1)
+	return false
+
+
+# The finger moves on: within the formula its parts are selected, beyond it the text.
+func _drag_math(local_pos: Vector2) -> void:
+	var f := _math_frame()
+	var spot := _local_to_world(local_pos)
+	if f.is_empty():
+		return
+	if (f["r"] as Rect2).grow(target.font_size * 0.7).has_point(spot):
+		math.tap((spot - f["o"]) / f["em"], true)
+		_after_math()
+		return
+	var at := math_at
+	var idx := target.get_char_index_at_local_point(spot)
+	leave_math(1)
+	if at < target.text.length() and target._run_at(at).get("obj", "") == "math":
+		sel_anchor = at if idx > at else at + 1
+		sel_caret = maxi(idx, at + 1) if idx > at else idx
+	_math_drag = false
+	_dragging = true
+	_drag_handle_mode = 0
+	_touch_word_mode = false
+	_sync_typing_style_from_caret()
+	_after_math()
+
+
+func _draw_math(xform: Transform2D) -> void:
+	var f := _math_frame()
+	if f.is_empty():
+		return
+	var em: float = float(f["em"]) * view_zoom
+	var o: Vector2 = xform * (f["o"] as Vector2)
+	var put := func(r: Rect2) -> Rect2: return Rect2(o + r.position * em, r.size * em)
+	var b: RefCounted = math.box
+	draw_rect(put.call(Rect2(-0.08, -maxf(b.h, 0.7) - 0.08, b.w + 0.16, maxf(b.h, 0.7) + maxf(b.d, 0.2) + 0.16)), _get_accent(0.07))
+	var sel: Rect2 = math.selected_rect()
+	if sel.has_area():
+		draw_rect(put.call(sel), _get_accent(0.30))
+	else:
+		var part: Rect2 = math.part()
+		if part.has_area():
+			draw_rect(put.call(part.grow(0.03)), _get_accent(0.13))
+	for g: Rect2 in math.gaps():
+		draw_rect(put.call(g), _get_accent(0.5), false, 1.2)
+	if _caret_visible and has_focus():
+		var c: Array = math.caret()
+		var at := o + Vector2(c[0], c[1]) * em
+		draw_line(at + Vector2(0.0, 0.24 * em * c[2]), at - Vector2(0.0, 0.76 * em * c[2]), _get_accent(0.98), 1.8, true)
 
 
 func _close_source() -> void:
@@ -560,6 +1023,13 @@ func _live(ch: String) -> void:
 		return
 	var line := target.line_around(sel_caret)
 	var t := target.text.substr(line.x, sel_caret - line.x)
+	if ch == "$" and Tuning.math_wysiwyg > 0.5 and t.ends_with("$") and (t.length() == 1 or t[-2] in " \t([{„\"'-–:;,/"):
+		var st := _base_style()
+		for k: String in Markdown.OF_LINE:
+			if typing_style.has(k):
+				st[k] = typing_style[k]
+		_start_math(sel_caret - 1, sel_caret, st, "$")
+		return
 	if ch == " ":
 		_live_line(line.x, t)
 		return
@@ -905,6 +1375,7 @@ func clear_formatting() -> void:
 func select_all_text() -> void:
 	if target == null:
 		return
+	leave_math()
 	sel_anchor = 0
 	sel_caret = target.text.length()
 	_sync_typing_style_from_caret()
@@ -991,6 +1462,14 @@ func _line_bounds_at(idx: int) -> Vector2i:
 
 
 func _get_selection_handle_positions() -> Dictionary:
+	if math != null:
+		var box: Rect2 = math.selected_rect()
+		var f := _math_frame()
+		if not box.has_area() or f.is_empty():
+			return {}
+		var a: Vector2 = pad + ((f["o"] as Vector2) + box.position * float(f["em"])) * view_zoom
+		var z: Vector2 = pad + ((f["o"] as Vector2) + box.end * float(f["em"])) * view_zoom
+		return {"start_top": a, "start_bot": Vector2(a.x, z.y), "end_top": Vector2(z.x, a.y), "end_bot": z, "start_knob": Vector2(a.x, a.y - 5.0), "end_knob": Vector2(z.x, z.y + 5.0)}
 	if target == null or not has_text_selection():
 		return {}
 	if target.layout_lines.is_empty():
@@ -1031,8 +1510,25 @@ func _hit_selection_handle(local_pos: Vector2, radius: float = 18.0) -> int:
 	return 0
 
 
+# One end of what is selected in a formula is taken.
+func _grab_math(end: int) -> void:
+	var s: Array = math.selection()
+	if s.is_empty():
+		return
+	math.anchor = s[4] if end == 1 else s[3]
+	math.at = s[3] if end == 1 else s[4]
+	_drag_handle_mode = end
+	_math_drag = true
+	_dragging = true
+	_touch_word_mode = false
+
+
 func _update_drag_selection_at(local_pos: Vector2) -> void:
 	if target == null:
+		return
+	if math != null:
+		if _math_drag:
+			_drag_math(local_pos)
 		return
 	var idx := target.get_char_index_at_local_point(_local_to_world(local_pos))
 	var changed := false
@@ -1079,6 +1575,8 @@ func _move_caret(new_idx: int, keep_anchor: bool) -> void:
 func _insert_text(s: String) -> void:
 	if target == null or s.is_empty():
 		return
+	if math != null:
+		leave_math(1)
 	var r := get_selection_range()
 	var style := typing_style if not typing_style.is_empty() else target.style_for_typing(r.x)
 	target.replace_text_range(r.x, r.y, s, style)
@@ -1170,7 +1668,9 @@ func _gui_input(event: InputEvent) -> void:
 			if mb.pressed:
 				grab_focus()
 				var hit_h := _hit_selection_handle(mb.position, 14.0)
-				if hit_h != 0:
+				if hit_h != 0 and math != null:
+					_grab_math(hit_h)
+				elif hit_h != 0:
 					var r := get_selection_range()
 					_drag_handle_mode = hit_h
 					if hit_h == 1:
@@ -1184,6 +1684,15 @@ func _gui_input(event: InputEvent) -> void:
 				else:
 					_drag_handle_mode = 0
 					_touch_word_mode = false
+					if mb.double_click:
+						_tap_count = 2
+					else:
+						_tap_count = 3 if _tap_count == 2 and Time.get_ticks_msec() - _last_tap_msec < 400 else 1
+					_last_tap_msec = Time.get_ticks_msec()
+					if _tap_math(_local_to_world(mb.position), _tap_count, mb.shift_pressed):
+						_dragging = _math_drag
+						accept_event()
+						return
 					var idx := target.get_char_index_at_local_point(_local_to_world(mb.position))
 					var spot := _local_to_world(mb.position)
 					if not mb.shift_pressed and _tap_object(idx, spot, mb.double_click):
@@ -1228,7 +1737,12 @@ func _gui_input(event: InputEvent) -> void:
 			_touch_moved = false
 			grab_focus()
 			var hit_h := _hit_selection_handle(st.position, 20.0)
-			if hit_h != 0:
+			if math != null and Time.get_ticks_msec() - _last_tap_msec <= 380:
+				hit_h = 0                # the knobs of a small part are where the next tap of three goes
+			if hit_h != 0 and math != null:
+				_grab_math(hit_h)
+				_tap_count = 0
+			elif hit_h != 0:
 				var r := get_selection_range()
 				_drag_handle_mode = hit_h
 				if hit_h == 1:
@@ -1247,6 +1761,10 @@ func _gui_input(event: InputEvent) -> void:
 				_tap_count = (_tap_count + 1) if is_repeat else 1
 				_last_tap_msec = now
 				_last_tap_pos = st.position
+				if _tap_math(_local_to_world(st.position), _tap_count, false):
+					_dragging = _math_drag
+					accept_event()
+					return
 				var idx := target.get_char_index_at_local_point(_local_to_world(st.position))
 				if _tap_object(idx, _local_to_world(st.position), _tap_count == 2):
 					_dragging = false
@@ -1307,6 +1825,10 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventKey:
 		var k := event as InputEventKey
 		if not k.pressed:
+			return
+
+		if math != null and not k.keycode in [KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_META] and _math_key(k):
+			accept_event()
 			return
 
 		var typed := _before
@@ -1398,6 +1920,8 @@ func _gui_input(event: InputEvent) -> void:
 				if has_text_selection():
 					var r := get_selection_range()
 					_delete_range(r.x, r.y)
+				elif _step_into(false):
+					_fresh_keyboard()
 				elif sel_caret > 0:
 					var prev := _prev_word_idx(sel_caret) if k.is_command_or_control_pressed() else (sel_caret - 1)
 					_delete_range(prev, sel_caret)
@@ -1407,6 +1931,8 @@ func _gui_input(event: InputEvent) -> void:
 				if has_text_selection():
 					var r := get_selection_range()
 					_delete_range(r.x, r.y)
+				elif _step_into(true):
+					pass
 				elif sel_caret < target.text.length():
 					var nxt := _next_word_idx(sel_caret) if k.is_command_or_control_pressed() else (sel_caret + 1)
 					_delete_range(sel_caret, nxt)
@@ -1415,6 +1941,8 @@ func _gui_input(event: InputEvent) -> void:
 			KEY_LEFT:
 				if has_text_selection() and not k.shift_pressed and not k.is_command_or_control_pressed():
 					_move_caret(get_selection_range().x, false)
+				elif not k.shift_pressed and not k.is_command_or_control_pressed() and _step_into(false):
+					pass
 				else:
 					var dst := _prev_word_idx(sel_caret) if k.is_command_or_control_pressed() else (sel_caret - 1)
 					_move_caret(dst, k.shift_pressed)
@@ -1423,6 +1951,8 @@ func _gui_input(event: InputEvent) -> void:
 			KEY_RIGHT:
 				if has_text_selection() and not k.shift_pressed and not k.is_command_or_control_pressed():
 					_move_caret(get_selection_range().y, false)
+				elif not k.shift_pressed and not k.is_command_or_control_pressed() and _step_into(true):
+					pass
 				else:
 					var dst := _next_word_idx(sel_caret) if k.is_command_or_control_pressed() else (sel_caret + 1)
 					_move_caret(dst, k.shift_pressed)
@@ -1477,6 +2007,8 @@ func _gui_input(event: InputEvent) -> void:
 			if has_text_selection():
 				var r := get_selection_range()
 				_delete_range(r.x, r.y)
+			elif _step_into(false):
+				_fresh_keyboard()
 			elif sel_caret > 0:
 				_delete_range(sel_caret - 1, sel_caret)
 			accept_event()
@@ -1546,12 +2078,14 @@ func _draw() -> void:
 			draw_rect(scr_r, sel_col, true)
 
 	var base_xform := Transform2D.IDENTITY.translated(pad) * Transform2D.IDENTITY.scaled(Vector2(view_zoom, view_zoom))
+	if math != null:
+		_draw_math(base_xform)
 	var win := get_window()
 	var dpi_scale := maxf(1.0, win.content_scale_factor if win != null else 1.0)
 	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode)
 
 	# Draw touch/pencil selection handle pins when text is selected
-	if has_text_selection():
+	if has_text_selection() or math != null:
 		var hpos := _get_selection_handle_positions()
 		if not hpos.is_empty():
 			var pin_col := _get_accent(0.95)
@@ -1574,7 +2108,7 @@ func _draw() -> void:
 	_draw_preview(base_xform, dpi_scale)
 
 	# Draw blinking caret
-	if _caret_visible and has_focus() and not target.layout_lines.is_empty():
+	if math == null and _caret_visible and has_focus() and not target.layout_lines.is_empty():
 		var li := target.get_line_index_for_char(sel_caret)
 		var vline: Dictionary = target.layout_lines[li]
 		var cx := target.get_char_x_in_line(vline, sel_caret)

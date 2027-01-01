@@ -531,6 +531,8 @@ var _last_color_undo_msec: int = -10000
 var _sel_action_hbox: HBoxContainer
 var _tf_btns_hbox: HBoxContainer
 var _tf_size_row: HBoxContainer
+var _math_keys: VBoxContainer
+var _tf_size_shown := true
 var _tm_hbox: HBoxContainer
 var _sel_btn_map: Dictionary = {}
 var _tf_btn_map: Dictionary = {}
@@ -9008,6 +9010,10 @@ func _typed_so_far() -> Dictionary:
 		copy.set_runs(Markdown.parse(copy.text, st)["runs"])
 	else:
 		copy.close_sources()
+		# A formula that was only just begun
+		for i in range(copy.text.length() - 1, -1, -1):
+			if copy.text[i] == Markdown.OBJ and copy._run_at(i).get("obj", "") == "math" and str(copy._run_at(i).get("src", "")) == "":
+				copy.replace_with_runs(i, i + 1, [])
 	copy.recalculate_size()
 	return _item_to_snapshot(copy)
 
@@ -23740,6 +23746,29 @@ func _update_text_format_menu() -> void:
 		return
 
 	text_format_menu.visible = true
+	var in_formula := text_editor.in_formula()
+	if in_formula and _math_keys == null:
+		_math_keys = load("res://math_keys.gd").new()
+		_math_keys.put.connect(func(t: String) -> void:
+			if _is_editing_text():
+				text_editor.put_math(t)
+				text_editor.grab_focus()
+		)
+		_math_keys.do.connect(func(what: String) -> void:
+			if _is_editing_text():
+				text_editor.math_do(what)
+				text_editor.grab_focus()
+		)
+		_tf_btns_hbox.get_parent().add_child(_math_keys)
+	if _math_keys != null and _math_keys.visible != in_formula:
+		_math_keys.visible = in_formula
+		_tf_btns_hbox.visible = not in_formula
+		_tf_size_row.visible = not in_formula and _tf_size_shown
+	elif in_formula:
+		_tf_btns_hbox.visible = false
+		_tf_size_row.visible = false
+	if in_formula:
+		_math_keys.in_table(text_editor.math.in_table())
 	var st := text_editor.get_active_style()
 	var is_b := bool(st.get("bold", false))
 	var is_i := bool(st.get("italic", false))
@@ -23756,7 +23785,7 @@ func _update_text_format_menu() -> void:
 	_mark_chosen(btn_fmt_italic, is_i)
 	_mark_chosen(btn_fmt_underline, is_u)
 	_mark_chosen(btn_fmt_strike, is_s)
-	_mark_chosen(btn_tf_formula, st.has("raw"))
+	_mark_chosen(btn_tf_formula, st.has("raw") or in_formula)
 	_mark_chosen(btn_tf_markdown, text_editor.as_source)
 	btn_tf_markdown.tooltip_text = "Done with Markdown" if text_editor.as_source else ("Show Markdown" if text_editor.has_markdown() else "Read as Markdown")
 	var link := text_editor.link_here()
@@ -23782,6 +23811,10 @@ func _update_text_format_menu() -> void:
 	if py < 8.0:
 		py = ed_rect.position.y + ed_rect.size.y + 8.0
 
+	# The keyboard of a tablet covers the lower part.
+	var low := size.y - _keyboard_height() - menu_size.y - 8.0
+	if py > low and py > ed_rect.position.y:
+		py = minf(py, low)
 	px = clampf(px, 8.0, maxf(8.0, size.x - menu_size.x - 8.0))
 	py = clampf(py, 8.0, maxf(8.0, size.y - menu_size.y - 8.0))
 	text_format_menu.position = Vector2(px, py)
@@ -23789,6 +23822,13 @@ func _update_text_format_menu() -> void:
 		_position_sel_color_popup("text", _sel_color_anchor)
 	if _tf_font_popup != null and _tf_font_popup.visible and _tf_font_anchor != null and is_instance_valid(_tf_font_anchor):
 		_position_tf_font_popup(_tf_font_anchor)
+
+
+func _keyboard_height() -> float:
+	if not DisplayServer.has_feature(DisplayServer.FEATURE_VIRTUAL_KEYBOARD):
+		return 0.0
+	var win := get_window()
+	return float(DisplayServer.virtual_keyboard_get_height()) / maxf(1.0, win.content_scale_factor if win != null else 1.0)
 
 
 func _format_sel_size(v: float) -> String:
@@ -25034,7 +25074,7 @@ func _setup_gui() -> void:
 	btn_tf_formula = Button.new()
 	UiIcons.apply_button_icon(btn_tf_formula, "formula", 16.0)
 	btn_tf_formula.focus_mode = Control.FOCUS_NONE
-	btn_tf_formula.tooltip_text = "Formula in LaTeX. Edits the one at the cursor"
+	btn_tf_formula.tooltip_text = "Formula ($). Edits the one at the cursor"
 	btn_tf_formula.custom_minimum_size = Vector2(30, 28)
 	btn_tf_formula.pressed.connect(func():
 		if _is_editing_text():
@@ -26174,7 +26214,8 @@ func _rebuild_popup_toolbar_layouts(only_kinds: Array[String] = []) -> void:
 		_rebuild_single_popup_row(_tf_btns_hbox, _tf_btn_map, text_popup_items, "text")
 	if all or only_kinds.has("touch"):
 		_rebuild_single_popup_row(_tm_hbox, _tm_btn_map, touch_menu_items, "touch")
-	if _tf_size_row != null:
+	_tf_size_shown = text_popup_show_size
+	if _tf_size_row != null and not (_math_keys != null and _math_keys.visible):
 		_tf_size_row.visible = text_popup_show_size
 
 

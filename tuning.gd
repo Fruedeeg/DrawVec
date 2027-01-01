@@ -107,6 +107,7 @@ static var pn_edge := 0.0
 static var pn_size := 1.0
 static var pn_grow := 0.0
 static var md_type := 1.0
+static var math_wysiwyg := 1.0
 static var shape_snap := 0.0
 static var handle_size := 1.0
 static var open_at := 0.0
@@ -297,6 +298,7 @@ const ALL := {
 	"version_min": [10.0, 1.0, 60.0, 1.0, "Keep One Every", " min", "While you work on a note"],
 	"md_paste": [1.0, 0.0, 1.0, 1.0, "When Pasting", "on", "Pasted Markdown and LaTeX show up as they are meant to look. Ctrl+Shift+V pastes the plain text"],
 	"md_type": [1.0, 0.0, 1.0, 1.0, "While Typing", "on", "**bold**, # headline, - list, $x^2$ and so on. Backspace right after brings back what you typed"],
+	"math_wysiwyg": [1.0, 0.0, 1.0, 1.0, "Edit Formulas", "pick", "In Place: tap into a formula and type. LaTeX: tap it twice to edit its code", ["As LaTeX", "In Place"]],
 	"move_snap": [0.0, 0.0, 1.0, 1.0, "To the Grid While Moving", "on", "The upper left corner stays on the lines of the page"],
 	"shape_snap": [0.0, 0.0, 1.0, 1.0, "To the Grid While Drawing", "on", "For shapes, not for writing"],
 	"handle_size": [1.0, 0.6, 3.0, 0.1, "Handle Size", "x", ""],

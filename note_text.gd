@@ -390,6 +390,10 @@ func _run_at(i: int) -> Dictionary:
 	return runs[-1] if not runs.is_empty() else {}
 
 
+## The formula that is being edited: {"at": its place, "box": how it looks with a caret in it}
+var open_formula: Dictionary = {}
+
+
 ## The pieces between two places, for copying.
 func runs_between(a: int, b: int) -> Array:
 	var out: Array = []
@@ -1161,6 +1165,8 @@ func _object(r: Dictionary, room: float) -> Dictionary:
 	match str(r["obj"]):
 		"math":
 			var b: RefCounted = Latex.box(str(r["src"]), bool(r.get("disp", false)))
+			if open_formula.get("at", -1) == int(r["char_start"]):
+				b = open_formula["box"]
 			var k: float = em * Latex.LARGER
 			if b.w * k > room:
 				k = room / b.w
