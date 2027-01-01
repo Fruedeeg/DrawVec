@@ -182,6 +182,7 @@ var cursor_style := 0              # 0: the shape of the brush, 1: a circle, 2: 
 @export var eraser_affects_highlighters := true
 @export var pen_inverted_uses_whole_stroke := true
 @export var auto_select_inserted := true
+var formula_mode := "ask"                # what Read Formula does: "ask", "replace" or "below", see math_card.gd
 ## What tapping with two or three fingers and holding one still does; "" does nothing. The names
 ## are those of the workspace's gesture list.
 var tap2_action := "undo"
@@ -8494,7 +8495,7 @@ func _put_text_for_ink(got: Array) -> void:
 	_texts_for_ink_done(step, new_texts)
 
 
-func _texts_for_ink_done(step: Dictionary, new_texts: Array[NoteText]) -> void:
+func _texts_for_ink_done(step: Dictionary, new_texts: Array[NoteText], pick := true) -> void:
 	step["new_strokes"] = strokes.duplicate()
 	step["new_order"] = draw_order.duplicate()
 	step["new_texts"] = texts.duplicate()
@@ -8502,6 +8503,9 @@ func _texts_for_ink_done(step: Dictionary, new_texts: Array[NoteText]) -> void:
 	redo_stack.clear()
 	_invalidate_render_batches()
 	mark_content_dirty()
+	if not pick:
+		_refresh()
+		return
 	selected_texts.assign(new_texts)
 	_set_tool_quietly(Tool.LASSO_SELECT)
 	_recalculate_selection_bounds()
@@ -8620,9 +8624,13 @@ func _read_picture(img: NoteImage) -> void:
 
 
 ## Set formulas, one below the other, where `area` is, or under it when nothing makes room.
-func put_formulas(lines: PackedStringArray, area: Rect2, instead_of: Array) -> void:
+func put_formulas(lines: PackedStringArray, area: Rect2, instead_of: Array, aside := false) -> void:
 	var step := {"type": "partial_erase", "old_strokes": strokes.duplicate(), "old_order": draw_order.duplicate(), "old_texts": texts.duplicate()}
-	_clear_selection()
+	if aside:
+		selected_strokes.assign(selected_strokes.filter(func(q: Stroke) -> bool: return not q in instead_of))
+		_recalculate_selection_bounds()
+	else:
+		_clear_selection()
 	var t := NoteText.new()
 	t.color = Color.BLACK
 	var wide := 0.0
@@ -8666,7 +8674,7 @@ func put_formulas(lines: PackedStringArray, area: Rect2, instead_of: Array) -> v
 	t.position = area.position if not instead_of.is_empty() else Vector2(area.position.x, area.end.y + t.font_size * 0.5)
 	texts.append(t)
 	draw_order.append(t)
-	_texts_for_ink_done(step, [t] as Array[NoteText])
+	_texts_for_ink_done(step, [t] as Array[NoteText], not aside)
 
 
 func _clear_canvas_for_new_note() -> void:
@@ -22114,7 +22122,7 @@ func picture_list(img: NoteImage) -> Array:
 		elif how == NoteImage.Look.LIKE_PAGE or dark_pictures > 0:
 			var known: Variant = PictureLook.of(img.texture, _refresh_pictures)
 			# Until somebody has looked at it, a snapshot counts as a part of a page.
-			list = known if known is Array else [[PictureLook.ALL, PictureLook.PAGE]] if img.snap.has_area() else []
+			list = known if known is Array else [[PictureLook.ALL, PictureLook.PAGE]] if img.snap.has_area() or PictureLook.guess(img.texture) else []
 			if list.is_empty() and (how == NoteImage.Look.LIKE_PAGE or dark_pictures > 1):
 				list = [[PictureLook.ALL, PictureLook.PAGE]]
 	elif dark_mode:

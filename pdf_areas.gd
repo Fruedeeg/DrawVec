@@ -405,6 +405,8 @@ static func _framed(img: Image, at: Vector2i, size: Vector2i, w: int, h: int, ou
 			got.append(floorf(p) + (1.0 if sign_ < 0 else 0.0))
 		got.sort()
 		ends[side] = got[7]
+	if ends[2] - ends[0] < 5.0 or ends[3] - ends[1] < 5.0:
+		return false
 	var box := Rect2(ends[0], ends[1], ends[2] - ends[0], ends[3] - ends[1]).grow(-1.0).intersection(Rect2(Vector2.ZERO, s))
 	if box.size.x < 3.0 or box.size.y < 3.0:
 		return false

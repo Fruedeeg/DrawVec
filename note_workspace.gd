@@ -1331,6 +1331,7 @@ func _get_default_settings() -> Dictionary:
 		"separate_vspace_btn": false,
 		"pen_inverted_uses_whole_stroke": true,
 		"auto_select_inserted": true,
+		"formula_mode": "ask",
 		"selection_fill_enabled": false,
 		"selection_size_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
 		"selection_opacity_slider_mode": int(InkCanvas.SliderPlacement.BOTH),
@@ -9966,6 +9967,7 @@ func _apply_global_setting(key: String, val) -> void:
 			"eraser_affects_highlighters": c.eraser_affects_highlighters = bool(val)
 			"pen_inverted_uses_whole_stroke": c.pen_inverted_uses_whole_stroke = bool(val)
 			"auto_select_inserted": c.auto_select_inserted = bool(val)
+			"formula_mode": c.formula_mode = str(val)
 			"selection_fill_enabled": c.selection_fill_enabled = bool(val)
 			"select_strokes": c.select_strokes = bool(val)
 			"select_highlights": c.select_highlights = bool(val)
@@ -10098,6 +10100,7 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	c.eraser_affects_highlighters = bool(s.get("eraser_affects_highlighters", true))
 	c.pen_inverted_uses_whole_stroke = bool(s.get("pen_inverted_uses_whole_stroke", true))
 	c.auto_select_inserted = bool(s.get("auto_select_inserted", true))
+	c.formula_mode = str(s.get("formula_mode", "ask"))
 	c.selection_fill_enabled = bool(s.get("selection_fill_enabled", false))
 	c.select_strokes = bool(s.get("select_strokes", true))
 	c.select_highlights = bool(s.get("select_highlights", true))

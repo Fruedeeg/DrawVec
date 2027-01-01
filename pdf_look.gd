@@ -1258,6 +1258,8 @@ static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionar
 			good += 1 if sure[k] > 0.42 else 0
 	if good < n * 0.88:
 		return {}
+	if sheet and _is_drawn(tone, bw, bh):
+		return {}
 	# Boxes and pictures on the paper are not the paper: where a block differs from all around it, they decide.
 	var first := tone.duplicate()
 	for round in 3:
@@ -1347,6 +1349,32 @@ static func _paper(d: PackedByteArray, w: int, h: int, sheet: bool) -> Dictionar
 	for c in tone:
 		gains.append(Color(minf(6.0, 1.03 / maxf(0.05, c.x)), minf(6.0, 1.03 / maxf(0.05, c.y)), minf(6.0, 1.03 / maxf(0.05, c.z))))
 	return {"w": bw, "h": bh, "gains": gains}
+
+
+# A picture made by a program: pure white, and right beside it flat areas of a color, however large. Light on paper
+# never does that, it fades.
+static func _is_drawn(tone: PackedVector3Array, bw: int, bh: int) -> bool:
+	var white := 0
+	var jumps := 0
+	var soft := 0
+	for y in bh:
+		for x in bw:
+			var c := tone[y * bw + x]
+			if minf(c.x, minf(c.y, c.z)) < 0.97:
+				continue
+			white += 1
+			for q: Vector2i in [Vector2i(-1, 0), Vector2i(1, 0), Vector2i(0, -1), Vector2i(0, 1)]:
+				var u := x + q.x
+				var v := y + q.y
+				if u < 0 or v < 0 or u >= bw or v >= bh:
+					continue
+				var o := tone[v * bw + u]
+				var less := minf(o.x, minf(o.y, o.z))
+				if less < 0.9:
+					jumps += 1
+				elif less < 0.965:
+					soft += 1
+	return white * 7 > bw * bh and jumps > soft * 2
 
 
 static func _tint(c: Vector3) -> Vector3:

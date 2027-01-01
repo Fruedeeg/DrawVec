@@ -1418,6 +1418,8 @@ func _general(p: VBoxContainer) -> void:
 		DisplayServer.screen_set_keep_on(on)
 	)
 	key_toggle(s, "Select After Inserting", "auto_select_inserted", true)
+	if ResourceLoader.exists("res://math_reader_a.res"):
+		segment(s, "Read Formula", [["ask", "Show Choices"], ["replace", "Replace Ink"], ["below", "Insert Below"]], func() -> String: return str(_v("formula_mode", "ask")), func(v: String): put("formula_mode", v))
 
 	var nn := card(p, "New and Opened Notes")
 	tune(nn, "note_name")

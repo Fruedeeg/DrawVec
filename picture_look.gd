@@ -26,7 +26,10 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 	if small == null:
 		# Not made by NoteImage. Reading it back takes a moment, so only one at a time.
 		if tex.has_meta("parts") or Engine.get_process_frames() < _next:
-			done.call_deferred()
+			# In the next frame. Later in this one it would ask again and again without an end.
+			var loop := Engine.get_main_loop() as SceneTree
+			if done.is_valid() and loop != null and not loop.process_frame.is_connected(done):
+				loop.process_frame.connect(done, CONNECT_ONE_SHOT)
 			return null
 		_next = Engine.get_process_frames() + 3
 		small = tex.get_image()
@@ -36,6 +39,7 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 	else:
 		tex.remove_meta("small")
 	tex.set_meta("dark", true)
+	tex.set_meta("guess", _first_guess(small))
 	in_background(func() -> void:
 		var list := look_at(small)
 		var solid := _solid(small)
@@ -53,6 +57,22 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 		).call_deferred()
 	)
 	return null
+
+
+## Until it is known: does it look like white paper with something on it? Then it must not glare in the meantime.
+static func guess(tex: Texture2D) -> bool:
+	return tex.get_meta("guess", false)
+
+
+static func _first_guess(img: Image) -> bool:
+	if img.is_compressed() or mini(img.get_width(), img.get_height()) < 8:
+		return false
+	var white := 0
+	for y in 24:
+		for x in 24:
+			var c := img.get_pixel((x * 2 + 1) * img.get_width() / 48, (y * 2 + 1) * img.get_height() / 48)
+			white += 1 if c.a > 0.5 and minf(c.r, minf(c.g, c.b)) > 0.9 else 0
+	return white > 24 * 24 * 0.5
 
 
 static func in_background(what: Callable) -> void:
@@ -149,7 +169,16 @@ static func look_at(from: Image) -> Array:
 	if parts is Array:
 		return parts
 	if plan["photo"] and plan["whole"]:
-		return []
+		# A sheet of paper in the shade looks like a photo until the light on it is evened out.
+		var shade := PdfLook.judge(img, null, true)
+		if not shade.has("light"):
+			return []
+		var d := img.get_data()
+		PdfLook._flatten(d, img.get_width(), img.get_height(), shade["light"])
+		var flat := PictureJudge.plan(Image.create_from_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGB8, d))
+		if flat["photo"]:
+			return []
+		return [[ALL, PAGE], PdfLook.lit(shade["light"], Transform2D(Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)), ALL)]
 	var out: Array = [[ALL, PAGE]]
 	if not plan["photo"]:
 		# Gray or yellow paper
@@ -159,6 +188,9 @@ static func look_at(from: Image) -> Array:
 			out.append([ALL, PdfLook.LIT, 1, PackedColorArray([c, c, c, c]), 0.5, ALL, []])
 		elif paper.has("light"):
 			out.append(PdfLook.lit(paper["light"], Transform2D(Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)), ALL))
+		else:
+			# Words on a strong color and dark boxes, as on the pages of a PDF
+			out.append_array(load("res://pdf_areas.gd").find(img, "", 0, null))
 		return out
 	return out + PdfLook.boxes(_near(plan), plan["w"], plan["h"], ALL)
 

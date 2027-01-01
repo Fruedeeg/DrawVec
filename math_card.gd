@@ -18,6 +18,7 @@ var _rows: Array = []                    # a line each: {"src", "other": [LaTeX,
 var _at := 0
 var _live := [true]                      # shared with the thread that reads
 var _drag := Vector2.INF
+var _auto := "ask"                      # or "replace" and "below": put on the page without asking, the card stays hidden
 var _preview: Control
 var _edit: LineEdit
 var _others: HFlowContainer
@@ -35,10 +36,15 @@ var _tall: Array[float] = []             # how high each line of the preview is
 ## lines: for each line of the formula what MathReader needs: strokes (PackedVector2Arrays), or a Callable () -> Array of
 ## [width, height, pixels, signs that can't be there] that is asked on the thread and may find several lines.
 static func open(canvas: Control, lines: Variant, area: Rect2, ink: Array = []) -> void:
-	if _now != null and _now.get_ref() != null:
-		_now.get_ref().close()
 	var v: Control = new()
-	_now = weakref(v)
+	v._auto = str(canvas.formula_mode)
+	if v._auto == "ask":
+		if _now != null and _now.get_ref() != null:
+			_now.get_ref().close()
+		_now = weakref(v)
+	else:
+		v.visible = false
+		canvas._say_later("Reading the formula ...")
 	v.c = canvas
 	v._area = area
 	v._ink = ink
@@ -407,10 +413,23 @@ func _add_result() -> void:
 	_show_all.call_deferred()
 
 
+# Without asking: as soon as everything is read, but never in the middle of a stroke
+func _put_by_itself() -> void:
+	if _rows.is_empty() or _rows.any(func(q: Dictionary) -> bool: return q["busy"]) or c.is_interacting():
+		return
+	if _lines().is_empty():
+		c._say_later("This could not be read")
+		close()
+		return
+	_put(_auto == "replace")
+
+
 func _put(instead: bool) -> void:
 	# The note may be another one by now, or the ink gone.
 	if str(c.current_notebook) + "/" + str(c.current_note) == _place and not _lines().is_empty():
-		c.put_formulas(_lines(), _area, _ink if instead else [])
+		# Somebody who already goes on writing keeps the pen and the selection.
+		var aside: bool = _auto != "ask" and (c.current_tool != InkCanvas.Tool.LASSO_SELECT or not _ink.is_empty() and not c.selected_strokes.has(_ink[0]))
+		c.put_formulas(_lines(), _area, _ink if instead else [], aside)
 	close()
 
 
@@ -462,6 +481,8 @@ func _on_head(ev: InputEvent) -> void:
 func _process(_dt: float) -> void:
 	if str(c.current_notebook) + "/" + str(c.current_note) != _place:
 		close()
+	elif _auto != "ask" and not is_queued_for_deletion():
+		_put_by_itself()
 
 
 func _unhandled_key_input(ev: InputEvent) -> void:
