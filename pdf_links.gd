@@ -104,8 +104,9 @@ static func tap(c: Control, screen_p: Vector2) -> bool:
 	if l[0] is int:
 		var here: NoteImage = l[3]
 		for img: NoteImage in c._cached_pdf_pages:
-			if img.pdf_page_index == l[0] and img.pdf_global_path == here.pdf_global_path:
-				var y: float = img.rect.position.y + img.rect.size.y * clampf(l[1], 0.0, 1.0) - minf(120.0, c.view_px.y * 0.2) / c.zoom
+			if img.pdf_page_index == l[0] and img.pdf_file() == here.pdf_file():
+				# How far down is only known for a page that lies the same way.
+				var y: float = img.rect.position.y + img.rect.size.y * (clampf(l[1], 0.0, 1.0) if img.pdf_turn == here.pdf_turn else 0.0) - minf(120.0, c.view_px.y * 0.2) / c.zoom
 				var was: Vector2 = c.origin
 				var z: float = c.zoom
 				c.animate_view_to(Vector2(c.origin.x + img.rect.position.x - here.rect.position.x, maxf(img.rect.position.y - 80.0 / c.zoom, y)), c.zoom)

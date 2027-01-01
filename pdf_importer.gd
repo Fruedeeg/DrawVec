@@ -1404,6 +1404,11 @@ static func _collect_pdf_page_ids_ctx(ctx: Dictionary, node_id: int, out: Array[
 	if kids_pos == -1:
 		out.append(node_id)
 		return
+	var apart := _get_rx("/Kids\\s+(\\d+)\\s+\\d+\\s+R").search(body, kids_pos)
+	if apart != null and apart.get_start() == kids_pos:
+		# The list is an object of its own.
+		body = "/Kids " + _bytes_to_safe_ascii(_pdf_get_obj_bytes(ctx, int(apart.get_string(1))))
+		kids_pos = 0
 	var lb := body.find("[", kids_pos)
 	var rb := body.find("]", lb) if lb != -1 else -1
 	if lb == -1 or rb == -1:

@@ -24,7 +24,9 @@ var dark_look := Look.AS_SET
 var pdf_base_size := Vector2.ZERO
 var pdf_thumb: Texture2D
 var pdf_tex_scale := 0.0   # scale the current full-res texture was rendered at
-var pdf_global_path := ""
+var pdf_global_path := ""    # what the page is drawn from
+var pdf_turn := 0            # by how many quarters it was turned to the right. Then that is a copy, see page_turn.gd
+var _pdf_file := ""          # and this the PDF of the note
 var pdf_tile_tex: ImageTexture = null
 var pdf_tile_uv_rect: Rect2 = Rect2()
 var pdf_tile_scale: float = 0.0
@@ -39,6 +41,10 @@ var dark_tile_uv := Rect2()
 var dark_tile_scale := 0.0
 var dark_stamp := 0        # the look they were made for
 var dark_since := 0        # when it came into view, while nobody knows yet whether there is a twin
+# A snapshot taken in dark mode also has a file with what the dark page looked like. It counts for that look only.
+var night_look := 0
+var night: Texture2D       # all of that file, also when the picture is cropped
+var _night_asked := false
 static var _pdf_placeholder_tex: ImageTexture = null
 
 
@@ -51,6 +57,7 @@ static func get_pdf_placeholder_texture() -> ImageTexture:
 
 
 static func clear_static_caches() -> void:
+	PictureLook.finish()
 	_pdf_placeholder_tex = null
 
 static func make_mipmapped_texture(img: Image) -> ImageTexture:
@@ -95,6 +102,47 @@ static func part_of(whole: Texture2D, part: Rect2) -> AtlasTexture:
 		# A fresh snapshot, whose picture is still on its way. See _snap_arrived in ink_canvas.gd.
 		(whole.get_meta("parts") as Array).append(t)
 	return t
+
+
+## Where the dark version of a picture is
+static func night_path(path: String) -> String:
+	return path.get_basename() + ".dark.jpg"
+
+
+## Loads the dark version in the background. done: called when it is there, or when there is none after all
+func ask_night(base_dir: String, done: Callable) -> void:
+	if _night_asked or night != null:
+		return
+	_night_asked = true
+	var path := night_path(base_dir.path_join(rel_path))
+	PictureLook.in_background(func() -> void:
+		var tex := _read_night(path)
+		(func() -> void:
+			_night_asked = false
+			if tex == null:
+				night_look = 0
+			elif night == null:
+				night = tex
+			if done.is_valid():
+				done.call()
+		).call_deferred()
+	)
+
+
+## The same for somebody who can wait
+func take_night(base_dir: String) -> void:
+	if night == null and night_look != 0:
+		night = _read_night(night_path(base_dir.path_join(rel_path)))
+		if night == null:
+			night_look = 0
+
+
+static func _read_night(path: String) -> Texture2D:
+	var im: Image = Image.load_from_file(path) if FileAccess.file_exists(path) else null
+	if im == null or im.is_empty():
+		return null
+	im.generate_mipmaps()
+	return ImageTexture.create_from_image(im)
 
 
 func is_cropped() -> bool:
@@ -145,6 +193,20 @@ func clear_dark(thumb := true) -> void:
 	if thumb:
 		dark_thumb = null
 		dark_stamp = 0
+
+
+## The PDF of the note this page is from
+func pdf_file() -> String:
+	return pdf_global_path if pdf_turn == 0 or _pdf_file == "" else _pdf_file
+
+
+func set_pdf_file(path: String) -> void:
+	_pdf_file = path
+	pdf_global_path = path
+	if pdf_turn != 0:
+		var turned: String = load("res://page_turn.gd").file(path, pdf_turn)
+		if turned != "":
+			pdf_global_path = turned
 
 
 func get_pdf_group_key() -> String:
@@ -252,6 +314,8 @@ func to_dict() -> Dictionary:
 		d["page"] = pdf_page_index
 		d["pdf_w"] = pdf_base_size.x
 		d["pdf_h"] = pdf_base_size.y
+		if pdf_turn != 0:
+			d["turn"] = pdf_turn
 	if pdf_doc_id != "":
 		d["pdf_doc"] = pdf_doc_id
 		d["page"] = pdf_page_index
@@ -265,6 +329,8 @@ func to_dict() -> Dictionary:
 		d["crop"] = [crop.position.x, crop.position.y, crop.size.x, crop.size.y]
 	if snap.has_area():
 		d["snap"] = [snap.position.x, snap.position.y, snap.size.x, snap.size.y]
+	if night_look != 0:
+		d["night"] = night_look
 	return d
 
 
@@ -293,6 +359,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 	item.layer_id = str(d.get("ly", ""))
 	item.crop = read_crop(d)
 	item.snap = read_snap(d)
+	item.night_look = int(d.get("night", 0))
 	item.dark_look = clampi(int(d.get("look", 0)), 0, 3) as Look
 
 	# 1. Load by file reference
@@ -300,7 +367,8 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 		var full_path := note_base_dir + "/" + item.rel_path
 		if item.is_pdf_page:
 			var gp := ProjectSettings.globalize_path(full_path)
-			item.pdf_global_path = gp
+			item.pdf_turn = posmod(int(d.get("turn", 0)), 4)
+			item.set_pdf_file(gp)
 			item.pdf_base_size = Vector2(float(d.get("pdf_w", 0.0)), float(d.get("pdf_h", 0.0)))
 			if item.pdf_base_size == Vector2.ZERO and item.rect.size.x > 0.0 and item.rect.size.y > 0.0:
 				item.pdf_base_size = item.rect.size
@@ -310,7 +378,7 @@ static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bo
 					item.pdf_thumb = null
 					item.pdf_tex_scale = 0.0
 				else:
-					var t := PDFImporter.render_thumb(gp, item.pdf_page_index)
+					var t := PDFImporter.render_thumb(item.pdf_global_path, item.pdf_page_index)
 					if not t.is_empty():
 						item.pdf_base_size = t.size
 						item.pdf_thumb = t.thumb

@@ -5102,6 +5102,19 @@ func _on_mouse_exited() -> void:
 	overlay.queue_redraw()
 
 
+## Pages get their pictures from another file now. What is on its way is for the old one.
+func forget_page_jobs() -> void:
+	var mtx: Mutex = _pdf_state["mutex"]
+	mtx.lock()
+	_pdf_state["gen"] = int(_pdf_state["gen"]) + 1
+	mtx.unlock()
+	_pdf_queue.clear()
+	_pdf_inflight.clear()
+	_pdf_tile_queue.clear()
+	_pdf_tile_inflight.clear()
+	_forget_dark_jobs()
+
+
 func _cancel_async_asset_tasks(wait_all: bool = false) -> void:
 	var p_mtx: Mutex = _pdf_state["mutex"]
 	p_mtx.lock()
@@ -5672,8 +5685,13 @@ func _light_pages(world: Rect2) -> void:
 				wait.append(item)
 				if not _pdf_inflight.has(item):
 					_send_light_page(item, want)
+			var req := _wanted_pdf_tile(item, _visible_world_rect())
+			if _pdf_tile_needs_update(item, req):
+				wait.append(item)
+				if not _pdf_tile_inflight.has(item):
+					_send_light_tile(item, req)
 	var until := Time.get_ticks_msec() + 3000
-	while is_inside_tree() and Time.get_ticks_msec() < until and wait.any(func(i: NoteImage) -> bool: return _pdf_inflight.has(i)):
+	while is_inside_tree() and Time.get_ticks_msec() < until and wait.any(func(i: NoteImage) -> bool: return _pdf_inflight.has(i) or _pdf_tile_inflight.has(i)):
 		_update_process_state()
 		await get_tree().process_frame
 
@@ -5724,9 +5742,9 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 		if not item.rect.intersects(view):
 			offscreen_hires.append(item)
 	var budget_bytes := clampi(pdf_cache_mb, 24, 512) * 1024 * 1024
-	# A small device keeps one kind of each page only, except while a snapshot needs the light one.
-	var one_kind := low_ram_mode and Time.get_ticks_msec() >= _snap_until
-	if total_bytes > budget_bytes or one_kind:
+	# A small device keeps one kind of each page only. For a moment, a snapshot needs the light one as well.
+	var one_kind := low_ram_mode
+	if (total_bytes > budget_bytes or one_kind) and Time.get_ticks_msec() >= _snap_until:
 		# First the pictures of the other mode go: they only make turning the light on or off quicker.
 		for item: NoteImage in src:
 			if (one_kind or total_bytes > budget_bytes) and item.dark_tex != null and item.pdf_tex_scale > 0.0 and _is_fresh(item):
@@ -6183,10 +6201,10 @@ func get_pdf_page_stats() -> Dictionary:
 		for d in range(1, all.size()):
 			var o: NoteImage = all[at - d] if at - d >= 0 and not PageOrder.is_sheet(all[at - d]) else all[mini(at + d, all.size() - 1)]
 			if not PageOrder.is_sheet(o):
-				return {"count": pdfs.size(), "current": at + 1, "pdf_path": ProjectSettings.globalize_path(o.pdf_global_path if o.pdf_global_path != "" else _get_note_base_dir() + "/" + o.rel_path), "index": o.pdf_page_index}
+				return {"count": pdfs.size(), "current": at + 1, "pdf_path": ProjectSettings.globalize_path(o.pdf_file() if o.pdf_global_path != "" else _get_note_base_dir() + "/" + o.rel_path), "index": o.pdf_page_index}
 	var gp := ""
 	if best_img.pdf_global_path != "":
-		gp = ProjectSettings.globalize_path(best_img.pdf_global_path)
+		gp = ProjectSettings.globalize_path(best_img.pdf_file())
 	elif best_img.rel_path != "":
 		gp = ProjectSettings.globalize_path(_get_note_base_dir() + "/" + best_img.rel_path)
 	return {"count": pdfs.size(), "current": page_no(best_img), "pdf_path": gp, "index": best_img.pdf_page_index}
@@ -6203,7 +6221,7 @@ func get_pdf_outline() -> Array:
 ## The page of a PDF, wherever it is in the note by now, or null
 func page_of(path: String, index: int) -> NoteImage:
 	for img in pages_in_order():
-		if img.pdf_page_index == index and (img.pdf_global_path == path or path == "" or img.pdf_global_path == "" and not PageOrder.is_sheet(img)):
+		if img.pdf_page_index == index and (img.pdf_file() == path or path == "" or img.pdf_global_path == "" and not PageOrder.is_sheet(img)):
 			return img
 	return null
 
@@ -17396,6 +17414,8 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.pdf_base_size = img.pdf_base_size
 	cloned.pdf_thumb = img.pdf_thumb
 	cloned.pdf_global_path = img.pdf_global_path
+	cloned.pdf_turn = img.pdf_turn
+	cloned._pdf_file = img._pdf_file
 	cloned.pdf_tex_scale = img.pdf_tex_scale
 	cloned.dark_thumb = img.dark_thumb
 	cloned.dark_tex = img.dark_tex
@@ -17408,6 +17428,8 @@ func _clone_image(img: NoteImage) -> NoteImage:
 	cloned.dark_look = img.dark_look
 	cloned.crop = img.crop
 	cloned.snap = img.snap
+	cloned.night_look = img.night_look
+	cloned.night = img.night
 	return cloned
 
 func _clone_text(txt: NoteText) -> NoteText:
@@ -17493,8 +17515,12 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 			var fname := "paste_%d_%d.%s" % [Time.get_ticks_msec(), randi() % 100000, ext]
 			if DirAccess.copy_absolute(src_abs, assets_dir + "/" + fname) == OK:
 				item.rel_path = _get_note_assets_rel_dir() + "/" + fname
+				if item.night_look != 0:
+					DirAccess.copy_absolute(NoteImage.night_path(src_abs), NoteImage.night_path(assets_dir + "/" + fname))
 				return
 
+	item.night = null
+	item.night_look = 0
 	var image: Image = null
 	if item.is_pdf_page:
 		if item.has_light() and (item.dark_scale <= item.pdf_tex_scale or item.pdf_global_path == ""):
@@ -17527,6 +17553,8 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 	item.is_pdf_page = false
 	item.pdf_thumb = null
 	item.pdf_global_path = ""
+	item.pdf_turn = 0
+	item._pdf_file = ""
 	item.pdf_base_size = Vector2.ZERO
 	item.pdf_tex_scale = 0.0
 	_img_lists_stale = true
@@ -18157,13 +18185,13 @@ func rename_current_note(new_title: String) -> bool:
 	if old_assets != new_assets and DirAccess.dir_exists_absolute(old_assets) and not DirAccess.dir_exists_absolute(new_assets):
 		for img in images:
 			if img.is_pdf_page and img.pdf_global_path != "":
-				PDFImporter.close_doc(img.pdf_global_path)
+				PDFImporter.close_doc(img.pdf_file())
 		DirAccess.rename_absolute(old_assets, new_assets)
 		for img in images:
 			if img.rel_path.begins_with(old_rel + "/"):
 				img.rel_path = new_rel + "/" + img.rel_path.substr(old_rel.length() + 1)
 			if img.is_pdf_page:
-				img.pdf_global_path = ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path)
+				img.set_pdf_file(ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path))
 			if img.pdf_doc_id.begins_with(old_rel + "/"):
 				img.pdf_doc_id = new_rel + "/" + img.pdf_doc_id.substr(old_rel.length() + 1)
 	_update_title_label()
@@ -18174,7 +18202,7 @@ func rename_current_note(new_title: String) -> bool:
 func refresh_asset_paths() -> void:
 	for img in images:
 		if img.is_pdf_page and img.rel_path != "":
-			img.pdf_global_path = ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path)
+			img.set_pdf_file(ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path))
 	_update_title_label()
 
 
@@ -19279,7 +19307,7 @@ func _place_pdf_group(g: Dictionary, y: float, want := Vector4.ZERO) -> void:
 	var center: float = (rows[0][0]["from"] as Rect2).get_center().x
 	for row: Array in rows:
 		if row.size() > 1:
-			center = (row[0]["from"] as Rect2).end.x + col_gap * 0.5
+			center = (row[0].get("was", row[0]["from"]) as Rect2).end.x + col_gap * 0.5
 			break
 	for pg in pages:
 		var r: Rect2 = pg["from"]
@@ -19559,6 +19587,9 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 		if world_rect.intersects(img.get_bounds()) and img.texture != null:
 			if is_zero_approx(img.rotation):
 				node.draw_texture_rect(img.texture, img.rect, false)
+				if img.pdf_tile_tex != null:
+					var part := img.pdf_tile_uv_rect
+					node.draw_texture_rect(img.pdf_tile_tex, Rect2(img.rect.position + part.position * img.rect.size, part.size * img.rect.size), false)
 			else:
 				node.draw_set_transform((img.rect.get_center() - ro) * zoom - sel_origin, img.rotation, Vector2(zoom, zoom))
 				node.draw_texture_rect(img.texture, Rect2(-img.rect.size * 0.5, img.rect.size), false)
@@ -19576,8 +19607,9 @@ func _draw_light_mode_capture_base(node: Node2D, sel_origin: Vector2, world_rect
 
 
 ## What the screen shows in `sel_r`, put together from the layers of the page in a viewport of its own.
-## It is there once a frame was drawn.
-func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
+## It is there once a frame was drawn. In dark mode it is the light page all the same, except as_seen.
+func _screen_part(sel_r: Rect2, shown: Rect2, as_seen := false) -> SubViewport:
+	var turned := dark_mode and not as_seen
 	var sx := float(viewport.size.x) / maxf(1.0, view_px.x)
 	var sy := float(viewport.size.y) / maxf(1.0, view_px.y)
 	var raw_w := maxf(2.0, sel_r.size.x * sx)
@@ -19597,7 +19629,7 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 	cap_vp.transparent_bg = false
 	cap_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
 
-	if dark_mode:
+	if turned:
 		var cap_grid_mat := ShaderMaterial.new()
 		cap_grid_mat.shader = _shared_grid_shader
 		cap_grid_mat.set_shader_parameter("paper_col", paper_color)
@@ -19646,7 +19678,7 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 	if hl_composite != null and hl_composite.visible:
 		var cap_hl := ColorRect.new()
 		cap_hl.color = Color.WHITE
-		cap_hl.material = _build_light_mode_hl_material() if dark_mode else hl_composite.material
+		cap_hl.material = _build_light_mode_hl_material() if turned else hl_composite.material
 		cap_hl.position = -sel_r.position
 		cap_hl.size = view_px
 		cap_vp.add_child(cap_hl)
@@ -19657,7 +19689,7 @@ func _screen_part(sel_r: Rect2, shown: Rect2) -> SubViewport:
 		cap_ink.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 		cap_ink.stretch_mode = TextureRect.STRETCH_SCALE
 		cap_ink.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
-		cap_ink.material = _ink_light_mat
+		cap_ink.material = _ink_dark_mat if as_seen and dark_mode else _ink_light_mat
 		cap_ink.position = -sel_r.position
 		cap_ink.size = view_px
 		cap_vp.add_child(cap_ink)
@@ -19724,11 +19756,17 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 	var out_w := cap_vp.size.x
 	var out_h := cap_vp.size.y
 	add_child(cap_vp)
+	# In dark mode a second one, the way it looks right now: no guess could turn all of it dark like the page is.
+	var night_vp: SubViewport = null
+	if dark_mode and _dark_stamp == _look_new:
+		night_vp = _screen_part(sel_r, shown, true)
+		add_child(night_vp)
 	if DisplayServer.get_name() == "headless":
 		await get_tree().process_frame
 	else:
 		await RenderingServer.frame_post_draw
 	_screenshot_capturing = false
+	_snap_until = 0
 	if not is_inside_tree() or not is_instance_valid(cap_vp):
 		return
 	# It is on the page right away, straight from the graphics card. The picture itself is fetched, made
@@ -19751,6 +19789,13 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 	draw_order.insert(at, item)
 	_snap_jobs.append({"vp": cap_vp, "tex": fresh, "path": _get_note_assets_dir().path_join(item.rel_path.get_file()), "size": Vector2i(out_w, out_h)})
 	_fetch_snap(_snap_jobs[-1])
+	if is_instance_valid(night_vp):
+		var seen: Texture2D = night_vp.get_texture()
+		seen.set_meta("parts", [])
+		item.night = NoteImage.part_of(seen, Rect2(0, 0, 1, 1))
+		item.night_look = night_id()
+		_snap_jobs.append({"vp": night_vp, "tex": seen, "path": NoteImage.night_path(_snap_jobs[-1]["path"]), "size": night_vp.size})
+		_fetch_snap(_snap_jobs[-1])
 	_clear_selection()
 	selected_images = [item]
 	_update_selection_maps()
@@ -21330,16 +21375,40 @@ func _draw_link_boxes(img: NoteImage) -> void:
 		pdf_layer.draw_rect(Rect2((u.position - Vector2(0.5, 0.5)) * img.rect.size, u.size * img.rect.size), l[4], false, w)
 
 
+## A number for how dark pages look. Snapshots keep it, so it must not change with the version of the app.
+func night_id() -> int:
+	var keys := pdf_look.keys()
+	keys.sort()
+	var s := "%.3f" % dark_pdf_contrast
+	for k: String in keys:
+		if k != "ink" and k != "clean" and k != "tint":
+			var v: Variant = pdf_look[k]
+			s += "|%s=%s" % [k, "%.3f" % float(v) if v is float or v is int or v is bool else str(v)]
+	var tint := _page_tint()
+	s += "|%.3f,%.3f,%.3f" % [tint.r, tint.g, tint.b]
+	return maxi(1, s.hash())
+
+
+## Is there a dark version of a picture that fits the page as it looks now?
+func has_night(img: NoteImage) -> bool:
+	return dark_mode and img.night_look != 0 and (img.dark_look == NoteImage.Look.AS_SET and dark_pictures > 0 or img.dark_look == NoteImage.Look.LIKE_PAGE) and img.night_look == night_id()
+
+
 ## How a picture gets dark, see PictureLook. Empty: not at all
 func picture_list(img: NoteImage) -> Array:
 	var how := img.dark_look
 	var list: Array = []
+	if has_night(img):
+		if img.night == null:
+			img.ask_night(_get_note_base_dir(), _refresh_pictures)
+		return [[PictureLook.ALL, PdfLook.READY if img.night != null else PictureLook.PAGE]]
 	if dark_mode and how != NoteImage.Look.KEEP:
 		if how == NoteImage.Look.LIKE_INK:
 			list = [[PictureLook.ALL, PictureLook.INK]]
 		elif how == NoteImage.Look.LIKE_PAGE or dark_pictures > 0:
 			var known: Variant = PictureLook.of(img.texture, _refresh_pictures)
-			list = known if known is Array else []
+			# Until somebody has looked at it, a snapshot counts as a part of a page.
+			list = known if known is Array else [[PictureLook.ALL, PictureLook.PAGE]] if img.snap.has_area() else []
 			if list.is_empty() and (how == NoteImage.Look.LIKE_PAGE or dark_pictures > 1):
 				list = [[PictureLook.ALL, PictureLook.PAGE]]
 	elif dark_mode:
@@ -21353,6 +21422,9 @@ func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
 		# Stickers and drawings with clear parts stay the way they are, photos get a little calmer.
 		var photo := dark_mode and img.dark_look == NoteImage.Look.AS_SET and dark_pictures > 0 and PictureLook.is_solid(img.texture)
 		ci.draw_texture_rect(img.texture, rect, false, Color(PdfLook.KEEP.r, PictureLook.glare(img.texture), 0, 1) if photo else Color.WHITE)
+	elif list[0][1] == PdfLook.READY:
+		var s := img.night.get_size()
+		ci.draw_texture_rect_region(img.night, rect, Rect2(img.crop.position * s, img.crop.size * s))
 	else:
 		PictureLook.draw(ci, img.texture, rect, list)
 
@@ -21361,6 +21433,8 @@ func _draw_picture(ci: CanvasItem, img: NoteImage, rect: Rect2) -> void:
 func looks_dark(img: NoteImage) -> bool:
 	if img.dark_look != NoteImage.Look.AS_SET or img.is_pdf_document_page():
 		return img.dark_look != NoteImage.Look.KEEP
+	if has_night(img):
+		return true
 	var known: Variant = PictureLook.of(img.texture, _refresh_pictures) if img.texture != null else null
 	return dark_pictures == 2 or dark_pictures == 1 and known is Array and not known.is_empty()
 

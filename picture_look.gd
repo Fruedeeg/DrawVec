@@ -3,11 +3,14 @@ extends RefCounted
 ## lines on nothing would glare or disappear there: those turn dark the way a PDF page does (pdf_look.gd).
 
 const PdfLook := preload("res://pdf_look.gd")
+const PictureJudge := preload("res://picture_judge.gd")
 const ALL := Rect2(0, 0, 1, 1)
-const SIDE := 480        # how large a picture gets looked at
+const SIDE := 960        # how large a picture gets looked at
 const PAGE := Color(10, 3, 0, 1)       # drawn like a page
 const INK := Color(12, 12, 12, 1)      # drawn like ink
 
+static var _tasks: Array[int] = []     # what is still running in the background
+static var _over := false              # the app closes
 static var _next := 0                  # the frame in which the next one may be read back from the graphics chip
 
 
@@ -19,7 +22,7 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 		return got
 	if got is bool:
 		return null
-	var small: Image = tex.get_meta("small", null)
+	var small: Image = tex.get_meta("small") if tex.has_meta("small") else null
 	if small == null:
 		# Not made by NoteImage. Reading it back takes a moment, so only one at a time.
 		if tex.has_meta("parts") or Engine.get_process_frames() < _next:
@@ -33,7 +36,7 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 	else:
 		tex.remove_meta("small")
 	tex.set_meta("dark", true)
-	WorkerThreadPool.add_task(func() -> void:
+	in_background(func() -> void:
 		var list := look_at(small)
 		var solid := _solid(small)
 		var light := Image.new()
@@ -52,13 +55,30 @@ static func of(tex: Texture2D, done: Callable) -> Variant:
 	return null
 
 
+static func in_background(what: Callable) -> void:
+	for i in range(_tasks.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_tasks[i]):
+			WorkerThreadPool.wait_for_task_completion(_tasks[i])
+			_tasks.remove_at(i)
+	_tasks.append(WorkerThreadPool.add_task(what))
+
+
+## Before the app closes
+static func finish() -> void:
+	_over = true
+	for t in _tasks:
+		WorkerThreadPool.wait_for_task_completion(t)
+	_tasks.clear()
+	_over = false
+
+
 ## Does it cover what is below it? Known as soon as of() is.
 static func is_solid(tex: Texture2D) -> bool:
 	return tex.get_meta("solid", false)
 
 
 static func glare(tex: Texture2D) -> float:
-	var light: Image = tex.get_meta("light", null)
+	var light: Image = tex.get_meta("light") if tex.has_meta("light") else null
 	if light == null:
 		return 0.0
 	if not tex.has_meta("glare"):
@@ -70,7 +90,7 @@ static func glare(tex: Texture2D) -> float:
 
 
 static func light_at(tex: Texture2D, at: Vector2) -> float:
-	var light: Image = tex.get_meta("light", null)
+	var light: Image = tex.get_meta("light") if tex.has_meta("light") else null
 	return light.get_pixelv(Vector2i((at * 24.0).clamp(Vector2.ZERO, Vector2(23, 23)))).r if light != null else -1.0
 
 
@@ -123,33 +143,164 @@ static func look_at(from: Image) -> Array:
 		if how < 2:
 			return [] if how == 0 else [[ALL, PAGE]]
 	img.convert(Image.FORMAT_RGB8)
-	if PdfLook._is_dark(img, ALL):
+	# The same judge as for the pictures in PDFs
+	var plan := PictureJudge.plan(img)
+	var parts: Variant = _parts(img, plan)
+	if parts is Array:
+		return parts
+	if plan["photo"] and plan["whole"]:
 		return []
 	var out: Array = [[ALL, PAGE]]
-	var spots: Array = PdfLook._inside_picture(img, ALL)
-	for k: Array in spots:
-		if k[1] == PdfLook.WHOLE:
-			return []
-		if (k[1] as Color).r < 1.5 and k[1] != PdfLook.LIT:
-			var c: Color = k[1]
-			k = [ALL, PdfLook.LIT, 1, PackedColorArray([c, c, c, c]), 0.5, ALL, []]
-		out.append(k)
-	# Nothing white in it: a slide with a color behind it, a map
-	if not spots.any(func(k: Array) -> bool: return k[1] == PdfLook.LIT) and not _light(img):
-		return []
-	out.append_array(load("res://pdf_areas.gd").find(img, "", 0, null))
-	return out
+	if not plan["photo"]:
+		# Gray or yellow paper
+		var paper := PdfLook.judge(img, null, true)
+		if paper.has("gain"):
+			var c: Color = paper["gain"]
+			out.append([ALL, PdfLook.LIT, 1, PackedColorArray([c, c, c, c]), 0.5, ALL, []])
+		elif paper.has("light"):
+			out.append(PdfLook.lit(paper["light"], Transform2D(Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)), ALL))
+		return out
+	return out + PdfLook.boxes(_near(plan), plan["w"], plan["h"], ALL)
 
 
-static func _light(img: Image) -> bool:
-	var white := 0
+# A snapshot of a page or a screenshot: words with pictures between them. The judge knows pictures, not pages, so each part
+# is looked at for itself. Null if it is no such thing.
+static func _parts(img: Image, plan: Dictionary, deep := 0) -> Variant:
+	var s := img.get_size()
+	var side := maxi(s.x, s.y)
+	var fine := PictureJudge.CELLS if deep == 0 else clampi(side / 3, 100, 320)
+	var w := clampi(roundi(float(s.x) * fine / side), 1, s.x)
+	var h := clampi(roundi(float(s.y) * fine / side), 1, s.y)
+	if w < 8 or h < 8:
+		return null
+	var level := PackedByteArray()
+	var cells := PictureJudge._cells(img, w, h, level)
+	if cells.count(PictureJudge.WHITE) * 100 < w * h * 25:
+		return null
+	var boxes: Array[Rect2i] = []
+	if deep == 0:
+		boxes = PictureJudge._pieces(cells, w, h)
+	else:
+		_cut(cells, w, Rect2i(0, 0, w, h), boxes)
+		boxes.sort_custom(func(a: Rect2i, b: Rect2i) -> bool: return a.get_area() > b.get_area())
+	if boxes.size() < 2:
+		return null
+	var out: Array = [[ALL, PAGE]]
+	var words := 0
+	var small := 0
 	var n := 0
-	for y in range(2, img.get_height(), 5):
-		for x in range(2, img.get_width(), 5):
-			var c := img.get_pixel(x, y)
-			n += 1
-			white += 1 if minf(c.r, minf(c.g, c.b)) > 0.8 else 0
-	return white > n * 0.35
+	for b in boxes:
+		if _over:
+			return out
+		var from := Vector2i(b.position.x * s.x / w, b.position.y * s.y / h)
+		var at := Rect2i(from, Vector2i(b.end.x * s.x / w, b.end.y * s.y / h) - from)
+		if b.get_area() * 80 < w * h or mini(at.size.x, at.size.y) < 24 or n >= 12:
+			if b.size.x > b.size.y * 5:
+				words += 1
+			else:
+				small += 1
+			continue
+		n += 1
+		var q := PictureJudge.turn(img, at)
+		if q > 0.97:
+			words += 1
+			continue
+		var part := img.get_region(at)
+		var here := PictureJudge.plan(part)
+		var r := Rect2(Vector2(at.position) / Vector2(s), Vector2(at.size) / Vector2(s))
+		# Seen from closer, there may be gaps in it as well
+		var finer: Variant = _parts(part, here, deep + 1) if deep < 2 and here["photo"] and not here["whole"] and b.get_area() * 10 < w * h * 9 else null
+		if finer is Array:
+			words += 1
+			for k: Array in (finer as Array).slice(1):
+				out.append([Rect2(r.position + (k[0] as Rect2).position * r.size, (k[0] as Rect2).size * r.size), k[1]])
+		elif not here["photo"]:
+			words += 1
+		elif here["whole"]:
+			out.append([r, PdfLook.KEEP])
+		else:
+			out.append_array(PdfLook.boxes(_near(here), here["w"], here["h"], r))
+	return out if words > 0 or small > 2 or not plan["photo"] else null
+
+
+# White is only cut away right beside what stays. Farther off there may be words, and those turn.
+static func _near(plan: Dictionary) -> PackedByteArray:
+	const FAR := 2
+	var marks: PackedByteArray = plan["marks"].duplicate()
+	var w: int = plan["w"]
+	var h: int = plan["h"]
+	# A crumb next to something large is a word as well.
+	var seen := PackedByteArray()
+	seen.resize(w * h)
+	var groups: Array[PackedInt32Array] = []
+	var most := 0
+	for start in w * h:
+		if seen[start] == 1 or marks[start] != PictureJudge.PHOTO:
+			continue
+		var group := PackedInt32Array([start])
+		seen[start] = 1
+		var at := 0
+		while at < group.size():
+			var i := group[at]
+			at += 1
+			for k: int in [i - 1 if i % w > 0 else -1, i + 1 if i % w < w - 1 else -1, i - w, i + w]:
+				if k >= 0 and k < w * h and seen[k] == 0 and marks[k] == PictureJudge.PHOTO:
+					seen[k] = 1
+					group.append(k)
+		groups.append(group)
+		most = maxi(most, group.size())
+	for group in groups:
+		if group.size() * 40 < most:
+			for i in group:
+				marks[i] = PictureJudge.PAGE
+	var cut := marks.duplicate()
+	for y in h:
+		for x in w:
+			if marks[y * w + x] != PictureJudge.RIM:
+				continue
+			var by := false
+			for j in range(maxi(0, y - FAR), mini(h, y + FAR + 1)):
+				for i in range(maxi(0, x - FAR), mini(w, x + FAR + 1)):
+					by = by or marks[j * w + i] == PictureJudge.PHOTO
+			if not by:
+				cut[y * w + x] = PictureJudge.PAGE
+	return cut
+
+
+# Divides a part along white stripes that go all the way through it, again and again
+static func _cut(cells: PackedByteArray, w: int, r: Rect2i, out: Array[Rect2i], still := 0) -> void:
+	const GAP := 2
+	var down := still == 0 and r.size.y > r.size.x or still == 1 and r.size.y <= r.size.x
+	var n := r.size.y if down else r.size.x
+	var m := r.size.x if down else r.size.y
+	var runs: Array[Vector2i] = []
+	var from := -1
+	var last := -1
+	for i in n:
+		var i0 := (r.position.y + i) * w + r.position.x if down else r.position.y * w + r.position.x + i
+		var step := 1 if down else w
+		var full := false
+		for k in m:
+			if cells[i0 + k * step] != PictureJudge.WHITE:
+				full = true
+				break
+		if not full:
+			continue
+		if from >= 0 and i - last > GAP:
+			runs.append(Vector2i(from, last + 1))
+			from = -1
+		if from < 0:
+			from = i
+		last = i
+	if from >= 0:
+		runs.append(Vector2i(from, last + 1))
+	if runs.size() == 1 and still == 1:
+		var k := runs[0]
+		out.append(Rect2i(r.position.x, r.position.y + k.x, r.size.x, k.y - k.x) if down else Rect2i(r.position.x + k.x, r.position.y, k.y - k.x, r.size.y))
+		return
+	for k in runs:
+		if out.size() < 300:
+			_cut(cells, w, Rect2i(r.position.x, r.position.y + k.x, r.size.x, k.y - k.x) if down else Rect2i(r.position.x + k.x, r.position.y, k.y - k.x, r.size.y), out, 1 if runs.size() == 1 else 0)
 
 
 # A picture with clear parts. 0: stays, 1: turns dark, 2: is hardly clear anywhere. Then img is on white afterwards.

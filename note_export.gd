@@ -270,6 +270,8 @@ func _take(r: Rect2, k: float) -> Image:
 	_canvas.zoom = z
 	_canvas.origin = r.position
 	for im in _canvas.images:
+		if _canvas.has_night(im) and r.intersects(im.get_bounds()):
+			im.take_night(_canvas._get_note_base_dir())
 		if im.is_pdf_page and im.pdf_global_path != "" and _canvas.dark_mode and im.dark_look != NoteImage.Look.KEEP and r.intersects(im.get_bounds()):
 			var want := clampf(im.rect.size.x * z / maxf(1.0, im.pdf_base_size.x), 0.5, 4.0)
 			if quick and im.dark_stamp == _canvas._dark_stamp and im.dark_scale >= 0.9 * want or await _dark_page(im, want):

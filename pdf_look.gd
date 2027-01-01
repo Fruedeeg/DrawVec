@@ -696,12 +696,15 @@ static func _inside_picture(img: Image, r: Rect2) -> Array:
 		return all
 	if known.get("whole", false):
 		return [[r, WHOLE]]
-	var marks: PackedByteArray = known["marks"]
-	var cw: int = known["w"]
-	var ch: int = known["h"]
-	var first := all.size()
+	return all + boxes(known["marks"], known["w"], known["h"], r, known["size"])
+
+
+## What was found out about a picture cell by cell, as parts of the page. r: where the picture is
+static func boxes(marks: PackedByteArray, cw: int, ch: int, r: Rect2, size := Vector2.ZERO) -> Array:
+	if size == Vector2.ZERO:
+		size = Vector2(cw, ch)
+	var all := []
 	var open := {}
-	var size: Vector2 = known["size"]
 	for y in ch:
 		var here := {}
 		var x := 0
@@ -721,9 +724,9 @@ static func _inside_picture(img: Image, r: Rect2) -> Array:
 				here[key] = box
 			x = x2
 		open = here
-	for i in range(first, all.size()):
-		var b: Rect2 = all[i][0]
-		all[i][0] = Rect2(r.position + b.position / size * r.size, b.size / size * r.size).intersection(r)
+	for box: Array in all:
+		var b: Rect2 = box[0]
+		box[0] = Rect2(r.position + b.position / size * r.size, b.size / size * r.size).intersection(r)
 	return all
 
 

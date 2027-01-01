@@ -51,6 +51,12 @@ func _ready() -> void:
 		queue_redraw()
 	], ["check", "Crop", _done]])
 	preload("res://sure.gd").red(_bar.get_child(0).get_child(0))
+	_dark = Node2D.new()
+	_dark.show_behind_parent = true
+	_dark.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
+	_dark.material = c._dark_img_mat
+	_dark.draw.connect(_draw_dark)
+	add_child(_dark)
 	_bar.reparent(self, false)
 	_bar.visible = true
 	_place()
@@ -58,6 +64,9 @@ func _ready() -> void:
 
 
 var _task := -1
+const PictureLook := preload("res://picture_look.gd")
+const PdfLook := preload("res://pdf_look.gd")
+var _dark: Node2D                        # a picture that is dark on the page stays dark while it is cropped
 var _box: Array = []                     # the whole picture, once it is read
 
 
@@ -104,21 +113,56 @@ func _corners(r: Rect2) -> PackedVector2Array:
 	return PackedVector2Array([_to_screen(r.position), _to_screen(Vector2(r.end.x, r.position.y)), _to_screen(r.end), _to_screen(Vector2(r.position.x, r.end.y))])
 
 
+# How it looks on a dark page: [picture, list], see PictureLook. Empty: as it is
+func _look() -> Array:
+	var list: Array = c.picture_list(img)
+	if list.is_empty():
+		return []
+	if list[0][1] == PdfLook.READY:
+		return [img.night, []]
+	if _full == null:
+		return [null, list]
+	if img.is_cropped() and img.dark_look != NoteImage.Look.LIKE_INK:
+		# What is known is about the part that shows.
+		var all: Variant = PictureLook.of(_full, queue_redraw)
+		list = all if all is Array and not all.is_empty() else [[PictureLook.ALL, PictureLook.PAGE]]
+	return [_full, list]
+
+
+func _draw_dark() -> void:
+	var look := _look()
+	if look.is_empty():
+		return
+	_dark.draw_set_transform_matrix(Transform2D(img.rotation, Vector2(c.zoom, c.zoom), 0.0, _to_screen(Vector2.ZERO)))
+	if look[0] == null:
+		PictureLook.draw(_dark, img.texture, Rect2(_all.position + img.crop.position * _all.size, img.crop.size * _all.size), look[1])
+	elif (look[1] as Array).is_empty():
+		_dark.draw_texture_rect(look[0], _all, false)
+	else:
+		PictureLook.draw(_dark, look[0], _all, look[1])
+
+
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.35))
-	var whole := _corners(_all)
-	if _full != null:
-		draw_polygon(whole, PackedColorArray([Color(0.45, 0.45, 0.45)]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), _full)
-	else:
-		draw_colored_polygon(whole, Color(0.4, 0.4, 0.4))
-	var a := (_keep.position - _all.position) / _all.size
-	var b := (_keep.end - _all.position) / _all.size
+	_dark.queue_redraw()
 	var k := _corners(_keep)
-	if _full != null:
-		draw_polygon(k, PackedColorArray([Color.WHITE]), PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]), _full)
+	if not _look().is_empty():
+		# Everything around the part that stays gets dimmer.
+		var far: float = (size.x + size.y) * 2.0 / c.zoom + _all.size.x + _all.size.y
+		for r: Rect2 in [Rect2(_keep.position.x - far, _keep.position.y - far, _keep.size.x + far * 2.0, far), Rect2(_keep.position.x - far, _keep.end.y, _keep.size.x + far * 2.0, far),
+				Rect2(_keep.position.x - far, _keep.position.y, far, _keep.size.y), Rect2(_keep.end.x, _keep.position.y, far, _keep.size.y)]:
+			draw_colored_polygon(_corners(r), Color(0, 0, 0, 0.55))
 	else:
-		var had := _corners(Rect2(_all.position + img.crop.position * _all.size, img.crop.size * _all.size))
-		draw_polygon(had, PackedColorArray([Color.WHITE]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), img.texture)
+		draw_rect(Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0.35))
+		var whole := _corners(_all)
+		if _full != null:
+			var a := (_keep.position - _all.position) / _all.size
+			var b := (_keep.end - _all.position) / _all.size
+			draw_polygon(whole, PackedColorArray([Color(0.45, 0.45, 0.45)]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), _full)
+			draw_polygon(k, PackedColorArray([Color.WHITE]), PackedVector2Array([a, Vector2(b.x, a.y), b, Vector2(a.x, b.y)]), _full)
+		else:
+			draw_colored_polygon(whole, Color(0.4, 0.4, 0.4))
+			var had := _corners(Rect2(_all.position + img.crop.position * _all.size, img.crop.size * _all.size))
+			draw_polygon(had, PackedColorArray([Color.WHITE]), PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN]), img.texture)
 	if _held:
 		for i in [1, 2]:
 			var t: float = i / 3.0

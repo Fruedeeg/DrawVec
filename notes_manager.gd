@@ -27,6 +27,7 @@ const FileBox := preload("res://file_box.gd")
 const UiThemes := preload("res://ui_themes.gd")
 const PreviewInk := preload("res://preview_ink.gd")
 const PictureLook := preload("res://picture_look.gd")
+const PageTurn := preload("res://page_turn.gd")
 const PdfLook := preload("res://pdf_look.gd")
 const PdfTwins := preload("res://pdf_twins.gd")
 const PREVIEW_VER := "2"               # part of the folder name: older pictures are made again
@@ -3191,6 +3192,8 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		if rel_p != "":
 			var gp := ProjectSettings.globalize_path(base_dir + "/" + rel_p)
 			if bool(idata.get("is_pdf", idata.get("is_pdf_page", false))):
+				var turned := PageTurn.file(gp, int(idata.get("turn", 0)))
+				gp = turned if turned != "" else gp
 				if not dark.is_empty() and int(idata.get("look", 0)) != NoteImage.Look.KEEP:
 					var pic := PdfTwins.preview(gp, int(idata.get("page", idata.get("pdf_page", 0))), dark["look"], dark["stamp"]) if FileAccess.file_exists(gp) else {}
 					if pic.is_empty() or not pic["rest"].is_empty():

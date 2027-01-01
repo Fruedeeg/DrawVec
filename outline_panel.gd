@@ -101,6 +101,7 @@ var _page_foot: HBoxContainer
 var _pick_foot: HBoxContainer
 var _page_tex: Dictionary = {}
 var _twin_tex: Dictionary = {}           # the same for dark twins, see pdf_twins.gd
+var _page_missing := false
 var _page_jobs: Dictionary = {}       # page -> task id
 var _page_done: Array = []
 var _page_mutex := Mutex.new()
@@ -249,7 +250,7 @@ func _init() -> void:
 	v.add_child(_page_foot)
 	var add := _foot_btn("plus", "Add Page", "Adds a page after this one", func(): pass, _page_foot)
 	add.pressed.connect(func(): _ask_sheet(_current + 1, add.get_global_rect()))
-	_foot_btn("check", "Select", "Select pages to move, copy, export or delete them", func(): _set_picking(true), _page_foot)
+	_foot_btn("check", "Select", "Select pages to move, turn, copy, export or delete them", func(): _set_picking(true), _page_foot)
 	var cols := _foot_btn("layout_grid", "", "Columns", func(): pass, _page_foot)
 	cols.size_flags_horizontal = Control.SIZE_SHRINK_END
 	cols.custom_minimum_size.x = 44
@@ -257,7 +258,7 @@ func _init() -> void:
 	_pick_foot = HBoxContainer.new()
 	_pick_foot.add_theme_constant_override("separation", 4)
 	v.add_child(_pick_foot)
-	for e: Array in [["select_all", "Select All", "all"], ["copy", "Copy", "copy"], ["drag_duplicate", "Duplicate", "dup"], ["share", "Export", "export"], ["trash", "Delete", "del"]]:
+	for e: Array in [["select_all", "Select All", "all"], ["copy", "Copy", "copy"], ["rotate_cw", "Turn 90°", "turn"], ["drag_duplicate", "Duplicate", "dup"], ["share", "Export", "export"], ["trash", "Delete", "del"]]:
 		_foot_btn(e[0], "", e[1], func(): _pages_do(e[2], _picked_list()), _pick_foot)
 	var done := _foot_btn("", "Done", "", func(): _set_picking(false), _pick_foot)
 	done.custom_minimum_size.x = 64
@@ -465,7 +466,7 @@ func _load_pdf(items: Array) -> void:
 	_rows.clear()
 	var no := {}                      # where its pages are in the note by now
 	for img in canvas.pages_in_order():
-		if img.pdf_global_path == _pdf_key and not no.has(img.pdf_page_index):
+		if img.pdf_file() == _pdf_key and not no.has(img.pdf_page_index):
 			no[img.pdf_page_index] = canvas.page_no(img)
 	for it: Dictionary in items:
 		var t := str(it.get("title", "")).strip_edges()
@@ -702,6 +703,9 @@ func _process(delta: float) -> void:
 	if not _page_jobs.is_empty():
 		busy = true
 		_collect_pages()
+	if _page_missing:
+		_page_missing = false        # until it is drawn without gaps
+		busy = true
 	if not _page_drag.is_empty():
 		busy = true
 		_autoscroll(delta)
@@ -1367,7 +1371,7 @@ func _copy_pdf_outline() -> void:
 	next.assign(before.duplicate(true))
 	var by_page := {}
 	for p: NoteImage in canvas.pages_in_order():
-		if p.pdf_global_path == _pdf_key:
+		if p.pdf_file() == _pdf_key:
 			by_page[p.pdf_page_index] = p.rect
 	for r in _rows:
 		if by_page.has(r["page"]):
@@ -1456,6 +1460,11 @@ func _draw_thumb(img: NoteImage, pr: Rect2, a := 1.0) -> void:
 		var ts := tex.get_size()
 		var k := minf(pr.size.x / ts.x, pr.size.y / ts.y)
 		_list.draw_texture_rect(tex, Rect2(pr.get_center() - ts * k * 0.5, ts * k), false, Color(1, 1, 1, a))
+	elif img.pdf_global_path != "" and not _page_tex.has(_page_key(img)):
+		# Either this list draws it, or the page itself is about to.
+		_page_missing = true
+		_request_pages.call_deferred()
+		set_process.call_deferred(true)
 
 
 func _on_dark() -> bool:
@@ -1683,6 +1692,9 @@ func _open_page_menu(i: int, anchor: Rect2) -> void:
 		items.append(["paste", "paste", _paste_name() + " After"])
 	items.append(["dup", "drag_duplicate", "Duplicate"])
 	items.append([])
+	items.append(["turn", "rotate_cw", "Turn Right"])
+	items.append(["turn_left", "rotate_ccw", "Turn Left"])
+	items.append([])
 	if i == 0:
 		items.append(["before", "plus", "Add Page Before..."])
 	items.append(["after", "plus", "Add Page After..."])
@@ -1745,9 +1757,34 @@ func _pages_do(id: String, what: Array[NoteImage]) -> void:
 			refresh()
 			_reveal_page(got)
 			_said("Page duplicated" if n == "" else n + "duplicated")
+		"turn", "turn_left":
+			_turn_pages(what, 1 if id == "turn" else -1)
 		"export":
 			export_pages.emit(what)
 			_set_picking(false)
+
+
+var _turning := false
+
+
+# The pages stay selected, so that another tap turns them on.
+func _turn_pages(what: Array[NoteImage], quarters: int) -> void:
+	if _turning:
+		return
+	_turning = true
+	var c := canvas
+	var got: Array = await PageOrder.turn(c, what, quarters)
+	_turning = false
+	if not is_instance_valid(c):
+		return
+	if c == canvas:
+		refresh()
+	if assist == null:
+		return
+	if got.size() < what.size():
+		assist.notify_user("This PDF can't be turned" if got.is_empty() else "%d of %d pages turned, the others can't be" % [got.size(), what.size()])
+	elif c == canvas:
+		_said("Page turned" if got.size() == 1 else "%d pages turned" % got.size())
 
 
 func _paste_name() -> String:
