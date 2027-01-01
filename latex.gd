@@ -121,6 +121,7 @@ class Box:
 	var sk := 0.0
 	var cls := C.ORD
 	var one := false                     # a single letter
+	var sole := -1                       # what the only sign in it is, when it is only one: a + in color stays a +
 	var bad := false                     # something in it wasn't understood
 	var items: Array = []
 	# Only while it is being edited, see opened():
@@ -147,6 +148,40 @@ class Box:
 		h = maxf(h, b.h - dy)
 		d = maxf(d, b.d + dy)
 		bad = bad or b.bad
+
+	# The same in another size
+	func scaled(q: float) -> Box:
+		var out := Box.new()
+		for i: Array in items:
+			var c := i.duplicate()
+			match i[0]:
+				LINE:
+					var pts := PackedVector2Array()
+					for p: Vector2 in i[1]:
+						pts.append(p * q)
+					c[1] = pts
+					c[2] *= q
+				BAR:
+					for n in range(1, 5):
+						c[n] *= q
+				_:
+					for n in range(1, 4):
+						c[n] *= q
+			out.items.append(c)
+		for s: Array in stops:
+			var c := s.duplicate()
+			for n: int in [2, 3, 4, 7, 8]:
+				c[n] *= q
+			out.stops.append(c)
+		out.w = w * q
+		out.h = h * q
+		out.d = d * q
+		out.it = it * q
+		out.sk = sk * q
+		out.cls = cls
+		out.sole = sole
+		out.bad = bad
+		return out
 
 	func bar(x: float, top: float, width: float, height: float, col: Variant) -> void:
 		items.append([BAR, x, top, width, height, col])
@@ -284,7 +319,7 @@ static func is_bare(t: String) -> bool:
 
 static func _known(c: String) -> bool:
 	return _symbols.has(c) or MACROS.has(c) or FONT_CMDS.has(c) or OLD_FONTS.has(c) or TEXT_CMDS.has(c) or STYLES.has(c) or SPACES.has(c) or c.substr(1) in NAMES or c.substr(1) in NAMES_LIMITS or ACCENTS.has(c) or c in WIDE or ARROWS.has(c) or c in IGNORED \
-		or c in ["\\frac", "\\dfrac", "\\tfrac", "\\cfrac", "\\binom", "\\dbinom", "\\tbinom", "\\sqrt", "\\left", "\\right", "\\middle", "\\begin", "\\end", "\\overset", "\\underset", "\\stackrel", "\\operatorname", "\\color", "\\textcolor", "\\tag", "\\label", "\\hspace", "\\phantom", "\\mathop", "\\mathrel", "\\mathbin", "\\mathord", "\\substack", "\\bigl", "\\bigr", "\\big", "\\Big", "\\Bigl", "\\Bigr", "\\bigg", "\\Bigg", "\\biggl", "\\biggr", "\\Biggl", "\\Biggr"]
+		or c in ["\\frac", "\\dfrac", "\\tfrac", "\\cfrac", "\\binom", "\\dbinom", "\\tbinom", "\\sqrt", "\\left", "\\right", "\\middle", "\\begin", "\\end", "\\overset", "\\underset", "\\stackrel", "\\operatorname", "\\color", "\\textcolor", "\\scalebox", "\\tag", "\\label", "\\hspace", "\\phantom", "\\mathop", "\\mathrel", "\\mathbin", "\\mathord", "\\substack", "\\bigl", "\\bigr", "\\big", "\\Big", "\\Bigl", "\\Bigr", "\\bigg", "\\Bigg", "\\biggl", "\\biggr", "\\Biggl", "\\Biggr"]
 
 
 static func _load() -> void:
@@ -664,6 +699,9 @@ func _nucleus(t: String, ends: Array) -> Variant:
 		"\\textcolor":
 			var c: Variant = _color(_raw())
 			return {"t": "col", "c": c, "b": _arg()}
+		"\\scalebox":
+			var k := clampf(_raw().to_float(), 0.2, 5.0)
+			return {"t": "scale", "k": k, "b": _arg()}
 		"\\colorbox", "\\bbox":
 			_raw()
 			return _grp(_arg())
@@ -902,6 +940,8 @@ func _row(list: Array, e: Env, first := C.NONE) -> Box:
 			boxes.append([null, n["w"] * e.scale()])
 			continue
 		boxes.append([_build(n, e), e.style])
+	if boxes.size() == 1 and boxes[0][0] != null:
+		out.sole = boxes[0][0].cls
 	# A minus at the start or after another sign is no operator.
 	var before: Box = null
 	var prev: int = first
@@ -978,7 +1018,13 @@ func _build(n: Dictionary, e: Env) -> Box:
 			var e2 := e.with(e.style)
 			if n["c"] != null:
 				e2.col = n["c"]
-			return _row(n["b"], e2)
+			var b := _row(n["b"], e2)
+			b.cls = b.sole if b.sole >= 0 else b.cls
+			return b
+		"scale":
+			var b := _row(n["b"], e).scaled(n["k"])
+			b.cls = b.sole if b.sole >= 0 else b.cls
+			return b
 		"text": return _text(n["s"], n["f"], e, n.get("at", -1), n.get("row", 0))
 		"name":
 			var b := Box.new()
@@ -1544,6 +1590,9 @@ func _array(n: Dictionary, e: Env) -> Box:
 		built.append(line)
 		hs.append(h)
 		ds.append(d + gap + (jot if built.size() < rows.size() else 0.0))
+	# Lines that only start with an & : nothing to fill in there.
+	if _mark and pairs and built.all(func(l: Array) -> bool: return l.size() > 1 and l[0].stops.size() == 1 and l[0].stops[0][6]):
+		widths[0] = 0.0
 	# Where the columns are
 	var spec := []
 	var bars := {}

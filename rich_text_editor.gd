@@ -65,7 +65,7 @@ var _turning_back := false
 
 
 func _state() -> Dictionary:
-	return {"runs": target.runs_between(0, target.text.length()), "text": target.text, "caret": sel_caret, "anchor": sel_anchor, "style": typing_style.duplicate(), "source": as_source,
+	return {"runs": target.state(), "text": target.text, "caret": sel_caret, "anchor": sel_anchor, "style": typing_style.duplicate(), "source": as_source,
 		"math": {"at": math_at, "s": math.state()} if math != null else {},
 		"fine": target.fine, "size": target.font_size, "color": target.color, "font": target.font_id, "width": target.max_width}
 
@@ -147,9 +147,8 @@ func _go_to(s: Dictionary) -> void:
 	target.color = s["color"]
 	target.font_id = s["font"]
 	target.max_width = s["width"]
-	target.set_runs(s["runs"])
 	target.fine = s["fine"]
-	target.recalculate_size()
+	target.go_back_to(s["runs"])
 	sel_caret = clampi(s["caret"], 0, target.text.length())
 	sel_anchor = clampi(s["anchor"], 0, target.text.length())
 	typing_style = (s["style"] as Dictionary).duplicate()
@@ -369,7 +368,7 @@ func _changed_now() -> void:
 
 
 func _remember() -> void:
-	_before = {"runs": target.runs_between(0, target.text.length()), "caret": sel_caret, "fine": target.fine}
+	_before = {"runs": target.state(), "caret": sel_caret, "fine": target.fine}
 
 
 ## What was copied here comes back as it was; Markdown and formulas from elsewhere are laid out.
@@ -582,7 +581,7 @@ func _show_math() -> void:
 	sel_caret = math_at + 1
 	sel_anchor = sel_caret
 	typing_style = target.style_for_typing(sel_caret)
-	target.recalculate_size()
+	target.lay_line(math_at)
 
 
 func _after_math() -> void:
@@ -601,7 +600,11 @@ func _math_changed() -> void:
 		if math.disp:
 			r["disp"] = true
 		target.replace_with_runs(math_at, math_at + 1, [r])
-	_show_math()
+		sel_caret = math_at + 1
+		sel_anchor = sel_caret
+		typing_style = target.style_for_typing(sel_caret)
+	else:
+		_show_math()
 	_reset_blink()
 	content_changed.emit()
 	selection_changed.emit()
@@ -633,7 +636,7 @@ func leave_math(side := 0) -> void:
 		r["src"] = src
 		target.replace_with_runs(at, at + 1, [r])
 	else:
-		target.recalculate_size()
+		target.lay_line(at)
 	if src != "":
 		caret = at if side < 0 else at + 1
 	sel_caret = clampi(caret, 0, target.text.length())
@@ -646,8 +649,33 @@ func leave_math(side := 0) -> void:
 ## Puts a sign or a part where the caret is, for the buttons. | is where the caret goes.
 func put_math(t: String) -> void:
 	if math != null:
-		math.put(t)
+		math.put_or_take(t)
 		_math_changed()
+
+
+## size: rows and columns. A matrix that is there already gets that size, or a new one is made.
+func put_table(size_: Vector2i, kind: String) -> void:
+	if math == null:
+		return
+	if kind == "":
+		math.set_table_size(size_.x, size_.y)
+	else:
+		math.put_table(size_.x, size_.y, kind)
+	_math_changed()
+
+
+## The size of what is selected in the formula, or of all of it
+func resize_math(more: bool) -> void:
+	if math == null:
+		return
+	if math.resize(more):
+		_math_changed()
+		return
+	var r := target._run_at(math_at).duplicate()
+	var k: float = MathEdit.next_size(float(r["size"]) / maxf(target.font_size, 1.0), more)
+	r["size"] = clampf(target.font_size * k, 4.0, 400.0)
+	target.replace_with_runs(math_at, math_at + 1, [r])
+	_math_changed()
 
 
 func math_do(what: String) -> void:
@@ -673,6 +701,7 @@ func math_do(what: String) -> void:
 		"down": math.climb(true)
 		"back": math.back()
 		"line": math.add_line()
+		"enter": math.new_line()
 		"column": math.add_column()
 		"own_line": math.disp = not math.disp; math._read()
 		"code":
@@ -715,17 +744,21 @@ func _math_key(k: InputEventKey) -> bool:
 			leave_math(1)
 			return true
 		KEY_ENTER, KEY_KP_ENTER:
-			if math.in_table() and not k.shift_pressed:
-				math.add_line()
-				_math_changed()
-			else:
-				leave_math(1)
+			_math_enter(k.shift_pressed)
 			return true
 		KEY_TAB:
-			if math.next(k.shift_pressed):
+			# On to what is still empty or to the next cell, otherwise a wide space
+			if k.shift_pressed:
+				if math.next(true):
+					_math_changed()
+				else:
+					leave_math(-1)
+			elif math.has_next():
+				math.next()
 				_math_changed()
 			else:
-				leave_math(-1 if k.shift_pressed else 1)
+				math.put("\\quad")
+				_math_changed()
 			return true
 		KEY_BACKSPACE:
 			_math_back()
@@ -762,12 +795,21 @@ func _math_key(k: InputEventKey) -> bool:
 		_math_back()
 		return true
 	if k.unicode == 10 or k.unicode == 13:
-		leave_math(1)
+		_math_enter(k.shift_pressed)
 		return true
 	if k.unicode >= 32:
 		_math_type(String.chr(k.unicode))
 		return true
 	return true
+
+
+# A new line, or done: on an empty last line, or with Shift.
+func _math_enter(done: bool) -> void:
+	if not done and math.new_line():
+		_math_changed()
+		_fresh_keyboard()
+	else:
+		leave_math(1)
 
 
 func _math_type(ch: String) -> void:
@@ -1125,9 +1167,8 @@ func _after_live() -> void:
 func _back_to_typed(b: Dictionary) -> bool:
 	if b.is_empty():
 		return false
-	target.set_runs(b["runs"])
 	target.fine = b["fine"]
-	target.recalculate_size()
+	target.go_back_to(b["runs"])
 	sel_caret = b["caret"]
 	sel_anchor = sel_caret
 	typing_style = target.style_for_typing(sel_caret)
@@ -1266,6 +1307,18 @@ func _shift_item(out: bool) -> bool:
 	return true
 
 
+# A tab in the text. Shift takes the one before the caret away.
+func _tab(back: bool) -> void:
+	if back:
+		if not has_text_selection() and sel_caret > 0 and target.text[sel_caret - 1] == "\t":
+			_delete_range(sel_caret - 1, sel_caret)
+		return
+	if not as_source and not typing_style.has("raw"):
+		target.fine = true               # only these lines know where tabs end
+		target.lay_all()
+	_insert_text("\t")
+
+
 func toggle_format(key: String) -> void:
 	if target == null:
 		return
@@ -1290,6 +1343,15 @@ func toggle_format(key: String) -> void:
 
 func apply_color(col: Color) -> void:
 	if target == null:
+		return
+	if math != null:
+		# What is selected in the formula, or all of it. The color of the text itself needs no word of its own.
+		var own: Color = target._run_at(math_at)["color"]
+		if not math.color(null if col.is_equal_approx(own) else col):
+			var r := target._run_at(math_at).duplicate()
+			r["color"] = col
+			target.replace_with_runs(math_at, math_at + 1, [r])
+		_math_changed()
 		return
 	if has_text_selection():
 		var r := get_selection_range()
@@ -1909,8 +1971,10 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 				return
 			KEY_TAB:
-				if not _shift_item(k.shift_pressed) and typing_style.has("cb"):
+				if typing_style.has("cb"):
 					_insert_text("    ")
+				elif not _shift_item(k.shift_pressed):
+					_tab(k.shift_pressed)
 				accept_event()
 				return
 			KEY_BACKSPACE:
@@ -2082,7 +2146,10 @@ func _draw() -> void:
 		_draw_math(base_xform)
 	var win := get_window()
 	var dpi_scale := maxf(1.0, win.content_scale_factor if win != null else 1.0)
-	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode)
+	# Of a long text only what is on the screen
+	var seen: Rect2 = get_global_transform_with_canvas().affine_inverse() * get_viewport_rect()
+	seen = Rect2((seen.position - pad) / maxf(view_zoom, 0.01), seen.size / maxf(view_zoom, 0.01))
+	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode, seen)
 
 	# Draw touch/pencil selection handle pins when text is selected
 	if has_text_selection() or math != null:

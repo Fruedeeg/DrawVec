@@ -2771,7 +2771,7 @@ const ACTIVE_SLEEP_USEC := 1000
 # later is instant.
 ## Scripts that are not needed to show a note. Reading all of them would make the start a good third longer.
 const LATER := ["res://settings_pages.gd", "res://tool_settings_panel.gd", "res://tool_presets_panel.gd", "res://quick_menu.gd", "res://sticker_panel.gd", "res://outline_panel.gd",
-	"res://layers_panel.gd", "res://tool_windows.gd", "res://brush_shelf.gd", "res://page_order.gd", "res://crop_view.gd", "res://pdf_dark.gd", "res://latex.gd", "res://math_card.gd", "res://note_export.gd", "res://versions_panel.gd"]
+	"res://layers_panel.gd", "res://tool_windows.gd", "res://brush_shelf.gd", "res://page_order.gd", "res://crop_view.gd", "res://pdf_dark.gd", "res://latex.gd", "res://math_edit.gd", "res://math_keys.gd", "res://math_card.gd", "res://note_export.gd", "res://versions_panel.gd"]
 var _later: Array = []                   # keeps them
 
 
@@ -3042,7 +3042,7 @@ func _autosave_tick() -> void:
 	var rests := now - _last_activity_msec >= Tuning.save_rest * 1000.0
 	var gap := maxi(int(Tuning.save_gap * 1000.0), mini(notes_manager.last_note_write_msec * 25, 180000))
 	for c in canvases:
-		if is_instance_valid(c) and c.visible and now - _last_activity_msec >= 3500 and not _is_app_unfocused and bool(workspace_settings.get("read_ink", true)):
+		if is_instance_valid(c) and c.visible and now - _last_activity_msec >= 3500 and not _is_app_unfocused and Handwriting.wanted:
 			c.read_handwriting()
 		# Who writes on and on without ever pausing that long is saved between two strokes.
 		if saves and is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= (gap if rests else maxi(gap, SAVE_ANYWAY)):
@@ -3051,7 +3051,7 @@ func _autosave_tick() -> void:
 
 # While nobody touches the app, the handwriting of older notes is read as well, one note after the other.
 func _read_older_notes() -> void:
-	if notes_manager == null or _is_app_paused or _is_app_unfocused or not Handwriting.can() or not bool(workspace_settings.get("read_ink", true)):
+	if notes_manager == null or _is_app_paused or _is_app_unfocused or not Handwriting.can() or not Handwriting.wanted:
 		return
 	var since := Time.get_ticks_msec() - _last_activity_msec
 	if since < 8000 or Handwriting.busy() or Time.get_ticks_msec() < _older_rest:
@@ -3079,7 +3079,16 @@ var _older_notes: Array = []
 var _older_rest := 0
 
 
+## Whether handwriting is read and searched
+func set_read_ink(on: bool) -> void:
+	workspace_settings["read_ink"] = on
+	Handwriting.wanted = on
+	if notes_manager != null:
+		notes_manager.forget_all_texts()
+
+
 func _update_power_state() -> void:
+	Handwriting.wanted = bool(workspace_settings.get("read_ink", true))
 	_autosave_tick()
 	_read_older_notes()
 	var is_ios := (OS.get_name() == "iOS")

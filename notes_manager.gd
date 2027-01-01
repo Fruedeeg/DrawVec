@@ -4161,7 +4161,76 @@ func _set_search(q: String) -> void:
 	_search = clean
 	_clear_multi_selection(true)
 	_close_portrait_sidebar()
-	refresh_dialog(false)
+	if _all_notes_valid and _rendered_folder != "":
+		# The list of notes is there. Looking through the folders again for every letter would only take time.
+		_update_folder_tree_selection()
+		if clean == "" or _text_index.is_empty():
+			_show_found()
+		else:
+			_look_in_texts(clean)
+	else:
+		refresh_dialog(false)
+
+
+var _hits := {}                         # note path -> where each word stands in its text, -1 if not
+var _hits_for := ""
+var _hits_turn := [0]
+
+
+# Looks through the texts of all notes on another thread. What is on the screen stays until that is done.
+func _look_in_texts(what: String) -> void:
+	_hits_turn[0] += 1
+	var turn: int = _hits_turn[0]
+	var turns := _hits_turn
+	var texts := _text_index
+	# Who types on only makes it fewer.
+	var among: Array = texts.keys()
+	if _hits_for != "" and what.begins_with(_hits_for) and not _hits.is_empty() and what.count(" ") == _hits_for.count(" "):
+		var last := _hits_for.count(" ")
+		among = []
+		for p: String in _hits:
+			if _hits[p][last] >= 0:
+				among.append(p)
+	var words := what.split(" ", false)
+	var all := texts.keys()
+	texts = texts.duplicate()
+	_preview_task_ids.append(WorkerThreadPool.add_task(func() -> void:
+		var out := {}
+		for p: String in all:
+			out[p] = PackedInt32Array()
+			for k in words.size():
+				out[p].append(-1)
+		for p: String in among:
+			if turns[0] != turn:
+				return
+			var body: String = texts[p]
+			for k in words.size():
+				out[p][k] = body.find(words[k])
+		(func() -> void:
+			if turns[0] == turn and _search == what:
+				_hits = out
+				_hits_for = what
+				_show_found()
+		).call_deferred()
+	))
+
+
+func _show_found() -> void:
+	_keep_cards = true
+	_rebuild_notes_grid()
+	_keep_cards = false
+
+
+# While searching, the cards of notes that are found again are used again. Making them is what takes time.
+var _keep_cards := false
+var _spare_cards: Dictionary = {}
+
+
+func _free_spare_cards() -> void:
+	for c: Variant in _spare_cards.values():
+		if is_instance_valid(c):
+			(c as Node).queue_free()
+	_spare_cards.clear()
 
 
 func _open_folder(path: String) -> void:
@@ -4226,13 +4295,15 @@ func _current_notes() -> Array[Dictionary]:
 			var rank := 0
 			var ok := true
 			var where := -1
-			for w in words:
+			var hits: Variant = _hits.get(n["path"]) if _hits_for == _search else null
+			for k in words.size():
+				var w := words[k]
 				if title.contains(w):
 					rank += 4 if title.begins_with(w) else 3
 				elif folder.contains(w):
 					rank += 1
 				else:
-					var at := body.find(w)
+					var at: int = hits[k] if hits != null else body.find(w)
 					if at == -1:
 						ok = false
 						break
@@ -4368,6 +4439,13 @@ func forget_text_of(path: String) -> void:
 	_text_index_times.erase(path)
 
 
+func forget_all_texts() -> void:
+	_hits_for = ""
+	_text_index_times.clear()
+	_text_index.clear()
+	_text_index_loaded = true
+
+
 const Practice := preload("res://practice.gd")
 var _practice: Dictionary = {}          # note path -> the day each of its answers is due
 const TEXT_INDEX_PATH := "user://.note_text_index_2.json"
@@ -4377,18 +4455,44 @@ var _text_index_loaded := false
 var _text_index_busy := false
 
 
-func _load_text_index() -> void:
-	if _text_index_loaded:
+# Runs on a worker thread: with many notes this is a large file.
+static func _read_text_index(with_ink: bool) -> Array:
+	var times := {}
+	var texts := {}
+	if FileAccess.file_exists(TEXT_INDEX_PATH):
+		var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(TEXT_INDEX_PATH))
+		if d is Dictionary and bool(d.get("_ink", true)) == with_ink:
+			for k in d:
+				if d[k] is Array and d[k].size() >= 2:
+					times[k] = int(d[k][0])
+					texts[k] = str(d[k][1])
+	return [times, texts]
+
+
+var _index_wanted := false              # somebody searches: notes that are not in it have to be read
+
+
+func _read_index(search: bool) -> void:
+	_index_wanted = _index_wanted or search
+	if _text_index_loaded or _text_index_busy:
 		return
-	_text_index_loaded = true
-	if not FileAccess.file_exists(TEXT_INDEX_PATH):
-		return
-	var d: Variant = JSON.parse_string(FileAccess.get_file_as_string(TEXT_INDEX_PATH))
-	if d is Dictionary:
-		for k in d:
-			if d[k] is Array and d[k].size() >= 2:
-				_text_index_times[k] = int(d[k][0])
-				_text_index[k] = str(d[k][1])
+	_text_index_busy = true
+	var with_ink := Handwriting.wanted
+	_preview_task_ids.append(WorkerThreadPool.add_task(func() -> void:
+		_on_index_read.call_deferred(_read_text_index(with_ink))
+	))
+
+
+func _on_index_read(got: Array) -> void:
+	_text_index_busy = false
+	if not _text_index_loaded:
+		_text_index_loaded = true
+		_text_index_times = got[0]
+		_text_index = got[1]
+		if visible and _search != "":
+			_rebuild_notes_grid()
+	if _index_wanted:
+		_index_missing_note_texts()
 
 
 # Reads the typed text of notes that changed since the last time, away from the main thread.
@@ -4411,8 +4515,10 @@ static func _wrapped(t: String, d: Dictionary, size: float) -> PackedStringArray
 
 
 func _index_missing_note_texts() -> void:
-	_load_text_index()
-	if _text_index_busy:
+	_index_wanted = true
+	if not _text_index_loaded:
+		_read_index(true)
+	if _text_index_busy or not _text_index_loaded:
 		return
 	var todo: Array = []
 	var seen := {}
@@ -4427,20 +4533,26 @@ func _index_missing_note_texts() -> void:
 	if todo.is_empty():
 		return
 	_text_index_busy = true
+	var times := _text_index_times.duplicate()
+	var texts := _text_index.duplicate()
+	var with_ink := Handwriting.wanted
 	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+		var ink_rx := RegEx.create_from_string("\"ink_words\":\\s*\\[(?:\\s*\\{(?:\"(?:[^\"\\\\]|\\\\.)*+\"|[^{}\"])*+\\},?)*+\\s*\\]")
 		var rx := RegEx.create_from_string("\"text\":(\"(?:[^\"\\\\]|\\\\.)*\")")
 		var pdf_rx := RegEx.create_from_string("\"rel_path\":(\"(?:[^\"\\\\]|\\\\.)*\\.pdf\")")
 		var found := {}
 		for e in todo:
 			var parts := PackedStringArray()
 			var raw := FileAccess.get_file_as_string(e[0])
+			if not with_ink:
+				raw = ink_rx.sub(raw, "")
 			for m in rx.search_all(raw):
 				var t: Variant = JSON.parse_string(m.get_string(1))
 				if t is String:
 					parts.append(t)
 			# Handwriting that was read after the note was saved
 			var aside: Variant = Handwriting.set_aside(e[0])
-			if aside is Array:
+			if aside is Array and with_ink:
 				for b: Dictionary in aside:
 					parts.append(b["text"])
 			var body := " ".join(parts).to_lower().left(100000)
@@ -4453,19 +4565,25 @@ func _index_missing_note_texts() -> void:
 			for rel: String in pdfs:
 				body += "\n" + PDFText.whole(str(e[0]).get_base_dir().path_join(rel))
 			found[e[0]] = [e[1], body.left(260000)]
-		_on_texts_indexed.call_deferred(found)
+			times[e[0]] = e[1]
+			texts[e[0]] = found[e[0]][1]
+		var out := {"_ink": with_ink}
+		for k in times:
+			out[k] = [times[k], texts.get(k, "")]
+		atomic_write_text(TEXT_INDEX_PATH, JSON.stringify(out))
+		_on_texts_indexed.call_deferred(found, with_ink)
 	))
 
 
-func _on_texts_indexed(found: Dictionary) -> void:
+func _on_texts_indexed(found: Dictionary, with_ink: bool) -> void:
 	_text_index_busy = false
+	if with_ink != Handwriting.wanted:
+		_index_missing_note_texts()
+		return
+	_hits_for = ""
 	for k in found:
 		_text_index_times[k] = found[k][0]
 		_text_index[k] = found[k][1]
-	var out := {}
-	for k in _text_index_times:
-		out[k] = [_text_index_times[k], _text_index.get(k, "")]
-	atomic_write_text(TEXT_INDEX_PATH, JSON.stringify(out))
 	if visible and _search != "":
 		_rebuild_notes_grid()
 
@@ -6089,7 +6207,7 @@ func refresh_dialog(rebuild_tree: bool = true) -> void:
 	_clear_browser_drag()
 	_load_meta()
 	ensure_notebooks_structure()
-	_load_text_index()
+	_read_index(false)
 	_all_notes_valid = false
 	_find_practice()
 	if not DirAccess.dir_exists_absolute(get_folder_dir(selected_manager_notebook)):
@@ -6283,6 +6401,9 @@ func _rebuild_notes_grid() -> void:
 	_preview_card_map.clear()
 	_folder_cards.clear()
 	_folder_card_by_path.clear()
+	_free_spare_cards()
+	if _keep_cards:
+		_spare_cards = _card_by_key.duplicate()
 	_card_by_key.clear()
 	_displayed_subfolders = subs
 	_displayed_note_keys = keys
@@ -6295,7 +6416,12 @@ func _rebuild_notes_grid() -> void:
 	for g: Container in [notes_grid, _folders_grid, _parts_box]:
 		for c in g.get_children():
 			g.remove_child(c)
-			c.queue_free()
+			if not (c is _NoteCard and _spare_cards.has(_note_key(c.folder_path, c.note_title))):
+				if c == _grid_now or g == _parts_box:
+					for d in c.get_children():
+						if d is _NoteCard and _spare_cards.has(_note_key(d.folder_path, d.note_title)):
+							c.remove_child(d)
+				c.queue_free()
 	_folders_grid.visible = not subs.is_empty()
 	notes_grid.visible = not notes.is_empty() and not _parts_on
 	_parts_box.visible = _parts_on and not notes.is_empty()
@@ -6320,9 +6446,14 @@ func _rebuild_notes_grid() -> void:
 		_folders_grid.add_child(fc)
 	_current_card_w = 0.0
 	_update_grid_columns()
-	for i in mini(INITIAL_CARD_BATCH, notes.size()):
-		_add_note_card(notes[i])
-	for i in range(INITIAL_CARD_BATCH, notes.size()):
+	var fresh := 0
+	var n_now := 0
+	while n_now < mini(INITIAL_CARD_BATCH, notes.size()) and fresh < (4 if _keep_cards else INITIAL_CARD_BATCH):
+		if not _spare_cards.has(keys[n_now]):
+			fresh += 1
+		_add_note_card(notes[n_now])
+		n_now += 1
+	for i in range(n_now, notes.size()):
 		_pending_card_infos.append(notes[i])
 	_sync_select_marks()
 	_update_bulk_action_bar()
@@ -6384,7 +6515,16 @@ func _next_part(name: String) -> void:
 
 func _add_note_card(info: Dictionary) -> void:
 	var k := _note_key(info["folder"], info["title"])
-	var card := _NoteCard.new(self, info, _get_layout())
+	var card: _NoteCard = null
+	var spare: Variant = _spare_cards.get(k)
+	_spare_cards.erase(k)
+	if is_instance_valid(spare) and (spare as _NoteCard)._layout == _get_layout():
+		card = spare
+		card.update_info(info)
+		if card.wants_preview:
+			card.set_preview_texture(request_card_preview(card.folder_path, card.note_title, card, true))
+	else:
+		card = _NoteCard.new(self, info, _get_layout())
 	card.apply_card_width(_current_card_w)
 	_card_by_key[k] = card
 	card.set_select_state(_multi_select_mode, _selected_notes.has(k))

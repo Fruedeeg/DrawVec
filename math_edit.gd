@@ -25,7 +25,7 @@ const WORDS := {
 # What a \name needs behind it
 const PARTS := {
 	"\\frac": "{|}{}", "\\dfrac": "{|}{}", "\\tfrac": "{|}{}", "\\binom": "{|}{}", "\\sqrt": "{|}", "\\sum": "_{|}^{}", "\\prod": "_{|}^{}", "\\int": "_{|}^{}",
-	"\\overset": "{|}{}", "\\underset": "{|}{}", "\\stackrel": "{|}{}", "\\textcolor": "", "\\color": "", "\\begin": "", "\\end": "", "\\left": "", "\\right": "", "\\middle": "",
+	"\\scalebox": "", "\\overset": "{|}{}", "\\underset": "{|}{}", "\\stackrel": "{|}{}", "\\textcolor": "", "\\color": "", "\\begin": "", "\\end": "", "\\left": "", "\\right": "", "\\middle": "",
 }
 # Letters that stand alone: one never goes into them.
 const LETTERS := ["\\mathbb", "\\mathcal", "\\mathfrak", "\\mathscr"]
@@ -67,7 +67,59 @@ func open(source: String, display: bool) -> bool:
 	at = src.length()
 	anchor = at
 	_read()
-	return not box.bad and _is_whole()
+	if box.bad or not _is_whole():
+		return false
+	if _show_limits():
+		_even = src
+		at = src.length()
+		anchor = at
+	if _all_lines():
+		at = _rows[_inside(0, 0)[-1]]["z"]
+		anchor = at
+	return true
+
+
+# The whole formula is several lines: there is nothing before or behind them.
+func _all_lines() -> bool:
+	return src.begins_with(LINES) and not _rows.is_empty() and _rows[0]["s"].size() == 2 and _holder_of_first().ends_with(LINES_END)
+
+
+func _holder_of_first() -> String:
+	return _between(_rows[0], 0, 1)
+
+
+# A sum or integral without limits gets empty fields for them. close() takes away what stays empty.
+func _show_limits() -> bool:
+	var any := false
+	for turn in 40:
+		var spot := -1
+		var add := ""
+		for n in _rows.size():
+			var r: Dictionary = _rows[n]
+			if r["text"]:
+				continue
+			for i in range(r["s"].size() - 2, -1, -1):
+				var p := _between(r, i, i + 1)
+				if not _is_big(p):
+					continue
+				var has := _inside(n, i).map(func(k: int) -> String: return _what(k))
+				var miss := ("" if "_" in has else "_{}") + ("" if "^" in has or p.begins_with("\\lim") else "^{}")
+				if miss != "":
+					spot = r["s"][i + 1][0]
+					add = miss
+					break
+			if spot >= 0:
+				break
+		if spot < 0:
+			break
+		var was := [src, at]
+		if not _make(src.left(spot) + add + src.substr(spot), at):
+			src = was[0]
+			at = was[1]
+			_read()
+			break
+		any = true
+	return any
 
 
 ## The same formula with { } around every part, so that each place is there only once.
@@ -165,7 +217,18 @@ func _read() -> void:
 				i += 1
 			r["i"] = i
 			r["quiet"] = r["s"].size() <= 2 and _name_before(t, r["a"]) in LETTERS
+			if r["s"].size() == 1 and t.substr(r["z"], 1) == "&" and _begins_line(t, r["a"]) and t.substr(u["s"][r["i"]][1], LINES.length()) == LINES:
+				r["quiet"] = true
 		around.append(n)
+
+
+const LINES := "\\begin{aligned}"
+const LINES_END := "\\end{aligned}"
+
+
+static func _begins_line(t: String, at: int) -> bool:
+	var b := t.left(at).strip_edges(false, true)
+	return b.ends_with(LINES) or b.ends_with("\\\\")
 
 
 func _shown_name() -> String:
@@ -343,12 +406,18 @@ func type(ch: String) -> void:
 	if _is_letter(ch) and ch.length() == 1:
 		_letter(ch)
 		return
-	_words(true)
+	var just_word := not _typed.is_empty()
 	_typed = []
+	_words(true)
 	here = _find(at)
+	if ch != " ":
+		_typed = []
+	if spaced and src.left(at).ends_with(SPACE) and (ch in "=+-<>*,;:)/^_" or ch in "−–·×"):
+		_make(src.left(at - SPACE.length()) + src.substr(at), at - SPACE.length(), "type")
+		here = _find(at)
 	match ch:
 		" ":
-			_space(here, spaced)
+			_space(here, spaced, just_word or not _typed.is_empty())
 		"/", "÷":
 			_over(here)
 		"^", "_":
@@ -519,6 +588,8 @@ func _words(done: bool) -> void:
 		return
 	var before := [src, at]
 	var t := src.left(at - w.length())
+	if t.ends_with(SPACE) and not t.ends_with(SPACE + SPACE) and not "|" in str(WORDS[w]) and _has_room(WORDS[w]):
+		t = t.left(-SPACE.length())      # "x in A": the sign has room of its own
 	src = t + src.substr(at)
 	at = t.length()
 	anchor = at
@@ -553,23 +624,34 @@ func _end_name() -> void:
 
 # ---------------------------------------------------------------- Signs with a meaning
 
-# A space ends a part; two at the end of the formula leave it, see wants_out().
-func _space(here: Array, spaced: bool) -> void:
+# A space ends a part, and otherwise it is a space. Around signs such as + it goes again, they have their own.
+func _space(here: Array, spaced: bool, worded: bool) -> void:
 	var r: Dictionary = _rows[here[0]]
 	_spaced = true
 	# Under a sum or limit there are often several words.
 	var wait := not spaced and _what(here[0]) == "_" and _is_big(_holder(here[0]))
 	if r["up"] >= 0 and here[1] == r["s"].size() - 1 and r["s"].size() > 1 and _what(here[0]) != "table" and not wait:
+		if spaced and src.left(at).ends_with(SPACE):
+			_make(src.left(at - SPACE.length()) + src.substr(at), at - SPACE.length())
+			here = _find(at)
 		_step_out(here[0])
-	elif not spaced and not src.left(at).ends_with(" "):
-		if not selection().is_empty():
+	elif not worded and selection().is_empty():
+		if not spaced and here[1] > 0 and _has_room(_between(r, here[1] - 1, here[1])):
 			return
-		_make(src.left(at) + " " + src.substr(at), at + 1, "type")
+		put(SPACE, "type")
+
+
+const SPACE := "\\:"
+
+
+# Signs that stand apart anyway
+func _has_room(p: String) -> bool:
+	return Latex.kind_of(p) in ["b", "r", "p"] or p in ["+", "-", "=", "<", ">", ","] or Latex.box(p, disp).cls == Latex.C.REL
 
 
 ## A space typed now goes behind the formula.
 func wants_out() -> bool:
-	return cmd == "" and anchor == at and at == src.length() and (_spaced or is_empty())
+	return cmd == "" and is_empty()
 
 
 # What is before the caret goes on top of a fraction.
@@ -897,11 +979,17 @@ func _dissolve(n: int) -> bool:
 			at = a
 		anchor = at
 		return true
-	if bare:
+	if bare and not _holder(n).begins_with(LINES):
 		_cut(a, z)
 		return true
 	if what == "table":
 		var g := _grid(n)
+		if _holder(n).begins_with(LINES):
+			if g[2] == 0 or g[2] == 1 and _rows[g[0][g[1]][0]]["quiet"]:
+				if g[1] == 0:
+					return false
+				_join_lines(g)
+				return true
 		var line: Array = g[0][g[1]] if not g.is_empty() else []
 		if g.size() > 0 and g[0].size() > 1 and g[2] == 0 and line.all(func(k: int) -> bool: return _rows[k]["s"].size() == 1):
 			_drop_line(g)
@@ -944,8 +1032,9 @@ func _drop_selection() -> void:
 # All places in the order of the LaTeX
 func _places() -> Array[int]:
 	var out: Array[int] = []
+	var lines := _all_lines()
 	for r: Dictionary in _rows:
-		if r["quiet"]:
+		if r["quiet"] or lines and r["up"] < 0:
 			continue
 		for s: Array in r["s"]:
 			out.append(s[1])
@@ -1035,6 +1124,20 @@ func _to_row(rows: Array, mine: Array, way: float, select: bool) -> bool:
 	return true
 
 
+## Whether Tab has somewhere to go: an empty part further on, or another cell.
+func has_next() -> bool:
+	_end_name()
+	_words(true)
+	for r: Dictionary in _rows:
+		if r["s"].size() == 1 and r["up"] >= 0 and not r["quiet"] and r["a"] > at:
+			return true
+	var n := _cell()
+	if n < 0 or not in_table():
+		return false
+	var g := _grid(n)
+	return g[1] < g[0].size() - 1 or g[2] < g[0][g[1]].size() - 1
+
+
 ## To the next part that is still empty, or out of this one. False when that leaves the formula.
 func next(back_ := false) -> bool:
 	_end_name()
@@ -1042,7 +1145,7 @@ func next(back_ := false) -> bool:
 	_forget()
 	var l: Array[int] = []
 	for r: Dictionary in _rows:
-		if r["s"].size() == 1 and r["up"] >= 0:
+		if r["s"].size() == 1 and r["up"] >= 0 and not r["quiet"]:
 			l.append(r["a"])
 	l.sort()
 	if back_:
@@ -1096,9 +1199,10 @@ func tap(p: Vector2, select := false) -> void:
 	_forget()
 	var best := INF
 	var row := 0
+	var lines := _all_lines()
 	for n in _rows.size():
 		var r: Dictionary = _rows[n]
-		if r["quiet"]:
+		if r["quiet"] or lines and n == 0:
 			continue
 		var d := _row_rect(r).grow(0.1 if r["up"] >= 0 else 0.0)
 		var off := Vector2(maxf(maxf(d.position.x - p.x, p.x - d.end.x), 0.0), maxf(maxf(d.position.y - p.y, p.y - d.end.y), 0.0)).length()
@@ -1231,6 +1335,206 @@ func _put_plain(t: String) -> bool:
 	return _make(_glued(front, src.substr(at)), front.length())
 
 
+# ================================================================ Parts around a part
+
+const ACCENTS := ["\\vec", "\\hat", "\\bar", "\\dot", "\\ddot", "\\tilde", "\\overline", "\\underline"]
+
+
+# The piece around the caret or right before it, or the selected one, that starts with one of these names:
+# [from, to, where its content starts, where that ends], or []
+func _around(names: Array) -> Array:
+	var spots: Array = []                # [row, piece]
+	var sel := selection()
+	if not sel.is_empty():
+		if sel[2] - sel[1] == 1:
+			spots.append([sel[0], sel[1]])
+		var r: Dictionary = _rows[sel[0]]
+		if sel[1] == 0 and sel[2] == r["s"].size() - 1 and r["up"] >= 0:
+			spots.append([r["up"], r["i"]])
+	else:
+		var here := _find(at)
+		var n: int = here[0]
+		if here[1] > 0:
+			spots.append([n, here[1] - 1])
+		if _rows[n]["up"] >= 0:
+			spots.append([_rows[n]["up"], _rows[n]["i"]])
+	for q: Array in spots:
+		var p := _between(_rows[q[0]], q[1], q[1] + 1)
+		for name: String in names:
+			if p.begins_with(name) and not _is_letter(p.substr(name.length(), 1)):
+				var inner := _inside(q[0], q[1])
+				if not inner.is_empty():
+					var a: int = _rows[q[0]]["s"][q[1]][1]
+					return [a, a + p.length(), _rows[inner[-1]]["a"], _rows[inner[-1]]["z"]]
+	return []
+
+
+# What is inside of a piece takes its place.
+func _unwrap(w: Array) -> bool:
+	var inner := src.substr(w[2], w[3] - w[2]).strip_edges()
+	var off := clampi(at - int(w[2]), 0, inner.length())
+	if at >= w[1]:
+		off = inner.length()
+	var chosen := not selection().is_empty()
+	if not _make(_glued(_glued(src.left(w[0]), inner), src.substr(w[1])), int(w[0]) + off):
+		return false
+	if chosen and inner != "":
+		anchor = _snapped(w[0])
+		at = _snapped(int(w[0]) + inner.length())
+	return true
+
+
+## For the buttons: an arrow, hat or bar goes on, or off again when it is there already.
+func put_or_take(t: String) -> void:
+	_end_name()
+	_words(true)
+	_forget()
+	var name := t.left(t.find("{"))
+	if name in ACCENTS:
+		var w := _around([name])
+		if not w.is_empty():
+			_unwrap(w)
+			return
+	put(t)
+
+
+# Color or size of what is selected. arg "" takes it away.
+func _dress(name: String, arg: String) -> bool:
+	_end_name()
+	_forget()
+	if selection().is_empty():
+		return false
+	var w := _around([name])
+	if not w.is_empty():
+		if arg == "":
+			return _unwrap(w)
+		var head := name + "{" + arg + "}{"
+		var inner := src.substr(w[2], w[3] - w[2])
+		var t := src.left(w[0]) + head + inner + "}" + src.substr(w[1])
+		if not _make(t, int(w[0]) + head.length() + inner.length() + 1):
+			return false
+		anchor = _snapped(w[0])
+		return true
+	if arg == "":
+		return true
+	var s := selection()
+	var text := src.substr(s[3], s[4] - s[3])
+	var whole := name + "{" + arg + "}{" + text + "}"
+	var front := _glued(src.left(s[3]), whole)
+	if not _make(front + src.substr(s[4]), front.length()):
+		return false
+	anchor = _snapped(front.length() - whole.length())
+	return true
+
+
+## False when nothing is selected: then it is meant for the whole formula.
+func color(c: Variant) -> bool:
+	return _dress("\\textcolor", "" if c == null else "#" + (c as Color).to_html(false))
+
+
+const SIZES := [0.5, 0.6, 0.7, 0.85, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0]
+
+
+static func next_size(now: float, more: bool) -> float:
+	var near := 0
+	for i in SIZES.size():
+		if absf(SIZES[i] - now) < absf(SIZES[near] - now):
+			near = i
+	return SIZES[clampi(near + (1 if more else -1), 0, SIZES.size() - 1)]
+
+
+func resize(more: bool) -> bool:
+	if selection().is_empty():
+		return false
+	var w := _around(["\\scalebox"])
+	var now := 1.0
+	if not w.is_empty():
+		now = src.substr(int(w[0]) + 10, 6).to_float()
+	var k := next_size(now, more)
+	return _dress("\\scalebox", "" if is_equal_approx(k, 1.0) else String.num(k, 2))
+
+
+# ================================================================ Lines
+
+# The row of the line the caret is in, when the formula has several. -1 otherwise
+func _line_row() -> int:
+	var here := _find(at)
+	var n: int = here[0] if not here.is_empty() else -1
+	while n >= 0 and not _holder(n).begins_with(LINES):
+		n = _rows[n]["up"]
+	return n
+
+
+## Enter: a new line. False on an empty last line: that one goes, and the formula is done.
+func new_line() -> bool:
+	_end_name()
+	_words(true)
+	_forget()
+	if not selection().is_empty():
+		_drop_selection()
+	if _cell() >= 0 and not _holder(_cell()).begins_with(LINES):
+		return add_line()
+	if _line_row() < 0 and _all_lines():
+		at = _rows[_inside(0, 0)[-1]]["z"]
+		anchor = at
+	var n := _line_row()
+	if n < 0:
+		# The first one: out of whatever part it is in, then everything becomes two lines.
+		var here := _find(at)
+		while _rows[here[0]]["up"] >= 0:
+			_step_out(here[0])
+			here = _find(at)
+		var a := src.left(at).strip_edges(false, true)
+		if a == "" and src.strip_edges() == "":
+			return false
+		var head := LINES + "&" + a + "\\\\&"
+		return _make(head + src.substr(at).strip_edges() + LINES_END, head.length())
+	var g := _grid(n)
+	var line: Array = g[0][g[1]]
+	if g[1] == g[0].size() - 1 and g[1] > 0 and line.all(func(k: int) -> bool: return _rows[k]["s"].size() == 1):
+		_join_lines(g)
+		at = src.length()
+		anchor = at
+		return false
+	# Out of a fraction or the like first
+	while _find(at)[0] != n:
+		_step_out(_find(at)[0])
+	return _make(src.left(at) + "\\\\" + "&".repeat(g[2]) + src.substr(at), at + 2 + int(g[2]))
+
+
+# The line of this grid goes on in the one before. One line alone needs nothing around it.
+func _join_lines(g: Array) -> void:
+	var line: Array = g[0][g[1]]
+	var before: Array = g[0][g[1] - 1]
+	var a: int = _rows[before[-1]]["z"]
+	var col := 1 if _rows[line[0]]["quiet"] and line.size() > 1 else 0
+	var z: int = _rows[line[col]]["a"]
+	var pos := a
+	var t := src.left(a)
+	var rest := src.substr(z)
+	pos = t.length()
+	t = _glued(t, rest)
+	if g[0].size() == 2:
+		# Only one is left.
+		var h := _holder(g[0][0][0])
+		var from: int = _rows[_rows[g[0][0][0]]["up"]]["s"][_rows[g[0][0][0]]["i"]][1]
+		var end := from + h.length() - (src.length() - t.length())
+		var inner := t.substr(from + LINES.length(), end - from - LINES.length() - LINES_END.length())
+		if inner.begins_with("&"):
+			inner = inner.substr(1)
+			pos -= 1
+		if not _has_and(inner):
+			pos -= LINES.length()
+			if _make(_glued(t.left(from), inner) + t.substr(end), pos, "delete"):
+				return
+			pos = a
+	_make(t, pos, "delete")
+
+
+static func _has_and(t: String) -> bool:
+	return "&" in t.replace("\\&", "") and not "\\begin" in t
+
+
 # ================================================================ Tables
 
 # [lines of rows, line, column] of the matrix this cell is in
@@ -1259,7 +1563,62 @@ func _cell() -> int:
 
 
 func in_table() -> bool:
-	return _cell() >= 0
+	return _cell() >= 0 and not _holder(_cell()).begins_with(LINES)
+
+
+## How many rows and columns the matrix around the caret has
+func table_size() -> Vector2i:
+	if not in_table():
+		return Vector2i.ZERO
+	var g := _grid(_cell())
+	var cols := 0
+	for l: Array in g[0]:
+		cols = maxi(cols, l.size())
+	return Vector2i(g[0].size(), cols)
+
+
+## Gives the matrix around the caret another size. What no longer fits goes.
+func set_table_size(rows: int, cols: int) -> bool:
+	_end_name()
+	_words(true)
+	_forget()
+	if not in_table():
+		return false
+	var n := _cell()
+	var g := _grid(n)
+	var lines := PackedStringArray()
+	var pos := 0
+	var out := ""
+	var line: int = mini(g[1], rows - 1)
+	var col: int = mini(g[2], cols - 1)
+	for y in rows:
+		if y > 0:
+			out += "\\\\"
+		for x in cols:
+			if x > 0:
+				out += "&"
+			if y < g[0].size() and x < g[0][y].size():
+				var r: Dictionary = _rows[g[0][y][x]]
+				out += src.substr(r["a"], r["z"] - r["a"]).strip_edges()
+			if y == line and x == col:
+				pos = out.length()
+	var first: Dictionary = _rows[g[0][0][0]]
+	var last: Dictionary = _rows[g[0][-1][-1]]
+	var head := src.left(first["a"])
+	var h := _holder(n)
+	if h.begins_with("\\begin{array}{"):
+		var e := head.rfind("}")
+		head = head.left(head.rfind("{", e) + 1) + "c".repeat(cols) + "}"
+	return _make(head + out + src.substr(last["z"]), head.length() + pos)
+
+
+## A new matrix. kind: pmatrix, bmatrix, vmatrix, matrix or cases
+func put_table(rows: int, cols: int, which := "pmatrix") -> bool:
+	var line := "&".repeat(cols - 1)
+	var t := "\\begin{%s}" % which
+	for y in rows:
+		t += ("" if y == 0 else "\\\\") + ("|" if y == 0 else "") + line
+	return put(t + "\\end{%s}" % which)
 
 
 func add_line() -> bool:
@@ -1346,8 +1705,9 @@ func part() -> Rect2:
 ## Where something is still missing
 func gaps() -> Array[Rect2]:
 	var out: Array[Rect2] = []
-	for s: Array in box.stops:
-		if s[6]:
+	for r: Dictionary in _rows:
+		var s: Array = r["s"][0]
+		if s[6] and not r["quiet"]:
 			out.append(Rect2(s[2], s[3] - 0.6 * s[4], 0.44 * s[4], 0.62 * s[4]))
 	return out
 

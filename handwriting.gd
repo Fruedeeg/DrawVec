@@ -12,6 +12,7 @@ const TALL := 26.0                       # how high small letters are in the pic
 const MOST_PX := 3200.0
 
 static var off := false                  # this device said it can't
+static var wanted := true                # the setting: is handwriting read and searched at all?
 static var test_reader := Callable()     # stands in for the iPad in tests: (file, w, h) -> lines
 
 
@@ -364,7 +365,7 @@ static func tidy(list: Variant) -> Array:
 static func find(known: Array, what: String) -> Array:
 	var q := what.strip_edges().to_lower()
 	var out: Array = []
-	if q == "":
+	if q == "" or not wanted:
 		return out
 	for b: Dictionary in known:
 		var text: String = (b["text"] as String).to_lower()

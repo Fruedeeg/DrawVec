@@ -68,7 +68,10 @@ var layout_lines: Array[Dictionary] = []
 ## Laid out for Markdown and formulas. Older texts keep the line breaks they have always had.
 var fine := false
 var _decor: Array = []                 # what lies behind the text: [kind, Rect2, color]
-var _max_line_right := 0.0
+# The dictionaries in runs are never changed, only replaced: the steps of Undo share them.
+var _ends := PackedInt32Array()        # where each run ends, for the runs in _ends_of
+var _ends_of: Array = []
+var _laid: Array = []                  # what the lines were laid out for, see _laid_now()
 
 static var _font_cache: Dictionary = {}
 static var _bundled_font_files: Dictionary = {}
@@ -284,52 +287,66 @@ func set_runs(new_runs: Array) -> void:
 
 
 func normalize_runs() -> void:
-	var merged: Array[Dictionary] = []
-	var combined_text := ""
+	runs = _normal(runs, false)
+	_ends.clear()
+	var combined := ""
 	for r in runs:
+		combined += r["text"]
+	if runs.is_empty() and not text.is_empty() and combined == "":
+		text = ""
+	text = combined
+
+
+# Runs without empty ones and with equal neighbors joined; lists, quotes and the like settled for whole lines.
+# going_on: the first one starts in the middle of a line.
+func _normal(list: Array, going_on: bool) -> Array[Dictionary]:
+	var merged: Array[Dictionary] = []
+	var any := false
+	for r: Dictionary in list:
 		var t := str(r.get("text", ""))
 		if t.is_empty():
 			continue
-		combined_text += t
 		if not merged.is_empty() and styles_equal(merged[-1], r):
-			merged[-1]["text"] = str(merged[-1]["text"]) + t
+			merged[-1] = _copy_run_with_text(merged[-1], str(merged[-1]["text"]) + t)
 		else:
-			merged.append(_copy_run_with_text(r, t))
-	runs = merged
-	text = combined_text
-	_settle_lines()
-	if runs.is_empty() and not text.is_empty():
-		var fallback := make_style(font_size, color, false, false, false, false, font_id)
-		fallback["text"] = text
-		runs = [fallback]
-
-
-# List, quote, code block and headline belong to a whole line: its first piece decides.
-func _settle_lines() -> void:
-	var any := false
-	for r in runs:
-		if r.size() > 8:
-			any = true
-			break
+			merged.append(r if r.size() >= 8 and r.has("text") else _copy_run_with_text(r, t))
+		any = any or merged[-1].size() > 8
 	if not any:
-		return
+		return merged
+	# List, quote, code block and headline belong to a whole line: its first piece decides.
 	fine = true
 	var apart: Array[Dictionary] = []
 	var at := {}
-	var fresh := true
-	for r in runs:
+	var fresh := not going_on
+	if going_on:
+		for k: String in Markdown.OF_LINE:
+			if merged[0].has(k):
+				at[k] = merged[0][k]
+	for r in merged:
 		var t: String = r["text"]
-		while t != "":
-			var nl := t.find("\n")
-			var part := t if nl < 0 else t.left(nl + 1)
-			t = "" if nl < 0 else t.substr(nl + 1)
-			var c := _copy_run_with_text(r, part)
+		var i := 0
+		while i < t.length():
+			var nl := t.find("\n", i)
+			if r.size() == 8 and (fresh or at.is_empty()):
+				# Plain text, however many lines: nothing to settle.
+				at.clear()
+				nl = t.length() - 1 if t.ends_with("\n") else -1
+			var part := t.substr(i, (nl + 1 if nl >= 0 else t.length()) - i)
+			i += part.length()
 			if fresh:
 				at.clear()
 				for k: String in Markdown.OF_LINE:
-					if c.has(k):
-						at[k] = c[k]
-			else:
+					if r.has(k):
+						at[k] = r[k]
+			var same := true
+			for k: String in Markdown.OF_LINE:
+				if at.has(k) != r.has(k) or at.get(k) != r.get(k):
+					same = false
+					break
+			var c := r
+			if not same or part.length() != (r["text"] as String).length():
+				c = _copy_run_with_text(r, part)
+			if not same:
 				for k: String in Markdown.OF_LINE:
 					if at.has(k):
 						c[k] = at[k]
@@ -337,10 +354,10 @@ func _settle_lines() -> void:
 						c.erase(k)
 			fresh = nl >= 0
 			if not apart.is_empty() and styles_equal(apart[-1], c):
-				apart[-1]["text"] = str(apart[-1]["text"]) + part
+				apart[-1] = _copy_run_with_text(apart[-1], str(apart[-1]["text"]) + part)
 			else:
 				apart.append(c)
-	runs = apart
+	return apart
 
 
 ## The style that text typed at this place gets.
@@ -382,12 +399,25 @@ func style_for_typing(at: int) -> Dictionary:
 
 
 func _run_at(i: int) -> Dictionary:
+	if runs.is_empty():
+		return {}
+	return runs[_run_index(i)]
+
+
+# Which run a place is in, the last one behind the end
+func _run_index(i: int) -> int:
+	if _ends.size() != runs.size() or not is_same(_ends_of, runs):
+		_find_ends()
+	return mini(_ends.bsearch(i, false), runs.size() - 1)
+
+
+func _find_ends() -> void:
+	_ends.resize(runs.size())
+	_ends_of = runs
 	var pos := 0
-	for r in runs:
-		pos += str(r["text"]).length()
-		if i < pos:
-			return r
-	return runs[-1] if not runs.is_empty() else {}
+	for k in runs.size():
+		pos += (runs[k]["text"] as String).length()
+		_ends[k] = pos
 
 
 ## The formula that is being edited: {"at": its place, "box": how it looks with a caret in it}
@@ -397,15 +427,286 @@ var open_formula: Dictionary = {}
 ## The pieces between two places, for copying.
 func runs_between(a: int, b: int) -> Array:
 	var out: Array = []
-	var pos := 0
-	for r in runs:
+	if runs.is_empty() or b <= a:
+		return out
+	var k := _run_index(maxi(a, 0))
+	var pos := _ends[k - 1] if k > 0 else 0
+	while k < runs.size() and pos < b:
+		var r := runs[k]
 		var t: String = r["text"]
 		var x := maxi(a - pos, 0)
 		var y := mini(b - pos, t.length())
 		if y > x:
 			out.append(_copy_run_with_text(r, t.substr(x, y - x)))
 		pos += t.length()
+		k += 1
 	return out
+
+
+## All runs as they are now, to come back to with go_back_to(). Costs next to nothing.
+func state() -> Array[Dictionary]:
+	_ensure_runs_synced()
+	return runs.duplicate()
+
+
+## The text becomes what it was. Only what is different is laid out again.
+func go_back_to(was: Array) -> void:
+	_ensure_runs_synced()
+	var a := 0
+	var from := 0
+	while a < runs.size() and a < was.size() and is_same(runs[a], was[a]):
+		from += (runs[a]["text"] as String).length()
+		a += 1
+	var x := runs.size()
+	var y := was.size()
+	var to := text.length()
+	while x > a and y > a and is_same(runs[x - 1], was[y - 1]):
+		x -= 1
+		y -= 1
+		to -= (runs[x]["text"] as String).length()
+	if a == x and a == y:
+		if _laid != _laid_now():
+			recalculate_size()
+		return
+	_splice(from, to, was.slice(a, y))
+
+
+# Puts pieces of text in place of a part of it. Runs, lines and their layout change only where they have to.
+func _splice(a: int, b: int, pieces: Array) -> void:
+	_ensure_runs_synced()
+	var ins := ""
+	for p: Dictionary in pieces:
+		ins += p["text"]
+	var n := text.length()
+	var before := text
+	# The lines that are touched, and one more run on both sides, which may now be the same as its neighbor
+	var from := before.rfind("\n", a - 1) + 1 if a > 0 else 0
+	var nl := before.find("\n", b)
+	var to := nl + 1 if nl >= 0 else n
+	if runs.is_empty() or n == 0:
+		var all: Array[Dictionary] = []
+		for p: Dictionary in pieces:
+			if p["text"] != "":
+				all.append(p)
+		runs = all
+		normalize_runs()
+		recalculate_size()
+		return
+	var i0 := _run_index(maxi(from - 1, 0))
+	var i1 := _run_index(mini(to, n - 1))
+	var pos := _ends[i0 - 1] if i0 > 0 else 0
+	var first_at := pos
+	var mid: Array[Dictionary] = []
+	for k in range(i0, i1 + 1):
+		var t: String = runs[k]["text"]
+		if pos + t.length() <= a:
+			mid.append(runs[k])
+		elif pos < a:
+			mid.append(_copy_run_with_text(runs[k], t.left(a - pos)))
+		pos += t.length()
+	for p: Dictionary in pieces:
+		if p["text"] != "":
+			mid.append(p if p.size() >= 8 and not p.has("char_start") else _copy_run_with_text(p, p["text"]))
+	pos = first_at
+	for k in range(i0, i1 + 1):
+		var t: String = runs[k]["text"]
+		if pos >= b:
+			mid.append(runs[k])
+		elif pos + t.length() > b:
+			mid.append(_copy_run_with_text(runs[k], t.substr(b - pos)))
+		pos += t.length()
+	var was_fine := fine
+	mid = _normal(mid, i0 > 0 and before[_ends[i0 - 1] - 1] != "\n")
+	var all: Array[Dictionary] = runs.slice(0, i0)
+	all.append_array(mid)
+	all.append_array(runs.slice(i1 + 1))
+	runs = all
+	text = before.left(a) + ins + before.substr(b)
+	_ends.clear()
+	if was_fine != fine or layout_lines.is_empty() or _laid != _laid_now() or text == "":
+		recalculate_size()
+	else:
+		_lay_again(a, b, ins.length() - (b - a), not _has_break(ins) and not _has_break(before.substr(a, b - a)))
+
+
+# A tab may belong to the sign of a list: then the whole line stands differently.
+static func _has_break(t: String) -> bool:
+	return "\n" in t or "\t" in t
+
+
+# What the layout of all lines depends on
+func _laid_now() -> Array:
+	return [font_size, max_width, fine, color, font_id, ThemeDB.fallback_font]
+
+
+## Lays out everything, unless that is done already.
+func lay_all() -> void:
+	if layout_lines.is_empty() or _laid != _laid_now():
+		recalculate_size()
+
+
+## The line around this place looks different now, for example because its formula is being edited.
+func lay_line(at: int) -> void:
+	if layout_lines.is_empty() or _laid != _laid_now():
+		recalculate_size()
+		return
+	at = clampi(at, 0, text.length())
+	_lay_again(at, mini(at + 1, text.length()), 0, text.substr(at, 1) != "\n")
+
+
+# What the line after this one needs to know of it
+static func _sign_of(l: Dictionary) -> int:
+	return (1 if l.get("cb", false) else 0) + (2 if l.has("gap") else 0) + (4 if l.has("mid") else 0)
+
+
+var _until: Array = []                 # while laying out again: [place behind the change, letters more, old lines, first, last]
+var _met := -1                         # the old line from which on everything is as it was
+
+
+# A new line starts here. Did one of the old ones start at the same letter?
+func _same_from(start: int) -> bool:
+	if _until.is_empty() or start < _until[0] or not text[start - 1] in " \t":
+		return false
+	var old: Array = _until[2]
+	var i := _first_line_from(old, start - int(_until[1]))
+	if i >= _until[3] and i < _until[4] and int(old[i]["char_start"]) == start - int(_until[1]):
+		_met = i
+		return true
+	return false
+
+
+# The letters from a to b (as the places were) have changed, and it are `more` now. Lays out what that touches.
+# All that comes after only moves.
+func _lay_again(a: int, b: int, more: int, one_line: bool) -> void:
+	var old := layout_lines
+	var base_font := ThemeDB.fallback_font
+	var from := text.rfind("\n", a - 1) + 1 if a > 0 else 0
+	var end := text.find("\n", b + more)
+	if end < 0:
+		end = text.length()
+	var to := end - more                 # where that line ended before
+	var i0 := _first_line_from(old, from)
+	var i1 := i0
+	while i1 < old.size() and int(old[i1]["char_start"]) <= to:
+		i1 += 1
+	if i1 == i0 or int(old[i0]["char_start"]) != from or not old[i0].has("top") or not old[i1 - 1].has("bot"):
+		recalculate_size()
+		return
+	var y := 0.0
+	_met = -1
+	# In a long paragraph only the lines around the change, until one starts where it did before.
+	if max_width > 0.0 and i1 - i0 > 6 and one_line:
+		var word := maxi(maxi(text.rfind(" ", a - 1) if a > 0 else 0, text.rfind("\t", a - 1) if a > 0 else 0), from)
+		var k0 := i0
+		while k0 + 1 < i1 and int(old[k0 + 1]["char_start"]) <= word:
+			k0 += 1
+		k0 = maxi(k0 - 1, i0)
+		while k0 > i0 and not text[int(old[k0]["char_start"]) - 1] in " \t":
+			k0 -= 1                      # not in the middle of a word that is longer than a line
+		var k1 := k0
+		while k1 + 1 < i1 and int(old[k1 + 1]["char_start"]) <= b:
+			k1 += 1
+		if k0 > i0:
+			var c0 := int(old[k0]["char_start"])
+			var c1 := int(old[k1 + 5]["char_start"]) + more if k1 + 5 < i1 else end
+			layout_lines = old.slice(0, k0)
+			y = float(old[k0]["top"])
+			_until = [b + more, more, old, k0 + 1, i1]
+			if fine:
+				y = _fine_line(_pieces(c0, c1), {}, c0, c1, y, base_font, _run_at(from))
+			else:
+				y = _plain_line(_pieces(c0, c1), c0, c1, y, base_font)
+			_until = []
+			if _met >= 0:
+				_move_rest(old, _met, y - float(old[_met]["top"]), more)
+				return
+			if c1 == end:
+				_move_rest(old, i1, y - float(old[i1 - 1]["bot"]), more)
+				return
+	layout_lines = old.slice(0, i0)
+	y = float(old[i0]["top"])
+	var at := from
+	while true:
+		var nl := text.find("\n", at)
+		var e := nl if nl >= 0 else text.length()
+		y = _lay_line(_pieces(at, e), at, e, y, base_font)
+		at = e + 1
+		if at <= end:
+			continue
+		if i1 >= old.size() or _sign_of(layout_lines[-1]) == _sign_of(old[i1 - 1]):
+			break
+		# The next line stands differently after this one.
+		end = text.find("\n", at)
+		if end < 0:
+			end = text.length()
+		while i1 < old.size() and int(old[i1]["char_start"]) + more <= end:
+			i1 += 1
+	_move_rest(old, i1, y - float(old[i1 - 1]["bot"]), more)
+
+
+func _move_rest(old: Array[Dictionary], from: int, dy: float, more: int) -> void:
+	if more != 0 or dy != 0.0:
+		for i in range(from, old.size()):
+			var l := old[i]
+			if dy != 0.0:
+				l["y"] += dy
+				l["top"] += dy
+				l["bot"] += dy
+			if more != 0:
+				l["char_start"] += more
+				l["char_end"] += more
+				for s: Dictionary in l["segments"]:
+					s["char_start"] += more
+					s["char_end"] += more
+	layout_lines.append_array(old.slice(from))
+	_measure_all()
+
+
+static func _first_line_from(lines: Array, from: int) -> int:
+	var a := 0
+	var b := lines.size()
+	while a < b:
+		var m := (a + b) / 2
+		if int(lines[m]["char_start"]) < from:
+			a = m + 1
+		else:
+			b = m
+	return a
+
+
+# The runs of one line of the text, without its line break
+func _pieces(from: int, to: int) -> Array:
+	var out: Array = []
+	if to <= from or runs.is_empty():
+		return out
+	var k := _run_index(from)
+	var pos := _ends[k - 1] if k > 0 else 0
+	while k < runs.size() and pos < to:
+		var t: String = runs[k]["text"]
+		var x := maxi(from - pos, 0)
+		var y := mini(to - pos, t.length())
+		if y > x:
+			var p := _copy_run_with_text(runs[k], t.substr(x, y - x))
+			p["char_start"] = pos + x
+			p["char_end"] = pos + y
+			out.append(p)
+		pos += t.length()
+		k += 1
+	return out
+
+
+# How large all lines together are
+func _measure_all() -> void:
+	_laid = _laid_now()
+	_decor.clear()
+	var wide := 0.0
+	if max_width <= 0.0:
+		for l in layout_lines:
+			wide = maxf(wide, float(l["width"]) + (font_size * 0.4 if fine and l.has("cb") and not l["segments"].is_empty() else 0.0))
+	var final_w := max_width if max_width > 0.0 else maxf(wide, font_size * 0.5)
+	size = Vector2(final_w, maxf(float(layout_lines[-1]["bot"]), font_size * 1.1))
+	if fine:
+		_finish_fine()
 
 
 ## The text for searching and titles: formulas as their source instead of a single sign.
@@ -438,11 +739,7 @@ func set_line(at: int, change: Dictionary) -> void:
 
 ## Puts styled pieces in place of a part of the text.
 func replace_with_runs(a: int, b: int, pieces: Array) -> void:
-	_ensure_runs_synced()
-	var all: Array = runs_between(0, a)
-	all.append_array(pieces)
-	all.append_array(runs_between(b, text.length()))
-	set_runs(all)
+	_splice(clampi(a, 0, text.length()), clampi(b, a, text.length()), pieces)
 
 
 func _ensure_runs_synced() -> void:
@@ -571,43 +868,9 @@ func apply_format_to_range(start_idx: int, end_idx: int, patch: Dictionary) -> v
 
 func replace_text_range(start_idx: int, end_idx: int, insert_str: String, insert_style: Dictionary) -> void:
 	_ensure_runs_synced()
-	var s_idx := clampi(mini(start_idx, end_idx), 0, text.length())
-	var e_idx := clampi(maxi(start_idx, end_idx), 0, text.length())
-
-	var out: Array[Dictionary] = []
-	var inserted := false
-	var pos := 0
-	for r in runs:
-		var t: String = r["text"]
-		var len_t := t.length()
-		var r_end := pos + len_t
-		if r_end <= s_idx:
-			out.append(_copy_run_with_text(r, t))
-		elif pos >= e_idx:
-			if not inserted and not insert_str.is_empty():
-				var ins := _copy_run_with_text(insert_style, insert_str)
-				out.append(ins)
-				inserted = true
-			out.append(_copy_run_with_text(r, t))
-		else:
-			var a := maxi(s_idx - pos, 0)
-			var b := mini(e_idx - pos, len_t)
-			if a > 0:
-				out.append(_copy_run_with_text(r, t.substr(0, a)))
-			if not inserted and not insert_str.is_empty():
-				var ins := _copy_run_with_text(insert_style, insert_str)
-				out.append(ins)
-				inserted = true
-			if b < len_t:
-				out.append(_copy_run_with_text(r, t.substr(b)))
-		pos = r_end
-
-	if not inserted and not insert_str.is_empty():
-		out.append(_copy_run_with_text(insert_style, insert_str))
-
-	runs = out
-	normalize_runs()
-	recalculate_size()
+	var a := clampi(mini(start_idx, end_idx), 0, text.length())
+	var b := clampi(maxi(start_idx, end_idx), 0, text.length())
+	_splice(a, b, [_copy_run_with_text(insert_style, insert_str)] if insert_str != "" else [])
 
 
 func get_break_flags() -> int:
@@ -661,7 +924,6 @@ func recalculate_size(font: Font = null) -> void:
 	_ensure_runs_synced()
 	layout_lines.clear()
 	_decor.clear()
-	_max_line_right = 0.0
 	var base_font := font if font != null else ThemeDB.fallback_font
 	if base_font == null:
 		var empty_line := _finalize_visual_line([], 0.0, 0, text.length(), null)
@@ -669,133 +931,90 @@ func recalculate_size(font: Font = null) -> void:
 		size = Vector2(maxf(font_size * 0.5, max_width), empty_line["height"])
 		return
 
-	# Split runs into logical lines separated by '\n', preserving exact character offsets
-	var logical_lines: Array[Array] = [[]]
-	var logical_starts: Array[int] = [0]
-	var logical_ends: Array[int] = [0]
-	var cursor := 0
-	for r in runs:
-		var t: String = r["text"]
-		var idx := 0
-		while idx < t.length():
-			var nl := t.find("\n", idx)
-			if nl == -1:
-				var part := t.substr(idx)
-				var p_len := part.length()
-				if p_len > 0:
-					var piece_run := _copy_run_with_text(r, part)
-					piece_run["char_start"] = cursor
-					piece_run["char_end"] = cursor + p_len
-					logical_lines[-1].append(piece_run)
-					cursor += p_len
-					logical_ends[-1] = cursor
-				break
-			else:
-				var part := t.substr(idx, nl - idx)
-				var p_len := part.length()
-				if p_len > 0:
-					var piece_run := _copy_run_with_text(r, part)
-					piece_run["char_start"] = cursor
-					piece_run["char_end"] = cursor + p_len
-					logical_lines[-1].append(piece_run)
-					cursor += p_len
-				logical_ends[-1] = cursor
-				cursor += 1  # consume '\n'
-				logical_lines.append([])
-				logical_starts.append(cursor)
-				logical_ends.append(cursor)
-				idx = nl + 1
+	_ends.clear()
+	var y := 0.0
+	var at := 0
+	while true:
+		var nl := text.find("\n", at)
+		var end := nl if nl >= 0 else text.length()
+		y = _lay_line(_pieces(at, end), at, end, y, base_font)
+		if nl < 0:
+			break
+		at = nl + 1
+	_measure_all()
 
-	var y_cursor := 0.0
-	var max_line_w := 0.0
 
-	for li in range(logical_lines.size()):
-		var line_runs: Array = logical_lines[li]
-		var l_start: int = logical_starts[li]
-		var l_end: int = logical_ends[li]
+# Lays out one line of the text, which may become several on the page. Returns where the next one starts.
+func _lay_line(pieces: Array, from: int, to: int, y: float, base_font: Font) -> float:
+	var k := layout_lines.size()
+	var next := 0.0
+	if fine:
+		next = _fine_line(pieces, _run_at(to) if to < text.length() and pieces.is_empty() else {}, from, to, y, base_font)
+	else:
+		next = _plain_line(pieces, from, to, y, base_font)
+	layout_lines[k]["top"] = y
+	layout_lines[-1]["bot"] = next
+	return next
 
-		if fine:
-			y_cursor = _fine_line(line_runs, _run_at(l_end) if l_end < text.length() and line_runs.is_empty() else {}, l_start, l_end, y_cursor, base_font)
-			continue
-		if line_runs.is_empty():
-			var vline := _finalize_visual_line([], y_cursor, l_start, l_end, base_font)
-			layout_lines.append(vline)
-			y_cursor += float(vline["height"])
-			continue
 
-		# Tokenize into word+space chunks when wrapping is enabled; otherwise whole run pieces
-		var tokens: Array[Dictionary] = []
-		for lr in line_runs:
-			var lr_txt: String = lr["text"]
-			var lr_start: int = lr["char_start"]
-			var lr_font: String = str(lr.get("font", ""))
-			var f := get_styled_font(bool(lr["bold"]), bool(lr["italic"]), lr_font)
-			var f_sz := float(lr["size"])
-			var s_scale := f_sz / float(MEASURE_FONT_SIZE)
-			var asc := f.get_ascent(MEASURE_FONT_SIZE) * s_scale
-			var desc := f.get_descent(MEASURE_FONT_SIZE) * s_scale
+func _plain_line(line_runs: Array, l_start: int, l_end: int, y_cursor: float, base_font: Font) -> float:
+	if line_runs.is_empty():
+		var vline := _finalize_visual_line([], y_cursor, l_start, l_end, base_font)
+		layout_lines.append(vline)
+		return y_cursor + float(vline["height"])
 
-			if max_width <= 0.0:
-				var w := f.get_string_size(lr_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
-				tokens.append({
-					"text": lr_txt,
-					"width": w,
-					"ascent": asc,
-					"descent": desc,
-					"size": f_sz,
-					"color": lr["color"],
-					"bold": lr["bold"],
-					"italic": lr["italic"],
-					"underline": lr["underline"],
-					"strike": lr["strike"],
-					"font": lr_font,
-					"char_start": lr_start,
-					"char_end": lr_start + lr_txt.length()
-				})
-			else:
-				var pos := 0
-				while pos < lr_txt.length():
-					var tok_start := pos
-					# Gather non-space characters, then any trailing spaces/tabs
-					while pos < lr_txt.length() and lr_txt[pos] != " " and lr_txt[pos] != "\t":
-						pos += 1
-					while pos < lr_txt.length() and (lr_txt[pos] == " " or lr_txt[pos] == "\t"):
-						pos += 1
-					var tok_str := lr_txt.substr(tok_start, pos - tok_start)
-					var w := _wide(f, tok_str) * s_scale
-					# If a single word exceeds max_width, break by character
-					if w > max_width and tok_str.length() > 1:
-						var sub_start := 0
-						var cur_sub := ""
-						for ci in range(tok_str.length()):
-							var cand := cur_sub + tok_str[ci]
-							var cw := f.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
-							if cw > max_width and not cur_sub.is_empty():
-								var sub_w := f.get_string_size(cur_sub, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
-								tokens.append({
-									"text": cur_sub,
-									"width": sub_w,
-									"ascent": asc,
-									"descent": desc,
-									"size": f_sz,
-									"color": lr["color"],
-									"bold": lr["bold"],
-									"italic": lr["italic"],
-									"underline": lr["underline"],
-									"strike": lr["strike"],
-									"font": lr_font,
-									"char_start": lr_start + tok_start + sub_start,
-									"char_end": lr_start + tok_start + ci
-								})
-								sub_start = ci
-								cur_sub = tok_str[ci]
-							else:
-								cur_sub = cand
-						if not cur_sub.is_empty():
-							var rem_w := f.get_string_size(cur_sub, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
+	# Tokenize into word+space chunks when wrapping is enabled; otherwise whole run pieces
+	var tokens: Array[Dictionary] = []
+	for lr in line_runs:
+		var lr_txt: String = lr["text"]
+		var lr_start: int = lr["char_start"]
+		var lr_font: String = str(lr.get("font", ""))
+		var f := get_styled_font(bool(lr["bold"]), bool(lr["italic"]), lr_font)
+		var f_sz := float(lr["size"])
+		var s_scale := f_sz / float(MEASURE_FONT_SIZE)
+		var asc := f.get_ascent(MEASURE_FONT_SIZE) * s_scale
+		var desc := f.get_descent(MEASURE_FONT_SIZE) * s_scale
+
+		if max_width <= 0.0:
+			var w := f.get_string_size(lr_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
+			tokens.append({
+				"text": lr_txt,
+				"width": w,
+				"ascent": asc,
+				"descent": desc,
+				"size": f_sz,
+				"color": lr["color"],
+				"bold": lr["bold"],
+				"italic": lr["italic"],
+				"underline": lr["underline"],
+				"strike": lr["strike"],
+				"font": lr_font,
+				"char_start": lr_start,
+				"char_end": lr_start + lr_txt.length()
+			})
+		else:
+			var pos := 0
+			while pos < lr_txt.length():
+				var tok_start := pos
+				# Gather non-space characters, then any trailing spaces/tabs
+				while pos < lr_txt.length() and lr_txt[pos] != " " and lr_txt[pos] != "\t":
+					pos += 1
+				while pos < lr_txt.length() and (lr_txt[pos] == " " or lr_txt[pos] == "\t"):
+					pos += 1
+				var tok_str := lr_txt.substr(tok_start, pos - tok_start)
+				var w := _wide(f, tok_str) * s_scale
+				# If a single word exceeds max_width, break by character
+				if w > max_width and tok_str.length() > 1:
+					var sub_start := 0
+					var cur_sub := ""
+					for ci in range(tok_str.length()):
+						var cand := cur_sub + tok_str[ci]
+						var cw := f.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
+						if cw > max_width and not cur_sub.is_empty():
+							var sub_w := f.get_string_size(cur_sub, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
 							tokens.append({
 								"text": cur_sub,
-								"width": rem_w,
+								"width": sub_w,
 								"ascent": asc,
 								"descent": desc,
 								"size": f_sz,
@@ -806,12 +1025,17 @@ func recalculate_size(font: Font = null) -> void:
 								"strike": lr["strike"],
 								"font": lr_font,
 								"char_start": lr_start + tok_start + sub_start,
-								"char_end": lr_start + tok_start + tok_str.length()
+								"char_end": lr_start + tok_start + ci
 							})
-					else:
+							sub_start = ci
+							cur_sub = tok_str[ci]
+						else:
+							cur_sub = cand
+					if not cur_sub.is_empty():
+						var rem_w := f.get_string_size(cur_sub, HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * s_scale
 						tokens.append({
-							"text": tok_str,
-							"width": w,
+							"text": cur_sub,
+							"width": rem_w,
 							"ascent": asc,
 							"descent": desc,
 							"size": f_sz,
@@ -821,58 +1045,89 @@ func recalculate_size(font: Font = null) -> void:
 							"underline": lr["underline"],
 							"strike": lr["strike"],
 							"font": lr_font,
-							"char_start": lr_start + tok_start,
-							"char_end": lr_start + pos
+							"char_start": lr_start + tok_start + sub_start,
+							"char_end": lr_start + tok_start + tok_str.length()
 						})
+				else:
+					tokens.append({
+						"text": tok_str,
+						"width": w,
+						"ascent": asc,
+						"descent": desc,
+						"size": f_sz,
+						"color": lr["color"],
+						"bold": lr["bold"],
+						"italic": lr["italic"],
+						"underline": lr["underline"],
+						"strike": lr["strike"],
+						"font": lr_font,
+						"char_start": lr_start + tok_start,
+						"char_end": lr_start + pos
+					})
 
-		# Pack tokens into visual lines
-		var cur_segs: Array[Dictionary] = []
-		var cur_w := 0.0
-		var v_start := l_start
-		for tok in tokens:
-			var tw: float = tok["width"]
-			if max_width > 0.0 and not cur_segs.is_empty() and cur_w + tw > max_width:
-				var v_end: int = cur_segs[-1]["char_end"]
-				var vline := _finalize_visual_line(cur_segs, y_cursor, v_start, v_end, base_font)
-				layout_lines.append(vline)
-				max_line_w = maxf(max_line_w, float(vline["width"]))
-				y_cursor += float(vline["height"])
-				cur_segs = []
-				cur_w = 0.0
-				v_start = int(tok["char_start"])
-			# Merge adjacent segments on same visual line if style matches
-			if not cur_segs.is_empty() and styles_equal(cur_segs[-1], tok) and int(cur_segs[-1]["char_end"]) == int(tok["char_start"]):
-				var prev_seg := cur_segs[-1]
-				prev_seg["text"] = str(prev_seg["text"]) + str(tok["text"])
-				prev_seg["char_end"] = tok["char_end"]
-				var mf := get_styled_font(bool(prev_seg["bold"]), bool(prev_seg["italic"]), str(prev_seg.get("font", "")))
-				var ms := float(prev_seg["size"]) / float(MEASURE_FONT_SIZE)
-				var new_w := mf.get_string_size(prev_seg["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * ms
-				cur_w = cur_w - float(prev_seg["width"]) + new_w
-				prev_seg["width"] = new_w
-			else:
-				cur_segs.append(tok)
-				cur_w += tw
+	# Pack tokens into visual lines
+	var cur_segs: Array[Dictionary] = []
+	var cur_w := 0.0
+	var v_start := l_start
+	for tok in tokens:
+		var tw: float = tok["width"]
+		if max_width > 0.0 and not cur_segs.is_empty() and cur_segs[-1].has("rough") and cur_w + tw > max_width - font_size * (0.5 + 0.06 * int(cur_segs[-1]["rough"])):
+			cur_w += _exactly(cur_segs[-1])
+		if max_width > 0.0 and not cur_segs.is_empty() and cur_w + tw > max_width:
+			for g in cur_segs:
+				_exactly(g)
+			var v_end: int = cur_segs[-1]["char_end"]
+			var vline := _finalize_visual_line(cur_segs, y_cursor, v_start, v_end, base_font)
+			vline["top"] = y_cursor
+			layout_lines.append(vline)
+			y_cursor += float(vline["height"])
+			vline["bot"] = y_cursor
+			cur_segs = []
+			cur_w = 0.0
+			v_start = int(tok["char_start"])
+			if _same_from(v_start):
+				return y_cursor
+		# Merge adjacent segments on same visual line if style matches
+		if not cur_segs.is_empty() and styles_equal(cur_segs[-1], tok) and int(cur_segs[-1]["char_end"]) == int(tok["char_start"]):
+			var prev_seg := cur_segs[-1]
+			prev_seg["text"] = str(prev_seg["text"]) + str(tok["text"])
+			prev_seg["char_end"] = tok["char_end"]
+			# Words measured one by one add up to nearly the same. Exactly only when the edge comes near.
+			prev_seg["width"] = float(prev_seg["width"]) + tw
+			prev_seg["rough"] = int(prev_seg.get("rough", 0)) + 1
+			cur_w += tw
+		else:
+			cur_segs.append(tok)
+			cur_w += tw
 
-		var last_vline := _finalize_visual_line(cur_segs, y_cursor, v_start, l_end, base_font)
-		layout_lines.append(last_vline)
-		max_line_w = maxf(max_line_w, float(last_vline["width"]))
-		y_cursor += float(last_vline["height"])
+	for g in cur_segs:
+		_exactly(g)
+	var last_vline := _finalize_visual_line(cur_segs, y_cursor, v_start, l_end, base_font)
+	last_vline["top"] = y_cursor
+	layout_lines.append(last_vline)
+	y_cursor += float(last_vline["height"])
+	last_vline["bot"] = y_cursor
+	return y_cursor
 
-	if fine:
-		max_line_w = _max_line_right
-	var final_w := max_width if max_width > 0.0 else maxf(max_line_w, font_size * 0.5)
-	var final_h := maxf(y_cursor, font_size * 1.1)
-	size = Vector2(final_w, final_h)
-	if fine:
-		_finish_fine()
+
+# The real width of a piece whose words were only added up. Returns how much that is more.
+func _exactly(g: Dictionary) -> float:
+	if not g.has("rough"):
+		return 0.0
+	g.erase("rough")
+	var f := get_styled_font(bool(g["bold"]), bool(g["italic"]), str(g.get("font", "")))
+	var w := f.get_string_size(g["text"], HORIZONTAL_ALIGNMENT_LEFT, -1, MEASURE_FONT_SIZE).x * float(g["size"]) / float(MEASURE_FONT_SIZE)
+	var more := w - float(g["width"])
+	g["width"] = w
+	return more
 
 
 # ---------------------------------------------------------------- Markdown and formulas
 
 # Lays out one line of the text, which may become several on the page. Returns where the next one starts.
-func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, base_font: Font) -> float:
-	var first: Dictionary = pieces[0] if not pieces.is_empty() else blank
+# going_on: the first piece of the line, when only its later part is laid out.
+func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, base_font: Font, going_on := {}) -> float:
+	var first: Dictionary = going_on if not going_on.is_empty() else (pieces[0] if not pieces.is_empty() else blank)
 	var em := font_size
 	var quote := float(int(first.get("qt", 0))) * em
 	var code: bool = first.get("cb", false)
@@ -883,7 +1138,9 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 
 	# Space around blocks
 	var after: Dictionary = layout_lines[-1] if not layout_lines.is_empty() else {}
-	if not after.is_empty():
+	if not going_on.is_empty():
+		pass
+	elif not after.is_empty():
 		if code != bool(after.get("cb", false)):
 			y += em * 0.45
 		elif int(first.get("hd", 0)) > 0 and not after.get("gap", false):
@@ -905,7 +1162,7 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 	# What stays together: everything up to the next space, with formulas in between.
 	var groups: Array = []
 	var open := false
-	var tabbed := not first.has("in")
+	var tabbed := not first.has("in") or not going_on.is_empty()
 	for r: Dictionary in pieces:
 		var t: String = r["text"]
 		if r.has("obj"):
@@ -931,9 +1188,19 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 				open = false
 				i += 1
 				continue
+			if t[i] == "\t":
+				# A tab ends at the next stop. How wide that is shows where it is put.
+				var stop := _piece(r, "\t", int(r["char_start"]) + i, f, k)
+				stop["tab"] = true
+				stop["stop"] = true
+				stop["width"] = 0.0
+				groups.append([stop])
+				open = false
+				i += 1
+				continue
 			while i < t.length() and t[i] != " " and t[i] != "\t":
 				i += 1
-			while i < t.length() and (t[i] == " " or t[i] == "\t" and tabbed):
+			while i < t.length() and t[i] == " ":
 				i += 1
 			if not open:
 				groups.append([])
@@ -946,7 +1213,7 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 	var x0 := left
 	# The sign of a list stands in front of the text.
 	var n := 0
-	if first.has("in"):
+	if first.has("in") and going_on.is_empty():
 		for g in groups.size():
 			if groups[g][0].has("tab"):
 				var mark := 0.0
@@ -972,6 +1239,11 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 	while n < groups.size():
 		var g: Array = groups[n]
 		n += 1
+		if g[0].has("stop"):
+			var step := TAB * em
+			g[0]["width"] = (floorf(w / step + 0.01) + 1.0) * step - w
+			if w + float(g[0]["width"]) > room and segs.size() > hung:
+				g[0]["width"] = maxf(room - w, 0.0)
 		var full := 0.0
 		for p: Dictionary in g:
 			full += float(p["width"])
@@ -983,6 +1255,8 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 			w = 0.0
 			x0 = left
 			start = int(g[0]["char_start"])
+			if _same_from(start):
+				return y
 		if ink > room:
 			# Longer than a whole line: break wherever it has to be.
 			for p: Dictionary in g:
@@ -994,6 +1268,8 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 						w = 0.0
 						x0 = left
 						start = int(p["char_start"])
+						if _same_from(start):
+							return y
 					_put(segs, p, left + w)
 					w = _right(segs, left)
 					continue
@@ -1013,6 +1289,8 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 						w = 0.0
 						x0 = left
 						start = int(q["char_start"])
+						if _same_from(start):
+							return y
 						continue
 					_put(segs, q, left + w)
 					w = _right(segs, left)
@@ -1024,6 +1302,7 @@ func _fine_line(pieces: Array, blank: Dictionary, from: int, to: int, y: float, 
 	return _fine_done(segs, first, x0, y, start, to, base_font)
 
 
+const TAB := 2.0                       # how far apart the stops of tabs are, in heights of a letter
 static var _word_sizes := {}             # font: {word: width}
 
 
@@ -1052,6 +1331,8 @@ func _piece(r: Dictionary, t: String, at: int, f: Font, k: float) -> Dictionary:
 
 # How wide the spaces at the end are; they may stand over the edge.
 func _tail(p: Dictionary) -> float:
+	if p.has("stop"):
+		return float(p["width"])
 	var t: String = p["text"]
 	var bare := t.rstrip(" \t")
 	if bare.length() == t.length() or p.has("obj"):
@@ -1065,7 +1346,7 @@ func _right(segs: Array[Dictionary], left: float) -> float:
 
 
 func _put(segs: Array[Dictionary], p: Dictionary, x: float) -> void:
-	if not segs.is_empty() and not segs[-1].has("tab") and not segs[-1].has("obj") and not p.has("obj") and styles_equal(segs[-1], p):
+	if not segs.is_empty() and not segs[-1].has("tab") and not segs[-1].has("obj") and not p.has("obj") and not p.has("tab") and styles_equal(segs[-1], p):
 		var l := segs[-1]
 		l["text"] = str(l["text"]) + str(p["text"])
 		l["char_end"] = p["char_end"]
@@ -1081,6 +1362,10 @@ func _fine_done(segs: Array[Dictionary], first: Dictionary, x0: float, y: float,
 	var off := 0.0
 	for s in segs:
 		xs.append(float(s["x"]) + off)
+		if s.has("stop"):
+			# It ends where it did, whatever the words before it turned out to measure.
+			s["width"] = maxf(0.0, float(s["width"]) - off)
+			off = 0.0
 		if s.has("grown"):
 			# Words measured one by one add up to nearly, but not quite the same.
 			var f := get_styled_font(bool(s["bold"]), bool(s["italic"]), str(s["font"]))
@@ -1088,6 +1373,7 @@ func _fine_done(segs: Array[Dictionary], first: Dictionary, x0: float, y: float,
 			off += w - float(s["width"])
 			s["width"] = w
 	var line := _finalize_visual_line(segs, y, a, b, base_font)
+	line["top"] = y
 	var right := x0
 	for i in segs.size():
 		segs[i]["x"] = xs[i]
@@ -1104,9 +1390,13 @@ func _fine_done(segs: Array[Dictionary], first: Dictionary, x0: float, y: float,
 		line["y"] = y + font_size * 0.08
 		y += font_size * 0.16
 	_mark(line, first, x0)
-	_max_line_right = maxf(_max_line_right, right + (font_size * 0.4 if first.get("cb", false) else 0.0))
+	for g in segs:
+		if g.has("code") or g.has("raw") or g.get("obj", "") == "hr":
+			line["dec"] = true
+			break
 	layout_lines.append(line)
-	return y + float(line["height"])
+	line["bot"] = y + float(line["height"])
+	return line["bot"]
 
 
 func _mark(line: Dictionary, first: Dictionary, x0: float) -> void:
@@ -1122,6 +1412,9 @@ func _finish_fine() -> void:
 	var em := font_size
 	var last: Dictionary = {}
 	for l in layout_lines:
+		if l["qt"] == 0 and not l.has("dec") and not l.has("cb") and not l.has("mid"):
+			last = l
+			continue
 		var top := float(l["y"])
 		var bottom := top + float(l["height"])
 		var ink: Color = l["ink"]
@@ -1361,7 +1654,8 @@ func _draw_object(on: CanvasItem, xform: Transform2D, at: Vector2, px: float, se
 				n.draw_rich(on, xform, o + (c[1] as Vector2), px, xform, dark)
 
 
-func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D, dark_mode: bool = false) -> void:
+## seen: the part of the text that is on the screen, measured from its upper left corner. Lines outside of it are left out.
+func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D, dark_mode: bool = false, seen := Rect2()) -> void:
 	if layout_lines.is_empty():
 		recalculate_size()
 	if text.is_empty():
@@ -1370,7 +1664,21 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 	var safe_scale := maxf(0.05, eff_scale)
 	if not _decor.is_empty():
 		_draw_decor(canvas_item, base_xform, world_origin_offset, dark_mode)
-	for vline in layout_lines:
+	var from := 0
+	if seen.has_area():
+		# A little more, for accents and tall formulas
+		var top := seen.position.y - font_size
+		var b := layout_lines.size()
+		while from < b:
+			var m := (from + b) / 2
+			if float(layout_lines[m]["y"]) + float(layout_lines[m]["height"]) < top:
+				from = m + 1
+			else:
+				b = m
+	for n in range(from, layout_lines.size()):
+		var vline := layout_lines[n]
+		if seen.has_area() and float(vline["y"]) > seen.end.y + font_size:
+			break
 		var baseline_y := world_origin_offset.y + float(vline["y"]) + float(vline["ascent"])
 		for seg in vline["segments"]:
 			var seg_txt: String = seg["text"]
@@ -1512,7 +1820,7 @@ func get_char_index_at_local_point(local_pt: Vector2) -> int:
 		var s1: int = seg["char_end"]
 		if x <= sx + sw or si == segs.size() - 1:
 			if seg.has("obj") or seg.has("tab"):
-				return s0 if x <= sx + sw * 0.5 and not seg.has("tab") else s1
+				return s0 if x <= sx + sw * 0.5 and (seg.has("stop") or not seg.has("tab")) else s1
 			var seg_txt: String = seg["text"]
 			var f := get_styled_font(bool(seg["bold"]), bool(seg["italic"]), str(seg.get("font", "")))
 			if f == null or seg_txt.is_empty():
@@ -1646,6 +1954,15 @@ func reflow_to_height(target_h: float) -> void:
 	recalculate_size()
 
 
+func _scale_runs(k: float) -> void:
+	var all: Array[Dictionary] = []
+	for r in runs:
+		var c := r.duplicate()
+		c["size"] = clampf(float(r["size"]) * k, 4.0, 400.0)
+		all.append(c)
+	runs = all
+
+
 func scale_around(pivot: Vector2, factor: Vector2) -> void:
 	_ensure_runs_synced()
 	var fx := absf(factor.x)
@@ -1653,8 +1970,7 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 	if is_equal_approx(fx, fy):
 		var old_c := get_center()
 		font_size = clampf(font_size * fx, 4.0, 400.0)
-		for r in runs:
-			r["size"] = clampf(float(r["size"]) * fx, 4.0, 400.0)
+		_scale_runs(fx)
 		if max_width > 0.0:
 			max_width = maxf(24.0, max_width * fx)
 		recalculate_size()
@@ -1673,8 +1989,7 @@ func scale_around(pivot: Vector2, factor: Vector2) -> void:
 		# Vertical edge drag scales font size proportionally
 		var old_c := get_center()
 		font_size = clampf(font_size * fy, 4.0, 400.0)
-		for r in runs:
-			r["size"] = clampf(float(r["size"]) * fy, 4.0, 400.0)
+		_scale_runs(fy)
 		if max_width > 0.0:
 			max_width = maxf(24.0, max_width * fy)
 		recalculate_size()

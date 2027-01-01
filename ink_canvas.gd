@@ -13996,7 +13996,7 @@ func _begin_edit_text(item: NoteText, caret_world_pos: Vector2 = Vector2.INF) ->
 	editing_text = item
 	editing_text_is_new = false
 	editing_text_orig = {
-		"runs": item.clone_runs(),
+		"runs": item.state(),
 		"color": item.color,
 		"font_size": item.font_size,
 		"font_id": item.font_id,
@@ -14038,15 +14038,29 @@ func _on_text_editor_changed() -> void:
 		return
 	_typed = true
 	_sync_text_editor_layout()
-	_update_text_format_menu()
-	tool_changed.emit()
+	_tell_of_text()
 
 
 func _on_text_editor_selection_changed() -> void:
-	if not _is_editing_text():
+	if _is_editing_text():
+		_tell_of_text()
+
+
+var _telling := false
+
+
+# The menu and the toolbar hear of several changes in one frame only once.
+func _tell_of_text() -> void:
+	if _telling:
 		return
-	_update_text_format_menu()
-	tool_changed.emit()
+	_telling = true
+	(func() -> void:
+		_telling = false
+		if _is_editing_text():
+			_sync_text_editor_layout()
+			_update_text_format_menu()
+			tool_changed.emit()
+	).call_deferred()
 
 
 func _commit_text_edit() -> void:
@@ -14099,9 +14113,9 @@ func _commit_text_edit() -> void:
 				})
 				redo_stack.clear()
 		else:
-			item.recalculate_size()
+			item.lay_all()
 			var old_runs: Array = orig.get("runs", [])
-			var new_runs := item.clone_runs()
+			var new_runs := item.state()
 			var changed :bool = (
 				old_runs.size() != new_runs.size()
 				or item.color != orig.get("color", Color.BLACK)
@@ -14110,6 +14124,8 @@ func _commit_text_edit() -> void:
 			)
 			if not changed:
 				for i in range(new_runs.size()):
+					if is_same(old_runs[i], new_runs[i]):
+						continue
 					if str(old_runs[i].get("text", "")) != str(new_runs[i].get("text", "")) or not NoteText.styles_equal(old_runs[i], new_runs[i]):
 						changed = true
 						break
@@ -20909,7 +20925,7 @@ func undo() -> void:
 			txt.font_size = a["old_size"]
 			txt.max_width = a.get("old_max_w", txt.max_width)
 			if a.has("old_runs"):
-				txt.set_runs(a["old_runs"])
+				txt.go_back_to(a["old_runs"])
 			else:
 				txt.text = a.get("old_str", txt.text)
 				txt.recalculate_size()
@@ -21233,7 +21249,7 @@ func redo() -> void:
 			txt.font_size = a["new_size"]
 			txt.max_width = a.get("new_max_w", txt.max_width)
 			if a.has("new_runs"):
-				txt.set_runs(a["new_runs"])
+				txt.go_back_to(a["new_runs"])
 			else:
 				txt.text = a.get("new_str", txt.text)
 				txt.recalculate_size()
@@ -22202,7 +22218,7 @@ func _draw_strokes() -> void:
 				layer.draw_set_transform(-ro * zoom, 0.0, Vector2(zoom, zoom))
 
 
-func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool, target_canvas: CanvasItem = null, use_dark_adapt: bool = false) -> void:
+func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool, target_canvas: CanvasItem = null, use_dark_adapt: bool = false, view := Rect2()) -> void:
 	if txt.text.is_empty():
 		return
 	var item_xform := Transform2D(txt.rotation, txt.get_center())
@@ -22212,7 +22228,11 @@ func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool,
 	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length()) * dpi_scale
 	var hs := txt.size * 0.5
 	var tgt: CanvasItem = target_canvas if target_canvas != null else ink_layer
-	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform, use_dark_adapt)
+	var seen := Rect2()
+	if view.has_area() and not is_selected and txt.layout_lines.size() > 20:
+		seen = item_xform.affine_inverse() * view
+		seen.position += hs
+	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform, use_dark_adapt, seen)
 
 
 func _draw_sel_live_hl_group_entry(kind: String, idx: int) -> void:
@@ -22710,7 +22730,7 @@ func _draw_plan_part(on: Node2D, entries: Array, is_last: bool, view: Rect2, at_
 			var raw_bounds := txt.get_bounds()
 			var txt_bounds := _transform_rect(raw_bounds, selection_transform) if is_selected else raw_bounds
 			if view.intersects(txt_bounds):
-				_draw_note_text(txt, world_xform, is_selected, on)
+				_draw_note_text(txt, world_xform, is_selected, on, false, view)
 
 	if not is_last:
 		return
@@ -23759,6 +23779,17 @@ func _update_text_format_menu() -> void:
 				text_editor.math_do(what)
 				text_editor.grab_focus()
 		)
+		_math_keys.table.connect(func(size_: Vector2i, kind: String) -> void:
+			if _is_editing_text():
+				text_editor.put_table(size_, kind)
+				text_editor.grab_focus()
+		)
+		_math_keys.sized.connect(func(more: bool) -> void:
+			if _is_editing_text():
+				text_editor.resize_math(more)
+				text_editor.grab_focus()
+		)
+		_math_keys.color.connect(func(b: Button) -> void: _toggle_sel_color_popup("text", b))
 		_tf_btns_hbox.get_parent().add_child(_math_keys)
 	if _math_keys != null and _math_keys.visible != in_formula:
 		_math_keys.visible = in_formula
@@ -23768,7 +23799,7 @@ func _update_text_format_menu() -> void:
 		_tf_btns_hbox.visible = false
 		_tf_size_row.visible = false
 	if in_formula:
-		_math_keys.in_table(text_editor.math.in_table())
+		_math_keys.in_table(text_editor.math.table_size())
 	var st := text_editor.get_active_style()
 	var is_b := bool(st.get("bold", false))
 	var is_i := bool(st.get("italic", false))

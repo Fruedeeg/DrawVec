@@ -309,17 +309,21 @@ func is_glaze() -> bool:
 	return not (_hides() and not look.has("stay") and not look.has("pick")) and not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
 
 
-var _area := [0, 0.0]
+# A note has thousands of strokes, and lists of their own are most of what one costs to make.
+const NONE: Array = []
+var _area_n := 0
+var _area_now := 0.0
 
 
 ## How much of the page it covers, roughly. Only worked out again when points were added.
 func ink_area() -> float:
-	if _area[0] != points.size():
+	if _area_n != points.size():
 		var sum := 0.0
 		for i in range(1, points.size()):
 			sum += points[i].distance_to(points[i - 1]) * widths[i]
-		_area = [points.size(), sum]
-	return _area[1]
+		_area_n = points.size()
+		_area_now = sum
+	return _area_now
 
 
 func has_grit() -> bool:
@@ -559,7 +563,7 @@ func ink_at(p: Vector2) -> Color:
 		c.a *= Brush.value(look, "opacity") * (1.0 - 0.5 * Brush.value(look, "thin"))
 		return c
 	if is_rich():
-		if _far_of[0] != look or _far_of[1] != color:
+		if _far_of.is_empty() or _far_of[0] != look or _far_of[1] != color:
 			_far_of = [look, color, far_color()]
 		var c: Color = _far_of[2]
 		if not is_glaze():
@@ -587,14 +591,14 @@ func _mix_of(side: String, at: int) -> Color:
 
 
 const RUN := 16
-var _runs: Array[Rect2] = []             # boxes around every so many points, for ink_at()
+var _runs: Array = NONE                  # boxes around every so many points, for ink_at()
 var _runs_of := -1
-var _far_of := [null, null, Color()]
+var _far_of: Array = NONE
 
 
 func _find_runs() -> void:
 	_runs_of = points.size()
-	_runs.clear()
+	_runs = []
 	var k := 0
 	while k < _runs_of:
 		var box := Rect2(points[k], Vector2.ZERO)
@@ -1914,7 +1918,7 @@ func with_wash(s: Stroke) -> Stroke:
 	return m
 
 
-var later: Array = []                    # what the pen drew, until the finished stroke has been worked out
+var later: Array = NONE                  # what the pen drew, until the finished stroke has been worked out
 
 
 ## Like finalize(), for strokes that take long: they are worked out in the background with the part
