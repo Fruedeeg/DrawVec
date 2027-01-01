@@ -45,6 +45,7 @@ const TOOLS := {
 	"press_sw": ["pen_dynamics", "Pen Pressure", "Pressure", 3, "Lines get wider when you press harder"],
 	"arrow_ends": ["shape_arrow_both", "Arrow with Two Heads", "Two Heads", 3, "Arrows get a head at both ends"],
 	"arrow_bend": ["shape_arrow_bent", "Curved Arrow", "Curved Arrow", 3, "The arrow tool draws curved arrows"],
+	"read_box": ["formula", "Read Formula", "Read Formula", 1, "Draw a box around a formula in a PDF, a picture or your handwriting, and it becomes LaTeX"],
 	"share": ["share", "Share Selection", "Share", 4, "Sends what is selected as a picture"],
 	"share_box": ["share_box", "Share Box", "Share Box", 4, "Draw a box, and what is inside is shared as a picture"],
 }
@@ -53,10 +54,10 @@ const LYING := ["ruler", "triangle", "protractor", "compass", "curve"]
 ## While one of these is on, the pen does something else.
 const MODES := ["laser", "tape", "pick", "gauge", "spot"]
 
-const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "calc", "convert", "graph", "elements", "practice", "timer", "dice", "laser", "spot", "tape", "snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend", "share", "share_box"]
+const NOTE_TOOLS := ["ruler", "triangle", "protractor", "compass", "curve", "gauge", "find", "words", "read_box", "calc", "convert", "graph", "elements", "practice", "timer", "dice", "laser", "spot", "tape", "snap", "multi", "fill_in", "auto_shape", "press_sw", "arrow_ends", "arrow_bend", "share", "share_box"]
 const ART_TOOLS := ["brushes", "layers", "pick", "reference", "sym", "guide", "ruler", "triangle", "protractor", "compass", "curve", "gauge", "snap", "multi", "fill_in", "auto_shape", "press_sw", "share", "share_box"]
 const NOTE_GROUPS := [
-	["Study", ["find", "words", "calc", "convert", "graph", "elements", "practice", "timer", "dice"]],
+	["Study", ["find", "words", "read_box", "calc", "convert", "graph", "elements", "practice", "timer", "dice"]],
 	["Present & Review", ["laser", "spot", "tape"]],
 	["Switches", SWITCHES],
 	["Share", ["share", "share_box"]],

@@ -15,6 +15,7 @@ const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
 const PageMargins := preload("res://page_margins.gd")
 const TextPick := preload("res://text_pick.gd")
+const PdfText := preload("res://pdf_text.gd")
 const Sure := preload("res://sure.gd")
 static var CropView: GDScript:              # read when it is needed, see LATER in note_workspace.gd
 	get: return load("res://crop_view.gd")
@@ -303,6 +304,8 @@ signal shortcut_action(id: String)
 signal brush_shape_requested
 signal save_sticker_requested
 signal share_requested(what: String, area: Rect2)   # "selection" or "area"
+signal formula_read                      # the box around a formula was drawn
+signal graph_wanted(formula: String)       # a handwritten function, in the words of maths.gd
 signal insert_requested(kind: String, world_pos: Vector2)   # "image" or "sticker"
 signal send_to_formula_sheet_requested(bundle: Dictionary)
 @export var show_internal_toolbar: bool = true
@@ -493,6 +496,7 @@ var btn_sel_lock_img: Button
 var btn_sel_crop: Button
 var btn_sel_look: Button
 var btn_sel_text: Button
+var btn_sel_math: Button = null
 var btn_sel_add_more: Button
 var btn_sel_arrange_grid: Button
 var btn_sel_group: Button
@@ -561,7 +565,7 @@ const CUSTOM_OUTLINE_COLORS: Array[String] = ["", "#38bdf8", "#ef4444", "#f59e0b
 
 const DEFAULT_SELECTION_POPUP_ITEMS: Array[String] = [
 	"bring_front", "send_back", "drag_duplicate", "delete", "copy", "group", "save_stamp", "use_brush",
-	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "look", "to_text", "arrange_grid"
+	"edit_text", "pdf_dual", "whole_pdf", "lock_pdf", "lock_img", "crop", "look", "to_text", "to_math", "arrange_grid"
 ]
 const SELECTION_POPUP_SCOPES: Array[String] = ["all", "stroke", "pdf", "image", "text_box"]
 const SELECTION_POPUP_SCOPE_LABELS: Dictionary = {
@@ -600,6 +604,7 @@ const SELECTION_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "crop", "label": "Crop", "icon": "crop", "scopes": ["image"]},
 	{"id": "look", "label": "Dark or Original Colors", "icon": "moon", "scopes": ["pdf", "image"]},
 	{"id": "to_text", "label": "Handwriting to Text", "icon": "text", "scopes": ["stroke"]},
+	{"id": "to_math", "label": "Read Formula", "icon": "formula", "scopes": ["stroke", "image"]},
 	{"id": "arrange_grid", "label": "Grid", "icon": "layout_grid", "scopes": ["image"]},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group", "scopes": ["stroke", "pdf", "image", "text_box"]},
 	{"id": "add_outline", "label": "Add to Outline", "icon": "outline", "scopes": ["stroke", "pdf", "image", "text_box"]},
@@ -626,7 +631,7 @@ const TEXT_POPUP_CATALOG: Array[Dictionary] = [
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
 	{"id": "delete", "label": "Delete", "icon": "trash"}
 ]
-const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "duplicate", "paste", "color", "bring_front", "send_back", "share", "to_text", "delete"]
+const DEFAULT_TOUCH_MENU_ITEMS: Array[String] = ["copy", "cut", "duplicate", "paste", "color", "bring_front", "send_back", "share", "to_text", "to_math", "delete"]
 const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "copy", "label": "Copy", "icon": "copy"},
 	{"id": "cut", "label": "Cut", "icon": "scissors"},
@@ -646,6 +651,7 @@ const TOUCH_MENU_CATALOG: Array[Dictionary] = [
 	{"id": "crop", "label": "Crop", "icon": "crop"},
 	{"id": "look", "label": "Dark or Original Colors", "icon": "moon"},
 	{"id": "to_text", "label": "Handwriting to Text", "icon": "text"},
+	{"id": "to_math", "label": "Read Formula", "icon": "formula"},
 	{"id": "group", "label": "Group / Ungroup", "icon": "group"},
 	{"id": "save_stamp", "label": "Save as Sticker", "icon": "sticker"},
 	{"id": "select_same_color", "label": "Select Same Color", "icon": "select_similar"},
@@ -845,6 +851,7 @@ var slider_sel_grid_cols: HSlider
 var lbl_sel_grid_cols: Label
 var screenshot_drag_active := false
 var shot_shares := false                 # the snapshot tool sends the picture off instead of putting it on the page
+var shot_reads := false                  # or reads the formula in it
 var screenshot_start_screen := Vector2.ZERO
 var screenshot_cur_screen := Vector2.ZERO
 var _screenshot_capturing := false
@@ -8484,6 +8491,10 @@ func _put_text_for_ink(got: Array) -> void:
 		texts.append(t)
 		draw_order.append(t)
 		new_texts.append(t)
+	_texts_for_ink_done(step, new_texts)
+
+
+func _texts_for_ink_done(step: Dictionary, new_texts: Array[NoteText]) -> void:
 	step["new_strokes"] = strokes.duplicate()
 	step["new_order"] = draw_order.duplicate()
 	step["new_texts"] = texts.duplicate()
@@ -8496,6 +8507,166 @@ func _put_text_for_ink(got: Array) -> void:
 	_recalculate_selection_bounds()
 	_refresh()
 	tool_changed.emit()
+
+
+# ---- Formulas, see math_card.gd and math_reader.gd
+
+static var MathCard: GDScript:
+	get: return load("res://math_card.gd")
+static var MathLines: GDScript:
+	get: return load("res://math_lines.gd")
+static var MathReader: GDScript:
+	get: return load("res://math_reader.gd")
+
+
+func _can_read_formula() -> bool:
+	if app_mode == "art" or not selected_texts.is_empty() or not ResourceLoader.exists("res://math_reader_a.res"):
+		return false
+	if selected_images.size() == 1 and selected_strokes.is_empty():
+		return not selected_images[0].is_pdf_document_page()
+	return selected_images.is_empty() and selected_strokes.any(func(s: Stroke) -> bool: return not s.is_highlighter and s.shape_type == "" and not s.look.has("tape"))
+
+
+## Reads the selected handwriting as a formula and shows what it came to.
+func read_formula() -> void:
+	if selected_images.size() == 1 and _can_read_formula():
+		_read_picture(selected_images[0])
+		return
+	# A line of a fraction or an arrow may have been straightened to a shape.
+	var ink: Array = []
+	for s: Stroke in selected_strokes:
+		if is_item_editable(s) and not s.is_highlighter and not s.hidden and s.points.size() > 0 and not s.look.has("tape"):
+			ink.append([s.bounds, s.points, s])
+	if ink.is_empty() or not _can_read_formula():
+		_say_later("There is no handwriting in the selection")
+		return
+	var area: Rect2 = ink[0][0]
+	var list: Array = []
+	for e: Array in ink:
+		area = area.merge(e[0])
+		list.append(e[2])
+	# What can read words does so too: they stay words, and only what is between them is a formula.
+	var all := Handwriting.ink_of(list) if Handwriting.can() else []
+	MathCard.open(self, func() -> Array:
+		var words: Array = []
+		for b: Dictionary in Handwriting.blocks(all):
+			var got: Variant = Handwriting.read(b)
+			if got is Array:
+				for l: Array in got:
+					for w: Array in l:
+						words.append([w[0], Rect2((w[1] as Rect2).position + Vector2(b["x"], b["y"]), (w[1] as Rect2).size)])
+		return MathLines.mixed(ink, words).map(func(parts: Array) -> Dictionary: return {"parts": parts})
+	, area, list)
+
+
+## The same for whatever shows in a part of the page: a PDF, a picture, handwriting.
+func read_formula_in(world: Rect2) -> void:
+	var im: Image = await picture_from_screen(world)
+	if im == null or _is_disposed:
+		_say_later("This could not be read")
+		return
+	# Where there is only text of a PDF, that says which letters there are.
+	var from: Array = []
+	var pictures := false
+	for img in images:
+		if img.get_bounds().intersects(world):
+			if not img.is_pdf_document_page() or not is_zero_approx(img.rotation) or not PdfText.can():
+				from = []
+				pictures = true
+				break
+			from.append([img.pdf_global_path, img.pdf_page_index, Rect2((world.position - img.rect.position) / img.rect.size, world.size / img.rect.size)])
+	var ink: Array = []
+	for s: Stroke in strokes:
+		if world.has_point(s.bounds.get_center()) and not s.is_highlighter and not s.hidden and not s.points.is_empty() and is_item_visible(s):
+			ink.append([s.bounds, s.points.duplicate(), s])
+	if texts.any(func(t: NoteText) -> bool: return t.get_bounds().intersects(world)):
+		pictures = true
+	MathCard.open(self, func() -> Array:
+		var letters := ""
+		for p: Array in from:
+			for w: Array in PdfText.words(p[0], p[1]):
+				if (p[2] as Rect2).intersects(w[1]):
+					letters += w[0]
+		# Handwriting with nothing behind it is read stroke by stroke.
+		if letters == "" and not ink.is_empty() and not pictures:
+			return MathLines.mixed(ink, []).map(func(parts: Array) -> Dictionary: return {"parts": parts})
+		var lines: Array = MathLines.in_picture(im)
+		if letters != "" and ink.is_empty() and not pictures:
+			var without: PackedInt32Array = MathReader.missing(letters)
+			for l: Array in lines:
+				l.append(without)
+		return lines
+	, world)
+
+
+func _read_picture(img: NoteImage) -> void:
+	# The file has all of its sharpness. A snapshot that was just made has none yet.
+	var path := _get_note_base_dir().path_join(img.rel_path)
+	if img.rel_path == "" or not FileAccess.file_exists(path) or not is_zero_approx(img.rotation):
+		read_formula_in(img.get_bounds())
+		return
+	var part := img.crop
+	MathCard.open(self, func() -> Array:
+		var im := Image.load_from_file(path)
+		if im == null or im.is_empty():
+			return []
+		if part != Rect2(0, 0, 1, 1):
+			if im.is_compressed():
+				im.decompress()
+			var size_ := Vector2(im.get_size())
+			im = im.get_region(Rect2i((part.position * size_).round(), (part.size * size_).round().max(Vector2.ONE)))
+		return MathLines.in_picture(im)
+	, img.get_bounds())
+
+
+## Set formulas, one below the other, where `area` is, or under it when nothing makes room.
+func put_formulas(lines: PackedStringArray, area: Rect2, instead_of: Array) -> void:
+	var step := {"type": "partial_erase", "old_strokes": strokes.duplicate(), "old_order": draw_order.duplicate(), "old_texts": texts.duplicate()}
+	_clear_selection()
+	var t := NoteText.new()
+	t.color = Color.BLACK
+	var wide := 0.0
+	var high := 0.0
+	for l in lines:
+		var b: RefCounted = NoteText.Latex.box(l, true)
+		wide = maxf(wide, b.w)
+		high += b.h + b.d + 0.5
+	# About as large as it was written
+	t.font_size = clampf(snappedf(minf(area.size.x / maxf(wide, 0.5), area.size.y / maxf(high - 0.5, 0.5)), 0.5), 10.0, 72.0)
+	for s: Stroke in instead_of:
+		if s in strokes:
+			t.color = Color(s.color, 1.0)
+			strokes.erase(s)
+			draw_order.erase(s)
+	t.layer_id = _open_layer_id()
+	var st := NoteText.make_style(t.font_size, t.color)
+	var list: Array = []
+	for i in lines.size():
+		if i > 0:
+			var gap := st.duplicate()
+			gap["text"] = "\n"
+			list.append(gap)
+		# What stands in \text{} between formulas becomes normal text.
+		var words := RegEx.create_from_string("\\\\text\\{([^{}]*)\\}")
+		var from := 0
+		var hits := words.search_all(lines[i])
+		if hits.is_empty() or hits.any(func(h: RegExMatch) -> bool: return lines[i].left(h.get_start()).count("{") != lines[i].left(h.get_start()).count("}")):
+			list.append(NoteText.Markdown.object("math", lines[i], st, true))
+			continue
+		for h in hits:
+			if h.get_start() > from:
+				list.append(NoteText.Markdown.object("math", lines[i].substr(from, h.get_start() - from), st))
+			var said := st.duplicate()
+			said["text"] = h.get_string(1)
+			list.append(said)
+			from = h.get_end()
+		if from < lines[i].length():
+			list.append(NoteText.Markdown.object("math", lines[i].substr(from), st))
+	t.set_runs(list)
+	t.position = area.position if not instead_of.is_empty() else Vector2(area.position.x, area.end.y + t.font_size * 0.5)
+	texts.append(t)
+	draw_order.append(t)
+	_texts_for_ink_done(step, [t] as Array[NoteText])
 
 
 func _clear_canvas_for_new_note() -> void:
@@ -10975,6 +11146,7 @@ func run_selection_action(id: String, at := Vector2.ZERO) -> void:
 		"crop": crop_selected_image()
 		"look": toggle_dark_look()
 		"to_text": handwriting_to_text()
+		"to_math": read_formula()
 		"group": group_or_ungroup_selection()
 		"save_stamp": save_sticker_requested.emit()
 		"select_same_color": select_same_color_as_selection()
@@ -11016,6 +11188,7 @@ func _show_selection_list(screen_p: Vector2) -> void:
 			"crop": ok = selected_images.size() == 1 and selected_strokes.is_empty() and selected_texts.is_empty() and not selected_images[0].is_pdf_document_page()
 			"look": ok = dark_mode and not selected_images.is_empty()
 			"to_text": ok = _can_read_selection()
+			"to_math": ok = _can_read_formula()
 			"group": ok = selected_strokes.size() + selected_images.size() + selected_texts.size() > 1 or bool(_get_selection_group_state()["any_grouped"])
 		if not ok:
 			continue
@@ -19132,7 +19305,45 @@ func _arrange_images_in_grid(img_list: Array[NoteImage], anchor_center: Vector2,
 		y_cursor += row_h + gap
 
 
-func _commit_added_images_batch(decoded_entries: Array, target_w: Vector2) -> void:
+## Scanned pages: as wide as a page of the note, one below the other from the top of the view, or below everything
+## if something is in the way there.
+func _arrange_images_in_column(list: Array[NoteImage]) -> void:
+	var view := _visible_world_rect()
+	var wide := clampf(pdf_page_width, 300.0, 2000.0)
+	var mid := view.get_center().x
+	var nearest := INF
+	for im in images:
+		if im.is_pdf_document_page():
+			var off := im.rect.get_center().distance_to(view.get_center())
+			if off < nearest:
+				nearest = off
+				wide = im.rect.size.x
+				mid = im.rect.get_center().x
+	var gap := 24.0
+	var tall: Array[float] = []
+	var total := -gap
+	for item in list:
+		var px := item.texture.get_size()
+		tall.append(wide * px.y / maxf(1.0, px.x))
+		total += tall[-1] + gap
+	var top := view.position.y + minf(90.0, view_px.y * 0.12) / zoom
+	var column := Rect2(mid - wide * 0.5, top, wide, total)
+	var taken := false
+	var bottom := -INF
+	for it: Variant in draw_order:
+		if it in list:
+			continue
+		var r: Rect2 = it.bounds if it is Stroke else it.get_bounds()
+		taken = taken or column.intersects(r)
+		bottom = maxf(bottom, r.end.y)
+	var y := bottom + 60.0 if taken else top
+	for i in list.size():
+		list[i].rotation = 0.0
+		list[i].rect = Rect2(mid - wide * 0.5, y, wide, tall[i])
+		y += tall[i] + gap
+
+
+func _commit_added_images_batch(decoded_entries: Array, target_w: Vector2, column := false) -> void:
 	if decoded_entries.is_empty():
 		return
 	var added: Array[NoteImage] = []
@@ -19141,7 +19352,9 @@ func _commit_added_images_batch(decoded_entries: Array, target_w: Vector2) -> vo
 		var item := _create_note_image_item(e["img"], target_w, str(e.get("src", "")), bool(e.get("resized", false)), k)
 		added.append(item)
 
-	if added.size() >= 2:
+	if column:
+		_arrange_images_in_column(added)
+	elif added.size() >= 2:
 		_arrange_images_in_grid(added, target_w, 260.0 / zoom, 16.0 / zoom)
 
 	if auto_select_inserted:
@@ -19164,13 +19377,16 @@ func _commit_added_images_batch(decoded_entries: Array, target_w: Vector2) -> vo
 	redo_stack.clear()
 	_invalidate_render_batches()
 	_refresh()
+	if column:
+		show_new_pages(added, false)
 
 
 func import_image_file(img_path: String, override_world_pos: Variant = null) -> void:
 	import_image_files(PackedStringArray([img_path]), override_world_pos)
 
 
-func import_image_files(img_paths: PackedStringArray, override_world_pos: Variant = null) -> void:
+## Returns how many pictures were added. column: see _arrange_images_in_column.
+func import_image_files(img_paths: PackedStringArray, override_world_pos: Variant = null, column := false) -> int:
 	var raw_jobs: Array = []
 	for p in img_paths:
 		var gp := ProjectSettings.globalize_path(_uri_to_local_path(p))
@@ -19178,7 +19394,7 @@ func import_image_files(img_paths: PackedStringArray, override_world_pos: Varian
 			var bytes := FileAccess.get_file_as_bytes(gp)
 			raw_jobs.append({"path": gp, "bytes": bytes, "mime": ""})
 	if raw_jobs.is_empty():
-		return
+		return 0
 
 	var decoded_results: Array = []
 	decoded_results.resize(raw_jobs.size())
@@ -19201,9 +19417,10 @@ func import_image_files(img_paths: PackedStringArray, override_world_pos: Varian
 		if entry is Dictionary and not (entry as Dictionary).is_empty():
 			valid_decoded.append(entry)
 	if valid_decoded.is_empty():
-		return
+		return 0
 	var target_w: Vector2 = override_world_pos if (override_world_pos != null and override_world_pos is Vector2) else to_world(cursor_pos if cursor_inside else view_px * 0.5)
-	_commit_added_images_batch(valid_decoded, target_w)
+	_commit_added_images_batch(valid_decoded, target_w, column)
+	return valid_decoded.size()
 
 
 func handle_dropped_entries(files: PackedStringArray, override_world_pos: Variant = null) -> void:
@@ -19953,6 +20170,11 @@ func _end_screenshot_drag(screen_p: Vector2) -> void:
 	if shot_shares:
 		shot_shares = false
 		share_requested.emit("area", Rect2(to_world(sel_r.position), sel_r.size / zoom))
+		return
+	if shot_reads:
+		shot_reads = false
+		read_formula_in(Rect2(to_world(sel_r.position), sel_r.size / zoom))
+		formula_read.emit()
 		return
 	_capture_and_insert_screenshot(more, sel_r)
 
@@ -23405,6 +23627,7 @@ func _set_tool(t: Tool) -> void:
 	#canvas_activated.emit()
 	current_tool = t
 	shot_shares = false
+	shot_reads = false
 	aids.special = ""
 	if text_pick.on:
 		text_pick.set_on(false)
@@ -23684,6 +23907,8 @@ func _update_selection_menu() -> void:
 			btn_sel_crop.visible = active_items.has("crop") and selected_images.size() == 1 and non_pdf_count == 1
 		if btn_sel_text != null:
 			btn_sel_text.visible = active_items.has("to_text") and _can_read_selection()
+		if btn_sel_math != null:
+			btn_sel_math.visible = active_items.has("to_math") and _can_read_formula()
 		if btn_sel_look != null:
 			btn_sel_look.visible = active_items.has("look") and dark_mode and not selected_images.is_empty()
 			if btn_sel_look.visible:
@@ -24509,6 +24734,15 @@ func _setup_gui() -> void:
 	btn_sel_text.visible = false
 	btn_sel_text.pressed.connect(handwriting_to_text)
 	m_hbox.add_child(btn_sel_text)
+
+	btn_sel_math = Button.new()
+	btn_sel_math.custom_minimum_size = MENU_BTN
+	UiIcons.apply_button_icon(btn_sel_math, "formula", 18.0)
+	btn_sel_math.focus_mode = Control.FOCUS_NONE
+	btn_sel_math.tooltip_text = "Read Formula"
+	btn_sel_math.visible = false
+	btn_sel_math.pressed.connect(read_formula)
+	m_hbox.add_child(btn_sel_math)
 	btn_sel_look = Button.new()
 	btn_sel_look.custom_minimum_size = MENU_BTN
 	UiIcons.apply_button_icon(btn_sel_look, "moon", 18.0)
@@ -24700,6 +24934,7 @@ func _setup_gui() -> void:
 		"crop": btn_sel_crop,
 		"look": btn_sel_look,
 		"to_text": btn_sel_text,
+		"to_math": btn_sel_math,
 		"arrange_grid": btn_sel_arrange_grid,
 		"group": btn_sel_group,
 		"add_outline": btn_sel_add_outline,

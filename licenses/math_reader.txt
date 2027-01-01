@@ -1,0 +1,19 @@
+math_reader_a.res and math_reader_b.res hold the numbers of a small net that reads handwritten formulas,
+math_print_a.res and math_print_b.res those of one that reads typeset formulas.
+
+Both are made from the model "m6" of Professor Euler math recognition by David Schmid
+https://github.com/dawei7/professor-euler-math-recognition
+Changed for this app in January 2027: trained further, one with more handwriting, the other with formulas set in LaTeX,
+and converted to another file format (16 bit and 8 bit numbers in two pictures).
+
+Licence of the model: Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)
+https://creativecommons.org/licenses/by-nc-sa/4.0/
+- It may be used and passed on only for purposes that are not commercial.
+- Who passes it on has to name the author, link to the licence and say what was changed.
+- What is made from it has to be passed on under the same licence.
+
+It was trained on the MathWriting dataset (c) Google LLC, CC BY-NC-SA 4.0
+https://github.com/google-research/google-research/tree/master/mathwriting
+
+The source code of the project is under the MIT licence, Copyright (c) David Schmid. math_reader.gd was written for this
+app after its description and does the same sums.

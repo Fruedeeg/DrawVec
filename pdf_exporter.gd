@@ -8,6 +8,8 @@ extends RefCounted
 const PaintPictures := preload("res://paint_pictures.gd")
 const LayerStack := preload("res://layer_stack.gd")
 const Tuning := preload("res://tuning.gd")
+static var InkText: GDScript:
+	get: return load("res://pdf_ink_text.gd")
 
 const A4_W_PT := 595.28
 const A4_H_PT := 841.89
@@ -73,6 +75,10 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 	var gs_cache: Dictionary = {}          # key -> {"name": String, "id": int}
 	var gs_counter := 0
 	var hl_form_counter := 0
+	# Handwriting that was read is written unseen over its ink, so that it can be searched and copied. Not for SVG.
+	var ink_text: RefCounted = null
+	if not canvas.ink_words.is_empty() and not options.has("into"):
+		ink_text = InkText.new(canvas)
 	var painted := {}                      # Stroke -> {"name", "id", "area", "glaze"}, or empty if it is part of another picture
 
 	var page_ids: Array[int] = []
@@ -381,12 +387,15 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 							gs_counter = int(gs_info["next_counter"])
 							parts.append("q %s gs %s Do Q\n" % [gs_info["name"], form_name])
 
+		var ink_font: bool = ink_text != null and ink_text.emit(parts, world_rect)
+		if ink_font and ink_text.font_id == 0:
+			ink_text.font_id = writer.reserve_obj()
 		parts.append("Q\n")
 		var raw_stream := "".join(parts).to_ascii_buffer()
 		var comp_stream := raw_stream.compress(FileAccess.COMPRESSION_DEFLATE)
 		var content_id := writer.add_stream_obj("<< /Filter /FlateDecode /Length %d >>" % comp_stream.size(), comp_stream)
 
-		var res_parts := PackedStringArray(["<< /Font ", fonts_dict_str])
+		var res_parts := PackedStringArray(["<< /Font ", fonts_dict_str.replace(">>", "/F5 %d 0 R >>" % ink_text.font_id) if ink_font else fonts_dict_str])
 		if form_res >= 0:
 			# The same for the layers, only without the layers themselves.
 			var inner := res_parts.duplicate()
@@ -409,6 +418,9 @@ static func export_canvas_to_pdf(canvas: InkCanvas, output_path: String, options
 			pages_id, page_w, page_h, "".join(res_parts), content_id
 		]
 		page_ids.append(writer.add_dict_obj(page_dict))
+
+	if ink_text != null and ink_text.font_id > 0:
+		ink_text.add_font(writer)
 
 	var kids_strs := PackedStringArray()
 	for pid in page_ids:

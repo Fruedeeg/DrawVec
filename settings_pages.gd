@@ -1473,6 +1473,8 @@ func _general(p: VBoxContainer) -> void:
 	_profiles(p)
 	var o := card(p, "Reset")
 	button(o, "Reset All Settings", ws._ask_reset_settings, "undo")
+	if ResourceLoader.exists("res://math_reader_a.res"):
+		hint(p, "Formulas are read with the model m6 by David Schmid (Professor Euler), trained further for this app, CC BY-NC-SA 4.0. It learned from MathWriting by Google.")
 
 
 # All settings under a name, to switch between ways of working or to take them to another device.

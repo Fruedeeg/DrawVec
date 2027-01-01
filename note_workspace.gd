@@ -130,6 +130,7 @@ var _add_sel_outline_slot: Control
 var btn_add_sel_to_outline: Button
 var _top_right_sep: VSeparator
 var _insert_pdf_btn: Button
+var _insert_scan_btn: Button
 var _insert_file_btn: Button
 var _insert_ref_btn: Button
 var slider_outline_font_size: HSlider
@@ -1471,7 +1472,7 @@ func _get_default_settings() -> Dictionary:
 			"selection_sliders": {},
 			"text": InkCanvas.DEFAULT_TEXT_POPUP_ITEMS.duplicate(),
 			"text_show_size": true,
-			"text_v": 7,
+			"text_v": 8,
 			"touch": InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 		}
 	}
@@ -2118,6 +2119,8 @@ func _process(delta: float) -> void:
 				_run_pencil_action(str(workspace_settings.get("pencil_squeeze_action", "quick_menu")), at)
 			"files_picked":
 				_handle_ios_files_picked(str(ev.get("tag", "")), ev.get("paths", []))
+			"scan_done":
+				_on_scan_done(ev)
 			"files_dropped":
 				var raw_paths: Variant = ev.get("paths", [])
 				if raw_paths is Array and not (raw_paths as Array).is_empty():
@@ -2489,7 +2492,7 @@ func _on_quick_action(id: String) -> void:
 			c.step_layer(1 if id == "layer_up" else -1)
 			_tell_layer(c)
 		"zoom_lock":
-			_settings_pages._set_tune("zoom_lock", 0.0 if Tuning.zoom_lock > 0.5 else 1.0)
+			_need_settings()._set_tune("zoom_lock", 0.0 if Tuning.zoom_lock > 0.5 else 1.0)
 			_settings_pages.sync()
 			_assist.notify_user("Zoom Locked" if Tuning.zoom_lock > 0.5 else "Zoom Unlocked")
 		"layer_solo": c.solo_layer(c.active_layer_id)
@@ -2592,6 +2595,75 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 				image_paths.append(p)
 	if not image_paths.is_empty():
 		c.import_image_files(image_paths, _insert_at if tag == "insert_image" else null)
+
+
+var _scans := {}          # tag: [canvas, notebook, note], while the scanner is open
+var _scan_count := 0
+
+
+func scan_pages() -> void:
+	var c := get_active_canvas()
+	if c == null:
+		return
+	_scan_count += 1
+	var tag := "scan_%d" % _scan_count
+	_scans[tag] = [c, c.current_notebook, c.current_note]
+	if IOSBridge.test_scan.is_valid():
+		var got: Variant = IOSBridge.test_scan.call(tag)
+		if got is Dictionary:
+			_on_scan_done.call_deferred(got)
+	elif not IOSBridge.open_scanner(tag):
+		_scans.erase(tag)
+		_say_about_scan("The scanner could not be opened")
+
+
+## The pages go into the note they were scanned for, whatever is in front by now, or nowhere.
+func _on_scan_done(ev: Dictionary) -> void:
+	var tag := str(ev.get("tag", ""))
+	if not _scans.has(tag):
+		return
+	var was: Array = _scans[tag]
+	_scans.erase(tag)
+	match str(ev.get("status", "")):
+		"error":
+			match str(ev.get("error", "")):
+				"camera_denied", "camera_restricted": _say_about_scan("InkNotes may not use the camera. Allow it in Settings > InkNotes")
+				"not_in_build": _say_about_scan("This build of the app can't scan yet")
+				"unsupported": _say_about_scan("This device can't scan pages")
+				_: _say_about_scan("Scanning failed")
+		"ok":
+			var raw: Variant = ev.get("paths", [])
+			var paths := PackedStringArray()
+			if raw is Array:
+				for p: Variant in raw:
+					paths.append(str(p))
+			var c: InkCanvas = null
+			var old: Variant = was[0]
+			if is_instance_valid(old) and canvases.has(old) and old.current_notebook == was[1] and old.current_note == was[2]:
+				c = old
+			else:
+				var idx := _find_open_tab(was[1], was[2])
+				if idx != -1:
+					c = canvases[idx]
+			if c == null:
+				_say_about_scan("Scan not added: “%s” was closed" % was[2])
+			else:
+				c.ensure_loaded_from_disk()
+				var added := c.import_image_files(paths, null, true)
+				var lost := paths.size() - added + int(ev.get("missing", 0))
+				if c != get_active_canvas():
+					c.save_notes(true)
+					_say_about_scan("Scanned pages added to “%s”" % was[2])
+				if lost > 0:
+					_say_about_scan("%d of the scanned pages could not be added" % lost)
+			# They are copied into the note by now.
+			for p in paths:
+				DirAccess.remove_absolute(p)
+
+
+func _say_about_scan(text: String) -> void:
+	if _assist != null:
+		_assist.notify_user(text, "", Callable(), false, 4.5)
 
 
 func _drop_entry_to_local_path(raw_entry: String) -> String:
@@ -2698,7 +2770,7 @@ const ACTIVE_SLEEP_USEC := 1000
 # later is instant.
 ## Scripts that are not needed to show a note. Reading all of them would make the start a good third longer.
 const LATER := ["res://settings_pages.gd", "res://tool_settings_panel.gd", "res://tool_presets_panel.gd", "res://quick_menu.gd", "res://sticker_panel.gd", "res://outline_panel.gd",
-	"res://layers_panel.gd", "res://tool_windows.gd", "res://brush_shelf.gd", "res://page_order.gd", "res://crop_view.gd", "res://pdf_dark.gd", "res://latex.gd", "res://note_export.gd", "res://versions_panel.gd"]
+	"res://layers_panel.gd", "res://tool_windows.gd", "res://brush_shelf.gd", "res://page_order.gd", "res://crop_view.gd", "res://pdf_dark.gd", "res://latex.gd", "res://math_card.gd", "res://note_export.gd", "res://versions_panel.gd"]
 var _later: Array = []                   # keeps them
 
 
@@ -3081,6 +3153,8 @@ func _spare_memory(tight: bool) -> void:
 	if tight:
 		InkSheet.clear_cache()
 		PdfText.forget()
+		if ResourceLoader.has_cached("res://math_reader.gd"):
+			InkCanvas.MathReader.forget()
 
 
 func _notification(what: int) -> void:
@@ -4912,6 +4986,17 @@ func _get_popup_toolbar_config() -> Dictionary:
 				sc_out["stroke"].append("to_text")
 	if d.get("touch") is Array and int(d.get("text_v", 1)) < 7 and not "to_text" in d["touch"]:
 		d["touch"] = (d["touch"] as Array) + ["to_text"]
+	if int(d.get("text_v", 1)) < 8:
+		if d.get("selection") is Array and not "to_math" in d["selection"]:
+			d["selection"] = (d["selection"] as Array) + ["to_math"]
+		for k: String in ["stroke", "image"]:
+			var some: Variant = d["selection_scopes"].get(k) if d.get("selection_scopes") is Dictionary else null
+			if some is Array and not "to_math" in some:
+				d["selection_scopes"][k] = some + ["to_math"]
+				if sc_out.has(k):
+					sc_out[k].append("to_math")
+		if d.get("touch") is Array and not "to_math" in d["touch"]:
+			d["touch"] = (d["touch"] as Array) + ["to_math"]
 	if d.get("text", null) is Array and int(d.get("text_v", 1)) < 2:
 		d["text"] = (d["text"] as Array).duplicate()
 		for id: String in ["formula", "markdown"]:
@@ -4920,7 +5005,7 @@ func _get_popup_toolbar_config() -> Dictionary:
 	if d.get("touch") is Array and int(d.get("text_v", 1)) < 4 and str(d["touch"]) == str(["copy", "cut", "delete", "paste"]):
 		d["touch"] = InkCanvas.DEFAULT_TOUCH_MENU_ITEMS.duplicate()
 	var cfg := {
-		"text_v": 7,
+		"text_v": 8,
 		"selection": InkCanvas._sanitize_popup_items(d.get("selection", null), InkCanvas.SELECTION_POPUP_CATALOG, InkCanvas.DEFAULT_SELECTION_POPUP_ITEMS),
 		"selection_scopes": sc_out,
 		"selection_sliders": sl_out,
@@ -8115,6 +8200,17 @@ func _setup_insert_popup() -> void:
 	)
 	iv.add_child(b_img)
 
+	var b_scan := Button.new()
+	UiIcons.apply_button_icon(b_scan, "scan", 16.0, "Scan Pages...")
+	b_scan.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b_scan.focus_mode = Control.FOCUS_NONE
+	b_scan.pressed.connect(func():
+		_hide_all_popups()
+		scan_pages()
+	)
+	iv.add_child(b_scan)
+	_insert_scan_btn = b_scan
+
 	var b_ref := Button.new()
 	UiIcons.apply_button_icon(b_ref, "reference", 16.0, "Reference Picture...")
 	b_ref.alignment = HORIZONTAL_ALIGNMENT_LEFT
@@ -8852,6 +8948,16 @@ static var SettingsPages: GDScript:              # read when it is needed, see L
 const FileBox := preload("res://file_box.gd")
 const DropList := preload("res://drop_list.gd")
 var _settings_pages: RefCounted
+
+
+## The settings are only made when they are needed, or a moment after the start.
+func _need_settings() -> RefCounted:
+	if settings_popup == null:
+		_setup_settings_popup()
+		_style_lazy_popup(settings_popup)
+	return _settings_pages
+
+
 const OwnThemes := preload("res://own_themes.gd")
 var own_themes := OwnThemes.new(self)
 var _settings_page: VBoxContainer
@@ -12829,6 +12935,8 @@ func _toggle_insert_popup() -> void:
 	_hide_all_popups()
 	var m := app_mode()
 	var show_docs := m != "art"
+	if _insert_scan_btn != null:
+		_insert_scan_btn.visible = IOSBridge.can_scan()
 	if _insert_pdf_btn != null:
 		_insert_pdf_btn.visible = show_docs
 	if _insert_file_btn != null:
@@ -13642,7 +13750,7 @@ func _on_tool_panel_action(id: String) -> void:
 		"shape": _set_shape_mode(c, arg)
 		"tool": toggle_tool_window(arg)
 		"eraser_on":
-			_settings_pages._set_tune("eraser_on_page", float(arg))
+			_need_settings()._set_tune("eraser_on_page", float(arg))
 			_settings_pages.sync()
 			c.overlay.queue_redraw()
 		"slot_add": _add_shape_slot()
@@ -14914,6 +15022,14 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	c.popup_toolbar_edit_requested.connect(_on_canvas_popup_toolbar_edit_requested)
 	c.popup_toolbar_items_changed.connect(_on_canvas_popup_toolbar_items_changed)
 	c.save_sticker_requested.connect(_save_selection_as_sticker)
+	c.formula_read.connect(func() -> void:
+		c._set_tool(_share_back)
+		_sync_toolbar()
+	)
+	c.graph_wanted.connect(func(f: String) -> void:
+		_open_tool_window("graph")
+		_tool_windows["graph"].take_formula(f)
+	)
 	c.share_requested.connect(share_picture)
 	c.link_followed.connect(func(was: Vector2, z: float):
 		_assist.notify_user("Followed a link", "Back", func(): c.animate_view_to(was, z), false, 8.0)
@@ -16298,7 +16414,7 @@ func edit_page_menu(where: Rect2) -> void:
 	rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rows.add_theme_constant_override("separation", 6)
 	sc.add_child(rows)
-	_settings_pages.menu_rows(rows)
+	_need_settings().menu_rows(rows)
 	add_child(host)
 	_fit_all(host)
 	var place := func():
@@ -18589,6 +18705,8 @@ func _tool_window_on(id: String) -> bool:
 		return false
 	if id == "share_box":
 		return c != null and c.shot_shares
+	if id == "read_box":
+		return c != null and c.shot_reads
 	if id in ToolBox.MODES:
 		return c != null and c.aids.special == id
 	if id in ToolBox.LYING:
@@ -18674,6 +18792,16 @@ func toggle_tool_window(id: String) -> void:
 			c.shot_shares = true
 		_sync_toolbar()
 		return
+	if id == "read_box":
+		_hide_all_popups()
+		if c.shot_reads:
+			c._set_tool(_share_back)
+		else:
+			_share_back = c.current_tool
+			c._set_tool(InkCanvas.Tool.SCREENSHOT)
+			c.shot_reads = true
+		_sync_toolbar()
+		return
 	_hide_all_popups()
 	if id in ToolBox.LYING:
 		PageAids.cfg[id] = not bool(PageAids.value(id))
@@ -18717,7 +18845,7 @@ func _flip_switch(id: String, c: InkCanvas) -> void:
 	var on := not _tool_window_on(id)
 	match id:
 		"snap":
-			_settings_pages._set_tune("snap_on", 1.0 if on else 0.0)
+			_need_settings()._set_tune("snap_on", 1.0 if on else 0.0)
 			_settings_pages.sync()
 		"multi": c.selection_add = on
 		"fill_in": _on_tool_setting("shape_fill_enabled" if c.current_tool == InkCanvas.Tool.LINE else "pen_fill_enabled", on)
@@ -18785,7 +18913,7 @@ func share_picture(what: String, area: Rect2) -> void:
 ## The window of a tool, without switching it off when it is on already.
 func open_tool_settings(id: String) -> void:
 	_hide_all_popups()
-	if id in ["pick", "toolbox", "share", "share_box"] or id in ToolBox.SWITCHES and id != "snap":
+	if id in ["pick", "toolbox", "share", "share_box", "read_box"] or id in ToolBox.SWITCHES and id != "snap":
 		return
 	if id in ["find", "words", "practice"]:
 		if not _tool_window_on(id):

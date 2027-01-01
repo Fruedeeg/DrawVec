@@ -279,6 +279,76 @@ static func box_of(b: Dictionary) -> Rect2:
 	return out
 
 
+## The words whose ink is still there, for the export: a list of lines in reading order, each a list of [word, place in the note].
+## ink: from ink_of(), all of it; seen: (stroke) -> bool, whether it shows.
+static func lines_now(ink: Array, known: Array, seen: Callable) -> Array:
+	var out: Array = []
+	if known.is_empty():
+		return out
+	const CELL := 128.0
+	var cells := {}                          # which ink that shows is where
+	for e: Array in ink:
+		if not seen.call(e[3]):
+			continue
+		var r: Rect2 = e[0]
+		for y in range(floori(r.position.y / CELL), floori(r.end.y / CELL) + 1):
+			for x in range(floori(r.position.x / CELL), floori(r.end.x / CELL) + 1):
+				if not cells.has(Vector2i(x, y)):
+					cells[Vector2i(x, y)] = []
+				cells[Vector2i(x, y)].append(e)
+	# A block that did not change may have been moved or copied since it was read.
+	var by := {}
+	for b: Dictionary in known:
+		by[int(b["k"])] = b
+	var now: Array = []
+	var used := {}
+	for b: Dictionary in blocks(ink):
+		var old: Variant = by.get(b["k"])
+		if old != null:
+			used[b["k"]] = true
+			var moved: Dictionary = (old as Dictionary).duplicate()
+			moved["x"] = b["x"]
+			moved["y"] = b["y"]
+			now.append(moved)
+	for b: Dictionary in known:
+		if not used.has(int(b["k"])):
+			now.append(b)
+	now.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var p := box_of(a).position
+		var q := box_of(b).position
+		return p.y < q.y or p.y == q.y and p.x < q.x
+	)
+	for b: Dictionary in now:
+		var words := (b["text"] as String).split(" ", false)
+		var at: Array = b["at"]
+		var line: Array = []
+		var last := Rect2()
+		for i in mini(words.size(), at.size() / 4):
+			var r := Rect2(float(b["x"]) + float(at[i * 4]), float(b["y"]) + float(at[i * 4 + 1]), float(at[i * 4 + 2]), float(at[i * 4 + 3]))
+			if r.size.x <= 0.0 or r.size.y <= 0.0 or not _ink_in(cells, r.grow(1.0), CELL):
+				continue
+			if not line.is_empty() and (absf(r.get_center().y - last.get_center().y) > 0.5 * maxf(r.size.y, last.size.y) or r.position.x < last.position.x):
+				out.append(line)
+				line = []
+			line.append([words[i], r])
+			last = r
+		if not line.is_empty():
+			out.append(line)
+	return out
+
+
+# Whether a point of some ink lies in this place.
+static func _ink_in(cells: Dictionary, area: Rect2, cell: float) -> bool:
+	for y in range(floori(area.position.y / cell), floori(area.end.y / cell) + 1):
+		for x in range(floori(area.position.x / cell), floori(area.end.x / cell) + 1):
+			for e: Array in cells.get(Vector2i(x, y), []):
+				if area.intersects(e[0], true):
+					for p: Vector2 in (e[1] as PackedVector2Array):
+						if area.has_point(p):
+							return true
+	return false
+
+
 ## From a file: only what has the right form.
 static func tidy(list: Variant) -> Array:
 	var out: Array = []

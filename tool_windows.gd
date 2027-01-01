@@ -566,6 +566,22 @@ func _fill_rows() -> void:
 		_rows.add_child(h)
 
 
+## Shows this function, next to those that are there unless none is used.
+func take_formula(f: String) -> void:
+	if not f in _funcs:
+		var at := _funcs.find("")
+		if at >= 0:
+			_funcs[at] = f
+		elif _funcs.size() < 6:
+			_funcs.append(f)
+		else:
+			_funcs[5] = f
+	_graph_set("data_mode", false)
+	_fill_rows()
+	_graph_set("", null)
+	_refit.call_deferred()
+
+
 func _graph_set(k: String, v: Variant) -> void:
 	if k != "":
 		_g[k] = v
@@ -1017,11 +1033,11 @@ func _timer() -> void:
 	for i in 3:
 		spots.append([i, ["Never", "While It Runs", "Always"][i]])
 	ui.segment(_box, "On the Page", spots, func() -> int: return roundi(Tuning.timer_shown), func(v: int):
-		ws._settings_pages._set_tune("timer_shown", v)
+		ws._need_settings()._set_tune("timer_shown", v)
 		_sync_chip()
 	)
 	_when(ui.slider(_box, "Size on the Page", 0.7, 2.5, 0.05, func() -> float: return Tuning.timer_size, func(v: float):
-		ws._settings_pages._set_tune("timer_size", v)
+		ws._need_settings()._set_tune("timer_size", v)
 		_sync_chip()
 	, func(v: float) -> String: return "%d%%" % roundi(v * 100.0))["row"], func() -> bool: return Tuning.timer_shown > 0.5)
 	_study = VBoxContainer.new()

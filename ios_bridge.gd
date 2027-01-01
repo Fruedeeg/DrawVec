@@ -412,6 +412,33 @@ static func open_photo_picker(tag: String = "insert_image") -> bool:
 	return bool(res.get("ok", false))
 
 
+static var test_scan := Callable()   # stands in for the scanner in tests: (tag) -> event, or null to answer later
+static var _can_scan := -1
+
+
+## Whether the iPad's document scanner can be used. Asked once; older builds of the native part don't know it.
+static func can_scan() -> bool:
+	if test_scan.is_valid():
+		return true
+	if _can_scan < 0:
+		if not is_available():
+			return false
+		var res := _rpc_call({"cmd": "can_scan"}, 1500)
+		if bool(res.get("ok", false)):
+			_can_scan = 1 if bool(res.get("can", false)) else 0
+		elif str(res.get("error", "")) == "unknown_command":
+			_can_scan = 0
+	return _can_scan == 1
+
+
+## The answer comes later as a "scan_done" event with the same tag.
+static func open_scanner(tag: String) -> bool:
+	if not is_available():
+		return false
+	var res := _rpc_call({"cmd": "scan_pages", "tag": tag}, 2000)
+	return bool(res.get("ok", false))
+
+
 static func open_file_picker(types: Array, tag: String = "insert_file") -> bool:
 	if not is_available():
 		return false

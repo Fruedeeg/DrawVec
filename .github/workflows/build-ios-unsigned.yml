@@ -131,6 +131,7 @@ jobs:
           plutil -replace UIRequiresFullScreen -bool false "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           plutil -replace UIViewControllerBasedStatusBarAppearance -bool true "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           plutil -replace UIStatusBarHidden -bool false "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
+          plutil -replace NSCameraUsageDescription -string "InkNotes uses the camera to scan paper pages into your notes." "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
           grep -n -A 1 "UIRequiresFullScreen" "build/ios/${APP_NAME}/${APP_NAME}-Info.plist"
 
       - name: Build unsigned Xcode archive

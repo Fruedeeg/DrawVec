@@ -6,6 +6,8 @@ import CoreGraphics
 import ImageIO
 import PDFKit
 import Vision
+import VisionKit
+import AVFoundation
 import Darwin
 import ObjectiveC
 
@@ -14,7 +16,7 @@ public func drawvec_ios_bootstrap() {
 	DrawVecIOSBridge.shared.start()
 }
 
-final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInteractionDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInteractionDelegate, PHPickerViewControllerDelegate, UIDocumentPickerDelegate, VNDocumentCameraViewControllerDelegate {
 	static let shared = DrawVecIOSBridge()
 
 	private let lock = NSLock()
@@ -30,6 +32,8 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 	private var pdfDocs: [String: CGPDFDocument] = [:]
 	private var pdfClosed: [String: Int] = [:]   // path: how often it was closed, guarded by lock
 	private var activePickTag: String = ""
+	private var activeScanTag: String = ""
+	private var scanSupported: Bool?   // asked on the main thread once, guarded by lock
 	private var syncBgTaskId: UIBackgroundTaskIdentifier = .invalid
 	private var attachedViews = NSHashTable<UIView>.weakObjects()
 	private weak var observedWindow: UIWindow?
@@ -110,6 +114,10 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 		)
 
 		DispatchQueue.main.async {
+			let supported = VNDocumentCameraViewController.isSupported
+			self.lock.lock()
+			self.scanSupported = supported
+			self.lock.unlock()
 			self.scheduleAttachRetry(attempts: 25)
 		}
 	}
@@ -444,6 +452,20 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			let tag = req["tag"] as? String ?? "insert_image"
 			DispatchQueue.main.async {
 				self.presentPhotoPicker(tag: tag)
+			}
+			return ["ok": true]
+		case "can_scan":
+			lock.lock()
+			let supported = scanSupported
+			lock.unlock()
+			guard let known = supported else {
+				return ["ok": false, "error": "not_ready"]
+			}
+			return ["ok": true, "can": known && hasCameraUsageText()]
+		case "scan_pages":
+			let tag = req["tag"] as? String ?? "scan"
+			DispatchQueue.main.async {
+				self.presentDocumentScanner(tag: tag)
 			}
 			return ["ok": true]
 		case "pick_file":
@@ -914,6 +936,115 @@ final class DrawVecIOSBridge: NSObject, UIPencilInteractionDelegate, UIDropInter
 			if !outPaths.isEmpty {
 				self.pushEvent(["event": "files_picked", "tag": tag, "paths": outPaths], queueFallback: true)
 			}
+		}
+	}
+
+	// MARK: - Document Scanner
+
+	private static let maxScanPixelDim: CGFloat = 2600
+
+	// Without this text in Info.plist, iOS ends the app as soon as it opens the camera.
+	private func hasCameraUsageText() -> Bool {
+		let text = Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") as? String
+		return !(text ?? "").isEmpty
+	}
+
+	// Every request is answered with one such event: "ok", "cancelled" or "error".
+	private func pushScanEvent(tag: String, status: String, paths: [String] = [], error: String = "", missing: Int = 0) {
+		pushEvent(["event": "scan_done", "tag": tag, "status": status, "paths": paths, "error": error, "missing": missing], queueFallback: true)
+	}
+
+	private func presentDocumentScanner(tag: String) {
+		guard hasCameraUsageText() else {
+			pushScanEvent(tag: tag, status: "error", error: "not_in_build")
+			return
+		}
+		guard VNDocumentCameraViewController.isSupported else {
+			pushScanEvent(tag: tag, status: "error", error: "unsupported")
+			return
+		}
+		switch AVCaptureDevice.authorizationStatus(for: .video) {
+		case .denied:
+			pushScanEvent(tag: tag, status: "error", error: "camera_denied")
+		case .restricted:
+			pushScanEvent(tag: tag, status: "error", error: "camera_restricted")
+		case .notDetermined:
+			// Asked here, so that "no" gets an answer and not a black scanner.
+			AVCaptureDevice.requestAccess(for: .video) { granted in
+				DispatchQueue.main.async {
+					if granted {
+						self.presentDocumentScanner(tag: tag)
+					} else {
+						self.pushScanEvent(tag: tag, status: "error", error: "camera_denied")
+					}
+				}
+			}
+		default:
+			guard let vc = topMostViewController(), !(vc is VNDocumentCameraViewController) else {
+				pushScanEvent(tag: tag, status: "error", error: "busy")
+				return
+			}
+			activeScanTag = tag
+			let scanner = VNDocumentCameraViewController()
+			scanner.delegate = self
+			vc.present(scanner, animated: true)
+		}
+	}
+
+	func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+		let tag = activeScanTag
+		controller.dismiss(animated: true)
+		DispatchQueue.global(qos: .userInitiated).async {
+			self.prepareDirectories()
+			var paths: [String] = []
+			for idx in 0..<scan.pageCount {
+				// One page in memory at a time.
+				autoreleasepool {
+					if let path = self.writeScanPage(scan.imageOfPage(at: idx)) {
+						paths.append(path)
+					}
+				}
+			}
+			if paths.isEmpty {
+				self.pushScanEvent(tag: tag, status: "error", error: "write_failed")
+			} else {
+				self.pushScanEvent(tag: tag, status: "ok", paths: paths, missing: scan.pageCount - paths.count)
+			}
+		}
+	}
+
+	func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+		let tag = activeScanTag
+		controller.dismiss(animated: true)
+		pushScanEvent(tag: tag, status: "cancelled")
+	}
+
+	func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
+		let tag = activeScanTag
+		controller.dismiss(animated: true)
+		pushScanEvent(tag: tag, status: "error", error: "failed")
+	}
+
+	// Drawing the picture applies its orientation and brings it down to size.
+	private func writeScanPage(_ image: UIImage) -> String? {
+		let pxW = image.size.width * image.scale
+		let pxH = image.size.height * image.scale
+		let k = min(1.0, DrawVecIOSBridge.maxScanPixelDim / max(1.0, max(pxW, pxH)))
+		let outSize = CGSize(width: max(1.0, (pxW * k).rounded()), height: max(1.0, (pxH * k).rounded()))
+		let fmt = UIGraphicsImageRendererFormat()
+		fmt.scale = 1.0
+		fmt.opaque = true
+		fmt.preferredRange = .standard
+		let renderer = UIGraphicsImageRenderer(size: outSize, format: fmt)
+		let data = renderer.jpegData(withCompressionQuality: 0.85) { _ in
+			image.draw(in: CGRect(origin: .zero, size: outSize))
+		}
+		let dst = inboxDir().appendingPathComponent("scan_\(UUID().uuidString.prefix(8)).jpg")
+		do {
+			try data.write(to: dst, options: .atomic)
+			return dst.path
+		} catch {
+			return nil
 		}
 	}
 
