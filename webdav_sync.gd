@@ -210,6 +210,8 @@ func _on_sync_worker_done(res: Dictionary) -> void:
 	else:
 		_last_error = str(res.get("error", "Sync failed."))
 	sync_finished.emit(res)
+	if bool(res.get("again", false)) and is_inside_tree():
+		get_tree().create_timer(4.0).timeout.connect(func(): start_sync(false))
 	if _sync_queued and is_inside_tree():
 		var ff := _queued_force_full
 		_sync_queued = false
@@ -701,26 +703,31 @@ func _scan_local_tree(root_dir: String) -> Dictionary:
 	return {"files": files, "folders": folders}
 
 
+var _trash_stamp := 0                    # one for a whole sync, so that a note and its pictures are found together
+
+
+# What was deleted on another device goes where the notes browser keeps deleted things, see _read_bucket() in
+# notes_manager.gd: a folder "<time>_<name>" with the thing itself and where it came from.
 func _move_local_to_trash(nb_root: String, abs_path: String, rel_path: String) -> void:
 	if not FileAccess.file_exists(abs_path):
 		return
-	var trash_dir := nb_root + "/.trash"
-	if not DirAccess.dir_exists_absolute(trash_dir):
-		DirAccess.make_dir_recursive_absolute(trash_dir)
-	var stamp := int(Time.get_unix_time_from_system())
-	var safe_name := rel_path.replace("/", "__").validate_filename()
-	var dest := "%s/%d_%s" % [trash_dir, stamp, safe_name]
+	var home := rel_path.get_base_dir()
+	var origin := home if home.ends_with("_assets") else rel_path
+	var base := "%s/.trash/%d_%s" % [nb_root, _trash_stamp, origin.get_file().trim_suffix(".json").validate_filename()]
+	var bucket := base
 	var n := 1
-	while FileAccess.file_exists(dest):
-		dest = "%s/%d_%d_%s" % [trash_dir, stamp, n, safe_name]
+	while DirAccess.dir_exists_absolute(bucket) and FileAccess.get_file_as_string(bucket + "/origin.txt") != origin:
 		n += 1
-	if DirAccess.rename_absolute(abs_path, dest) != OK:
-		var data := FileAccess.get_file_as_bytes(abs_path)
-		var wf := FileAccess.open(dest, FileAccess.WRITE)
-		if wf != null:
-			wf.store_buffer(data)
-			wf.close()
-			DirAccess.remove_absolute(abs_path)
+		bucket = "%s_%d" % [base, n]
+	var inside := bucket + "/" + origin.get_file() if origin != rel_path else bucket
+	DirAccess.make_dir_recursive_absolute(inside)
+	var of := FileAccess.open(bucket + "/origin.txt", FileAccess.WRITE)
+	if of != null:
+		of.store_string(origin)
+		of.close()
+	var dest := inside + "/" + rel_path.get_file()
+	if DirAccess.rename_absolute(abs_path, dest) != OK and NotesManager._copy_file_chunked(abs_path, dest):
+		DirAccess.remove_absolute(abs_path)
 
 
 func _build_conflict_rel_path(rel_path: String, device_id: String) -> String:
@@ -872,6 +879,7 @@ static func _apply_scoped_notes_meta(all_notes: Dictionary, scoped_merged: Dicti
 
 func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_full: bool) -> void:
 	var result := _empty_result()
+	_trash_stamp = int(Time.get_unix_time_from_system())
 	var raw_url := str(cfg.get("url", "")).strip_edges()
 	var user := str(cfg.get("username", "")).strip_edges()
 	var pass_str := str(cfg.get("password", ""))
@@ -938,6 +946,12 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 			return
 		root_res = http.request("PROPFIND", root_url, {"Depth": "0", "Content-Type": "application/xml; charset=utf-8"}, PROPFIND_BODY.to_utf8_buffer())
 		root_code = int(root_res.get("code", 0))
+		# The folder on the server was gone. That does not mean that every note here was deleted elsewhere: start over.
+		prev_files.clear()
+		prev_folders.clear()
+		prev_dir_etags.clear()
+		st["meta_notes_base"] = {}
+		st["meta_remote_etag"] = ""
 	if root_code != 207 and root_code != 200:
 		http.close()
 		result["ok"] = false
@@ -1023,6 +1037,13 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 			call_deferred("_on_sync_worker_done", result)
 			return
 		var entries := _parse_propfind_xml(d_res["body"], d_decoded)
+		if entries.is_empty():
+			# A folder always lists at least itself. Taking this for an empty one would delete what is here.
+			http.close()
+			result["ok"] = false
+			result["error"] = "Unreadable listing of '%s'" % rel_dir
+			call_deferred("_on_sync_worker_done", result)
+			return
 		for ent in entries:
 			if bool(ent["is_self"]):
 				if not rel_dir.is_empty():
@@ -1067,6 +1088,11 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 					"from_cache": false
 				}
 
+	if remote_files.is_empty() and prev_files.size() >= 3 and not local_files.is_empty():
+		# All of it gone at once: rather a server that was set up anew than somebody who deleted every note.
+		prev_files.clear()
+		prev_folders.clear()
+
 	# 5. 3-way sync per relative file path
 	var all_keys: Dictionary = {}
 	for k in local_files.keys():
@@ -1078,10 +1104,16 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 
 	var new_files_state: Dictionary = {}
 	var sorted_keys: Array = all_keys.keys()
-	sorted_keys.sort()
+	# Pictures and PDFs first: wherever a note arrives, what it shows is there already.
+	sorted_keys.sort_custom(func(a: String, b: String) -> bool:
+		var an := a.ends_with(".json")
+		var bn := b.ends_with(".json")
+		return a < b if an == bn else bn
+	)
 	var total_files := sorted_keys.size()
 	var done_idx := 0
 	var downloaded_notes: Array = []
+	var downloaded_sums := {}
 	var errors: Array[String] = []
 
 	for k_var in sorted_keys:
@@ -1139,11 +1171,12 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 				}
 			elif local_changed and not remote_changed:
 				_emit_progress_deferred("Uploading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
+				# Before sending it: if it is written to meanwhile, the next sync must see that.
+				if local_md5.is_empty():
+					local_md5 = FileAccess.get_md5(l_abs)
 				var up := _upload_file(http, base_url, root_url, folder, rel, l_abs, created_dirs_cache)
 				if bool(up["ok"]):
 					result["uploaded"] = int(result["uploaded"]) + 1
-					if local_md5.is_empty():
-						local_md5 = FileAccess.get_md5(l_abs)
 					new_files_state[rel] = {
 						"local_mtime": l_mtime,
 						"local_size": l_size,
@@ -1157,11 +1190,18 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 						new_files_state[rel] = base
 			elif not local_changed and remote_changed:
 				_emit_progress_deferred("Downloading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
-				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"))
-				if bool(dl["ok"]):
+				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime)
+				if bool(dl.get("newer", false)):
+					# Written to here since the sync began. The next one finds both changed and keeps both.
+					if has_b:
+						new_files_state[rel] = base
+					result["again"] = true
+				elif bool(dl["ok"]):
 					result["downloaded"] = int(result["downloaded"]) + 1
 					if rel.ends_with(".json"):
 						downloaded_notes.append(full_rel)
+						NotesManager.Versions.keep(l_abs, "sync")     # the note may be open, and saved again right away
+						downloaded_sums[full_rel] = FileAccess.get_md5(l_abs)
 					var new_sz := NotesManager._get_file_length(l_abs)
 					var new_mt := int(FileAccess.get_modified_time(l_abs))
 					var new_md5 := FileAccess.get_md5(l_abs)
@@ -1244,17 +1284,20 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 					elif has_b:
 						new_files_state[rel] = base
 		elif has_l and not has_r:
-			if has_b and not local_changed:
+			if has_b and not local_changed and not _is_as_seen(l_abs, l_size, l_mtime):
+				result["again"] = true        # written to since the sync began: it stays, and goes up next time
+			elif has_b and not local_changed:
 				# Deleted remotely while unchanged locally -> move safely to local .trash/
 				_move_local_to_trash(nb_root, l_abs, full_rel)
 				result["deleted_local"] = int(result["deleted_local"]) + 1
 			else:
 				_emit_progress_deferred("Uploading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
+				# Before sending it: if it is written to meanwhile, the next sync must see that.
+				if local_md5.is_empty():
+					local_md5 = FileAccess.get_md5(l_abs)
 				var up := _upload_file(http, base_url, root_url, folder, rel, l_abs, created_dirs_cache)
 				if bool(up["ok"]):
 					result["uploaded"] = int(result["uploaded"]) + 1
-					if local_md5.is_empty():
-						local_md5 = FileAccess.get_md5(l_abs)
 					new_files_state[rel] = {
 						"local_mtime": l_mtime,
 						"local_size": l_size,
@@ -1277,11 +1320,18 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 					new_files_state[rel] = base
 			else:
 				_emit_progress_deferred("Downloading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
-				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"))
-				if bool(dl["ok"]):
+				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime)
+				if bool(dl.get("newer", false)):
+					# Written to here since the sync began. The next one finds both changed and keeps both.
+					if has_b:
+						new_files_state[rel] = base
+					result["again"] = true
+				elif bool(dl["ok"]):
 					result["downloaded"] = int(result["downloaded"]) + 1
 					if rel.ends_with(".json"):
 						downloaded_notes.append(full_rel)
+						NotesManager.Versions.keep(l_abs, "sync")     # the note may be open, and saved again right away
+						downloaded_sums[full_rel] = FileAccess.get_md5(l_abs)
 					var new_sz := NotesManager._get_file_length(l_abs)
 					var new_mt := int(FileAccess.get_modified_time(l_abs))
 					var new_md5 := FileAccess.get_md5(l_abs)
@@ -1396,6 +1446,7 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 	_save_state(st)
 
 	result["downloaded_notes"] = downloaded_notes
+	result["downloaded_sums"] = downloaded_sums
 	result["meta_updated"] = meta_updated
 	result["sync_ts"] = now_ts
 	if not errors.is_empty():
@@ -1426,7 +1477,14 @@ func _upload_file(http: _WebDavHttp, base_url: String, root_url: String, sync_fo
 	return {"ok": false, "error": "HTTP %d" % code}
 
 
-func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: String, backup_existing: bool) -> Dictionary:
+# Whether a file still is what the sync saw when it began. size -1: there was none
+static func _is_as_seen(abs_path: String, size: int, mtime: int) -> bool:
+	if not FileAccess.file_exists(abs_path):
+		return size < 0
+	return NotesManager._get_file_length(abs_path) == size and int(FileAccess.get_modified_time(abs_path)) == mtime
+
+
+func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: String, backup_existing: bool, seen_size: int, seen_mtime: int) -> Dictionary:
 	var base_dir := abs_path.get_base_dir()
 	if not DirAccess.dir_exists_absolute(base_dir):
 		DirAccess.make_dir_recursive_absolute(base_dir)
@@ -1434,6 +1492,9 @@ func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: 
 	var res := _download_file_to_raw(http, root_url, rel, tmp_p)
 	if not bool(res["ok"]):
 		return res
+	if not _is_as_seen(abs_path, seen_size, seen_mtime):
+		DirAccess.remove_absolute(tmp_p)
+		return {"ok": true, "newer": true}
 	if backup_existing and FileAccess.file_exists(abs_path) and NotesManager._get_file_length(abs_path) > 0:
 		NotesManager.Versions.keep(abs_path, "sync")
 		var bak_p := NotesManager.get_note_backup_path(abs_path)
@@ -1734,11 +1795,14 @@ class _WebDavHttp extends RefCounted:
 		if port != def_port:
 			host_hdr += ":%d" % port
 
+		# The file stays open: what is saved meanwhile is another one, so length and content belong together.
 		var upload_len := body.size()
+		var rf: FileAccess = null
 		if not in_path.is_empty():
-			upload_len = NotesManager._get_file_length(in_path)
-			if upload_len < 0:
+			rf = FileAccess.open(in_path, FileAccess.READ)
+			if rf == null:
 				return {"ok": false, "error": "Local file missing"}
+			upload_len = rf.get_length()
 
 		for attempt in range(2):
 			var conn_err := _ensure_connected(scheme, host, port)
@@ -1763,15 +1827,12 @@ class _WebDavHttp extends RefCounted:
 			var write_ok := _write_all(req_lines.to_utf8_buffer())
 			if write_ok:
 				if not in_path.is_empty() and upload_len > 0:
-					var rf := FileAccess.open(in_path, FileAccess.READ)
-					if rf == null:
-						return {"ok": false, "error": "Cannot open local file for upload"}
-					while rf.get_position() < rf.get_length():
-						var chunk := rf.get_buffer(STREAM_CHUNK_SIZE)
-						if not _write_all(chunk):
+					rf.seek(0)
+					while rf.get_position() < upload_len:
+						var chunk := rf.get_buffer(mini(STREAM_CHUNK_SIZE, upload_len - rf.get_position()))
+						if chunk.is_empty() or not _write_all(chunk):
 							write_ok = false
 							break
-					rf.close()
 				elif not body.is_empty():
 					write_ok = _write_all(body)
 
@@ -1840,6 +1901,9 @@ class _WebDavHttp extends RefCounted:
 
 			if code in [301, 302, 307, 308] and resp_headers.has("location") and redirects < MAX_REDIRECTS:
 				var next_url := _resolve_redirect(url, str(resp_headers["location"]))
+				var to := WebDavSync._split_url(next_url)
+				if str(to.get("host", "")).to_lower() != host.to_lower() or scheme == "https" and str(to.get("scheme", "")) != "https":
+					return {"ok": false, "error": "The server points to another address (%s). Enter that one if it is yours." % str(to.get("host", "?"))}
 				return _do_request(method, next_url, headers, body, in_path, out_path, redirects + 1)
 
 			var final_body := _body_buf

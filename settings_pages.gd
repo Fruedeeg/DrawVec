@@ -19,6 +19,23 @@ var _fresh: Dictionary = {}              # the settings of a fresh app
 var _theme_grids: Array[GridContainer] = []
 var _storage: Label
 
+static var _made: Array[WeakRef] = []
+
+
+func _init() -> void:
+	_made.append(weakref(self))
+
+
+## The functions in _sync belong to this object and it holds them, so it never goes away by itself.
+## When the app quits, that circle has to be opened.
+static func finish() -> void:
+	for r in _made:
+		var pages: Variant = r.get_ref()
+		if pages != null:
+			pages._sync.clear()
+			pages._todo.clear()
+			pages._theme_grids.clear()
+	_made.clear()
 
 
 func setup(workspace: Control, page: Callable) -> void:
@@ -49,6 +66,8 @@ func next_todo() -> String:
 
 ## Shows the current values. Called whenever something may have changed.
 func sync() -> void:
+	if _c() == null:
+		return                            # no note is open, and most settings belong to one
 	_busy = true
 	for f in _sync:
 		f.call()
@@ -983,8 +1002,8 @@ func menu_rows(m: VBoxContainer) -> void:
 	var add := OptionButton.new()
 	add.focus_mode = Control.FOCUS_NONE
 	var own_names := {"paste": "Paste", "paste_sys": "Paste from Clipboard", "words": "Select Text", "image": "Insert Image", "sticker": "Stickers", "all": "Select All"}
-	var fill := [Callable()]
-	fill[0] = func():
+	# Kept at the list, so that it goes away together with it
+	var fill := func():
 		for ch in list.get_children():
 			list.remove_child(ch)
 			ch.queue_free()
@@ -1005,7 +1024,7 @@ func menu_rows(m: VBoxContainer) -> void:
 					if d[1] != 0:
 						l.insert(clampi(i + d[1], 0, l.size()), it)
 					ws.set_page_menu(l)
-					fill[0].call()
+					(list.get_meta("fill") as Callable).call()
 				, d[0])
 				b.size_flags_horizontal = Control.SIZE_SHRINK_END
 				b.tooltip_text = d[2]
@@ -1018,17 +1037,18 @@ func menu_rows(m: VBoxContainer) -> void:
 				add.add_item(names[id])
 				add.set_item_metadata(add.item_count - 1, id)
 		add.select(0)
+	list.set_meta("fill", fill)
 	add.item_selected.connect(func(i: int):
 		if i > 0:
 			ws.set_page_menu(ws.page_menu() + [add.get_item_metadata(i)])
-			fill[0].call()
+			(list.get_meta("fill") as Callable).call()
 	)
 	m.add_child(add)
 	button(m, "Reset", func():
 		ws.set_page_menu(["paste", "paste_sys", "words", "image", "sticker", "all"])
-		fill[0].call()
+		(list.get_meta("fill") as Callable).call()
 	)
-	fill[0].call()
+	(list.get_meta("fill") as Callable).call()
 
 
 func _finger_cards(p: VBoxContainer) -> void:

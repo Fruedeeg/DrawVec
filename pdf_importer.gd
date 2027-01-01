@@ -10,9 +10,14 @@ static var _pdftoppm_checked := false
 static var _pdftoppm_available := false
 static var _tile_dir_ready := false
 static var _tile_seq := 0
+const Jobs := preload("res://jobs.gd")
 const MAX_TEX_SIDE := 4096
 const MAX_TEX_SIDE_DESKTOP := 6144
 const THUMB_SCALE := 0.75
+## A plan or poster can be many meters wide. A whole page never gets larger than this, a preview of it than the other:
+## nearer parts are drawn on their own anyway, and the memory for all of it would not be there.
+const LARGEST := 6200.0
+const LARGEST_THUMB := 2600.0
 const TWICE := 6600.0          # up to this many pixels pages are drawn at twice the size, see _draw_unlocked
 
 
@@ -177,6 +182,10 @@ static func _sizes_unlocked(global_path: String) -> PackedVector2Array:
 
 
 # [the picture, whether it is twice as large as it should be]
+static func _bearable(scale: float, size: Vector2) -> float:
+	return minf(scale, (LARGEST_THUMB if scale <= THUMB_SCALE else LARGEST) / maxf(1.0, maxf(size.x, size.y)))
+
+
 static func _draw_unlocked(global_path: String, page_index: int, scale: float, most: float) -> Array:
 	var doc = _get_doc_unlocked(global_path)
 	if doc == null or page_index < 0 or page_index >= doc.get_page_count():
@@ -189,6 +198,7 @@ static func _draw_unlocked(global_path: String, page_index: int, scale: float, m
 	var size: Vector2 = page.get_page_size()
 	if size.x <= 0.0:
 		return [page.render_to_image(scale), false]
+	scale = _bearable(scale, size)
 	var twice := maxf(size.x, size.y) * scale * 2.0 <= most + 1.0
 	var wide := maxi(1, roundi(size.x * scale)) * (2 if twice else 1)
 	return [page.render_to_image((float(wide) + 0.02) / size.x), twice]
@@ -348,10 +358,11 @@ static func _words_unlocked(global_path: String, page_index: int) -> Array:
 
 static func close_doc(global_path: String) -> void:
 	if load("res://pdf_parts.gd").copy_of(global_path) != "":
-		WorkerThreadPool.add_task(load("res://pdf_parts.gd").drop.bind(global_path))
+		Jobs.run(load("res://pdf_parts.gd").drop.bind(global_path))
 	load("res://pdf_twins.gd").forget(global_path)
 	_pdf_mutex.lock()
 	_docs.erase(global_path)
+	_ios_sizes.erase(global_path)
 	_forget_parts(global_path)
 	_pdf_mutex.unlock()
 	if not ClassDB.class_exists("PDFDocument") and IOSBridge.is_available():
@@ -372,6 +383,7 @@ static func close_docs_under(global_dir_prefix: String) -> void:
 	for k in matched:
 		_docs.erase(k)
 		_forget_parts(k)
+	_ios_sizes.clear()
 	_pdf_mutex.unlock()
 	for k in matched:
 		load("res://pdf_twins.gd").forget(k)
@@ -427,8 +439,19 @@ static func render_page(global_path: String, page_index: int, scale: float, twic
 			img.shrink_x2()
 		return img
 	if IOSBridge.is_available():
-		return IOSBridge.pdf_render_page(global_path, page_index, scale)
+		_pdf_mutex.lock()
+		var known: Variant = _ios_sizes.get(global_path)
+		_pdf_mutex.unlock()
+		if known == null:
+			known = IOSBridge.pdf_page_sizes(global_path)
+			_pdf_mutex.lock()
+			_ios_sizes[global_path] = known
+			_pdf_mutex.unlock()
+		var sizes: PackedVector2Array = known
+		return IOSBridge.pdf_render_page(global_path, page_index, _bearable(scale, sizes[page_index]) if page_index >= 0 and page_index < sizes.size() else scale)
 	return null
+
+static var _ios_sizes := {}              # path: the sizes of its pages
 
 ## The words on a page in reading order: [text, Rect2], places from 0 to 1 across the page.
 static func page_words(global_path: String, page_index: int) -> Array:
@@ -539,9 +562,10 @@ static func render_thumb(global_path: String, page_index: int) -> Dictionary:
 	var img := load_or_render_thumb_image(global_path, page_index)
 	if img == null or img.is_empty():
 		return {}
+	var sizes := get_all_page_sizes(global_path)
 	return {
 		"thumb": NoteImage.make_mipmapped_texture(img),
-		"size": Vector2(img.get_width(), img.get_height()) / THUMB_SCALE,
+		"size": sizes[page_index] if page_index >= 0 and page_index < sizes.size() else Vector2(img.get_width(), img.get_height()) / THUMB_SCALE,
 	}
 	
 ## Checks if the native PDFium GDExtension or iOS CoreGraphics PDF renderer is active

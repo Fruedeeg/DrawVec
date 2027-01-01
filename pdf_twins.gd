@@ -8,6 +8,7 @@ extends RefCounted
 
 const PdfDark := preload("res://pdf_dark.gd")
 const PdfLook := preload("res://pdf_look.gd")
+const Jobs := preload("res://jobs.gd")
 const VERSION := 2               # counts up when what is on the disk means something else
 const CELL := 2                  # halvings from a preview to the grid that says where colors stay
 
@@ -71,7 +72,7 @@ static func forget(path: String) -> void:
 				any = true
 	_lock.unlock()
 	if any:
-		WorkerThreadPool.add_task(PdfDark.drop.bind(path))
+		Jobs.run(PdfDark.drop.bind(path))
 
 
 static func _time_of(path: String) -> int:

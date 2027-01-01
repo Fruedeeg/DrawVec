@@ -44,17 +44,17 @@ const LOOK := {
 const ANIMATED_FRAMES := []
 
 const SKY := {
-	"aurora": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"aurora": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p) { vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t0 = TIME * anim * 0.25; vec2 u = v / all; vec3 c = mix(vec3(0.020, 0.030, 0.095), vec3(0.075, 0.060, 0.190), u.y); vec3 s = vec3(0.0);
+void fragment() { float t0 = now * 0.25; vec2 u = v / all; vec3 c = mix(vec3(0.020, 0.030, 0.095), vec3(0.075, 0.060, 0.190), u.y); vec3 s = vec3(0.0);
 	for (int i = 0; i < 4; i++) { float k = float(i); float w = 0.20 + 0.19 * k + 0.13 * sin(u.x * (3.1 + k) + k * 1.7 + t0) + 0.05 * sin(u.x * 11.0 + k * 4.0 - t0 * 1.4); float d = u.y - w;
 		float ray = 0.45 + 0.55 * n(vec2(u.x * (46.0 + 9.0 * k) + t0 * 1.5, k * 7.0)); float a = d < 0.0 ? exp(d * (7.0 - k)) * ray : exp(-d * 42.0);
 		vec3 t = mix(vec3(0.10, 0.98, 0.62), vec3(0.45, 0.30, 1.0), clamp(-d * 3.2 + k * 0.10, 0.0, 1.0)); t = mix(t, vec3(1.0, 0.32, 0.72), clamp(-d * 2.4 - 0.45, 0.0, 1.0)); s += t * a * (0.62 - 0.09 * k); }
 	float st = step(0.9975, h(floor(v / 2.0))) * (0.65 + 0.35 * sin(t0 * 6.0 + h(floor(v / 2.0)) * 30.0)); vec3 day = mix(vec3(0.80, 0.86, 1.0), vec3(0.95, 0.90, 1.0), u.y); day = mix(day, vec3(0.62, 0.96, 0.88), clamp(s.g * 0.55, 0.0, 0.75)); day = mix(day, vec3(0.78, 0.66, 1.0), clamp(s.b * 0.35, 0.0, 0.7));
 	COLOR = vec4(mix(c + s * 0.42 + st * 0.5 * (1.0 - u.y), mix(day, vec3(0.88, 0.90, 0.98), 0.45), light), 1.0); }""",
-	"dusk": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"dusk": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(float p) { return fract(sin(p * 127.1) * 43758.5453); }
 void vertex() { v = VERTEX + from; }
 vec3 scene(float x, float y, float t) {
@@ -68,28 +68,28 @@ vec3 scene(float x, float y, float t) {
 		c = mix(c, m, smoothstep(0.8, -0.8, y - edge)); }
 	for (int i = 0; i < 2; i++) { float way = i == 0 ? 1.0 : -1.0; float z = fract(x / 460.0 * way - t * 0.05 + float(i) * 0.37); c += (i == 0 ? vec3(1.0, 0.86, 0.64) : vec3(1.0, 0.42, 0.26)) * smoothstep(0.80, 1.0, z) * smoothstep(1.1, 0.2, abs(y - 17.0 - 9.0 * float(i))) * (0.8 - 0.45 * light); }
 	return c; }
-void fragment() { float t = TIME * anim; float y = all.y - v.y - 20.0; vec3 c;
+void fragment() { float t = now; float y = all.y - v.y - 20.0; vec3 c;
 	if (y >= 0.0) { c = scene(v.x, y, t); } else { float r = -y; float wob = sin(r * 1.9 + v.x * 0.012) * 0.8; c = scene(v.x + wob, r * 1.7, t) * mix(vec3(0.62, 0.62, 0.70), vec3(0.86, 0.88, 0.90), light); c = mix(c, mix(vec3(0.07, 0.10, 0.15), vec3(0.72, 0.78, 0.81), light), smoothstep(2.0, 22.0, r) * 0.7); }
 	COLOR = vec4(c, 1.0); }""",
-	"midnight_stars": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"midnight_stars": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim * 0.7; vec2 u = v / all;
+void fragment() { float t = now * 0.7; vec2 u = v / all;
 	vec3 dark_bg = mix(vec3(0.045, 0.058, 0.095), vec3(0.09, 0.12, 0.20), u.y);
 	vec3 day_bg = mix(vec3(0.86, 0.90, 0.97), vec3(0.76, 0.83, 0.94), u.y);
 	vec2 id = floor(v / 4.0); float st = step(0.9965, h(id)) * (0.45 + 0.35 * sin(t * 0.6 + h(id) * 40.0));
 	float moon = exp(-length((u - vec2(0.88, 0.14)) * vec2(1.4, 1.0)) * 5.0);
 	vec3 c = dark_bg + vec3(0.55, 0.74, 1.0) * (st * 0.65 + moon * 0.12);
 	COLOR = vec4(mix(c, day_bg + vec3(1.0) * moon * 0.12, light), 1.0); }""",
-	"outrun_grid": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"outrun_grid": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim * 0.12; vec2 u = v / all; float y = all.y - v.y; vec3 sky = mix(vec3(0.070, 0.035, 0.150), vec3(0.24, 0.07, 0.27), smoothstep(0.2, 1.0, u.y)); float hz = 30.0; vec3 c = sky + vec3(0.9, 0.30, 0.55) * exp(-max(y - hz, 0.0) / 16.0) * 0.30;
+void fragment() { float t = now * 0.12; vec2 u = v / all; float y = all.y - v.y; vec3 sky = mix(vec3(0.070, 0.035, 0.150), vec3(0.24, 0.07, 0.27), smoothstep(0.2, 1.0, u.y)); float hz = 30.0; vec3 c = sky + vec3(0.9, 0.30, 0.55) * exp(-max(y - hz, 0.0) / 16.0) * 0.30;
 	if (y < hz) { float d = max(1.0, hz - y); float gx = (v.x - all.x * 0.5) / (d * 3.2 + 14.0); float gz = 34.0 / d + t * 4.0; float ln = max(smoothstep(0.06, 0.0, abs(fract(gx) - 0.5) * (d / 16.0)), smoothstep(0.12, 0.0, abs(fract(gz) - 0.5))); c = vec3(0.085, 0.035, 0.165) + mix(vec3(0.95, 0.28, 0.62), vec3(0.20, 0.72, 0.92), d / hz) * ln * 0.38; }
 	vec3 day = mix(vec3(0.955, 0.895, 0.950), vec3(0.900, 0.880, 0.960), u.y); COLOR = vec4(mix(c, mix(day, c, y < hz ? 0.16 : 0.05), light), 1.0); }""",
-	"cyber_rain": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"cyber_rain": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim; vec2 u = v / all;
+void fragment() { float t = now; vec2 u = v / all;
 	vec3 bg = mix(vec3(0.04, 0.02, 0.10), vec3(0.10, 0.03, 0.18), u.y);
 	float col = floor(v.x / 10.0); float sp = 0.6 + h(vec2(col, 1.0)) * 1.4;
 	float drop = fract(v.y / 180.0 - t * sp * 0.7 + h(vec2(col, 9.0)));
@@ -97,10 +97,10 @@ void fragment() { float t = TIME * anim; vec2 u = v / all;
 	vec3 rain_col = mix(vec3(1.0, 0.18, 0.56), vec3(0.13, 0.85, 0.98), step(0.5, h(vec2(col, 5.0))));
 	vec3 c = bg + rain_col * streak * 0.32 + vec3(0.13, 0.85, 0.98) * exp(-abs(u.y - 0.88) * 5.0) * 0.07;
 	COLOR = vec4(mix(c, mix(vec3(0.93, 0.92, 0.97), c, 0.10), light), 1.0); }""",
-	"ukiyoe_wave": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"ukiyoe_wave": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float line(float d, float w) { return smoothstep(w + 0.6, w - 0.4, abs(d)); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim; float x = v.x; float y = all.y - v.y; float base = 15.0;
+void fragment() { float t = now; float x = v.x; float y = all.y - v.y; float base = 15.0;
 	vec3 paper = mix(vec3(0.055, 0.086, 0.133), vec3(0.937, 0.902, 0.820), light); vec3 warm = mix(vec3(0.235, 0.215, 0.290), vec3(0.957, 0.800, 0.655), light); vec3 blue = mix(vec3(0.150, 0.250, 0.375), vec3(0.137, 0.282, 0.431), light); vec3 ink = mix(vec3(0.62, 0.66, 0.70), vec3(0.12, 0.17, 0.23), light); vec3 white = mix(vec3(0.70, 0.75, 0.80), vec3(0.985, 0.970, 0.930), light);
 	vec3 c = mix(warm, paper, smoothstep(base, 52.0, y));
 	float sun = length(vec2(x - all.x * 0.17, y - 38.0)); c = mix(c, mix(vec3(0.90, 0.80, 0.62), vec3(0.775, 0.290, 0.205), light), smoothstep(12.6, 11.8, sun) * 0.92);
@@ -110,27 +110,27 @@ void fragment() { float t = TIME * anim; float x = v.x; float y = all.y - v.y; f
 	if (y < base) { float dn = (base - y) / base; c = mix(mix(blue, paper, 0.45), blue, smoothstep(0.0, 0.9, dn)); float row = floor(y / 3.6); float sw = sin(x * 0.030 + row * 2.3 + t * 0.16) + 0.6 * sin(x * 0.071 - row * 1.1); c = mix(c, white, smoothstep(0.8, 1.1, sw) * line(fract(y / 3.6) - 0.5, 0.12) * 0.55); }
 	for (int i = 0; i < 2; i++) { float bx = x - mod(all.x * (0.36 + 0.07 * float(i)) + t * (1.6 + 0.5 * float(i)), all.x + 60.0) + 30.0; float by = y - base + 2.0 + 3.0 * float(i); float sz = 1.0 - 0.28 * float(i); float sail = step(abs(bx), (5.2 - 0.06 * by * by * 0.3) * sz) * step(2.0, by) * step(by, 16.0 * sz); c = mix(c, white, sail); c = mix(c, ink, sail * line(fract(bx / (2.6 * sz)) - 0.5, 0.06) * 0.35); c = mix(c, ink, step(abs(bx), 8.5 * sz - by * 0.8) * step(0.0, by) * step(by, 1.8)); }
 	COLOR = vec4(c, 1.0); }""",
-	"nord_snow": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"nord_snow": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim * 0.5; vec2 u = v / all;
+void fragment() { float t = now * 0.5; vec2 u = v / all;
 	vec3 c = mix(mix(vec3(0.15, 0.18, 0.24), vec3(0.22, 0.28, 0.36), u.y), mix(vec3(0.85, 0.89, 0.94), vec3(0.78, 0.84, 0.91), u.y), light);
 	vec2 q = vec2(v.x * 0.025 + sin(v.y * 0.01 + t) * 0.4, v.y * 0.025 - t * 1.6);
 	float fl = step(0.985, h(floor(q))) * smoothstep(0.32, 0.08, length(fract(q) - 0.5));
 	c = mix(c, vec3(0.95, 0.98, 1.0), fl * 0.30);
 	COLOR = vec4(c, 1.0); }""",
-	"voxel_sky": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"voxel_sky": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim * 0.4; vec2 p = floor(v / 12.0); vec2 u = v / all;
+void fragment() { float t = now * 0.4; vec2 p = floor(v / 12.0); vec2 u = v / all;
 	float cl = step(0.64, h(vec2(floor((p.x + t * 2.0) / 5.0), floor(p.y / 2.0)))) * step(u.y, 0.45);
 	vec3 l = mix(mix(vec3(0.42, 0.68, 0.98), vec3(0.68, 0.85, 1.0), u.y), vec3(0.98, 0.99, 1.0), cl * 0.82);
 	float em = step(0.97, h(vec2(p.x, floor(p.y + t * 3.0))));
 	vec3 d = mix(vec3(0.09, 0.09, 0.12), vec3(0.20, 0.11, 0.09), u.y) + vec3(1.0, 0.48, 0.12) * em * 0.55;
 	COLOR = vec4(mix(d, l, light), 1.0); }""",
-	"sacred_geometry": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float anim = 1.0; varying vec2 v; uniform vec2 from = vec2(0.0);
+	"sacred_geometry": """shader_type canvas_item; render_mode unshaded; uniform vec2 all = vec2(1400.0, 900.0); uniform float light = 0.0; uniform float now = 0.0; varying vec2 v; uniform vec2 from = vec2(0.0);
 void vertex() { v = VERTEX + from; }
-void fragment() { float t = TIME * anim * 0.2; vec2 u = v / all; vec2 q = (u - 0.5) * vec2(all.x / all.y, 1.0);
+void fragment() { float t = now * 0.2; vec2 u = v / all; vec2 q = (u - 0.5) * vec2(all.x / all.y, 1.0);
 	float r = length(q); float ring = smoothstep(0.012, 0.0, abs(fract(r * 5.0 - t * 0.2) - 0.5));
 	vec3 l = mix(vec3(0.95, 0.91, 0.84), vec3(0.76, 0.84, 0.94), smoothstep(0.0, 0.6, r));
 	l = mix(l, vec3(0.92, 0.58, 0.42), smoothstep(0.02, -0.02, q.x) * 0.0);
@@ -143,6 +143,9 @@ const More := preload("res://more_themes.gd")
 static var _fonts := {}
 static var _made := {}
 static var _sky := {}
+## The clock of everything that moves by itself, in seconds. The workspace turns it, see _move_sky() there. With the clock
+## of the renderer (TIME) the whole window would be drawn again for every frame of the screen, all day long.
+static var sky_now := 0.0
 static var info := {"name": "Note", "at": 1, "count": 1, "date": ""}
 
 
@@ -189,7 +192,7 @@ static func sky_material(kind: String, light: bool, all: Vector2, from: Vector2,
 	m.set_shader_parameter("light", 1.0 if light else 0.0)
 	m.set_shader_parameter("all", all)
 	m.set_shader_parameter("from", from)
-	m.set_shader_parameter("anim", 1.0 if animate else 0.0)
+	m.set_shader_parameter("now", sky_now if animate else 0.0)
 	return m
 
 

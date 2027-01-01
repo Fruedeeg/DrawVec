@@ -2,7 +2,7 @@ extends RefCounted
 ## The colors of a dark page, by what is painted: text, lines, areas, gradients. Pure functions, safe in threads.
 ## How to call it: INTERFACE.md. The same in Python for tries: dark_policy.py
 
-const VERSION := 7       # counts up when colors change
+const VERSION := 8       # counts up when colors change
 
 const TEXT := 0
 const LINE := 1
@@ -545,8 +545,9 @@ static func _pieces(run: PackedInt32Array, colors: PackedColorArray, boxes: Arra
 	var kinds := {}
 	for k in keep.size():
 		kinds[_key(colors[keep[k]])] = true
-		if k > 0:
+		if k > 0 and _far(colors[keep[k - 1]], colors[keep[k]]) > 0.002:
 			step.append(_far(colors[keep[k - 1]], colors[keep[k]]))
+	# Only real steps count: the lines of a table are black, black, black, red, and no shape of many colors.
 	return none if kinds.size() < 6 or _middle(step) > (0.3 if tiles else 0.15) else keep
 
 

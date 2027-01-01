@@ -6,6 +6,7 @@ enum Tool { PEN, LINE, TEXT, HIGHLIGHTER, HULL_HIGHLIGHTER, ERASER, LASSO_ERASER
 enum SliderPlacement { NONE, POPUP, TOP, BOTH }
 
 enum GridType { NONE, DOTS, LINES, GRID, ISO, ISO_DOTS, HEX, ENGINEERING, MILLIMETER, SEMI_LOG, LOG_LOG, MUSIC, NOTEBOOK, HANDWRITING, STORYBOARD, POLAR }
+const Markdown := preload("res://markdown.gd")
 const FineToggle := preload("res://fine_toggle.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const Papers := preload("res://papers.gd")
@@ -1876,6 +1877,7 @@ static func clear_static_caches() -> void:
 	_shared_pdf_dark_shader = null
 	_shared_dark_adapt_shader = null
 	_shared_dark_img_shader = null
+	_shared_light_img_shader = null
 	_shared_km_shader = null
 	_shared_km_dark_shader = null
 	_shared_ink_light_shader = null
@@ -5744,6 +5746,9 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 	var budget_bytes := clampi(pdf_cache_mb, 24, 512) * 1024 * 1024
 	# A small device keeps one kind of each page only. For a moment, a snapshot needs the light one as well.
 	var one_kind := low_ram_mode
+	if Time.get_ticks_msec() < _tight_until:
+		budget_bytes = mini(budget_bytes, maxi(24 << 20, budget_bytes / 3))
+		one_kind = true
 	if (total_bytes > budget_bytes or one_kind) and Time.get_ticks_msec() >= _snap_until:
 		# First the pictures of the other mode go: they only make turning the light on or off quicker.
 		for item: NoteImage in src:
@@ -5768,6 +5773,24 @@ func _evict_pdf_cache_if_needed(view: Rect2, keep_rect: Rect2) -> bool:
 			item.pdf_mem_bytes = 0
 			evicted = true
 	return evicted
+
+
+var _tight_until := 0   # the system ran short of memory: until then less is kept
+
+
+## Lets go of the sharp pages that can't be seen. tight: the system has asked for memory.
+func spare_memory(tight: bool) -> void:
+	if _is_disposed or images.is_empty():
+		return
+	if tight:
+		_tight_until = Time.get_ticks_msec() + 300000
+	if not visible:
+		unload_hires_pdf_textures()
+		return
+	var view := _visible_world_rect()
+	if _evict_pdf_cache_if_needed(view, view):
+		_flat_invalidate()
+		_queue_base_layers_redraw()
 
 
 func unload_hires_pdf_textures() -> void:
@@ -8258,6 +8281,7 @@ func _clear_canvas_for_new_note() -> void:
 	_clear_selection()
 	_detach_and_dispose_heavy_arrays()
 	images.clear()
+	_lost_items.clear()
 	texts.clear()
 	custom_outline.clear()
 	_custom_outline_ver = 0
@@ -8332,6 +8356,35 @@ static func _item_to_snapshot(item: Object) -> Dictionary:
 	return {"t": "t", "d": (item as NoteText).to_dict()}
 
 
+## Pictures and pages whose file is not there, for instance because the sync has only brought the note so far.
+## They can't be shown, but they stay in the note: saving it must not remove them for good.
+var _lost_items: Array[Dictionary] = []   # {"at": place in draw_order, "d": what the note says about it}
+signal wants_to_say(text: String)
+
+
+func _keep_lost(at: int, d: Variant) -> void:
+	if d is Dictionary and str((d as Dictionary).get("rel_path", "")) != "":
+		_lost_items.append({"at": at, "d": d})
+
+
+# Takes out a picture that can't be read, and keeps it in the note
+func _lose(item: NoteImage) -> void:
+	var at := draw_order.find(item)
+	for e in _lost_items:
+		if int(e["at"]) > at:
+			e["at"] = int(e["at"]) - 1
+	_lost_items.append({"at": at, "d": item.to_dict()})
+	_lost_items.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["at"] < b["at"])
+	images.erase(item)
+	draw_order.erase(item)
+
+
+## Whether a file that was missing is there by now
+func found_lost() -> bool:
+	var base := _get_note_base_dir()
+	return _lost_items.any(func(e: Dictionary) -> bool: return FileAccess.file_exists(base + "/" + str(e["d"].get("rel_path", ""))))
+
+
 func _build_fast_snapshot() -> Dictionary:
 	var n_items := draw_order.size()
 	var items_out := []
@@ -8351,6 +8404,9 @@ func _build_fast_snapshot() -> Dictionary:
 
 
 func _snapshot_from_items(items_out: Array) -> Dictionary:
+	for i in range(_lost_items.size() - 1, -1, -1):
+		var e: Dictionary = _lost_items[i]
+		items_out.insert(clampi(int(e["at"]), 0, items_out.size()), {"t": "i", "d": e["d"]})
 	return {
 		"version": 4,
 		"notebook": current_notebook,
@@ -8453,17 +8509,23 @@ func is_interacting() -> bool:
 # Saves in the background without ever blocking the app: the note is collected a little
 # per frame (pausing while the pen is down) and written by a worker thread.
 func autosave() -> void:
-	if _autosave_running or _is_disposed or _deferred_disk_load or notes_manager == null or _is_editing_text():
+	if _autosave_running or _is_disposed or _deferred_disk_load or notes_manager == null:
 		return
-	if not _is_content_dirty() or is_interacting():
+	var typing := _is_editing_text()
+	if not (_is_content_dirty() or typing and _typed) or is_interacting():
 		return
 	var path := notes_manager.get_note_path(current_notebook, current_note)
-	if notes_manager._has_pending_write(path) or (draw_order.is_empty() and undo_stack.is_empty()):
+	if notes_manager._has_pending_write(path) or (draw_order.is_empty() and undo_stack.is_empty() and not typing and _typed_in != current_notebook + "/" + current_note):
 		return
 	_autosave_running = true
 	autosave_state_changed.emit("saving")
 	_flush_pending_localize_images()
 	var source := draw_order.duplicate()
+	if typing:
+		if editing_text_is_new:
+			source.append(editing_text)
+		_typed = false
+		_typing_saved = true
 	var items: Array = []
 	items.resize(source.size())
 	_autosave_job = {"path": path, "sig": _capture_state_sig(), "flagged": _content_dirty, "source": source, "items": items, "i": 0}
@@ -8489,7 +8551,7 @@ func _autosave_step() -> void:
 		var items: Array = job["items"]
 		var t0 := Time.get_ticks_usec()
 		while i < source.size() and Time.get_ticks_usec() - t0 < AUTOSAVE_SLICE_USEC:
-			items[i] = _item_to_snapshot(source[i])
+			items[i] = _item_to_snapshot(source[i]) if source[i] != editing_text else _typed_so_far()
 			i += 1
 		job["i"] = i
 	if i < source.size():
@@ -8497,6 +8559,8 @@ func _autosave_step() -> void:
 		return
 	_autosave_running = false
 	_autosave_job = {}
+	if _typing_saved:
+		job["items"] = (job["items"] as Array).filter(func(d: Dictionary) -> bool: return not d.is_empty())
 	_note_initialized = true
 	_saved_state_sig = job["sig"]
 	_last_autosave_msec = Time.get_ticks_msec()
@@ -8504,6 +8568,61 @@ func _autosave_step() -> void:
 	notes_manager.clear_note_view(current_notebook, current_note)
 	notes_manager.schedule_note_write_from_snapshot(job["path"], _snapshot_from_items(job["items"]), current_notebook, current_note, true)
 	autosave_state_changed.emit("saved")
+
+
+# Text that is being typed is saved as well, without closing it.
+var _typed := false          # since it was saved last
+var _typing_saved := false   # the file has an unfinished state of it
+var _typed_in := ""          # the note whose file may have text that was given up afterwards
+var _typing_left: Dictionary = {}
+
+
+## The text being typed as it would be if it were finished now. Empty if there is nothing in it.
+func _typed_so_far() -> Dictionary:
+	if editing_text == null or editing_text.text.strip_edges().is_empty():
+		return {}
+	var copy := NoteText.from_dict(editing_text.to_dict())
+	if text_editor.as_source:
+		var st := NoteText.make_style(copy.font_size, copy.color, false, false, false, false, copy.font_id)
+		copy.set_runs(Markdown.parse(copy.text, st)["runs"])
+	else:
+		copy.close_sources()
+	copy.recalculate_size()
+	return _item_to_snapshot(copy)
+
+
+func _typing_ended() -> void:
+	_typed = false
+	if _typing_saved:
+		_typing_saved = false
+		_typed_in = current_notebook + "/" + current_note
+		_content_dirty = true
+
+
+## The app goes to the background: the text is finished, and opened again at the same place afterwards.
+func leave_typing() -> void:
+	_typing_left = {}
+	if _is_editing_text():
+		_typing_left = {"text": editing_text, "caret": text_editor.sel_caret, "anchor": text_editor.sel_anchor}
+		_commit_text_edit()
+
+
+func take_up_typing() -> void:
+	var was := _typing_left
+	_typing_left = {}
+	if was.is_empty() or not visible or _is_editing_text() or not texts.has(was["text"]):
+		return
+	_begin_edit_text(was["text"])
+	if _is_editing_text():
+		var most := editing_text.text.length()
+		text_editor.sel_caret = mini(int(was["caret"]), most)
+		text_editor.sel_anchor = mini(int(was["anchor"]), most)
+		text_editor.typing_style = editing_text.style_for_typing(text_editor.sel_caret)
+		text_editor.queue_redraw()
+
+
+func _say_later(text: String) -> void:
+	wants_to_say.emit(text)
 
 
 func _only_added_since(sig: Dictionary) -> bool:
@@ -8555,10 +8674,10 @@ func save_notes(async_write: bool = false) -> void:
 	_note_initialized = true
 	var fast_snap := _build_fast_snapshot()
 	var snap_items: Array = fast_snap.get("items", [])
-	if snap_items.is_empty() and undo_stack.is_empty() and FileAccess.file_exists(path):
-		var existing_len := NotesManager._get_file_length(path)
-		if existing_len > 256:
-			push_warning("Blocked accidental empty overwrite of non-empty note: %s (%d bytes)" % [path, existing_len])
+	if snap_items.is_empty() and undo_stack.is_empty() and FileAccess.file_exists(path) and _typed_in != current_notebook + "/" + current_note:
+		# An empty page may still get another paper or an outline, but it must not replace one with something on it.
+		if NotesManager.has_items(path):
+			push_warning("Blocked accidental empty overwrite of non-empty note: %s" % path)
 			return
 	_content_dirty = false
 	_saved_state_sig = _capture_state_sig()
@@ -8595,6 +8714,7 @@ func ensure_loaded_from_disk() -> bool:
 
 
 func load_notes() -> void:
+	_typed_in = ""
 	_deferred_disk_load = false
 	_autosave_running = false
 	if notes_manager == null:
@@ -8624,19 +8744,20 @@ func load_notes() -> void:
 
 	var parsed: Dictionary = {}
 	if cache_ver == 0:
-		var parsed_raw = JSON.parse_string(FileAccess.get_file_as_string(path))
-		if typeof(parsed_raw) != TYPE_DICTIONARY:
-			var bak_p := NotesManager.get_note_backup_path(path)
-			if FileAccess.file_exists(bak_p):
-				var bak_txt := FileAccess.get_file_as_string(bak_p)
-				var bak_raw = JSON.parse_string(bak_txt)
-				if typeof(bak_raw) == TYPE_DICTIONARY:
-					push_warning("Recovered note '%s' from backup after corrupt/truncated JSON." % path)
-					parsed_raw = bak_raw
-					NotesManager.atomic_write_text(path, bak_txt)
-		if typeof(parsed_raw) != TYPE_DICTIONARY:
-			return
+		var parsed_raw: Variant = NotesManager.read_json(FileAccess.get_file_as_bytes(path))
+		if not NotesManager.is_note(parsed_raw):
+			var got := NotesManager.rescue(path)
+			if got.is_empty():
+				_say_later.call_deferred("This note is damaged and there is no earlier version. The file was set aside.")
+				_clear_canvas_for_new_note()
+				return
+			parsed_raw = got["note"]
+			_say_later.call_deferred("This note was damaged. This is how it was %s." % got["when"])
 		parsed = parsed_raw
+		NotesManager.fit_header(parsed)
+		if NotesManager.drop_broken_items(parsed) > 0:
+			NotesManager.set_aside(path)
+			_say_later.call_deferred("Parts of this note could not be read. The file was set aside.")
 		PaperGrain.Own.take_in(parsed.get("textures"))
 
 	_cancel_async_asset_tasks(false)
@@ -8646,6 +8767,7 @@ func load_notes() -> void:
 	_clear_selection()
 	_detach_and_dispose_heavy_arrays()
 	images.clear()
+	_lost_items.clear()
 	texts.clear()
 	custom_outline.clear()
 	_custom_outline_ver = 0
@@ -8779,6 +8901,8 @@ func load_notes() -> void:
 							pdf_pages_list.append(img)
 						elif img.texture == null and img.rel_path != "":
 							pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
+					else:
+						_keep_lost(draw_order.size(), img_arr[ii_cur])
 				ii_cur += 1
 			elif ot == 2:
 				if ti_cur < txt_arr.size():
@@ -8851,6 +8975,8 @@ func load_notes() -> void:
 							pdf_pages_list.append(img)
 						elif img.texture == null and img.rel_path != "":
 							pending_imgs.append({"item": img, "path": base_dir + "/" + img.rel_path})
+					else:
+						_keep_lost(draw_order.size(), it["d"])
 				elif it["t"] == "t":
 					var txt := NoteText.from_dict(it["d"])
 					if txt != null:
@@ -8945,8 +9071,7 @@ func load_notes() -> void:
 			if im != null and not im.is_empty():
 				item.texture = NoteImage.make_mipmapped_texture(item.cropped(im))
 			else:
-				images.erase(item)
-				draw_order.erase(item)
+				_lose(item)
 		elif vis_imgs.size() >= 2:
 			var n_imgs := vis_imgs.size()
 			var decoded: Array = []
@@ -8966,9 +9091,11 @@ func load_notes() -> void:
 				if im is Image and not (im as Image).is_empty():
 					item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
 				else:
-					images.erase(item)
-					draw_order.erase(item)
+					_lose(item)
 
+	if not _lost_items.is_empty():
+		var n_lost := _lost_items.size()
+		_say_later.call_deferred("%d %s not on this device yet" % [n_lost, "picture is" if n_lost == 1 else "pictures or pages are"])
 	_content_dirty = false
 	_saved_state_sig = _capture_state_sig()
 	_last_saved_origin = origin
@@ -13472,6 +13599,7 @@ func _sync_text_editor_layout() -> void:
 func _on_text_editor_changed() -> void:
 	if not _is_editing_text():
 		return
+	_typed = true
 	_sync_text_editor_layout()
 	_update_text_format_menu()
 	tool_changed.emit()
@@ -13490,6 +13618,7 @@ func _commit_text_edit() -> void:
 	var item := editing_text
 	var is_new := editing_text_is_new
 	var orig := editing_text_orig
+	_typing_ended()
 
 	editing_text = null
 	editing_text_is_new = false
@@ -13573,6 +13702,7 @@ func _cancel_text_edit() -> void:
 		editing_text.font_id = str(editing_text_orig.get("font_id", editing_text.font_id))
 		editing_text.max_width = float(editing_text_orig.get("max_width", editing_text.max_width))
 		editing_text.set_runs(editing_text_orig.get("runs", []))
+	_typing_ended()
 	editing_text = null
 	editing_text_is_new = false
 	editing_text_orig = {}
@@ -18163,47 +18293,67 @@ func reset_view() -> void:
 
 
 func rename_current_note(new_title: String) -> bool:
+	if notes_manager == null:
+		return false
 	if _is_editing_text():
 		_commit_text_edit()
 	save_notes()
-	var new_clean := notes_manager.sanitize_name(new_title) if notes_manager != null else new_title.strip_edges()
-	if new_clean == "" or new_clean == current_note:
+	# The browser knows what belongs to a note: pictures, preview, earlier versions, pin. It tells the workspace, which
+	# tells every tab that shows the note.
+	var now := notes_manager.rename_note(current_notebook, current_note, new_title)
+	if now == "":
 		return false
-	if notes_manager != null:
-		var old_p := notes_manager.get_note_path(current_notebook, current_note)
-		var new_p := notes_manager.get_note_path(current_notebook, new_clean)
-		if FileAccess.file_exists(new_p):
-			return false
-		if FileAccess.file_exists(old_p):
-			if DirAccess.rename_absolute(old_p, new_p) != OK:
-				return false
-	var old_assets := _get_note_assets_dir()
-	var old_rel := _get_note_assets_rel_dir()
-	current_note = new_clean
-	var new_assets := _get_note_assets_dir()
-	var new_rel := _get_note_assets_rel_dir()
-	if old_assets != new_assets and DirAccess.dir_exists_absolute(old_assets) and not DirAccess.dir_exists_absolute(new_assets):
-		for img in images:
-			if img.is_pdf_page and img.pdf_global_path != "":
-				PDFImporter.close_doc(img.pdf_file())
-		DirAccess.rename_absolute(old_assets, new_assets)
-		for img in images:
-			if img.rel_path.begins_with(old_rel + "/"):
-				img.rel_path = new_rel + "/" + img.rel_path.substr(old_rel.length() + 1)
-			if img.is_pdf_page:
-				img.set_pdf_file(ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path))
-			if img.pdf_doc_id.begins_with(old_rel + "/"):
-				img.pdf_doc_id = new_rel + "/" + img.pdf_doc_id.substr(old_rel.length() + 1)
+	if current_note != now:
+		current_note = now
+		refresh_asset_paths()
 	_update_title_label()
-	save_notes()
 	return true
 
 
+## The note has another name or place now, and so has the folder with its pictures.
 func refresh_asset_paths() -> void:
-	for img in images:
+	var folder := notes_manager.get_note_assets_dir(current_notebook, current_note).get_file() if notes_manager != null else ""
+	for img in _every_image():
+		var was: String = img.rel_path
+		img.rel_path = _rebased(was, folder)
+		if img.rel_path != was and img.pdf_doc_id.begins_with(was.get_slice("/", 0) + "/"):
+			img.pdf_doc_id = folder + img.pdf_doc_id.substr(was.get_slice("/", 0).length())
 		if img.is_pdf_page and img.rel_path != "":
 			img.set_pdf_file(ProjectSettings.globalize_path(_get_note_base_dir() + "/" + img.rel_path))
+	for e in _lost_items:
+		e["d"]["rel_path"] = _rebased(str(e["d"].get("rel_path", "")), folder)
 	_update_title_label()
+
+
+func _rebased(path: String, folder: String) -> String:
+	var was := path.get_slice("/", 0)
+	if folder == "" or was == folder or not was.ends_with("_assets") or not path.contains("/"):
+		return path
+	var now := folder + path.substr(was.length())
+	return now if FileAccess.file_exists(_get_note_base_dir() + "/" + now) else path
+
+
+# Also those that were deleted and can come back with Undo
+func _every_image() -> Array:
+	var found := {}
+	for img in images:
+		found[img] = true
+	var todo: Array = undo_stack + redo_stack
+	var depth := 0
+	while not todo.is_empty() and depth < 4:
+		var next: Array = []
+		for v: Variant in todo:
+			if v is NoteImage:
+				found[v] = true
+			elif v is Dictionary:
+				for w: Variant in (v as Dictionary).values():
+					if w is NoteImage or w is Dictionary or w is Array:
+						next.append(w)
+			elif v is Array and not (v as Array).is_empty() and (v[0] is NoteImage or v[0] is Dictionary or v[0] is Array):
+				next.append_array(v)
+		todo = next
+		depth += 1
+	return found.keys()
 
 
 func _is_highlighter_tool() -> bool:
@@ -18560,7 +18710,7 @@ func _import_image_from_url(url: String, world_pos: Vector2, depth: int = 0) -> 
 				if fa != null:
 					fa.store_buffer(body)
 					fa.close()
-					import_pdf_file(tmp_pdf)
+					import_pdf_here(tmp_pdf)
 					DirAccess.remove_absolute(tmp_pdf)
 			return
 		var img := _decode_image_from_buffer(body, ct, url)
@@ -18835,7 +18985,7 @@ func handle_dropped_entries(files: PackedStringArray, override_world_pos: Varian
 					raw_image_jobs.append({"bytes": bytes, "path": local_path, "mime": ""})
 
 	for pdf_p in pdf_paths:
-		import_pdf_file(pdf_p)
+		import_pdf_here(pdf_p)
 
 	if not raw_image_jobs.is_empty():
 		var decoded_results: Array = []
@@ -19972,6 +20122,40 @@ func select_whole_pdf_for_selection() -> void:
 
 
 # ---------------------------------------------------------------- Undo / Redo
+static func _is_same_file(a: String, b: String) -> bool:
+	return NotesManager._get_file_length(a) == NotesManager._get_file_length(b) and FileAccess.get_md5(a) == FileAccess.get_md5(b)
+
+
+## Imports a PDF and goes to its first page. In a note with something in it, the pages come below everything else, where
+## nobody would see them.
+func import_pdf_here(path: String) -> void:
+	var was_empty := draw_order.is_empty()
+	var had := undo_stack.size()
+	import_pdf_file(path)
+	if undo_stack.size() > had:
+		show_new_pages(undo_stack[-1].get("images", []), was_empty)
+
+
+## The whole width of the first row of pages, in the middle of the window
+func show_new_pages(pages: Array, at_once := true) -> void:
+	if pages.is_empty() or view_px.x < 2.0:
+		return
+	var row: Rect2 = pages[0].rect
+	for i in range(1, mini(4, pages.size())):
+		if absf(pages[i].rect.position.y - row.position.y) < 2.0:
+			row = row.merge(pages[i].rect)
+	var fits := clampf((view_px.x - 24.0) / maxf(1.0, row.size.x), 0.05, 1.0)
+	var z := fits if at_once else minf(zoom, fits) if zoom > fits or zoom < fits * 0.4 else zoom
+	var to := Vector2(row.get_center().x - view_px.x * 0.5 / z, row.position.y - minf(90.0, view_px.y * 0.12) / z)
+	if at_once:
+		zoom = z
+		origin = to
+		_refresh()
+		_update_pdf_pages()
+	else:
+		animate_view_to(to, z)
+
+
 func import_pdf_file(pdf_source_path: String) -> void:
 	var global_source := ProjectSettings.globalize_path(pdf_source_path)
 	if not FileAccess.file_exists(global_source):
@@ -19989,7 +20173,17 @@ func import_pdf_file(pdf_source_path: String) -> void:
 	var dest_pdf := assets_dir + "/" + pdf_filename
 	var global_dest_pdf := ProjectSettings.globalize_path(dest_pdf)
 	if global_source.simplify_path() != global_dest_pdf.simplify_path():
-		DirAccess.copy_absolute(global_source, global_dest_pdf)
+		# Another PDF of the same name must not take the place of one that is in the note already.
+		var n := 2
+		while FileAccess.file_exists(global_dest_pdf) and not _is_same_file(global_source, global_dest_pdf):
+			pdf_filename = "%s (%d).pdf" % [dest_pdf.get_file().get_basename(), n]
+			global_dest_pdf = ProjectSettings.globalize_path(assets_dir + "/" + pdf_filename)
+			n += 1
+		dest_pdf = assets_dir + "/" + pdf_filename
+		if not FileAccess.file_exists(global_dest_pdf) and DirAccess.copy_absolute(global_source, global_dest_pdf) != OK:
+			DirAccess.remove_absolute(global_dest_pdf)
+			wants_to_say.emit("Can't copy this PDF into the note")
+			return
 
 	var rel_pdf := _get_note_assets_rel_dir() + "/" + pdf_filename
 
@@ -20151,6 +20345,38 @@ func can_redo() -> bool:
 	return text_editor.can_redo() if _is_editing_text() else not redo_stack.is_empty()
 
 
+# Where things lie in the order of drawing: [[place, thing], ...]. Undo takes them out, and Redo has to put them back
+# exactly there: a picture that was under the ink must not come back on top of it.
+func _places_of(things: Array) -> Array:
+	var left := {}
+	for o in things:
+		left[o] = true
+	var out: Array = []
+	var i := draw_order.size() - 1
+	while i >= 0 and not left.is_empty():
+		if left.erase(draw_order[i]):
+			out.append([i, draw_order[i]])
+		i -= 1
+	out.reverse()
+	return out
+
+
+# These things were just added at the end. True if they had to go somewhere else.
+func _put_at(places: Array) -> bool:
+	var from := draw_order.size() - places.size()
+	if places.is_empty() or from < 0:
+		return false
+	var fits := true
+	for i in places.size():
+		fits = fits and places[i][0] == from + i and draw_order[from + i] == places[i][1]
+	if fits:
+		return false
+	draw_order.resize(from)
+	for p: Array in places:
+		draw_order.insert(mini(p[0], draw_order.size()), p[1])
+	return true
+
+
 func undo() -> void:
 	if _is_editing_text():
 		if text_editor.undo():
@@ -20170,11 +20396,13 @@ func undo() -> void:
 			mask |= 1
 		"add_stroke":
 			var s: Stroke = a["stroke"]
+			a["places"] = _places_of([s])
 			_erase_from_back(strokes, s)
 			_erase_from_back(draw_order, s)
 			mask |= _remove_stroke_from_batches(s)
 		"add_image":
 			var img: NoteImage = a["image"]
+			a["places"] = _places_of([img])
 			_erase_from_back(images, img)
 			_erase_from_back(draw_order, img)
 			_erase_from_back(_ordered_images, img)
@@ -20182,6 +20410,7 @@ func undo() -> void:
 			mask |= 1
 		"add_text":
 			var txt: NoteText = a["text"]
+			a["places"] = _places_of([txt])
 			_erase_from_back(texts, txt)
 			_erase_from_back(draw_order, txt)
 			_remove_text_from_batches(txt)
@@ -20311,6 +20540,7 @@ func undo() -> void:
 			var st_arr: Array = a["strokes"]
 			var im_arr: Array = a["images"]
 			var tx_arr: Array = a.get("texts", [])
+			a["places"] = _places_of(st_arr + im_arr + tx_arr)
 			var rm_set: Dictionary = {}
 			for s in st_arr:
 				rm_set[s] = true
@@ -20493,6 +20723,7 @@ func redo() -> void:
 			strokes.append(s)
 			draw_order.append(s)
 			mask |= _append_stroke_to_batches(s)
+			need_full_rebuild = _put_at(a.get("places", []))
 		"add_image":
 			var img: NoteImage = a["image"]
 			images.append(img)
@@ -20501,6 +20732,7 @@ func redo() -> void:
 				_ordered_images.append(img)
 				_img_lists_stale = true
 			mask |= 1
+			need_full_rebuild = _put_at(a.get("places", []))
 		"add_text":
 			var txt: NoteText = a["text"]
 			texts.append(txt)
@@ -20508,6 +20740,7 @@ func redo() -> void:
 			if not _batches_dirty:
 				_add_entry(txt)
 			mask |= 4
+			need_full_rebuild = _put_at(a.get("places", []))
 		"edit_text":
 			var txt: NoteText = a["text"]
 			txt.color = a["new_color"]
@@ -20642,6 +20875,7 @@ func redo() -> void:
 				if not _batches_dirty:
 					_add_entry(txt)
 				mask |= 4
+			need_full_rebuild = _put_at(a.get("places", []))
 			if not a.has("quiet"):
 				selected_strokes.assign(a["strokes"])
 				selected_images.assign(a["images"])

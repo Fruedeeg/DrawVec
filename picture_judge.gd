@@ -4,7 +4,7 @@ extends RefCounted
 ## How it was made: tools/ml in the handover. The numbers of the net: picture_net.gd
 
 const Net := preload("res://picture_net.gd")
-const VERSION := 1           # counts up when it decides in another way
+const VERSION := 3           # counts up when it decides in another way
 
 const SMALL := 64
 const FULL := 256
@@ -467,7 +467,7 @@ static func plan(img: Image, solid := false, keep := false) -> Dictionary:
 					for y in range(b.position.y, b.end.y):
 						for x in range(b.position.x, b.end.x):
 							marks[y * w + x] = PAGE
-			elif p <= 0.5 and q > 0.8:
+			elif p <= 0.5 and q > 0.8 and not _is_scale(level, w, b, marks):
 				for y in range(b.position.y, b.end.y):
 					for x in range(b.position.x, b.end.x):
 						marks[y * w + x] = PAGE
@@ -491,6 +491,21 @@ static func plan(img: Image, solid := false, keep := false) -> Dictionary:
 		out["w"] = w
 		out["h"] = h
 	return out
+
+
+# Is it the scale of a map: a long bar full of color, with some numbers beside it? The map it belongs to stays, so it has to.
+static func _is_scale(level: PackedByteArray, w: int, at: Rect2i, marks: PackedByteArray) -> bool:
+	var a := at.end
+	var b := at.position
+	var many := 0
+	for y in range(at.position.y, at.end.y):
+		for x in range(at.position.x, at.end.x):
+			if level[y * w + x] == 0 and marks[y * w + x] == PHOTO:
+				many += 1
+				a = Vector2i(mini(a.x, x), mini(a.y, y))
+				b = Vector2i(maxi(b.x, x + 1), maxi(b.y, y + 1))
+	var s := b - a
+	return many > 0 and many * 10 > s.x * s.y * 6 and maxi(s.x, s.y) > mini(s.x, s.y) * 5
 
 
 # Dark photos between charts and words, as in many papers: those with straight edges
@@ -786,6 +801,10 @@ static func _things(cells: PackedByteArray, level: PackedByteArray, w: int, at: 
 		var cells_ := 0
 		var strong := 0
 		var black := 0
+		var white := 0
+		var pure := 0
+		var a := Vector2i(tw, th)
+		var b := Vector2i.ZERO
 		todo.append(start)
 		group[start] = id
 		while not todo.is_empty():
@@ -798,14 +817,25 @@ static func _things(cells: PackedByteArray, level: PackedByteArray, w: int, at: 
 			var l := level[(at.position.y + y) * w + at.position.x + x]
 			strong += 1 if l == 0 else 0
 			black += 1 if l > 1 and l < 70 else 0
+			white += 1 if l >= 140 else 0
+			pure += 1 if l > 0 and l < 24 or l > 236 else 0
+			a = Vector2i(mini(a.x, x), mini(a.y, y))
+			b = Vector2i(maxi(b.x, x + 1), maxi(b.y, y + 1))
 			for dy in range(-1 if y > 0 else 0, 2 if y < th - 1 else 1):
 				for dx in range(-1 if x > 0 else 0, 2 if x < tw - 1 else 1):
 					var k := i + dy * tw + dx
 					if out[k] == 0 and group[k] == 0:
 						group[k] = id
 						todo.append(k)
-		# Small ones without color are letters, however fat. So are larger ones that are black all over.
-		thick.append(1 if most > need and (cells_ * 250 > n and (black * 4 < cells_ * 3 or cells_ * 25 > n) or strong * 2 > cells_) else 0)
+		# Small ones without color are letters, however fat, and the white in an O is no part of the ink. So are larger ones
+		# that are black all over.
+		var is_thing := most > need and (cells_ * 250 > n and (black * 5 < (cells_ - white) * 3 or cells_ * 25 > n) or strong * 2 > cells_)
+		# A shape in nothing but black and white is ink, however large: an icon, a silhouette. A photo of the night is a square.
+		if is_thing and pure * 100 > cells_ * 92 and black * 2 > cells_ and cells_ * 100 < (b.x - a.x) * (b.y - a.y) * 88:
+			is_thing = false
+		# A narrow bar full of color is the scale of a map and stays like the map.
+		var bar := most > 1 and strong * 2 > cells_ and cells_ * 500 > n and cells_ * 10 > (b.x - a.x) * (b.y - a.y) * 6 and maxi(b.x - a.x, b.y - a.y) * 4 > mini(tw, th)
+		thick.append(1 if is_thing or bar else 0)
 	_let_go(out, far, level, w, at)
 	_square(out, group, thick, tw, th)
 	for y in th:

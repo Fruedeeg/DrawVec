@@ -651,7 +651,7 @@ func _nucleus(t: String, ends: Array) -> Variant:
 			return {"t": "space", "w": 1.0} if t in ["\\\\", "\\newline"] else null
 		"$", "#", "\"":
 			return _sign("\\$") if t == "$" else null
-	if t.length() == 1 or t.length() == 2 and t.unicode_at(0) > 0xd7ff:
+	if t != "\\" and (t.length() == 1 or t.length() == 2 and t.unicode_at(0) > 0xd7ff):      # not a \ whose name is still being typed
 		# Letters like ä have no place in formulas, but people write them.
 		return {"t": "text", "s": t, "f": F.MAIN}
 	_bad = true

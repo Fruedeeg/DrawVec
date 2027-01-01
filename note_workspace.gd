@@ -23,9 +23,12 @@ func _get_webdav_script():
 	return _webdav_script
 
 
+const InkSheet := preload("res://ink_sheet.gd")
+const PdfText := preload("res://pdf_text.gd")
 const FineToggle := preload("res://fine_toggle.gd")
 const FineSlider := preload("res://fine_slider.gd")
 const Tuning := preload("res://tuning.gd")
+const Jobs := preload("res://jobs.gd")
 const WEBDAV_PATH := "res://webdav_sync.gd"
 
 
@@ -2576,10 +2579,10 @@ func _handle_ios_files_picked(tag: String, raw_paths: Variant) -> void:
 		elif tag == "insert_image":
 			image_paths.append(p)
 		elif tag == "insert_pdf":
-			c.import_pdf_file(p)
+			c.import_pdf_here(p)
 		else:
 			if ext == "pdf":
-				c.import_pdf_file(p)
+				c.import_pdf_here(p)
 			elif ext in ["png", "jpg", "jpeg", "webp", "bmp", "gif"]:
 				image_paths.append(p)
 	if not image_paths.is_empty():
@@ -2670,11 +2673,14 @@ func _exit_tree() -> void:
 	load("res://pdf_parts.gd").tidy(true)
 	PDFImporter.clear_static_caches()
 	load("res://pdf_dark.gd").tidy(true)
+	Jobs.finish()
+	load("res://let_go.gd").all()
 	for sec_entry in _dropdown_sections:
 		var margin: MarginContainer = sec_entry["margin"]
 		if is_instance_valid(margin) and margin.get_parent() == null:
 			margin.free()
 	_dropdown_sections.clear()
+	load("res://let_go.gd").waiting_nodes()
 
 
 const ACTIVE_SLEEP_USEC := 1000
@@ -2718,7 +2724,7 @@ func _quiet_moment() -> void:
 		await get_tree().create_timer(0.12).timeout
 		var c := get_active_canvas()
 		if Time.get_ticks_msec() - _last_activity_msec > 500 and not _any_popup_visible() and not _toolbar_edit_mode and not _is_app_paused \
-				and (c == null or (c.live == null and not c.panning and c.active_touches.is_empty())):
+				and c != null and c.live == null and not c.panning and c.active_touches.is_empty():
 			return
 
 
@@ -2832,8 +2838,46 @@ func _show_tip() -> void:
 	_tip.global_position = at.clamp(Vector2(6, 6), (room - _tip.size - Vector2(6, 6)).max(Vector2(6, 6)))
 
 
+# Skies and the like go on while somebody is at work, and come to rest a little after the last touch: a window that is
+# drawn again and again for nobody costs a tablet hours of battery.
+const SKY_RESTS := 20000
+const SKY_STEP := 1.0 / 24.0
+var _sky_timer: Timer
+var _sky_moves := false
+
+
+func _wake_sky() -> void:
+	if _sky_timer == null:
+		if not is_inside_tree():
+			return
+		_sky_timer = Timer.new()
+		_sky_timer.wait_time = SKY_STEP
+		_sky_timer.timeout.connect(_move_sky)
+		add_child(_sky_timer)
+	if _sky_timer.is_stopped():
+		_sky_timer.start()
+
+
+func _move_sky() -> void:
+	var fx := _page_fx.material as ShaderMaterial if _page_fx != null and _page_fx.visible else null
+	if fx != null and not fx.get_meta("moves", false):
+		fx = null
+	var left := SKY_RESTS - (Time.get_ticks_msec() - _last_activity_msec)
+	if left <= 0 or _is_app_paused or _is_app_unfocused or not (_sky_moves or fx != null) or notes_manager != null and notes_manager.visible:
+		_sky_timer.stop()
+		return
+	Stage.sky_now += SKY_STEP * minf(1.0, left / 3000.0)       # it slows down before it stops
+	if _sky_moves:
+		for m: ShaderMaterial in [_sky.material, _page_edge.material]:
+			if m != null:
+				m.set_shader_parameter("now", Stage.sky_now)
+	if fx != null:
+		fx.set_shader_parameter("now", Stage.sky_now)
+
+
 func _note_user_activity() -> void:
 	_last_activity_msec = Time.get_ticks_msec()
+	_wake_sky()
 	_touched_msec = _last_activity_msec
 	if not _is_app_unfocused and not _is_app_paused and not _is_power_idle and not _power_needs_restore:
 		return
@@ -2884,17 +2928,21 @@ func _apply_vsync_setting() -> void:
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if vs else DisplayServer.VSYNC_DISABLED)
 
 
+const SAVE_ANYWAY := 45000
+
 # Autosave once the pen has rested for a moment. Slow writes (big note, slow storage)
 # space themselves out so saving never takes more than a few percent of the time.
 func _autosave_tick() -> void:
 	if not bool(workspace_settings.get("autosave_enabled", true)) or notes_manager == null:
 		return
 	var now := Time.get_ticks_msec()
-	if now - _last_activity_msec < Tuning.save_rest * 1000.0 or _is_app_paused:
+	if _is_app_paused:
 		return
+	var rests := now - _last_activity_msec >= Tuning.save_rest * 1000.0
 	var gap := maxi(int(Tuning.save_gap * 1000.0), mini(notes_manager.last_note_write_msec * 25, 180000))
 	for c in canvases:
-		if is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= gap:
+		# Who writes on and on without ever pausing that long is saved between two strokes.
+		if is_instance_valid(c) and c.visible and now - c._last_autosave_msec >= (gap if rests else maxi(gap, SAVE_ANYWAY)):
 			c.autosave()
 
 
@@ -2963,6 +3011,17 @@ func _update_power_state() -> void:
 		_apply_active_fps_and_sleep()
 
 
+func _spare_memory(tight: bool) -> void:
+	for c in canvases:
+		if is_instance_valid(c):
+			c.spare_memory(tight)
+	if notes_manager != null and not notes_manager.visible:
+		notes_manager.drop_hidden_previews()
+	if tight:
+		InkSheet.clear_cache()
+		PdfText.forget()
+
+
 func _notification(what: int) -> void:
 	var is_ios := (OS.get_name() == "iOS")
 	if what == NOTIFICATION_WM_CLOSE_REQUEST or what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
@@ -2971,11 +3030,19 @@ func _notification(what: int) -> void:
 		if what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 			# Still running, just not focused: no need to freeze the app while saving.
 			for c in canvases:
-				if is_instance_valid(c) and not c._is_disposed and c.is_inside_tree() and c._is_content_dirty():
+				if not is_instance_valid(c) or c._is_disposed or not c.is_inside_tree():
+					continue
+				if c._is_editing_text():
+					c.autosave()   # leaves the text open, for instance to copy something from another app
+				elif c._is_content_dirty():
 					c.save_notes(true)
 					writes_running = true
 			_save_workspace(false)
 		else:
+			for c in canvases:
+				if is_instance_valid(c) and not c._is_disposed:
+					c.cancel_all_active_inputs()   # first, so that a stroke just being drawn is saved too
+					c.leave_typing()
 			_save_workspace(true)
 			if notes_manager != null:
 				notes_manager.wait_pending_writes()
@@ -2988,6 +3055,7 @@ func _notification(what: int) -> void:
 				if is_instance_valid(c):
 					c.cancel_all_active_inputs()
 					c.set_background_throttled(true)
+			_spare_memory(false)   # the system closes large apps in the background first
 			if webdav_sync != null and webdav_sync.is_enabled():
 				IOSBridge.begin_background_task()
 				webdav_sync.start_sync(false)
@@ -2999,6 +3067,8 @@ func _notification(what: int) -> void:
 			if webdav_sync != null and webdav_sync.is_enabled() and not writes_running:
 				IOSBridge.begin_background_task()
 				webdav_sync.start_sync(false)
+	elif what == NOTIFICATION_OS_MEMORY_WARNING:
+		_spare_memory(true)
 	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
 		IOSBridge.on_app_resumed()
 		if what == NOTIFICATION_APPLICATION_RESUMED:
@@ -3013,6 +3083,7 @@ func _notification(what: int) -> void:
 					c.set_background_throttled(false)
 					if what == NOTIFICATION_APPLICATION_RESUMED:
 						c.recover_pdf_rendering_after_resume()
+						c.take_up_typing()
 		_apply_active_fps_and_sleep()
 		_note_user_activity()
 		_update_power_state()
@@ -9631,6 +9702,7 @@ func _resize_settings_to(by: Vector2, right: bool) -> void:
 	var to := (from.size + Vector2(by.x if right else -by.x, by.y)).clamp(least, max_sz)
 	_settings_win_size = to
 	var narrow := to.x < 560.0
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if narrow else ScrollContainer.SCROLL_MODE_DISABLED
 	if narrow != _settings_narrow:
 		_settings_narrow = narrow
 		_show_settings_pane(false)
@@ -11566,6 +11638,8 @@ func _clamp_settings_popup_size() -> void:
 		_settings_narrow = narrow
 		_show_settings_pane(false)
 		_style_settings_list()
+	# A row that is too wide for a small window must not push the close button out of it.
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if narrow else ScrollContainer.SCROLL_MODE_DISABLED
 	if _settings_side_frame != null:
 		_settings_side_frame.custom_minimum_size.x = 0.0 if narrow else 196.0
 	_settings_list_scroll.custom_minimum_size = Vector2.ZERO
@@ -12022,6 +12096,8 @@ func _layout_stage() -> void:
 	var sky := str(pal.get("sky", ""))
 	var sky_anim := Motion.enabled and bool(workspace_settings.get("theme_alive", true))
 	_sky.visible = sky != ""
+	_sky_moves = sky != "" and sky_anim
+	_wake_sky()
 	if sky != "":
 		_sky.material = Stage.sky_material(sky, bool(pal.get("is_light", false)), size, Vector2.ZERO, sky_anim)
 		_page_edge.material = Stage.sky_material(sky, bool(pal.get("is_light", false)), size, canvas_area.global_position - global_position, sky_anim)
@@ -14773,6 +14849,7 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	c.brush_shape_requested.connect(_use_selection_as_brush)
 	c.shortcut_action.connect(func(id: String): _on_shortcut_action(id, c))
 	c.layer_blocked.connect(func(msg: String): if _assist != null: _assist.notify_user(msg))
+	c.wants_to_say.connect(func(msg: String): if _assist != null: _assist.notify_user(msg, "", Callable(), false, 4.5))
 	c.color_picked.connect(func(col: Color): _on_color_picked(col, c))
 	c.insert_requested.connect(_on_insert_requested)
 	_give_page_menu(c)
@@ -15010,8 +15087,8 @@ func _commit_inline_rename(new_text: String) -> void:
 	var clean := notes_manager.sanitize_name(new_text) if notes_manager != null else new_text.strip_edges()
 	if clean != "" and clean != c.current_note:
 		var dup_tab := _find_open_tab(c.current_notebook, clean)
-		if dup_tab == -1:
-			c.rename_current_note(clean)
+		if dup_tab != -1 or not c.rename_current_note(clean):
+			_assist.notify_user("There is already a note with this name here")
 	_rebuild_tabs_ui()
 	_sync_toolbar()
 	call_deferred("_update_canvas_top_bar_offsets")
@@ -15960,14 +16037,14 @@ func _on_pdf_note_imported(nb: String, title: String, pdf_path: String) -> void:
 		c.origin = res.get("start", Vector2.ZERO) - Vector2(40.0, 40.0)
 	else:
 		c.import_pdf_file(pdf_path)
-		c.origin = Vector2.ZERO
-		c.zoom = 0.8
 	busy.finish()
 	c._refresh()
 	c.save_notes(true)
 	if notes_manager != null:
 		notes_manager.mark_note_opened(nb, final_title)
 	_activate_tab(idx)
+	if not is_np:
+		c.show_new_pages.call_deferred(c.images)
 
 
 func _on_note_renamed_in_manager(nb: String, old_title: String, new_title: String) -> void:
@@ -15980,8 +16057,9 @@ func _on_note_renamed_in_manager(nb: String, old_title: String, new_title: Strin
 
 func _on_note_deleted_in_manager(nb: String, title: String) -> void:
 	var idx := _find_open_tab(nb, title)
-	if idx != -1:
+	while idx != -1:
 		_close_tab(idx, false)
+		idx = _find_open_tab(nb, title)
 
 
 func _on_note_moved_in_manager(old_nb: String, old_title: String, new_nb: String, new_title: String) -> void:
@@ -16152,7 +16230,7 @@ func _on_insert_pdf_into_active_note_pressed() -> void:
 		active_note_pdf_dialog.file_selected.connect(func(path: String):
 			var c := get_active_canvas()
 			if c != null:
-				c.import_pdf_file(path)
+				c.import_pdf_here(path)
 		)
 		add_child(active_note_pdf_dialog)
 
@@ -16182,7 +16260,7 @@ func _open_insert_file_dialog() -> void:
 				if ext == "np":
 					_import_np_as_new_note(path)
 				elif c != null and ext == "pdf":
-					c.import_pdf_file(path)
+					c.import_pdf_here(path)
 				elif c != null and ext in ["png", "jpg", "jpeg", "webp"]:
 					image_paths.append(path)
 			if c != null and not image_paths.is_empty():
@@ -16474,12 +16552,29 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 				if folder == ".":
 					folder = ""
 				var title := rel.get_file().trim_suffix(".json")
+				if " (Conflict " in title and title.ends_with(")"):
+					_own_pictures(folder, title, title.left(title.rfind(" (Conflict ")))
 				notes_manager.mark_preview_stale(folder, title)
 				for c in canvases:
 					if c != null and c.current_notebook == folder and c.current_note == title:
-						if not c._is_content_dirty() and c.live == null and not c._is_editing_text():
+						var sum := str((res.get("downloaded_sums", {}) as Dictionary).get(rel, ""))
+						var busy := c._is_content_dirty() or c.live != null or c._is_editing_text() or c._autosave_running
+						if not busy:
+							notes_manager.wait_pending_writes(notes_manager.get_note_path(folder, title))
+						if c._deferred_disk_load:
+							pass                  # not read yet, it will find the new one
+						elif busy or sum != "" and FileAccess.get_md5(notes_manager.get_note_path(folder, title)) != sum:
+							_keep_both(folder, title, sum)
+						else:
 							c.load_notes()
 							c._refresh()
+			for c in canvases:
+				# A picture that was missing may have come along now
+				if c != null and not c._deferred_disk_load and c.found_lost() and c.live == null and not c._is_editing_text():
+					if c._is_content_dirty():
+						c.save_notes()
+					c.load_notes()
+					c._refresh()
 			if notes_manager.visible:
 				notes_manager.refresh_dialog(true)
 			_sync_suppress_local_event = false
@@ -16488,7 +16583,43 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 	_update_sync_browser_btn(false)
 
 
+# A note that came into being beside another one shows the pictures of that one. It gets its own, or it would lose them as
+# soon as the other is renamed or deleted.
+func _own_pictures(folder: String, title: String, from: String) -> void:
+	var there := notes_manager.get_note_assets_dir(folder, from)
+	var here := notes_manager.get_note_assets_dir(folder, title)
+	if not DirAccess.dir_exists_absolute(there) or DirAccess.dir_exists_absolute(here):
+		return
+	notes_manager._copy_dir_recursive(there, here)
+	notes_manager._rewrite_note_json_metadata(notes_manager.get_note_path(folder, title), folder, from, title)
+	notes_manager._invalidate_note_cache(notes_manager.get_note_path(folder, title))
+
+
+# The open note has changes of its own and will be saved over what just came from another device: that stays as a note
+# beside it. sum: the md5 of what came
+func _keep_both(folder: String, title: String, sum: String) -> void:
+	var path := notes_manager.get_note_path(folder, title)
+	var data := PackedByteArray()
+	if FileAccess.get_md5(path) == sum or sum == "":
+		data = FileAccess.get_file_as_bytes(path)
+	else:
+		for v: Dictionary in NotesManager.Versions.of(path):
+			if str(v["file"]).get_file().contains("_" + sum.left(8)):
+				data = NotesManager.Versions.read(v["file"])
+				break
+	if data.is_empty():
+		return
+	var other: String = webdav_sync._build_conflict_rel_path(title + ".json", "Other Device").trim_suffix(".json")
+	if not NotesManager.atomic_write_bytes(notes_manager.get_note_path(folder, other), data):
+		return
+	_own_pictures(folder, other, title)
+	notes_manager.ensure_note_created(folder, other)
+	_assist.notify_user("This note was changed on another device too. That version is beside it in the same folder.", "", Callable(), false, 7.0)
+	_sync_debounce_timer.start(3.0)
+
+
 var _ws_save_mutex := Mutex.new()
+var _ws_save_no: Array[int] = [0]       # counts the saves, shared with the ones still on their way
 
 
 func _save_workspace(save_all_notes: bool = false) -> void:
@@ -16526,16 +16657,20 @@ func _save_workspace(save_all_notes: bool = false) -> void:
 		}
 	}
 	var json_str := JSON.stringify(data)
+	_ws_save_no[0] += 1
+	var no: int = _ws_save_no[0]
 	if save_all_notes:
 		_ws_save_mutex.lock()
 		NotesManager.atomic_write_text(WORKSPACE_SAVE_PATH, json_str)
 		_ws_save_mutex.unlock()
 	else:
 		var mtx := _ws_save_mutex
+		var newest := _ws_save_no
 		var p := WORKSPACE_SAVE_PATH
-		WorkerThreadPool.add_task(func():
+		Jobs.run(func():
 			mtx.lock()
-			NotesManager.atomic_write_text(p, json_str)
+			if newest[0] == no:           # otherwise something newer was or will be written
+				NotesManager.atomic_write_text(p, json_str)
 			mtx.unlock()
 		)
 
@@ -16565,16 +16700,13 @@ func _start_as_wished() -> void:
 
 
 func _load_workspace() -> void:
-	if not FileAccess.file_exists(WORKSPACE_SAVE_PATH):
+	var parsed := NotesManager.read_kept(WORKSPACE_SAVE_PATH)
+	if parsed.is_empty():
 		if canvases.is_empty():
 			_create_canvas_tab(default_notebook, "Quick Note 1", false, false, false)
 			_create_canvas_tab(default_notebook, "Quick Note 2", false, false, false)
 			active_tab_idx = 0
 		_update_view_mode_layout()
-		return
-
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(WORKSPACE_SAVE_PATH))
-	if typeof(parsed) != TYPE_DICTIONARY:
 		return
 
 	if parsed.has("palette") and typeof(parsed["palette"]) == TYPE_ARRAY:

@@ -23,6 +23,7 @@ const NO_ICON := ["grabber", "grabber_highlight", "grabber_disabled", "tick"]
 
 static var pal: Dictionary = {}          # the theme, for sliders that aren't given colors
 static var _all: Array = []              # weak references to every slider there is
+static var _tidy_at := 200
 static var _nothing: ImageTexture
 
 var coarse := 0.0                        # steps while dragging normally, 0: like step
@@ -65,6 +66,9 @@ var _back_btn: Button                    # the arrow behind a line with a knob
 func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
 	scrollable = false
+	if _all.size() >= _tidy_at:           # windows are built anew all the time
+		_all = _all.filter(func(w: WeakRef) -> bool: return w.get_ref() != null)
+		_tidy_at = maxi(200, _all.size() * 2)
 	_all.append(weakref(self))
 	add_to_group("fine_sliders")
 	mouse_entered.connect(func():

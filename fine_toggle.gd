@@ -14,6 +14,7 @@ enum Side { RIGHT, LEFT, AFTER }
 
 static var pal: Dictionary = {}
 static var _all: Array = []
+static var _tidy_at := 200
 static var _boxes := {}
 static var _nothing: ImageTexture
 
@@ -26,6 +27,9 @@ var _named := false
 
 func _init() -> void:
 	focus_mode = Control.FOCUS_NONE
+	if _all.size() >= _tidy_at:           # windows are built anew all the time
+		_all = _all.filter(func(w: WeakRef) -> bool: return w.get_ref() != null)
+		_tidy_at = maxi(200, _all.size() * 2)
 	_all.append(weakref(self))
 	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	if _nothing == null:

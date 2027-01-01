@@ -104,6 +104,13 @@ func start(on: Viewport) -> void:
 	set_process(true)
 
 
+## Before the app closes
+static func finish() -> void:
+	for t in _loose:
+		WorkerThreadPool.wait_for_group_task_completion(t)
+	_loose.clear()
+
+
 func _find_scroll() -> void:
 	var n: Node = get_parent()
 	while n != null:

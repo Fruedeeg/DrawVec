@@ -1,0 +1,44 @@
+extends RefCounted
+## Lets go of pictures, shaders and meshes that scripts keep for good. When the app quits this has to
+## happen before the renderer is gone, otherwise freeing them crashes it.
+
+const WHAT := {
+	"brush_textures": ["_arrays"],
+	"fine_slider": ["_nothing"],
+	"fine_toggle": ["_nothing", "_boxes"],
+	"ink_sample": ["_mat"],
+	"ink_sheet": ["_cache"],
+	"num_pad": ["host"],
+	"paint": ["_image", "_book", "_marks", "_thick", "_skin", "_tips", "_over", "_over_turned",
+		"_stored", "_stored_turned", "_stored_clear", "_stored_plain", "_cover", "_cover_plain"],
+	"paper_grain": ["_mat", "_tex", "_tex2"],
+	"theme_stage": ["_sky", "_fonts", "_made"],
+	"more_themes": ["_made"],
+	"pen_looks": ["_tex"],
+	"ui_themes": ["_made"],
+	"tool_presets_panel": ["_geo"],
+	"tool_settings_panel": ["_plain"],
+}
+
+
+static func all() -> void:
+	load("res://settings_pages.gd").finish()
+	load("res://ink_sheet.gd").finish()
+	for file: String in WHAT:
+		var script: Script = load("res://%s.gd" % file)       # all of them are loaded since the start
+		for key: String in WHAT[file]:
+			var was: Variant = script.get(key)
+			if was is Dictionary:
+				(was as Dictionary).clear()
+			else:
+				script.set(key, null)
+
+
+## Buttons and rows that wait outside the tree for their next use
+static func waiting_nodes() -> void:
+	for id in Node.get_orphan_node_ids():
+		if not is_instance_id_valid(id):
+			continue                      # went away with its parent just now
+		var n := instance_from_id(id) as Node
+		if n != null and n.get_parent() == null and not n.is_inside_tree() and not n.is_queued_for_deletion():
+			n.free()

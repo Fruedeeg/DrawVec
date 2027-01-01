@@ -2,6 +2,7 @@ extends RefCounted
 ## Links in PDFs: where they are and where they lead. Read from the file itself, so it works everywhere.
 
 const Tuning := preload("res://tuning.gd")
+const Jobs := preload("res://jobs.gd")
 
 static var _lock := Mutex.new()
 static var _files := {}                  # path: what is needed to find the links of a page
@@ -39,7 +40,7 @@ static func soon(path: String, page: int, then: Callable) -> Variant:
 		_lock.unlock()
 	if got == null and not _asked.has(key):
 		_asked[key] = true
-		WorkerThreadPool.add_task(func():
+		Jobs.run(func():
 			of(path, page)
 			(func():
 				_asked.erase(key)

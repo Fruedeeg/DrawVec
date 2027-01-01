@@ -17,7 +17,7 @@ uniform vec2 one = vec2(0.001);
 uniform float much = 1.0;
 uniform float flip = 0.0;
 uniform float inv = 0.0;
-uniform float anim = 1.0;
+uniform float now = 0.0;
 uniform vec3 c0; uniform vec3 c1; uniform vec3 c2; uniform vec3 c3;
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -79,7 +79,7 @@ const BODY := {
 	"woodblock": """float f = noise(vec2(p.x * 0.04, p.y * 0.5 + noise(p * 0.02) * 1.6)); float fib = smoothstep(0.90, 0.97, noise(vec2(p.x * 0.05 + p.y * 0.02, p.y * 0.30)));
 	o = c * mix(vec3(1.0), c1, 1.0 - 0.7 * flip); o *= 1.0 - 0.014 * f; o -= fib * 0.018; o -= (hash(floor(p * 1.3)) - 0.5) * 0.010;""",
 	"xerox": """float g = hash(floor(p * 1.1)); o = c * mix(vec3(1.0), c1, (1.0 - flip) * 0.6); float ink = 1.0 - smoothstep(0.16, 0.84, lum(c)); o = mix(o, c1, step(0.95, g) * mix(ink, 1.0 - ink, flip) * 0.22); o -= (g - 0.5) * 0.016;""",
-	"rain_glass": """float t = TIME * anim * 0.12; float e = edge(u, area); float vig = 1.0 - smoothstep(0.0, 110.0, e);
+	"rain_glass": """float t = now * 0.12; float e = edge(u, area); float vig = 1.0 - smoothstep(0.0, 110.0, e);
 	vec2 drop = vec2(p.x * 0.04, p.y * 0.024 - t * 3.0); vec2 di = floor(drop); vec2 df = fract(drop);
 	float pick = step(0.86, hash(di)); float dy = fract(hash(di + 3.0) + t * (0.6 + hash(di + 7.0)));
 	vec2 q = df - vec2(0.5, dy); float bead = pick * smoothstep(0.13, 0.04, length(q * vec2(1.4, 1.0)));
@@ -145,7 +145,8 @@ static func set_up(rect: ColorRect, kind: String, light: bool, dark: bool, much:
 		# Color 0 is the paper here for the phosphor, the ink for the blueprint.
 		m.set_shader_parameter("flip", (0.0 if dark else 1.0) if kind == "phosphor" else (1.0 if dark else 0.0))
 	m.set_shader_parameter("inv", 1.0 if kind == "lcd" and not light and not dark else 0.0)
-	m.set_shader_parameter("anim", 1.0 if animate else 0.0)
+	m.set_shader_parameter("now", load("res://theme_stage.gd").sky_now if animate else 0.0)
+	m.set_meta("moves", animate and str(BODY[kind]).contains("now"))
 	m.set_shader_parameter("much", clampf(much, 0.0, 1.0))
 	rect.visible = true
 	fit(rect)

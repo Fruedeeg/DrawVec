@@ -517,8 +517,8 @@ func _load_meta() -> void:
 	var p := _meta_path()
 	if not FileAccess.file_exists(p):
 		return
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(p))
-	if typeof(parsed) != TYPE_DICTIONARY:
+	var parsed := read_kept(p)
+	if parsed.is_empty():
 		return
 	var sm := str(parsed.get("sort_mode", SORT_CREATED))
 	_meta["sort_mode"] = sm if sm in SORT_MODES else SORT_CREATED
@@ -537,33 +537,43 @@ func _load_meta() -> void:
 
 var _meta_write_mutex := Mutex.new()
 var _meta_write_tasks: Array[int] = []
+var _meta_write_no: Array[int] = [0]     # counts the writes, shared with the ones still on their way
 
 
 func _save_meta(sync_now: bool = false) -> void:
 	ensure_notebooks_structure()
 	var mpath := _meta_path()
 	var mjson := JSON.stringify(_meta)
+	_meta_write_no[0] += 1
 	if sync_now:
 		_meta_write_mutex.lock()
 		NotesManager.atomic_write_text(mpath, mjson)
 		_meta_write_mutex.unlock()
 		return
+	var no: int = _meta_write_no[0]
+	var newest := _meta_write_no
 	var mtx := _meta_write_mutex
-	var tid := WorkerThreadPool.add_task(func():
+	# Finished ones have to be collected, or they stay in memory and bring the app down when it quits.
+	for i in range(_meta_write_tasks.size() - 1, -1, -1):
+		if WorkerThreadPool.is_task_completed(_meta_write_tasks[i]):
+			WorkerThreadPool.wait_for_task_completion(_meta_write_tasks[i])
+			_meta_write_tasks.remove_at(i)
+	_meta_write_tasks.append(WorkerThreadPool.add_task(func():
 		mtx.lock()
-		NotesManager.atomic_write_text(mpath, mjson)
+		if newest[0] == no:               # otherwise something newer was or will be written
+			NotesManager.atomic_write_text(mpath, mjson)
 		mtx.unlock()
-	)
-	_meta_write_tasks.append(tid)
-	if _meta_write_tasks.size() > 16:
-		var kept: Array[int] = []
-		for t in _meta_write_tasks:
-			if not WorkerThreadPool.is_task_completed(t):
-				kept.append(t)
-		_meta_write_tasks = kept
+	))
+
+
+func _wait_meta_writes() -> void:
+	for tid in _meta_write_tasks:
+		WorkerThreadPool.wait_for_task_completion(tid)
+	_meta_write_tasks.clear()
 
 
 func reload_meta_from_disk() -> void:
+	_wait_meta_writes()
 	_meta_loaded = false
 	_load_meta()
 
@@ -1053,6 +1063,133 @@ func backup_all_notes_to_zip(dest_zip_path: String) -> Dictionary:
 	return {"ok": true, "files": packed_count, "bytes": zip_size, "path": dest_zip_path, "error": ""}
 
 
+## What a text holds, without the engine complaining when it is damaged. Null then.
+static func read_json(data: PackedByteArray) -> Variant:
+	var j := JSON.new()
+	return j.data if not data.is_empty() and j.parse(data.get_string_from_utf8()) == OK else null
+
+
+## A file with settings. The last state that could be read is kept, and comes back should the file ever be damaged.
+static func read_kept(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var kept := "user://.note_backups/%s.kept.json" % ProjectSettings.globalize_path(path).md5_text()
+	var d: Variant = read_json(FileAccess.get_file_as_bytes(path))
+	if d is Dictionary:
+		if not FileAccess.file_exists(kept) or FileAccess.get_md5(kept) != FileAccess.get_md5(path):
+			atomic_write_bytes(kept, FileAccess.get_file_as_bytes(path))
+		return d
+	set_aside(path)
+	d = read_json(FileAccess.get_file_as_bytes(kept)) if FileAccess.file_exists(kept) else null
+	push_warning("Damaged: %s. %s" % [path, "Its last good state is used." if d is Dictionary else "There is no earlier state."])
+	return d if d is Dictionary else {}
+
+
+static func is_note(d: Variant) -> bool:
+	return d is Dictionary and (d.get("items") is Array or not (d as Dictionary).has("items") and (d as Dictionary).has("title"))
+
+
+## Settings of a note that are not what they should be go, so that the usual ones apply.
+static func fit_header(note: Dictionary) -> void:
+	_fit(note, _json_header_plain({}))
+	if note.has("pdf_look"):
+		_fit(note["pdf_look"], {"top": 0.0, "color": "", "pattern": 0, "lines": "", "spacing": 0.0, "thick": 0.0, "room": true, "laid": []})
+		var laid: Array = note["pdf_look"].get("laid", [])
+		if laid.any(func(v: Variant) -> bool: return not v is float):
+			note["pdf_look"].erase("laid")
+	if note.has("layers"):
+		note["layers"] = (note["layers"] as Array).filter(func(l: Variant) -> bool: return l is Dictionary and l.get("id") is String)
+		for l: Dictionary in note["layers"]:
+			_fit(l, {"name": "", "visible": true, "locked": false, "opacity": 1.0, "blend_mode": 0, "clip_below": false})
+
+
+static func _fit(note: Dictionary, usual: Dictionary) -> void:
+	for k: String in usual:
+		if not note.has(k):
+			continue
+		var v: Variant = note[k]
+		var u: Variant = usual[k]
+		var fits := typeof(v) == typeof(u) or v is float and u is int or v is int and u is float
+		if fits and k.ends_with("_color"):
+			fits = Color.html_is_valid(v)
+		if not fits:
+			note.erase(k)
+
+
+## Items that lack what every item has. Returns how many there were.
+static func drop_broken_items(note: Dictionary) -> int:
+	var all: Array = note.get("items", [])
+	var good := all.filter(func(it: Variant) -> bool:
+		if not (it is Dictionary and it.get("d") is Dictionary):
+			return false
+		var d: Dictionary = it["d"]
+		for k: String in d.keys():
+			if d[k] == null:
+				d.erase(k)                # an invalid number: the usual value takes its place
+		match it.get("t"):
+			"s":
+				return d.get("pts") is Array and d.get("color") is String and Color.html_is_valid(d["color"])
+			"i":
+				for k: String in ["x", "y", "w", "h"]:
+					if not (d.get(k) is float):
+						return false
+				return d.get("rel_path", "") is String
+			"t":
+				return true
+		return false
+	)
+	if good.size() < all.size():
+		note["items"] = good
+	return all.size() - good.size()
+
+
+## Keeps a copy of a file that can't be read, in case somebody wants to have a look at it.
+static func set_aside(note_path: String) -> void:
+	var dir := "user://.damaged"
+	DirAccess.make_dir_recursive_absolute(dir)
+	DirAccess.copy_absolute(note_path, "%s/%s_%d.json" % [dir, note_path.get_file().get_basename().left(60), int(Time.get_unix_time_from_system())])
+
+
+## The newest state of a damaged note that can still be read, also written back to its file:
+## {"note", "when"}. Empty if there is none.
+static func rescue(note_path: String) -> Dictionary:
+	set_aside(note_path)
+	var tries: Array = []
+	var bak := get_note_backup_path(note_path)
+	if FileAccess.file_exists(bak):
+		tries.append({"file": bak, "time": int(FileAccess.get_modified_time(bak))})
+	for v: Dictionary in Versions.of(note_path):
+		tries.append(v)
+	tries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["time"] > b["time"])
+	for t: Dictionary in tries:
+		var file: String = t["file"]
+		var data := FileAccess.get_file_as_bytes(file) if file == bak else Versions.fitting(file, note_path)
+		var note: Variant = read_json(data)
+		if is_note(note):
+			push_warning("Recovered note '%s' from %s" % [note_path, file])
+			atomic_write_bytes(note_path, data)
+			var ago := maxi(0, int(Time.get_unix_time_from_system()) - int(t["time"]))
+			return {"note": note, "when": "a moment ago" if ago < 90 else ("%d minutes ago" % (ago / 60) if ago < 5400 else ("%d hours ago" % (ago / 3600) if ago < 129600 else "%d days ago" % roundi(ago / 86400.0)))}
+	return {}
+
+
+## Whether there is anything on the page a file holds. Notes are written with their items at the end,
+## so for an empty one a look at the last bytes is enough. True if in doubt.
+static func has_items(note_path: String) -> bool:
+	var f := FileAccess.open(note_path, FileAccess.READ)
+	if f == null:
+		return false
+	var n := f.get_length()
+	if n == 0:
+		return false
+	f.seek(maxi(0, n - 32))
+	if f.get_buffer(32).get_string_from_ascii().strip_edges().ends_with("\"items\":[]}"):
+		return false
+	f.seek(0)
+	var d: Variant = JSON.parse_string(f.get_as_text())
+	return not (d is Dictionary and d.get("items", []) is Array and (d.get("items", []) as Array).is_empty())
+
+
 static func get_note_backup_path(note_path: String) -> String:
 	var gp := ProjectSettings.globalize_path(note_path)
 	return "user://.note_backups/%s.bak.json" % gp.md5_text()
@@ -1366,18 +1503,18 @@ func _rewrite_note_json_metadata(json_path: String, new_folder: String, old_titl
 					var rp := str(idict.get("rel_path", ""))
 					if rp.begins_with(old_assets_rel + "/"):
 						idict["rel_path"] = new_assets_rel + "/" + rp.substr(old_assets_rel.length() + 1)
-					var doc_id := str(idict.get("pdf_doc_id", ""))
+					var doc_id := str(idict.get("pdf_doc", ""))
 					if doc_id.begins_with(old_assets_rel + "/"):
-						idict["pdf_doc_id"] = new_assets_rel + "/" + doc_id.substr(old_assets_rel.length() + 1)
+						idict["pdf_doc"] = new_assets_rel + "/" + doc_id.substr(old_assets_rel.length() + 1)
 		if d.has("images") and typeof(d["images"]) == TYPE_ARRAY:
 			for idict in d["images"]:
 				if typeof(idict) == TYPE_DICTIONARY:
 					var rp := str(idict.get("rel_path", ""))
 					if rp.begins_with(old_assets_rel + "/"):
 						idict["rel_path"] = new_assets_rel + "/" + rp.substr(old_assets_rel.length() + 1)
-					var doc_id := str(idict.get("pdf_doc_id", ""))
+					var doc_id := str(idict.get("pdf_doc", ""))
 					if doc_id.begins_with(old_assets_rel + "/"):
-						idict["pdf_doc_id"] = new_assets_rel + "/" + doc_id.substr(old_assets_rel.length() + 1)
+						idict["pdf_doc"] = new_assets_rel + "/" + doc_id.substr(old_assets_rel.length() + 1)
 
 	NotesManager.atomic_write_text(json_path, JSON.stringify(d), NotesManager.get_note_backup_path(json_path))
 
@@ -2509,9 +2646,7 @@ func schedule_note_cache_write(note_path: String, snap: Dictionary) -> void:
 
 func wait_pending_writes(path_prefix: String = "") -> void:
 	if path_prefix.is_empty():
-		for mtid in _meta_write_tasks:
-			WorkerThreadPool.wait_for_task_completion(mtid)
-		_meta_write_tasks.clear()
+		_wait_meta_writes()
 	var to_wait: Array[int] = []
 	var pref_norm := path_prefix.simplify_path() if path_prefix != "" else ""
 	var pref_slash := (pref_norm + "/") if pref_norm != "" else ""
@@ -2573,9 +2708,10 @@ func _enqueue_preview_job(note_p: String, force_rerender: bool = false, defer_pr
 		if not DirAccess.dir_exists_absolute(pdir):
 			DirAccess.make_dir_recursive_absolute(pdir)
 			var old := notebooks_root + "/.previews"
-			for f in DirAccess.get_files_at(old):
-				DirAccess.remove_absolute(old.path_join(f))
-			DirAccess.remove_absolute(old)
+			if DirAccess.dir_exists_absolute(old):
+				for f in DirAccess.get_files_at(old):
+					DirAccess.remove_absolute(old.path_join(f))
+				DirAccess.remove_absolute(old)
 		_previews_dir_ready = true
 	if _preview_queued_set.has(note_p):
 		if force_rerender:
@@ -2837,6 +2973,13 @@ func get_note_preview_texture(folder: String, title: String) -> ImageTexture:
 # Cards are mostly smaller than the picture; without mipmaps thin lines would flicker and break.
 func _mipmapped(img: Image) -> ImageTexture:
 	return NoteImage.make_mipmapped_texture(img)
+
+
+## Pictures of notes that no card shows right now.
+func drop_hidden_previews() -> void:
+	for k: String in _preview_cache.keys():
+		if not (_preview_card_map.has(k) and is_instance_valid(_preview_card_map[k])):
+			_preview_cache.erase(k)
 
 
 func _evict_preview_cache_if_needed() -> void:

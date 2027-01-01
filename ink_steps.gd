@@ -180,6 +180,9 @@ static func _frame_ms() -> float:
 
 
 func _process(_delta: float) -> void:
+	if job.is_empty():
+		set_process(false)        # entering the tree switches it on
+		return
 	# How the last pieces went decides how large the next ones are.
 	var now := Time.get_ticks_usec()
 	if _drew > 0 and _last_usec > 0:

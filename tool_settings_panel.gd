@@ -891,7 +891,7 @@ func _page_key() -> int:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_PREDELETE:
 		for k in _pages:
-			var p: Control = _pages[k]["pad"]
+			var p: Variant = _pages[k]["pad"]
 			if is_instance_valid(p) and p.get_parent() == null:
 				p.free()
 

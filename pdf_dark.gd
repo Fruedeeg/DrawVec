@@ -30,7 +30,7 @@ const LONGEST := 12000         # a page that takes this many milliseconds won't 
 const LARGEST := 12_000_000   # points of a picture. Larger ones get smaller
 const MAP := 420              # how many cells the longer side of a page has on the map
 const FILES := 6
-const VERSION := 9            # counts up when twins turn out in another way. See version()
+const VERSION := 11           # counts up when twins turn out in another way. See version()
 const ROOM := 300 << 20       # this much of them is kept for the next time
 
 const PDF_FIRST := "%PDF-1.7\n%\u00e2\u00e3\u00cf\u00d3\n"
@@ -212,6 +212,7 @@ class State:
 	var a := 1.0
 	var sa := 1.0
 	var through := 1.0                      # of the drawing it is in, see _form
+	var veiled := false                     # the drawing it is in fades out somewhere
 	var mask := false
 	var mode := "Normal"
 	var size := 1.0
@@ -234,6 +235,7 @@ class State:
 		n.a = a
 		n.sa = sa
 		n.through = through
+		n.veiled = veiled
 		n.mask = mask
 		n.mode = mode
 		n.size = size
@@ -588,6 +590,8 @@ var _light_on := PackedByteArray()   # carries light text, or most of the page
 var _big := {}                       # color: how thick the thickest fill of it is
 var _alone := 0                      # fills before this one are outside of a drawing that is made on its own
 var _order: Array[Hit] = []           # everything that is painted on the page itself
+var _every: Array[Hit] = []           # the same with what is in drawings, see _part()
+static var keep_all := false          # for tests that want to look at a page afterwards
 var _lines := {}                     # the colors of lines
 var _map: Canvas = null
 var _line: Line = null               # the text that may go on
@@ -609,12 +613,32 @@ func _make(doc: Doc, page: int) -> Variant:
 	_doc = doc
 	_until = Time.get_ticks_msec() + LONGEST
 	var got: Variant = _page(page)
+	if not keep_all:
+		_part()
 	if got == null or doc.gone:
 		_lock.lock()
 		doc.why[page] = _why
 		_lock.unlock()
 		return false
 	return got
+
+
+# What is painted knows the line, the shape and the others it belongs to, and these know it. Nobody would ever free such
+# a circle, and with it goes the map of the page: megabytes for every page.
+func _part() -> void:
+	for h in _every:
+		if h.row != null:
+			h.row.hits.clear()
+		if h.group != null:
+			h.group.hits.clear()
+		h.row = null
+		h.group = null
+		h.letters = null
+		h.mate = null
+		h.like = null
+		h.look = null
+		h.map = null
+	_every.clear()
 
 
 # Did it take too long, or does nobody want it any more?
@@ -2445,15 +2469,26 @@ func _clip(w: Walk, s: Shape, holes: bool) -> void:
 
 # ---------------------------------------------------------------- What is painted
 
+# Dark words on a dark photo: nobody would write that. Where it fades out somewhere, it has faded out here, and the words
+# lie on what is behind.
+func _behind(id: int, ink: Ink) -> int:
+	while _faded.has(id) and ink.pat == "" and absf(PdfLook.oklab(ink.c).x - PdfLook.oklab(_from[id]).x) < 0.35:
+		id = _faded[id]
+	return id
+
+
 # Notes down that something is painted right before `at`. big: how much of the map it covers, for areas
 func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size := -1.0, big := 0.0) -> Hit:
 	var st := w.st
+	if kind == TEXT or box.get_area() < w.map.size.x * w.map.size.y * 0.02:      # small areas are often letters too
+		under = _behind(under, st.s if line else st.f)
 	if kind != AREA and not w.todo.is_empty() and w.todo[-1][0] == HIT:
 		# Often it goes on with the same color, on the same ground. Then there is nothing to change.
 		var was: Hit = w.todo[-1][3]
 		if was.line == line and was.ink == (st.s if line else st.f) and was.under == maxi(under, 0) and was.kind == kind and is_equal_approx(was.size, size) and was.fill <= 0 and was.a == (st.sa if line else st.a) and was.mask == st.mask and was.one == _sure and was.map == w.map:
 			return was
 	var h := Hit.new()
+	_every.append(h)
 	h.kind = kind
 	h.ink = st.s if line else st.f
 	h.line = line
@@ -2484,6 +2519,8 @@ func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size 
 		for i in bands:
 			var one := c if bands == 1 else h.look.shading.from[i * (h.look.shading.from.size() - 1) / (bands - 1)]
 			var id := _new_fill(b.lerp(_blend(h.mode, b, one), h.a * (0.5 if st.mask else 1.0)), Color.BLACK, _as_is[h.under] if h.a < 0.6 or st.mask else 0)
+			if _as_is[id] == 1 and _faded.has(h.under):
+				_faded[id] = _faded[h.under]
 			if i == 0:
 				h.fill = id
 				_hit_of[id] = h
@@ -2620,6 +2657,50 @@ func _find_groups(map: Canvas) -> void:
 			_order[i].group = g
 			_order[i].nth = g.hits.size()
 			g.hits.append(_order[i])
+	_join_scales()
+
+
+# Several maps on a page that use one scale of colors get turned as one. Each for itself, a map with only the pale end of
+# the scale would get other colors than its neighbor, and nobody could compare them any more.
+func _join_scales() -> void:
+	var all: Array[Group] = []
+	var sets: Array[Dictionary] = []
+	for h in _order:
+		if h.group != null and h.nth == 0 and h.kind == AREA:
+			all.append(h.group)
+			var some := {}
+			for x: Hit in h.group.hits:
+				if x.kind == AREA:
+					some[Vector3i(roundi(x.ink.c.r * 24.0), roundi(x.ink.c.g * 24.0), roundi(x.ink.c.b * 24.0))] = true
+			sets.append(some)
+	if all.size() < 2 or all.size() > 200:
+		return
+	var order := range(all.size())
+	order.sort_custom(func(a: int, b: int) -> bool: return sets[a].size() > sets[b].size())
+	for i: int in order.size():
+		var big: int = order[i]
+		if all[big] == null:
+			continue
+		for k in range(i + 1, order.size()):
+			var small: int = order[k]
+			if all[small] == null or _near(_from[all[small].hits[0].under], _from[all[big].hits[0].under]) > 0.01:
+				continue
+			var same := 0
+			for c: Vector3i in sets[small]:
+				var found := false
+				for x in range(-1, 2):
+					for y in range(-1, 2):
+						for z in range(-1, 2):
+							found = found or sets[big].has(c + Vector3i(x, y, z))
+				same += 1 if found else 0
+			if same * 10 < sets[small].size() * 8:
+				continue
+			for h: Hit in all[small].hits:
+				h.group = all[big]
+				h.nth = all[big].hits.size()
+				all[big].hits.append(h)
+			sets[big].merge(sets[small])
+			all[small] = null
 
 
 # Blocks and plates drawn as flat sides: shapes of one hue in different lightness that share edges, not all of them
@@ -2794,7 +2875,7 @@ func _show(w: Walk, from: int, tm: Transform2D, show: String, list: bool) -> voi
 		var n := clampi(int(long * t.x.length() / 2.0), 2, 14)
 		for i in n:
 			for up: float in [0.12, 0.45]:
-				var k := w.map.at(t * Vector2(long * (i + 0.5) / n, st.size * up))
+				var k := _behind(w.map.at(t * Vector2(long * (i + 0.5) / n, st.size * up)), st.s if st.draw in [1, 5] else st.f)
 				count[k] = count.get(k, 0) + 1
 		id = _winner(count)
 	var hits: Array[Hit] = []
@@ -2813,10 +2894,10 @@ func _show(w: Walk, from: int, tm: Transform2D, show: String, list: bool) -> voi
 		var place := Vector2i((t.origin / (em * 0.25)).round())
 		var there: Array = _shown.get(place, [null])
 		var was: Hit = there[0]
-		if was != null and was.map == w.map and was != hits[0] and t.origin.distance_to(there[1]) < em * 0.1 and absf(em - float(there[2])) < em * 0.2 and _is_rim(was.ink.c, hits[0].ink.c, hits[0].under):
+		if was != null and was.map == w.map and was != hits[0] and t.origin.distance_to(there[1]) < em * 0.1 and absf(em - float(there[2])) < em * 0.2 and _is_rim(was.ink.c, hits[0].ink.c, hits[0].under) and _same_letters(there[3], show):
 			was.rims += 1
 			was.letters = hits[0]
-		_shown[place] = [hits[0], t.origin, em]
+		_shown[place] = [hits[0], t.origin, em, show]
 	if w.map == _map and _spots.size() < 4000:
 		_spots.append(t * Vector2(long * 0.5, st.size * 0.3) if long > 0.0 else t * Vector2(st.size * 0.3, st.size * 0.3))
 	if w.map.plain:
@@ -2863,6 +2944,20 @@ func _end_line() -> void:
 			h.under = id
 			h.one = _sure
 	_line = null
+
+
+# Whether two texts say the same, however their letters are spaced. Without this a green number in a line is taken for the
+# rim of the black words after it, and vanishes: before anything is painted nobody follows how far a line has come.
+static func _same_letters(a: String, b: String) -> bool:
+	if a == b:
+		return true
+	var said := PackedStringArray()
+	for t: String in [a, b]:
+		var all := ""
+		for m in PDFImporter._get_rx("(?s)\\(((?:[^()\\\\]++|\\\\.|(\\((?1)*+\\)))*+)\\)|<([0-9A-Fa-f\\s]*+)>").search_all(t):
+			all += m.get_string(1) + m.get_string(3)
+		said.append(all)
+	return said[0] != "" and said[0] == said[1]
 
 
 # Is it the letters one reads and not their rim? They are further from the ground, or on the other side of it.
@@ -3384,7 +3479,8 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 			through = maxf(st.a, 0.001)
 	var key := [id, through, st.f.c, st.s.c, st.f.pat, st.s.pat, 1.0 if own else st.a, 1.0 if own else st.sa, "" if own else st.mode, st.mask, under, roundi(_scale(at) * 50.0), st.by_text]
 	var one := _sure or minf(clip.size.x, clip.size.y) < 4.0
-	var ready := [st.mode, st.a if through == 1.0 else 1.0, st.sa if through == 1.0 else 1.0, under]
+	# Without a group each thing in it mixes for itself. PDFium would mix all of it once more, and a marker would be gone.
+	var ready := [st.mode if own else "Normal", st.a if through == 1.0 else 1.0, st.sa if through == 1.0 else 1.0, under]
 	w.todo.append([READY, m.get_start(), m.get_start(), ready])
 	if one and _forms.has(key):
 		var was: Walk = _forms[key]
@@ -3403,6 +3499,7 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 		g.sa = through
 		g.mode = "Normal"
 		g.mask = false
+		g.veiled = st.veiled or st.mask
 	var o := Walk.new()
 	o.raw = raw
 	o.form = d
@@ -3412,7 +3509,7 @@ func _form(w: Walk, m: RegExMatch, id: int, d: Dictionary) -> bool:
 	o.sign = w.sign
 	o.a0 = g.a if not own else 1.0
 	o.sa0 = g.sa if not own else 1.0
-	o.mode0 = "Normal" if own else st.mode
+	o.mode0 = "Normal"
 	o.res = Res.new()
 	o.res.all = PdfColors.dict(get_text(d["Resources"])) if d.has("Resources") else w.res.all.duplicate()
 	_forms[-id] = true
@@ -3533,7 +3630,14 @@ func _picture(w: Walk, m: RegExMatch, id: int, d: Dictionary, name_: String) -> 
 			_rest.append(r)
 		_fill(w, s, false, _new_fill(Color.WHITE, Color.WHITE, 2))
 		return
-	w.todo.append([SWAP, from, m.get_end(), ["picture", id, d, name_, photo, known, st.a]])
+	# A picture that is dimmed lets a little of what is under it through: words that were covered would come out.
+	var hides := -1
+	if photo and st.a > 0.995 and st.mode == "Normal" and not st.mask and not d.has("SMask") and not d.has("Mask"):
+		for p in _spots:
+			if s.box.has_point(p):
+				hides = under
+				break
+	w.todo.append([SWAP, from, m.get_end(), ["picture", id, d, name_, photo, known, st.a, hides]])
 
 
 static func _mean(known: Dictionary) -> Color:
@@ -3605,7 +3709,8 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 	var ids := {}
 	var at := w.st.at
 	var there := {}
-	if (not veil.is_empty() or w.st.a < 0.99) and not w.map.plain:
+	var fades := w.st.mask or w.st.veiled
+	if (not veil.is_empty() or w.st.a < 0.99 or fades) and not w.map.plain:
 		# What shines through, before anything of it is painted
 		for y in n:
 			for x in n:
@@ -3632,15 +3737,19 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 				if not stays:
 					c = Color(c.r * gain.r, c.g * gain.g, c.b * gain.b).clamp()
 				c = Color(snappedf(c.r, 0.1), snappedf(c.g, 0.1), snappedf(c.b, 0.1))
-				var behind: int = there.get(y * n + x, w.map.ground) if own < 0.99 else -1
+				var behind: int = there.get(y * n + x, w.map.ground) if own < 0.99 or fades and stays else -1
 				var key := [c, stays, own, behind]
 				if own > 0.0 and not ids.has(key):
 					var to := _dimmed(c, known.get("dim", 1.0)) if stays else (_paper() if c == Color.WHITE else _look_up(_table(how), c))
 					if own < 0.99:
 						ids[key] = _new_fill(_from[behind].lerp(c, own), to, 1 if stays and own > 0.7 else 0)
 						_mixed[ids[key]] = [behind, to, own]
+						if _faded.has(behind):
+							_faded[ids[key]] = _faded[behind]
 					else:
 						ids[key] = _new_fill(c, to, 1 if stays else 0)
+						if behind >= 0:
+							_faded[ids[key]] = behind
 				id = ids.get(key, -1)
 			if id != was:
 				if was > 0:
@@ -4870,7 +4979,11 @@ func _settle(w: Walk, h: Hit) -> Array:
 					h.group.to = Policy.paint_ramp(l, _from[h.group.hits[0].under], _dark(h.group.hits[0].under), _doc.look, 2)
 				new = h.group.to[h.nth]
 			else:
-				new = _paint_color(full, h.kind, b, bd, size if h.kind != TEXT else -1.0, panel, h.a >= 0.995 and not h.mask)
+				var kind := h.kind
+				var on: Hit = _hit_of.get(h.under)
+				if kind != TEXT and h.size > 0.0 and h.size < 4.0 and minf(full.r, minf(full.g, full.b)) > 0.93 and on != null and on.look != null and on.look.shading != null and bd.get_luminance() < 0.35:
+					kind = TEXT       # thin white strokes on a gradient are a sign, not a gap. Its middle color says little about their place
+				new = _paint_color(full, kind, b, bd, size if kind != TEXT else -1.0, panel, h.a >= 0.995 and not h.mask)
 				if h.fill > 0 and h.size > 4.0 and _marked.has(h.fill) and PdfLook.oklab(bd).x < 0.5 and PdfLook.oklab(bd.lerp(new, solid)).x > 0.55:
 					# As a marker on white paper gets
 					var seen := b.lerp(full, solid)
@@ -4892,6 +5005,7 @@ func _settle(w: Walk, h: Hit) -> Array:
 	return got
 
 
+var _faded := {}         # fill -> what is behind: pictures that fade out somewhere, nobody knows where
 var _mixed := {}         # fill -> [what is behind, own dark color, strength]: half-clear pictures
 
 # What a fill looks like in the dark. What shines through is known only when its turn has come.
@@ -5184,7 +5298,8 @@ func _picture_text(w: Walk, what: Array) -> String:
 	var light := float(_doc.look.get("photo_light", 0.9)) * float(what[6]) * float(known.get("dim", 1.0))
 	var dim := _set_alpha(w, "ca", light) if light < 0.995 else ""
 	if known.get("whole", false):
-		return "q %s/%s Do Q" % [dim, what[3]]
+		var ground := "%s rg 0 0 1 1 re f " % _nums(_dark(what[7])) if what.size() > 7 and int(what[7]) >= 0 and dim != "" else ""
+		return "q %s%s/%s Do Q" % [ground, dim, what[3]]
 	# Only parts of it are a photo: all of it is drawn as paper, and the photo on top with soft edges.
 	var marks: PackedByteArray = known["marks"]
 	var there := {}

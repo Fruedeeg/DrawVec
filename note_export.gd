@@ -553,7 +553,7 @@ func import_zip(path: String, parent: String, title: String) -> String:
 	var ok := false
 	for i in files.size():
 		var f := files[i].replace("\\", "/")
-		if f.ends_with("/") or f.begins_with("/") or f.contains("..") or f.contains(":") or f.get_file().begins_with("."):
+		if f.ends_with("/") or f.begins_with("/") or ".." in f.split("/") or f.contains(":") or f.get_file().begins_with("."):
 			continue
 		if f.get_extension().to_lower() != "json" and not f.contains("_assets/"):
 			continue
