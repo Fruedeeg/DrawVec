@@ -440,7 +440,9 @@ func _draw_piece(r: Rect2i) -> void:
 
 func _draw_layer(on: Node2D, i: int) -> void:
 	if i < _now.size() and not _last.is_empty():
+		NoteText.moving = not _last["exact"]
 		c._draw_plan_part(on, _now[i], i == _now.size() - 1, _now_view, _last["zoom"], _last["from"], _last["level"])
+		NoteText.moving = false
 
 
 var _last := {}

@@ -3344,6 +3344,8 @@ func _track_nav_speed() -> void:
 # The page has come to rest.
 func _end_nav_quality() -> void:
 	_rest_ss_limit = _pick_rest_ss()
+	if _is_editing_text():
+		text_editor.queue_redraw()
 	if _carries_ink() or _steps.busy():
 		_steps.settle()
 		return
@@ -22228,11 +22230,12 @@ func _draw_note_text(txt: NoteText, world_xform: Transform2D, is_selected: bool,
 	var eff_scale := maxf(total_xform.x.length(), total_xform.y.length()) * dpi_scale
 	var hs := txt.size * 0.5
 	var tgt: CanvasItem = target_canvas if target_canvas != null else ink_layer
+	var sharp := maxf(total_xform.x.length(), total_xform.y.length()) * NoteText.density(tgt)
 	var seen := Rect2()
 	if view.has_area() and not is_selected and txt.layout_lines.size() > 20:
 		seen = item_xform.affine_inverse() * view
 		seen.position += hs
-	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform, use_dark_adapt, seen)
+	txt.draw_rich(tgt, total_xform, -hs, eff_scale, world_xform, use_dark_adapt, seen, sharp)
 
 
 func _draw_sel_live_hl_group_entry(kind: String, idx: int) -> void:
@@ -22397,6 +22400,7 @@ func _draw_ink() -> void:
 	var t0 := Time.get_ticks_usec()
 	_ink_full = false
 	var was := [_ink_area, _ink_drawn_zoom, ink_viewport.canvas_transform, _ink_glazed, _paint_layers]
+	NoteText.moving = not _ink_exact and Time.get_ticks_msec() - _last_nav_msec < 100
 	_note_ink_drawn()
 	_ensure_render_batches()
 	_plan_ink()
@@ -22412,10 +22416,12 @@ func _draw_ink() -> void:
 		_ink_outdated = true
 		_place_ink()
 		_steps.follow()
+		NoteText.moving = false
 		return
 	_ink_touched.clear()
 	_ink_drawn_frame = Engine.get_process_frames()
 	_draw_ink_part(ink_layer, 0)
+	NoteText.moving = false
 	_plan_ms = lerpf(_plan_ms, (Time.get_ticks_usec() - t0) / 1000.0, 0.5)
 
 

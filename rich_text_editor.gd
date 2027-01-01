@@ -44,6 +44,8 @@ static var MathEdit: GDScript:
 var math: RefCounted = null
 var math_at := -1
 var _math_drag := false
+var _drawn_zoom := 0.0
+var _zoomed_msec := -1000
 var _math_new := ""                      # what was typed to start it
 
 ## Shows the Markdown itself instead of what it looks like
@@ -2149,7 +2151,14 @@ func _draw() -> void:
 	# Of a long text only what is on the screen
 	var seen: Rect2 = get_global_transform_with_canvas().affine_inverse() * get_viewport_rect()
 	seen = Rect2((seen.position - pad) / maxf(view_zoom, 0.01), seen.size / maxf(view_zoom, 0.01))
-	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode, seen)
+	# While zooming only in a few sizes, see NoteText.raster(). The canvas asks for a sharp one when it rests.
+	if view_zoom != _drawn_zoom:
+		_drawn_zoom = view_zoom
+		_zoomed_msec = Time.get_ticks_msec()
+	var was_moving: bool = NoteText.moving
+	NoteText.moving = Time.get_ticks_msec() - _zoomed_msec < 60
+	target.draw_rich(self, base_xform, Vector2.ZERO, view_zoom * dpi_scale, Transform2D.IDENTITY, dark_mode, seen, view_zoom * dpi_scale)
+	NoteText.moving = was_moving
 
 	# Draw touch/pencil selection handle pins when text is selected
 	if has_text_selection() or math != null:

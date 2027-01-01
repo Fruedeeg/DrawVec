@@ -163,6 +163,20 @@ static func look_at(from: Image) -> Array:
 		if how < 2:
 			return [] if how == 0 else [[ALL, PAGE]]
 	img.convert(Image.FORMAT_RGB8)
+	# A black bar along an edge, as screenshots have it: turned it would glare
+	var bars: Array = []
+	var inner := _inside_bars(img)
+	if inner.size != img.get_size():
+		var s := Vector2(img.get_size())
+		var at := Rect2(Vector2(inner.position) / s, Vector2(inner.size) / s)
+		bars = [[Rect2(0, 0, 1, at.position.y), PdfLook.KEEP], [Rect2(0, at.end.y, 1, 1.0 - at.end.y), PdfLook.KEEP],
+			[Rect2(0, at.position.y, at.position.x, at.size.y), PdfLook.KEEP], [Rect2(at.end.x, at.position.y, 1.0 - at.end.x, at.size.y), PdfLook.KEEP]]
+		bars = bars.filter(func(k: Array) -> bool: return (k[0] as Rect2).has_area())
+	var out := _look_inside(img)
+	return out + bars if not out.is_empty() else out
+
+
+static func _look_inside(img: Image) -> Array:
 	# The same judge as for the pictures in PDFs
 	var plan := PictureJudge.plan(img)
 	var parts: Variant = _parts(img, plan)
@@ -181,8 +195,8 @@ static func look_at(from: Image) -> Array:
 		return [[ALL, PAGE], PdfLook.lit(shade["light"], Transform2D(Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)), ALL)]
 	var out: Array = [[ALL, PAGE]]
 	if not plan["photo"]:
-		# Gray or yellow paper
-		var paper := PdfLook.judge(img, null, true)
+		# Gray or yellow paper. Not in what a program drew, where anything gray or blue is meant to be.
+		var paper := PdfLook.judge(img, null, true) if not _is_drawn(img) else {}
 		if paper.has("gain"):
 			var c: Color = paper["gain"]
 			out.append([ALL, PdfLook.LIT, 1, PackedColorArray([c, c, c, c]), 0.5, ALL, []])
@@ -190,14 +204,30 @@ static func look_at(from: Image) -> Array:
 			out.append(PdfLook.lit(paper["light"], Transform2D(Vector2(1, 0), Vector2(0, -1), Vector2(0, 1)), ALL))
 		else:
 			# Words on a strong color and dark boxes, as on the pages of a PDF
-			out.append_array(load("res://pdf_areas.gd").find(img, "", 0, null))
+			# Areas that change their color smoothly turn like the rest: what looks for them can't see all of them in
+			# a picture, and a drawing of which a part stays light looks broken.
+			var areas: Array = load("res://pdf_areas.gd").find(img, "", 0, null)
+			var s := Vector2(img.get_size())
+			var panels: Array[Rect2] = []
+			for k: Array in areas:
+				# The head of an arrow is no box with words on it.
+				if k[1] == PdfLook.PANEL and minf(k[0].size.x * s.x, k[0].size.y * s.y) >= 14.0:
+					panels.append((k[0] as Rect2).grow_individual(8.0 / s.x, 8.0 / s.y, 8.0 / s.x, 8.0 / s.y))
+			for k: Array in areas:
+				var c := (k[1] as Color).r
+				if c > 8.5 or c > 6.5 and panels.any(func(at: Rect2) -> bool: return at.encloses(k[0])):
+					out.append(k)
+			out.append_array(_light_words(img))
 		return out
 	return out + PdfLook.boxes(_near(plan), plan["w"], plan["h"], ALL)
 
 
 # A snapshot of a page or a screenshot: words with pictures between them. The judge knows pictures, not pages, so each part
 # is looked at for itself. Null if it is no such thing.
-static func _parts(img: Image, plan: Dictionary, deep := 0) -> Variant:
+# drawing: what it is a part of looks like a drawing as a whole. Only a clear photo stays in it, as a shaded thing that
+# stays light among others that turn looks broken.
+static func _parts(img: Image, plan: Dictionary, deep := 0, drawing := false) -> Variant:
+	const CLEAR := 0.12
 	var s := img.get_size()
 	var side := maxi(s.x, s.y)
 	var fine := PictureJudge.CELLS if deep == 0 else clampi(side / 3, 100, 320)
@@ -211,6 +241,7 @@ static func _parts(img: Image, plan: Dictionary, deep := 0) -> Variant:
 		return null
 	var boxes: Array[Rect2i] = []
 	if deep == 0:
+		drawing = plan["turn"] > 0.8
 		boxes = PictureJudge._pieces(cells, w, h)
 	else:
 		_cut(cells, w, Rect2i(0, 0, w, h), boxes)
@@ -234,14 +265,14 @@ static func _parts(img: Image, plan: Dictionary, deep := 0) -> Variant:
 			continue
 		n += 1
 		var q := PictureJudge.turn(img, at)
-		if q > 0.97:
+		if q > (CLEAR if drawing and not PictureJudge._is_dark(img, at) else 0.97):
 			words += 1
 			continue
 		var part := img.get_region(at)
 		var here := PictureJudge.plan(part)
 		var r := Rect2(Vector2(at.position) / Vector2(s), Vector2(at.size) / Vector2(s))
 		# Seen from closer, there may be gaps in it as well
-		var finer: Variant = _parts(part, here, deep + 1) if deep < 2 and here["photo"] and not here["whole"] and b.get_area() * 10 < w * h * 9 else null
+		var finer: Variant = _parts(part, here, deep + 1, drawing) if deep < 2 and here["photo"] and not here["whole"] and b.get_area() * 10 < w * h * 9 else null
 		if finer is Array:
 			words += 1
 			for k: Array in (finer as Array).slice(1):
@@ -253,6 +284,181 @@ static func _parts(img: Image, plan: Dictionary, deep := 0) -> Variant:
 		else:
 			out.append_array(PdfLook.boxes(_near(here), here["w"], here["h"], r))
 	return out if words > 0 or small > 2 or not plan["photo"] else null
+
+
+# What is left without black bars along the edges
+static func _inside_bars(img: Image) -> Rect2i:
+	const MOST := 0.4
+	var s := img.get_size()
+	var d := img.get_data()
+	var all := Rect2i(Vector2i.ZERO, s)
+	for side in 4:
+		var n := s.x if side < 2 else s.y
+		var m := s.y if side < 2 else s.x
+		var found := 0
+		for i in int(n * MOST):
+			var at := i if side % 2 == 0 else n - 1 - i
+			var bad := 0
+			for k in range(0, m, 2):
+				var o := (k * s.x + at) * 3 if side < 2 else (at * s.x + k) * 3
+				if d[o] > 28 or d[o + 1] > 28 or d[o + 2] > 28:
+					bad += 1
+					if bad * 100 > m:
+						break
+			if bad * 100 > m:
+				break
+			found = i + 1
+		# A line around the picture is none
+		if found < maxi(4, n / 120) or found == int(n * MOST):
+			continue
+		match side:
+			0: all = all.grow_side(SIDE_LEFT, -found)
+			1: all = all.grow_side(SIDE_RIGHT, -found)
+			2: all = all.grow_side(SIDE_TOP, -found)
+			3: all = all.grow_side(SIDE_BOTTOM, -found)
+	return all
+
+
+# White words on a light color, as the heading of a box in a textbook. Turned they would be black on dark blue, so there
+# all that differs from the color gets lighter.
+static func _light_words(img: Image) -> Array:
+	var s := img.get_size()
+	var d := img.get_data()
+	var count := {}
+	var n := 0
+	for i in range(0, d.size() - 2, 3 * maxi(1, d.size() / 60000)):
+		var hi := maxi(d[i], maxi(d[i + 1], d[i + 2]))
+		var lo := mini(d[i], mini(d[i + 1], d[i + 2]))
+		n += 1
+		if hi - lo > 24 and hi > 170:
+			var c := d[i] << 16 | d[i + 1] << 8 | d[i + 2]
+			count[c] = count.get(c, 0) + 1
+	var out: Array = []
+	for turn in 2:
+		var most := 0
+		var which := 0
+		for c: int in count:
+			if count[c] > most:
+				most = count[c]
+				which = c
+		if most * 50 < n:
+			break
+		count.erase(which)
+		out.append_array(_light_words_on(d, s, which >> 16, which >> 8 & 255, which & 255))
+	return out
+
+
+static func _light_words_on(d: PackedByteArray, s: Vector2i, r: int, g: int, b: int) -> Array:
+	const WHITE := 1
+	const BOX := 2
+	var px := PackedByteArray()
+	px.resize(s.x * s.y)
+	var mid := [(r + 255) / 2, (g + 255) / 2, (b + 255) / 2]
+	# Only where the color is, which is quickly found with a few points
+	const CELL := 8
+	var cells := Vector2i(ceili(s.x / float(CELL)), ceili(s.y / float(CELL)))
+	var full := PackedByteArray()
+	full.resize(cells.x * cells.y)
+	for y in range(2, s.y, 4):
+		for x in range(2, s.x, 4):
+			var o := (y * s.x + x) * 3
+			if absi(d[o] - r) < 9 and absi(d[o + 1] - g) < 9 and absi(d[o + 2] - b) < 9:
+				full[y / CELL * cells.x + x / CELL] += 1
+	var starts := PackedInt32Array()
+	for c in full.size():
+		if full[c] == 0 or full[c] == 4:
+			continue                       # nothing of it, or nothing else
+		for y in range(c / cells.x * CELL, mini(s.y, c / cells.x * CELL + CELL)):
+			for i in range(y * s.x + c % cells.x * CELL, y * s.x + mini(s.x, c % cells.x * CELL + CELL)):
+				var o := i * 3
+				if d[o] >= mid[0] and d[o + 1] >= mid[1] and d[o + 2] >= mid[2]:
+					px[i] = WHITE
+					starts.append(i)
+				elif absi(d[o] - r) < 9 and absi(d[o + 1] - g) < 9 and absi(d[o + 2] - b) < 9:
+					px[i] = BOX
+	for c in full.size():
+		if full[c] == 4:
+			for y in range(c / cells.x * CELL, mini(s.y, c / cells.x * CELL + CELL)):
+				for i in range(y * s.x + c % cells.x * CELL, y * s.x + mini(s.x, c % cells.x * CELL + CELL)):
+					px[i] = BOX
+	var most := s.x * s.y / 400            # a letter is smaller than that
+	var rows: Array = []                   # [where, how many letters]
+	for start in starts:
+		if px[start] != WHITE:
+			continue
+		var group := PackedInt32Array([start])
+		px[start] = 3
+		var at := 0
+		var around := 0
+		var same := 0
+		var box := Rect2i(start % s.x, start / s.x, 1, 1)
+		while at < group.size():
+			var i := group[at]
+			at += 1
+			var x := i % s.x
+			var y := i / s.x
+			box = box.merge(Rect2i(x, y, 1, 1))
+			for way: Vector2i in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+				var q := Vector2i(x, y) + way
+				if q.x < 0 or q.y < 0 or q.x >= s.x or q.y >= s.y:
+					around += 1
+					continue
+				var k := q.y * s.x + q.x
+				if px[k] == WHITE:
+					px[k] = 3
+					group.append(k)
+				elif px[k] != 3:
+					# The edge is soft, so the color begins a little farther out.
+					around += 1
+					var far := (q + way * 2).clamp(Vector2i.ZERO, s - Vector2i.ONE)
+					same += 1 if px[k] == BOX or px[far.y * s.x + far.x] == BOX else 0
+		if group.size() > most or group.size() < 6 or same * 100 < around * 75 or box.size.y < 5 or group.size() > around * 2:
+			continue
+		var found := false
+		for row: Array in rows:
+			var b2: Rect2i = row[0]
+			if b2.grow_individual(box.size.y * 2, 2, box.size.y * 2, 2).intersects(box):
+				row[0] = b2.merge(box)
+				row[1] += 1
+				found = true
+				break
+		if not found:
+			rows.append([box, 1])
+	var out: Array = []
+	for row: Array in rows:
+		var at := (row[0] as Rect2i).grow(3).intersection(Rect2i(Vector2i.ZERO, s))
+		if row[1] < 3 or at.size.y > at.size.x:
+			continue
+		out.append([Rect2(Vector2(at.position) / Vector2(s), Vector2(at.size) / Vector2(s)), Color(9.3, float((r >> 3) * 32 + (g >> 3)), float(b >> 3), 1)])
+	return out
+
+
+# Made by a program: most of it has exactly one color, and some of it is white. Paper in a photo is never that even.
+static func _is_drawn(img: Image) -> bool:
+	var d := img.get_data()
+	var count := {}
+	var n := 0
+	var white := 0
+	for i in range(0, d.size() - 2, 3 * maxi(1, d.size() / 90000)):
+		var c := d[i] << 16 | d[i + 1] << 8 | d[i + 2]
+		count[c] = count.get(c, 0) + 1
+		n += 1
+		white += 1 if d[i] > 249 and d[i + 1] > 249 and d[i + 2] > 249 else 0
+	if white * 20 < n:
+		return false
+	var most := 0
+	var which := 0
+	for c: int in count:
+		if count[c] > most:
+			most = count[c]
+			which = c
+	if most * 100 < n * 18:
+		return false
+	var near := 0
+	for c: int in count:
+		if absi((c >> 16) - (which >> 16)) < 3 and absi((c >> 8 & 255) - (which >> 8 & 255)) < 3 and absi((c & 255) - (which & 255)) < 3:
+			near += count[c]
+	return near * 100 > n * 45
 
 
 # White is only cut away right beside what stays. Farther off there may be words, and those turn.
@@ -360,6 +566,8 @@ static func _clear(img: Image) -> int:
 	var seen := n - clear
 	if seen < 8:
 		return 0
+	if clear > n * 0.12 and _light_rim(d, img.get_width(), img.get_height()):
+		return 0
 	for b in bins:
 		tones += 1 if b > seen * 0.03 else 0
 	var paper := Image.create(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8)
@@ -372,6 +580,23 @@ static func _clear(img: Image) -> int:
 	if light > seen * 0.6:
 		return 1 if dark > seen * 0.02 else 0
 	return 1 if dark > seen * 0.25 and tones < 9 else 0
+
+
+# A sticker: cut out with a white rim around it. Nothing of it gets lost on a dark page.
+static func _light_rim(d: PackedByteArray, w: int, h: int) -> bool:
+	var n := 0
+	var light := 0
+	for y in range(2, h - 2, maxi(1, h / 200)):
+		var o := y * w * 4
+		for x in range(3, w - 3):
+			var a := d[o + x * 4 + 3] > 200
+			for to: int in [-1, 1]:
+				if a and d[o + (x + to) * 4 + 3] <= 200:
+					# A few points further in, past the soft edge
+					var i := o + clampi(x - to * 2, 0, w - 1) * 4
+					n += 1
+					light += 1 if d[i + 3] > 200 and mini(d[i], mini(d[i + 1], d[i + 2])) > 215 else 0
+	return n > 40 and light > n * 0.85
 
 
 ## The shader for the layer with the pictures on a dark page

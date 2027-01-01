@@ -124,6 +124,7 @@ class Box:
 	var sole := -1                       # what the only sign in it is, when it is only one: a + in color stays a +
 	var bad := false                     # something in it wasn't understood
 	var items: Array = []
+	var made: Array = []                 # its letters as meshes: [size, [[picture, mesh], ...], letters that are not in them], the last two sizes
 	# Only while it is being edited, see opened():
 	var stops: Array = []                # the places for the caret: [from, to, x, y, size, row, empty, above, below, text]
 	var loose: Array = []                # [from, to] of what stands without { } where they belong
@@ -266,22 +267,26 @@ static func font(at: int) -> Font:
 
 
 ## Draws a formula with its baseline at the origin of xform. em is its size there, px how many pixels one unit has.
-static func draw(on: CanvasItem, xform: Transform2D, b: Box, em: float, px: float, col: Color, dark := Callable()) -> void:
+static func draw(on: CanvasItem, xform: Transform2D, b: Box, em: float, px: float, col: Color, dark := Callable(), sharp := 0.0) -> void:
+	# sharp: how many pixels one unit has where it is drawn, px: on the screen
 	var want := em * px
-	var raster := 256
-	for r: int in NoteText.RASTER_STEPS:
-		if r >= want:
-			raster = r
-			break
+	var raster := NoteText.raster(em * (sharp if sharp > 0.0 else px * NoteText.density(on) / maxf(1.0, on.get_window().content_scale_factor)))
 	var thin := 1.1 * NoteText.coarse * raster / maxf(0.01, want)        # a pixel, and a little more so that none falls between two
 	on.draw_set_transform_matrix(xform * Transform2D.IDENTITY.scaled(Vector2.ONE * (em / raster)))
-	for i: Array in b.items:
+	var made := _letters(b, raster)
+	var list := b.items
+	if not made.is_empty():
+		var rid := on.get_canvas_item()
+		for m: Array in made[1]:
+			RenderingServer.canvas_item_add_mesh(rid, (m[1] as ArrayMesh).get_rid(), Transform2D.IDENTITY, col, m[0])
+		list = made[2]
+	for i: Array in list:
 		var c: Color = col if i[-1] == null else i[-1]
 		if i[-1] != null and dark.is_valid():
 			c = dark.call(c)
 		match i[0]:
 			LETTER:
-				on.draw_char(font(i[4]) if i[4] >= 0 else NoteText.get_styled_font(false, false, "lora"), Vector2(i[1], i[2]) * raster, String.chr(i[5]), maxi(1, roundi(i[3] * raster)), c)
+				on.draw_char(font(i[4]) if i[4] >= 0 else NoteText.get_styled_font(false, false, "lora"), Vector2(i[1], i[2]) * raster, String.chr(i[5]), maxi(1, roundi(i[3] * raster)), c, 1.0)
 			BAR:
 				var r := Rect2(i[1] * raster, i[2] * raster, i[3] * raster, i[4] * raster)
 				if r.size.y < thin and r.size.x > thin:
@@ -294,6 +299,100 @@ static func draw(on: CanvasItem, xform: Transform2D, b: Box, em: float, px: floa
 				for q: Vector2 in i[1]:
 					pts.append(q * raster)
 				on.draw_polyline(pts, c, maxf(thin, i[2] * raster), true)
+
+
+static var _glyphs := {}                 # [font, size, letter] -> [picture, where in it, place, size]
+static var _made_in := -1                # the frame, and how long meshes were made in it
+static var _made_usec := 0
+const MAKE_USEC := 2500
+
+
+# The letters of a formula in one size as meshes, one for each picture of letters. A formula is drawn with a few
+# calls then instead of one for every letter. [] when there was no time for it in this frame.
+static func _letters(b: Box, raster: int) -> Array:
+	if not b.made.is_empty():
+		if b.made[0][0] == raster:
+			return b.made[0]
+		if b.made.size() > 1 and b.made[1][0] == raster:
+			b.made.reverse()
+			return b.made[0]
+	if b.items.size() < 4:
+		return []
+	var frame := Engine.get_process_frames()
+	if frame != _made_in:
+		_made_in = frame
+		_made_usec = 0
+	if _made_usec > MAKE_USEC:
+		return []
+	var t0 := Time.get_ticks_usec()
+	# New letters are all painted first, the picture they are in goes to the graphics chip once then.
+	var ts := TextServerManager.get_primary_interface()
+	for i: Array in b.items:
+		if i[0] == LETTER and i[-1] == null and i[4] >= 0:
+			var size := maxi(1, roundi(i[3] * raster))
+			if not _glyphs.has(Vector3i(i[4], size, i[5])):
+				var rids := font(i[4]).get_rids()
+				if not rids.is_empty():
+					ts.font_render_glyph(rids[0], Vector2i(size, 0), ts.font_get_glyph_index(rids[0], size, i[5], 0))
+	var by := {}
+	var rest: Array = []
+	for i: Array in b.items:
+		if i[0] != LETTER or i[-1] != null or i[4] < 0:
+			rest.append(i)
+			continue
+		var g := _glyph(i[4], maxi(1, roundi(i[3] * raster)), i[5])
+		if g.is_empty():
+			rest.append(i)
+			continue
+		if not by.has(g[0]):
+			by[g[0]] = [PackedVector2Array(), PackedVector2Array(), PackedInt32Array()]
+		var to: Array = by[g[0]]
+		var at := Vector2(i[1] * raster, i[2] * raster) + (g[2] as Vector2)
+		var s: Vector2 = g[3]
+		var uv: Rect2 = g[1]
+		var n: int = to[0].size()
+		to[0].append_array([at, at + Vector2(s.x, 0.0), at + s, at + Vector2(0.0, s.y)])
+		to[1].append_array([uv.position, Vector2(uv.end.x, uv.position.y), uv.end, Vector2(uv.position.x, uv.end.y)])
+		to[2].append_array([n, n + 1, n + 2, n, n + 2, n + 3])
+	var meshes: Array = []
+	for tex: RID in by:
+		var a := []
+		a.resize(Mesh.ARRAY_MAX)
+		a[Mesh.ARRAY_VERTEX] = by[tex][0]
+		a[Mesh.ARRAY_TEX_UV] = by[tex][1]
+		a[Mesh.ARRAY_INDEX] = by[tex][2]
+		var m := ArrayMesh.new()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, Mesh.ARRAY_FLAG_USE_2D_VERTICES)
+		meshes.append([tex, m])
+	var out := [raster, meshes, rest]
+	b.made = [out] + b.made.slice(0, 1)
+	_made_usec += Time.get_ticks_usec() - t0
+	return out
+
+
+static func forget() -> void:
+	_glyphs.clear()
+
+
+static func _glyph(f: int, size: int, letter: int) -> Array:
+	var key := Vector3i(f, size, letter)
+	if _glyphs.has(key):
+		return _glyphs[key]
+	var out := []
+	var rids := font(f).get_rids()
+	if not rids.is_empty():
+		var ts := TextServerManager.get_primary_interface()
+		var rid: RID = rids[0]
+		var g := ts.font_get_glyph_index(rid, size, letter, 0)
+		var s := Vector2i(size, 0)
+		if g > 0:
+			var tex := ts.font_get_glyph_texture_rid(rid, s, g)
+			var full := ts.font_get_glyph_texture_size(rid, s, g)
+			if tex.is_valid() and full.x > 0.0 and full.y > 0.0:
+				var uv := ts.font_get_glyph_uv_rect(rid, s, g)
+				out = [tex, Rect2(uv.position / full, uv.size / full), ts.font_get_glyph_offset(rid, s, g), ts.font_get_glyph_size(rid, s, g)]
+	_glyphs[key] = out
+	return out
 
 
 ## Whether a text is a formula without the usual $ around it.

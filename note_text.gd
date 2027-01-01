@@ -8,6 +8,31 @@ static var Latex: GDScript:              # read when it is needed, see LATER in 
 const MEASURE_FONT_SIZE := 64
 const LINK_COLOR := Color(0.08, 0.36, 0.78)
 const RASTER_STEPS := [8, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256]
+# While the page moves letters are only made in these sizes, so that zooming does not make each of them again and again.
+const RASTER_MOVING := [24, 48, 96, 192, 256]
+static var moving := false
+
+
+## The size in which letters are made that are to be `want` pixels high.
+static func raster(want: float) -> int:
+	for r: int in RASTER_MOVING if moving else RASTER_STEPS:
+		if r >= want:
+			return r
+	return 256
+
+
+## How many pixels one unit has where this is drawn. Letters are made for exactly that: left to itself the engine multiplies
+## their size with a factor that is another one in almost every frame while zooming.
+static func density(on: CanvasItem) -> float:
+	var vp := on.get_viewport()
+	if vp is SubViewport:
+		var s := vp as SubViewport
+		var k := s.canvas_transform.x.length()
+		if s.size_2d_override_stretch and s.size_2d_override.x > 0:
+			k *= float(s.size.x) / s.size_2d_override.x
+		return maxf(k, 0.05)
+	var win := on.get_window()
+	return maxf(1.0, win.content_scale_factor if win != null else 1.0)
 ## How the additions of Markdown are called in saved notes
 const SHORT := {"obj": "ob", "src": "sr", "disp": "ds", "in": "in", "qt": "qt", "cb": "cb", "hd": "hd", "code": "cd", "link": "ln", "gap": "gp", "raw": "rw"}
 const FONT_PRESETS: Array[Dictionary] = [
@@ -88,6 +113,7 @@ static func clear_static_caches() -> void:
 	_italic_needs_shear.clear()
 	_word_sizes.clear()
 	_tables.clear()
+	Latex.forget()
 
 
 ## Fonts that are no longer there, and what comes closest
@@ -1620,11 +1646,11 @@ func _draw_decor(on: CanvasItem, xform: Transform2D, at: Vector2, dark: bool) ->
 		on.draw_rect(Rect2((d[1] as Rect2).position + at, (d[1] as Rect2).size), Color(c, c.a * (0.35 if d[0] == "quote" else 0.08)))
 
 
-func _draw_object(on: CanvasItem, xform: Transform2D, at: Vector2, px: float, seg: Dictionary, col: Color, dark: bool) -> void:
+func _draw_object(on: CanvasItem, xform: Transform2D, at: Vector2, px: float, seg: Dictionary, col: Color, dark: bool, letters := 0.0) -> void:
 	var em := float(seg["size"])
 	match str(seg["obj"]):
 		"math":
-			Latex.draw(on, xform * Transform2D.IDENTITY.translated(at), seg["box"], float(seg["em"]), px, col, InkCanvas.dark_adapt_color if dark else Callable())
+			Latex.draw(on, xform * Transform2D.IDENTITY.translated(at), seg["box"], float(seg["em"]), px, col, InkCanvas.dark_adapt_color if dark else Callable(), letters)
 		"hr":
 			on.draw_set_transform_matrix(xform)
 			var th := maxf(1.1 * coarse / px, em * 0.05)
@@ -1651,17 +1677,19 @@ func _draw_object(on: CanvasItem, xform: Transform2D, at: Vector2, px: float, se
 				on.draw_rect(Rect2(o.x + x - th * 0.5, o.y, th, float(t["h"])), Color(col, col.a * 0.3))
 			for c: Array in t["cells"]:
 				var n: NoteText = c[0]
-				n.draw_rich(on, xform, o + (c[1] as Vector2), px, xform, dark)
+				n.draw_rich(on, xform, o + (c[1] as Vector2), px, xform, dark, Rect2(), letters)
 
 
 ## seen: the part of the text that is on the screen, measured from its upper left corner. Lines outside of it are left out.
-func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D, dark_mode: bool = false, seen := Rect2()) -> void:
+func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_offset: Vector2, eff_scale: float, restore_xform: Transform2D, dark_mode: bool = false, seen := Rect2(), sharp := 0.0) -> void:
 	if layout_lines.is_empty():
 		recalculate_size()
 	if text.is_empty():
 		return
 
+	# sharp: pixels per unit of the text where it is drawn. eff_scale: on the screen, for how thin lines may get.
 	var safe_scale := maxf(0.05, eff_scale)
+	var letters := maxf(0.05, sharp) if sharp > 0.0 else safe_scale
 	if not _decor.is_empty():
 		_draw_decor(canvas_item, base_xform, world_origin_offset, dark_mode)
 	var from := 0
@@ -1693,19 +1721,14 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 			if seg.has("tab"):
 				continue
 			if seg.has("obj"):
-				_draw_object(canvas_item, base_xform, Vector2(world_origin_offset.x + float(seg["x"]), baseline_y), safe_scale, seg, seg_col, dark_mode)
+				_draw_object(canvas_item, base_xform, Vector2(world_origin_offset.x + float(seg["x"]), baseline_y), safe_scale, seg, seg_col, dark_mode, letters)
 				continue
 			var seg_font_id := str(seg.get("font", ""))
 			var seg_font := get_styled_font(bool(seg["bold"]), bool(seg["italic"]), seg_font_id)
 			if seg_font == null:
 				continue
 
-			var desired_px := seg_size * safe_scale
-			var raster_px := 256
-			for rs in RASTER_STEPS:
-				if float(rs) >= desired_px:
-					raster_px = int(rs)
-					break
+			var raster_px := raster(seg_size * letters)
 			var world_to_raster := float(raster_px) / maxf(0.01, seg_size)
 			var inv_s := 1.0 / world_to_raster
 
@@ -1714,15 +1737,17 @@ func draw_rich(canvas_item: CanvasItem, base_xform: Transform2D, world_origin_of
 			if bool(seg["italic"]) and needs_italic_shear(bool(seg["bold"]), true, seg_font_id):
 				seg_xform = seg_xform * Transform2D(Vector2(1.0, 0.0), Vector2(-0.22, 1.0), Vector2.ZERO)
 			canvas_item.draw_set_transform_matrix(seg_xform * Transform2D.IDENTITY.scaled(Vector2(inv_s, inv_s)))
-			canvas_item.draw_string(
-				seg_font,
-				Vector2.ZERO,
-				seg_txt,
-				HORIZONTAL_ALIGNMENT_LEFT,
-				-1,
-				raster_px,
-				seg_col
-			)
+			# The engine only remembers a few dozen finished lines, a page has more.
+			var made: Array = seg.get("made", [])
+			if made.is_empty() or made[0] != raster_px:
+				if made.size() > 2 and made[2] == raster_px:
+					made = [made[2], made[3], made[0], made[1]]
+				else:
+					var tl := TextLine.new()
+					tl.add_string(seg_txt, seg_font, raster_px)
+					made = [raster_px, tl] + made.slice(0, 2)
+				seg["made"] = made
+			(made[1] as TextLine).draw(canvas_item.get_canvas_item(), Vector2(0.0, -(made[1] as TextLine).get_line_ascent()), seg_col, 1.0)
 
 			var seg_w: float = float(seg["width"])
 			if bool(seg["underline"]) or bool(seg["strike"]):

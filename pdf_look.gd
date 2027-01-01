@@ -392,7 +392,15 @@ static func dark_code() -> String:
 		}
 		COLOR = vec4(o, s.a);
 	} else if (_v_mod.r > 8.5 && _v_mod.r < 9.5) {
-		COLOR = vec4(_dark_color(s.rgb, 0.0), s.a);
+		vec3 o = _dark_color(s.rgb, 0.0);
+		if (_v_mod.r > 9.1) {
+			// White words on a light color, see _light_words() in picture_look.gd
+			vec3 box = vec3(floor(_v_mod.g / 32.0), mod(_v_mod.g, 32.0), _v_mod.b) / 31.0;
+			vec3 way = vec3(1.0) - box;
+			float t = smoothstep(0.12, 0.9, dot(s.rgb - box, way) / max(dot(way, way), 0.01));
+			o = mix(o, _dark_color(vec3(0.0), 0.0), t);
+		}
+		COLOR = vec4(o, s.a);
 	} else if (_v_mod.r > 6.5 && _v_mod.r < 9.5) {
 		vec3 o = _panel(s.rgb);
 		if (_v_mod.r > 7.5) {
