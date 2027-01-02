@@ -16867,7 +16867,7 @@ func _clear_selection() -> void:
 	_update_selection_menu()
 	if re_mask != 0:
 		_refresh_erase_mask(re_mask)
-	else:
+	elif overlay != null:
 		overlay.queue_redraw()
 
 
@@ -24352,7 +24352,7 @@ func _on_del_button_input(event: InputEvent, b: Button) -> void:
 
 
 func _ensure_gui_built() -> void:
-	if _gui_built:
+	if _gui_built or _turner == null:    # a canvas that is never shown, as for imports, has nowhere to put it
 		return
 	_gui_built = true
 	_setup_gui()

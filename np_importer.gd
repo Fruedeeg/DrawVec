@@ -587,13 +587,21 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 
 	var tmp_canvas := InkCanvas.new()
 	tmp_canvas.notes_manager = notes_manager
+	tmp_canvas.auto_select_inserted = false
+
+	# A backup of the whole app has all notes side by side and says elsewhere which folders they belong to.
+	var places := _backup_folders(notes_manager, zip, entries)
+	for sub: String in places["folders"]:
+		var made := notes_manager.sanitize_folder_path(bulk_root + "/" + sub)
+		DirAccess.make_dir_recursive_absolute(notes_manager.get_folder_dir(made))
+		folders_seen[made] = true
 
 	var ncc_no := 0
 	for ncc_entry in nccs:
 		if tick.is_valid() and not await tick.call(float(ncc_no) / nccs.size(), "Note %d of %d" % [ncc_no + 1, nccs.size()]):
 			break
 		ncc_no += 1
-		var rel_dir := ncc_entry.get_base_dir()
+		var rel_dir: String = places["notes"].get(ncc_entry, "" if places["known"] else ncc_entry.get_base_dir())
 		var target_folder := bulk_root if rel_dir == "" else notes_manager.sanitize_folder_path(bulk_root + "/" + rel_dir)
 		var folder_abs := notes_manager.get_folder_dir(target_folder)
 		if not DirAccess.dir_exists_absolute(folder_abs):
@@ -714,6 +722,54 @@ static func import_bulk_np(notes_manager: NotesManager, np_path: String, parent_
 	out["folders"] = folder_list
 	out["ok"] = int(out["notes_imported"]) > 0
 	return out
+
+
+const DELETED := "Recently Deleted"     # where notes from the trash of a backup go
+
+
+## Which folder each note of a backup was in, from its pathinfo.json: a list of all folders and notes, each with the id of
+## the folder it is in. {"known": whether there is such a list, "folders": [path], "notes": {entry of the .ncc: path}}
+static func _backup_folders(notes_manager: NotesManager, zip: ZIPReader, entries: PackedStringArray) -> Dictionary:
+	var out := {"known": false, "folders": [], "notes": {}}
+	# Two copies from the last times it was written lie beside it.
+	for file: String in ["pathinfo.json", "pathinfo.json.tmp2", "pathinfo.json.tmp"]:
+		for e in entries:
+			if out["known"] or e != "pathinfo/" + file and not e.ends_with("/pathinfo/" + file) or e.begins_with("__MACOSX/"):
+				continue
+			var json := JSON.new()
+			if json.parse(zip.read_file(e).get_string_from_utf8()) != OK or not json.data is Dictionary or not json.data.get("infos") is Array:
+				continue
+			var by_id := {}
+			for x: Variant in json.data["infos"]:
+				if x is Dictionary and str(x.get("id", "")) != "":
+					by_id[str(x["id"])] = x
+			var base := e.get_base_dir().get_base_dir()
+			for x: Dictionary in by_id.values():
+				var is_note := str(x.get("n", "")).to_lower().ends_with(".ncc")
+				var deleted := _is_true(x.get("rcl")) or _is_true(x.get("del"))
+				var path := PackedStringArray()
+				# From the note or folder up to the one that holds them all, which has no folder itself
+				var at: Dictionary = by_id.get(str(x.get("pid", "")), {}) if is_note else x
+				var seen := {}
+				while str(at.get("pid", "")) != "":
+					if seen.has(at["id"]):
+						path.clear()      # a damaged list that goes in circles
+						break
+					seen[at["id"]] = true
+					deleted = deleted or _is_true(at.get("rcl")) or _is_true(at.get("del"))
+					path.insert(0, notes_manager.sanitize_name(str(at.get("n", ""))))
+					at = by_id.get(str(at["pid"]), {})
+				var where := DELETED if deleted else "/".join(path)
+				if is_note:
+					out["notes"][base.path_join(str(x.get("path", "")).trim_prefix("/"))] = where
+				elif where != "" and not deleted and not out["folders"].has(where):
+					out["folders"].append(where)
+			out["known"] = not out["notes"].is_empty()
+	return out
+
+
+static func _is_true(v: Variant) -> bool:
+	return v is bool and v or (v is float or v is int) and v != 0
 
 
 static func _unique_note_title(notes_manager: NotesManager, folder: String, base_title: String) -> String:
