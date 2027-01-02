@@ -544,6 +544,9 @@ static func _key(path: String, look: Dictionary) -> String:
 	var k := path
 	for w: String in ["paper", "text", "contrast", "colors", "photo_light", "photos", "tint"]:
 		k += "|" + str(look.get(w, ""))
+	for w: String in ["areas", "shine"]:
+		if look.has(w):                       # only there if it is not as usual
+			k += "|%s%s" % [w, look[w]]
 	return k
 
 

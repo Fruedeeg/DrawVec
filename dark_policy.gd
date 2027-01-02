@@ -32,6 +32,8 @@ const PAPER_Y := 5       # how bright the paper is, and the text
 const TEXT_Y := 6
 const MOST := 7
 const BEND := 8
+const AREAS := 9         # TOP and SHINE, as set
+const BRIGHT := 10
 
 
 # ---------------------------------------------------------------- Colors
@@ -121,7 +123,8 @@ static func _read(look: Dictionary) -> PackedFloat64Array:
 		low = t.r if t.r > 0.0 else low
 		a = t.g
 		b = t.b
-	return PackedFloat64Array([low, lab(Color(white, white, white)).x, a, b, float(look.get("colors", 1.0)), _bright(_rgb(low, a, b)), _bright(Color(white, white, white)), 1.14 * (1.0 - pow(_bright(Color.BLACK), 0.57)), 1.55 / float(look.get("contrast", 1.55))])
+	return PackedFloat64Array([low, lab(Color(white, white, white)).x, a, b, float(look.get("colors", 1.0)), _bright(_rgb(low, a, b)), _bright(Color(white, white, white)), 1.14 * (1.0 - pow(_bright(Color.BLACK), 0.57)), 1.55 / float(look.get("contrast", 1.55)),
+		float(look.get("areas", TOP)), float(look.get("shine", SHINE))])
 
 
 static func _color(l: float, v: Vector3, s: PackedFloat64Array) -> Color:
@@ -200,12 +203,12 @@ static func _mark(f: float, v: Vector3, s: PackedFloat64Array, kind := TEXT) -> 
 		else:
 			hi = m
 	var l := lerpf(s[LOW], minf((lo + hi) * 0.5, s[HIGH]), minf(1.0, f * 50.0))
-	return lerpf(l, maxf(l, SHINE), _bright_hue(v))
+	return lerpf(l, maxf(l, s[BRIGHT]), _bright_hue(v))
 
 
 ## The same for an area: it gets less light, so that nothing glares and text on it stays easy to read
 static func _calm(f: float, v: Vector3, s: PackedFloat64Array, size := 30.0, panel := 0.0) -> float:
-	var l := s[LOW] + (TOP - s[LOW]) * pow(f, 0.65) + 0.14 * _vivid(v)
+	var l := s[LOW] + (s[AREAS] - s[LOW]) * pow(f, 0.65) + 0.14 * _vivid(v)
 	# A strong color can stay about as light as it is, then dark red is still darker than red. Only the very dark ones need more light.
 	l = lerpf(l, pow(pow(maxf(v.x, 0.0), 6.0) + pow(0.44, 6.0), 1.0 / 6.0), _strong(v) * (1.0 - _smooth(0.60, 0.72, v.x)))
 	var y := _lum(_color(l, v, s))
@@ -213,7 +216,7 @@ static func _calm(f: float, v: Vector3, s: PackedFloat64Array, size := 30.0, pan
 		l *= pow(GROUND / y, 1.0 / 3.0)      # white text must be readable on it
 	# Yellow, green, cyan stay light, with dark text on them. Very large ones a bit less.
 	var yellow := clampf(2.0 - absf(rad_to_deg(atan2(v.z, v.y)) - 102.0) / 10.0, 0.0, 1.0)
-	return lerpf(l, lerpf(SHINE, 0.70 + 0.07 * yellow, _sized(30.0, 110.0, size)), _bright_hue(v) * (1.0 - panel * (1.0 - _sized(50.0, 100.0, size))))
+	return lerpf(l, lerpf(s[BRIGHT], 0.70 + 0.07 * yellow, _sized(30.0, 110.0, size)), _bright_hue(v) * (1.0 - panel * (1.0 - _sized(50.0, 100.0, size))))
 
 
 ## An area on a dark ground, or a dark one with light text on it: stays, but never darker than the page and never glaring
@@ -228,7 +231,7 @@ static func _kept(l: float, s: PackedFloat64Array, size: float) -> float:
 
 ## A shaded shape: light stays light. shine: 1 with yellow, green or cyan in it
 static func _dimmed(l: float, s: PackedFloat64Array, shine := 0.0, top := 0.0) -> float:
-	return s[LOW] + 0.02 + (TOP - 0.05 + lerpf(top, 0.29, shine) - s[LOW]) * pow(l, 1.2)
+	return s[LOW] + 0.02 + (s[AREAS] - 0.05 + lerpf(top, 0.29, shine) - s[LOW]) * pow(l, 1.2)
 
 
 ## 1 on a shaded shape that was dimmed and not turned: what is lighter than it is a highlight
@@ -409,7 +412,7 @@ static func paint_ramp(colors: PackedColorArray, behind: Color, behind_dark: Col
 		var v := vs[i]
 		var l := _dimmed(v.x, s, shine, top)
 		if melts > 0.0:
-			l = lerpf(l, lerpf(s[LOW] + (TOP + 0.25 * wide - s[LOW]) * pow(_turned(colors[i], v, s), 0.65), _kept(v.x, s, 30.0), held), melts)
+			l = lerpf(l, lerpf(s[LOW] + (s[AREAS] + 0.25 * wide - s[LOW]) * pow(_turned(colors[i], v, s), 0.65), _kept(v.x, s, 30.0), held), melts)
 		if shape == 1 and melts < 1.0:
 			# A highlight in the middle of a ball stays about as much lighter than the rim as it was, or the ball goes flat.
 			var rim := vs[-1].x
@@ -429,7 +432,7 @@ static func faces(colors: PackedColorArray, look: Dictionary) -> PackedColorArra
 	var out := PackedColorArray()
 	for c in colors:
 		var v := lab(c)
-		var l := lerpf(s[LOW] + 0.14, TOP, clampf((v.x - 0.35) / 0.55, 0.0, 1.0))
+		var l := lerpf(s[LOW] + 0.14, s[AREAS], clampf((v.x - 0.35) / 0.55, 0.0, 1.0))
 		var k := 1.0 + 0.9 * _smooth(0.6, 0.95, v.x)     # a light color looks paler in the dark
 		out.append(_color(l, _warm(Vector3(v.x, v.y * k, v.z * k), l), s))
 	return out

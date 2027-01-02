@@ -105,7 +105,8 @@ static func make(path: String, page: int, look: Dictionary, stamp: int, seen := 
 	var got: Variant = known(path, page, stamp)
 	if got != null:
 		return got
-	if seen:
+	var old: bool = look.get("old", false)     # the whole page just gets turned, by the shader
+	if seen and not old:
 		var known_before: Variant = PdfDark.of(path, page, look)
 		if known_before is Dictionary:
 			var t := Twin.new()
@@ -123,7 +124,7 @@ static func make(path: String, page: int, look: Dictionary, stamp: int, seen := 
 		return false
 	got = false
 	# Made for a dark screen: stays as it is.
-	if not PdfLook._is_dark(small, Rect2(0, 0, 1, 1)):
+	if not old and not PdfLook._is_dark(small, Rect2(0, 0, 1, 1)):
 		for i in 2:
 			var d: Variant = PdfDark.of(path, page, look)
 			if not d is Dictionary:

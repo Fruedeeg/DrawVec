@@ -1239,6 +1239,10 @@ func _get_default_settings() -> Dictionary:
 		"paper_color": Color(0.98, 0.97, 0.94).to_html(false),
 		"dark_mode": false,
 		"dark_pictures": 1,
+		"old_pictures": false,
+		"pdf_old": false,
+		"pdf_areas": 0.6,
+		"pdf_shine": 0.84,
 		"dark_pdf_contrast": 1.55,
 		"pdf_paper": 0.085,
 		"pdf_tint": "gray",
@@ -10016,8 +10020,9 @@ func _apply_global_setting(key: String, val) -> void:
 				_sync_page_effect.call_deferred()
 				_sync_ios_status_bar()
 			"dark_pictures": c.set_dark_pictures(int(val))
+			"old_pictures": c.set_old_pictures(bool(val))
 			"dark_pdf_contrast": c.set_dark_pdf_contrast(float(val))
-			"pdf_tint", "pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink": c.set_pdf_look(key.trim_prefix("pdf_"), val)
+			"pdf_tint", "pdf_paper", "pdf_text", "pdf_colors", "pdf_photos", "pdf_clean", "pdf_photo_light", "pdf_ink", "pdf_old", "pdf_areas", "pdf_shine": c.set_pdf_look(key.trim_prefix("pdf_"), val)
 			"selection_size_slider_mode":
 				c.selection_size_slider_mode = int(val)
 				c._update_selection_menu()
@@ -10140,12 +10145,14 @@ func _apply_all_settings_to_canvas(c: InkCanvas, include_note_defaults: bool = t
 	if notes_manager != null:
 		notes_manager.dark_pages = bool(s.get("dark_mode", false))
 	c.set_dark_pictures(int(s.get("dark_pictures", 1)))
+	c.set_old_pictures(bool(s.get("old_pictures", false)))
 	c.set_dark_pdf_contrast(float(s.get("dark_pdf_contrast", 1.55)))
-	for k: Array in [["paper", 0.085], ["text", 0.91], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15]]:
+	for k: Array in [["paper", 0.085], ["text", 0.91], ["colors", 1.0], ["photo_light", 0.9], ["ink", 0.15], ["areas", 0.6], ["shine", 0.84]]:
 		c.set_pdf_look(k[0], float(s.get("pdf_" + str(k[0]), k[1])))
 	c.set_pdf_look("tint", str(s.get("pdf_tint", "gray")))
 	for k: String in ["photos", "clean"]:
 		c.set_pdf_look(k, bool(s.get("pdf_" + k, true)))
+	c.set_pdf_look("old", bool(s.get("pdf_old", false)))
 	c.selection_size_slider_mode = int(s.get("selection_size_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.selection_opacity_slider_mode = int(s.get("selection_opacity_slider_mode", int(InkCanvas.SliderPlacement.BOTH)))
 	c.rotate_zone_px = float(s.get("rotate_zone_px", 28.0))

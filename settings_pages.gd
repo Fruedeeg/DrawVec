@@ -967,6 +967,8 @@ func _paper(p: VBoxContainer) -> void:
 	)
 	key_toggle(d, "Match Theme", "dark_paper_follows", false, "Pages turn dark with the interface")
 	segment(d, "Pictures", [[0, "Keep"], [1, "Drawings Dark"], [2, "All Dark"]], func() -> int: return int(_v("dark_pictures", 1)), func(x: int): put("dark_pictures", x))
+	_only_if(d, func(): _old_or_new(d, "Picture Style", "old_pictures", "New looks at what is in a picture and keeps photos in it. Old turns it as a whole or not at all."), func() -> bool: return int(_v("dark_pictures", 1)) > 0)
+	_old_or_new(d, "PDF Style", "pdf_old", "New gives everything on a page its own dark color. Old turns the page as a whole. Colors and brightness are under PDF & Images.")
 
 
 func _picker(now: Callable, on_set: Callable) -> ColorPickerButton:
@@ -1341,6 +1343,7 @@ func _pdf(p: VBoxContainer) -> void:
 	hint(tx, "You can also touch and hold a word, or use Select Text from All Tools.")
 
 	var k := card(p, "PDFs in Dark Mode")
+	_old_or_new(k, "Style", "pdf_old", "New gives everything on a page its own dark color. Old turns the page as a whole.")
 	segment(k, "Preset", DARK_LOOKS.keys().map(func(n: String) -> Array: return [n, n]), _dark_look_now, func(n: String):
 		for key: String in DARK_LOOKS[n]:
 			put(key, DARK_LOOKS[n][key])
@@ -1350,6 +1353,10 @@ func _pdf(p: VBoxContainer) -> void:
 	_pdf_slider(k, "Text Brightness", "text", 0.6, 1.0, 0.01)
 	_pdf_slider(k, "Page Brightness", "paper", 0.0, 0.3, 0.005)
 	_pdf_slider(k, "Color Strength", "colors", 0.0, 1.5, 0.05)
+	_only_if(k, func():
+		_pdf_slider(k, "Brightness of Colored Areas", "areas", 0.35, 0.8, 0.01)
+		_pdf_slider(k, "Brightness of Strong Colors", "shine", 0.6, 1.0, 0.01)
+	, func() -> bool: return not bool(_v("pdf_old", false)))
 	key_toggle(k, "Keep Colors of Photos", "pdf_photos", true)
 	_only_if(k, func(): _pdf_slider(k, "Photo Brightness", "photo_light", 0.4, 1.0, 0.05), func() -> bool: return bool(_v("pdf_photos", true)))
 
@@ -2141,10 +2148,10 @@ func _only_if(box: VBoxContainer, build: Callable, when: Callable) -> void:
 
 
 const DARK_LOOKS := {
-	"Standard": {"dark_pdf_contrast": 1.55, "pdf_text": 0.91, "pdf_paper": 0.085, "pdf_colors": 1.0, "pdf_photo_light": 0.9, "pdf_tint": "gray"},
-	"Soft": {"dark_pdf_contrast": 1.5, "pdf_text": 0.81, "pdf_paper": 0.115, "pdf_colors": 0.9, "pdf_photo_light": 0.8, "pdf_tint": "warm"},
-	"Strong": {"dark_pdf_contrast": 1.9, "pdf_text": 1.0, "pdf_paper": 0.05, "pdf_colors": 1.1, "pdf_photo_light": 0.95, "pdf_tint": "gray"},
-	"Night": {"dark_pdf_contrast": 1.6, "pdf_text": 0.78, "pdf_paper": 0.0, "pdf_colors": 0.8, "pdf_photo_light": 0.65, "pdf_tint": "warm"},
+	"Standard": {"dark_pdf_contrast": 1.55, "pdf_text": 0.91, "pdf_paper": 0.085, "pdf_colors": 1.0, "pdf_photo_light": 0.9, "pdf_tint": "gray", "pdf_areas": 0.6, "pdf_shine": 0.84},
+	"Soft": {"dark_pdf_contrast": 1.5, "pdf_text": 0.81, "pdf_paper": 0.115, "pdf_colors": 0.9, "pdf_photo_light": 0.8, "pdf_tint": "warm", "pdf_areas": 0.6, "pdf_shine": 0.84},
+	"Strong": {"dark_pdf_contrast": 1.9, "pdf_text": 1.0, "pdf_paper": 0.05, "pdf_colors": 1.1, "pdf_photo_light": 0.95, "pdf_tint": "gray", "pdf_areas": 0.6, "pdf_shine": 0.84},
+	"Night": {"dark_pdf_contrast": 1.6, "pdf_text": 0.78, "pdf_paper": 0.0, "pdf_colors": 0.8, "pdf_photo_light": 0.65, "pdf_tint": "warm", "pdf_areas": 0.6, "pdf_shine": 0.84},
 }
 
 
@@ -2159,6 +2166,10 @@ func _dark_look_now() -> String:
 		if same:
 			return n
 	return ""
+
+
+func _old_or_new(box: VBoxContainer, text: String, key: String, tip: String) -> void:
+	segment(box, text, [[false, "New"], [true, "Old"]], func() -> bool: return bool(_v(key, false)), func(x: bool): put(key, x)).tooltip_text = tip
 
 
 func _pdf_slider(box: VBoxContainer, text: String, what: String, lo: float, hi: float, step: float) -> void:

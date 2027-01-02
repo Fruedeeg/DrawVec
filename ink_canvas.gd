@@ -71,8 +71,10 @@ signal layer_blocked(reason: String)
 @export var dark_mode: bool = false
 ## What pictures do on a dark page. 0: stay, 1: drawings turn dark, 2: all of them do
 @export var dark_pictures := 1
+## Pictures turn as a whole or not at all, without a look at what is in them
+var old_pictures := false
 @export_range(1.0, 2.2, 0.05) var dark_pdf_contrast: float = 1.55
-var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15, "tint": "gray"}
+var pdf_look := {"paper": 0.085, "text": 0.91, "colors": 1.0, "photos": true, "photo_light": 0.9, "clean": true, "ink": 0.15, "tint": "gray", "old": false, "areas": 0.6, "shine": 0.84}
 var _look_sent := 0
 @export var brush_size := 2.5:
 	set(v):
@@ -2607,6 +2609,13 @@ func set_dark_mode(enabled: bool) -> void:
 		get_tree().call_group("follows_dark_page", "queue_redraw")
 
 
+func set_old_pictures(on: bool) -> void:
+	if old_pictures == on:
+		return
+	old_pictures = on
+	_refresh_dark_mode_only()
+
+
 func set_dark_pictures(how: int) -> void:
 	if dark_pictures == how:
 		return
@@ -2642,10 +2651,21 @@ func _page_tint() -> Color:
 	return Color(0, 0, 0)
 
 
+# What is as usual is left out, so that dark pages made by earlier versions still count.
+static func _without_usual(look: Dictionary) -> void:
+	if not look["old"]:
+		look.erase("old")
+	if is_equal_approx(look["areas"], 0.6):
+		look.erase("areas")
+	if is_equal_approx(look["shine"], 0.84):
+		look.erase("shine")
+
+
 func _send_pdf_look() -> void:
 	if _pdf_light_mat == null or _pdf_dark_mat == null:
 		return
 	var look := pdf_look.duplicate()
+	_without_usual(look)
 	look["tint"] = _page_tint()
 	var now := hash([look, dark_pdf_contrast])
 	if now != _look_sent:
@@ -2679,6 +2699,7 @@ func _send_pdf_look() -> void:
 # From now on twins are made for the look the settings say.
 func _take_look() -> void:
 	_dark_look = pdf_look.duplicate()
+	_without_usual(_dark_look)
 	_dark_look.erase("ink")
 	_dark_look["tint"] = _page_tint()
 	_dark_look["contrast"] = dark_pdf_contrast
@@ -22439,7 +22460,9 @@ func _draw_link_boxes(img: NoteImage) -> void:
 
 ## A number for how dark pages look. Snapshots keep it, so it must not change with the version of the app.
 func night_id() -> int:
-	var keys := pdf_look.keys()
+	var all := pdf_look.duplicate()
+	_without_usual(all)
+	var keys := all.keys()
 	keys.sort()
 	var s := "%.3f" % dark_pdf_contrast
 	for k: String in keys:
@@ -22453,7 +22476,7 @@ func night_id() -> int:
 
 ## Is there a dark version of a picture that fits the page as it looks now?
 func has_night(img: NoteImage) -> bool:
-	return dark_mode and img.night_look != 0 and (img.dark_look == NoteImage.Look.AS_SET and dark_pictures > 0 or img.dark_look == NoteImage.Look.LIKE_PAGE) and img.night_look == night_id()
+	return dark_mode and not old_pictures and img.night_look != 0 and (img.dark_look == NoteImage.Look.AS_SET and dark_pictures > 0 or img.dark_look == NoteImage.Look.LIKE_PAGE) and img.night_look == night_id()
 
 
 ## How a picture gets dark, see PictureLook. Empty: not at all
@@ -22470,6 +22493,8 @@ func picture_list(img: NoteImage) -> Array:
 		elif how == NoteImage.Look.LIKE_PAGE or dark_pictures > 0:
 			var known: Variant = PictureLook.of(img.texture, _refresh_pictures)
 			# Until somebody has looked at it, a snapshot counts as a part of a page.
+			if old_pictures:
+				known = [[PictureLook.ALL, PictureLook.PAGE]] if PictureLook.guess(img.texture) else []
 			list = known if known is Array else [[PictureLook.ALL, PictureLook.PAGE]] if img.snap.has_area() or PictureLook.guess(img.texture) else []
 			if list.is_empty() and (how == NoteImage.Look.LIKE_PAGE or dark_pictures > 1):
 				list = [[PictureLook.ALL, PictureLook.PAGE]]
@@ -22498,6 +22523,8 @@ func looks_dark(img: NoteImage) -> bool:
 	if has_night(img):
 		return true
 	var known: Variant = PictureLook.of(img.texture, _refresh_pictures) if img.texture != null else null
+	if old_pictures and img.texture != null:
+		return dark_pictures == 2 or dark_pictures == 1 and PictureLook.guess(img.texture)
 	return dark_pictures == 2 or dark_pictures == 1 and known is Array and not known.is_empty()
 
 
