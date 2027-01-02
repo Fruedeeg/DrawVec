@@ -178,15 +178,26 @@ func _ready() -> void:
 
 	focus_entered.connect(_on_focus_changed)
 	focus_exited.connect(_on_focus_changed)
+	visibility_changed.connect(_on_focus_changed)
 
 
 func _on_blink_timeout() -> void:
+	if not visible or not has_focus():
+		_caret_visible = false
+		if _blink_timer != null:
+			_blink_timer.stop()
+		return
 	_caret_visible = not _caret_visible
 	queue_redraw()
 
 
 func _on_focus_changed() -> void:
-	_caret_visible = has_focus()
+	_caret_visible = visible and has_focus()
+	if _blink_timer != null:
+		if _caret_visible:
+			_blink_timer.start()
+		else:
+			_blink_timer.stop()
 	queue_redraw()
 
 

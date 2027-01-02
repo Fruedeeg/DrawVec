@@ -20,6 +20,10 @@ func _init() -> void:
 	set_process(false)
 
 
+func _ready() -> void:
+	set_process(_down)
+
+
 func _gui_input(ev: InputEvent) -> void:
 	if ev is InputEventMouseButton or ev is InputEventScreenTouch:
 		_down = ev.pressed

@@ -1636,7 +1636,7 @@ func _write() -> bool:
 			continue    # not there: that means nothing at all
 		spots[id] = _doc.size + out.size()
 		out.append_array(("%d 0 obj\n" % id).to_ascii_buffer())
-		var raw: Variant = _raw(id) if t.begins_with("<<") and t.contains("/Length") else null
+		var raw: Variant = _raw(id) if t.begins_with("<<") and (t.contains("/Length") or _doc.data.has(id)) else null
 		if raw != null and PdfColors.is_ref(PdfColors.dict(t).get("Length", "")) or raw != null and int(PdfColors.dict(t).get("Length", "-1")) != raw.size():
 			var d := PdfColors.dict(t)
 			d["Length"] = str(raw.size())
@@ -2452,7 +2452,7 @@ func _clip(w: Walk, s: Shape, holes: bool) -> void:
 		st.clip = Rect2(st.clip.position, Vector2.ZERO)
 		return
 	var r := st.clip.intersection(s.box)
-	if not s.square and r.size.x > 2.0 and r.size.y > 2.0:
+	if not w.sign and not s.square and r.size.x > 2.0 and r.size.y > 2.0:
 		_spans(s, holes, st.clip)
 		var px := Rect2i(Vector2i(r.position.floor()), Vector2i.ZERO)
 		px.end = Vector2i(r.end.ceil())
@@ -2472,7 +2472,7 @@ func _clip(w: Walk, s: Shape, holes: bool) -> void:
 # Dark words on a dark photo: nobody would write that. Where it fades out somewhere, it has faded out here, and the words
 # lie on what is behind.
 func _behind(id: int, ink: Ink) -> int:
-	while _faded.has(id) and ink.pat == "" and absf(PdfLook.oklab(ink.c).x - PdfLook.oklab(_from[id]).x) < 0.35:
+	while id > 0 and _faded.has(id) and ink.pat == "" and absf(PdfLook.oklab(ink.c).x - PdfLook.oklab(_from[id]).x) < 0.35:
 		id = _faded[id]
 	return id
 
@@ -2519,14 +2519,14 @@ func _hit(w: Walk, at: int, kind: int, line: bool, under: int, box: Rect2, size 
 		for i in bands:
 			var one := c if bands == 1 else h.look.shading.from[i * (h.look.shading.from.size() - 1) / (bands - 1)]
 			var id := _new_fill(b.lerp(_blend(h.mode, b, one), h.a * (0.5 if st.mask else 1.0)), Color.BLACK, _as_is[h.under] if h.a < 0.6 or st.mask else 0)
-			if _as_is[id] == 1 and _faded.has(h.under):
+			if id > 0 and _as_is[id] == 1 and _faded.has(h.under):
 				_faded[id] = _faded[h.under]
-			if i == 0:
+			if i == 0 and id > 0:
 				h.fill = id
 				_hit_of[id] = h
 		if _is_marker(w, h, c, box):
 			h.over_text = true
-		if w.map == _map and (big > w.map.size.x * w.map.size.y * 0.3 or size > 3.0 and (part.size.x > w.map.size.x * 0.9 or part.size.y > w.map.size.y * 0.9)):
+		if h.fill > 0 and w.map == _map and (big > w.map.size.x * w.map.size.y * 0.3 or size > 3.0 and (part.size.x > w.map.size.x * 0.9 or part.size.y > w.map.size.y * 0.9)):
 			_light_on[h.fill] = 1
 		if h.look == null and size > 0.0 and size > _big.get(c.to_rgba32(), 0.0):
 			_big[c.to_rgba32()] = size
@@ -3676,7 +3676,7 @@ func _seen(d: Dictionary) -> PackedByteArray:
 		var bits := 1 if get_text(md.get("ImageMask", "")) == "true" else int(get_text(md.get("BitsPerComponent", "8")))
 		var data := unpacked(with) if not f.contains("DCT") and not f.contains("JPX") and not f.contains("CCITT") and not f.contains("JBIG2") and mw * mh < 20_000_000 else PackedByteArray()
 		var row := (mw * bits + 7) / 8
-		if data.size() >= row * mh and bits <= 8:
+		if mw > 0 and mh > 0 and bits > 0 and bits <= 8 and data.size() >= row * mh:
 			var other := d.has("SMask") == PdfColors.clean(get_text(md.get("Decode", ""))).replace(" ", "").begins_with("[1")
 			for y in SEEN:
 				for x in SEEN:
@@ -3742,14 +3742,17 @@ func _fill_picture(w: Walk, s: Shape, d: Dictionary, known: Dictionary, photo: b
 				if own > 0.0 and not ids.has(key):
 					var to := _dimmed(c, known.get("dim", 1.0)) if stays else (_paper() if c == Color.WHITE else _look_up(_table(how), c))
 					if own < 0.99:
-						ids[key] = _new_fill(_from[behind].lerp(c, own), to, 1 if stays and own > 0.7 else 0)
-						_mixed[ids[key]] = [behind, to, own]
-						if _faded.has(behind):
-							_faded[ids[key]] = _faded[behind]
+						var nid := _new_fill(_from[behind].lerp(c, own), to, 1 if stays and own > 0.7 else 0)
+						ids[key] = nid
+						if nid > 0:
+							_mixed[nid] = [behind, to, own]
+							if _faded.has(behind):
+								_faded[nid] = _faded[behind]
 					else:
-						ids[key] = _new_fill(c, to, 1 if stays else 0)
-						if behind >= 0:
-							_faded[ids[key]] = behind
+						var nid := _new_fill(c, to, 1 if stays else 0)
+						ids[key] = nid
+						if nid > 0 and behind >= 0:
+							_faded[nid] = behind
 				id = ids.get(key, -1)
 			if id != was:
 				if was > 0:
@@ -4468,13 +4471,14 @@ func _table(how: int) -> PackedColorArray:
 					out.append(_point(Color(r, g, b), how, false))
 	_tones = tones
 	if not FileAccess.file_exists(place) and DirAccess.dir_exists_absolute(_dir()):
-		var f := FileAccess.open(place, FileAccess.WRITE)
+		var tmp := "%s/%d_%d.tab.tmp" % [_dir(), OS.get_process_id(), OS.get_thread_caller_id()]
+		var f := FileAccess.open(tmp, FileAccess.WRITE)
 		if f != null:
 			f.store_var(out)
 			var length := f.get_position()
 			f.close()
-			if FileAccess.get_size(place) != length:
-				DirAccess.remove_absolute(place)    # half a table would stay for good
+			if FileAccess.get_size(tmp) != length or DirAccess.rename_absolute(tmp, place) != OK:
+				DirAccess.remove_absolute(tmp)    # half a table would stay for good
 	_lock.lock()
 	if _tables.size() > 24:
 		_tables.clear()
@@ -5359,9 +5363,11 @@ func _own_mask(d: Dictionary) -> Image:
 		var img: Image = null
 		var md := PdfColors.dict(get_text(with))
 		if not md.has("Matte"):
-			img = _drawn(md, _raw(PdfColors.ref(with)))
-			if img != null:
-				img.convert(Image.FORMAT_L8)
+			var mraw: Variant = _raw(PdfColors.ref(with))
+			if mraw != null:
+				img = _drawn(md, mraw)
+				if img != null:
+					img.convert(Image.FORMAT_L8)
 		_doc.made[key] = img
 	return _doc.made[key]
 
@@ -5381,10 +5387,12 @@ func _picture_name(w: Walk, id: int, d: Dictionary, how: int, gain: Color, only 
 		if PdfColors.is_ref(d.get("SMask", "")):
 			var mask := PdfColors.dict(get_text(d["SMask"]))
 			if mask.has("Matte"):
-				# Its soft edges are mixed with a color already. They get mixed with white instead: that turns into paper.
-				mixed = true
-				mask.erase("Matte")
-				out["SMask"] = "%d 0 R" % _stream_like(mask, _raw(PdfColors.ref(d["SMask"])))
+				var mraw: Variant = _raw(PdfColors.ref(d["SMask"]))
+				if mraw != null:
+					# Its soft edges are mixed with a color already. They get mixed with white instead: that turns into paper.
+					mixed = true
+					mask.erase("Matte")
+					out["SMask"] = "%d 0 R" % _stream_like(mask, mraw)
 		if how == -1:
 			pass
 		elif _has_list(d, space) and not mixed:

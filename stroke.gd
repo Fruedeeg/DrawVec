@@ -306,7 +306,9 @@ const PAINT_KEY := 2500                   # among the parts of a brush: above it
 
 ## Whether it lets what is below shine through like a filter, and has to be drawn that way.
 func is_glaze() -> bool:
-	return not (_hides() and not look.has("stay") and not look.has("pick")) and not look.is_empty() and not is_highlighter and look.has("glaze") and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
+	if look.is_empty() or is_highlighter or not look.has("glaze"):
+		return false
+	return not (_hides() and not look.has("stay") and not look.has("pick")) and Brush.layers(look).all(func(l: Dictionary) -> bool: return l.has("glaze"))
 
 
 # A note has thousands of strokes, and lists of their own are most of what one costs to make.
@@ -3620,26 +3622,38 @@ func to_fast_dict() -> Dictionary:
 	return fd
 
 
+static func _num(v: Variant, fallback: float) -> float:
+	return float(v) if (v is float or v is int) else fallback
+
+
+static func _flag(v: Variant, fallback: bool = false) -> bool:
+	return bool(v) if (v is bool or v is int or v is float) else fallback
+
+
 func read_look(d: Dictionary) -> void:
 	if not d.get("lk") is Dictionary:
 		return
 	look = Brush.tidy(d["lk"])
 	var lp: Variant = d.get("lp")
 	if lp is Array and lp.size() >= 3:
-		look_seed = int(lp[0])
-		look_from = float(lp[1])
-		look_k = clampf(float(lp[2]), 0.05, 50.0)
+		look_seed = int(_num(lp[0], 0.0))
+		look_from = _num(lp[1], 0.0)
+		look_k = clampf(_num(lp[2], 1.0), 0.05, 50.0)
 	sense = {}
 	var lx: Variant = d.get("lx")
-	if lx is Array and lx.size() == 6:
-		look_m = Transform2D(Vector2(lx[0], lx[1]), Vector2(lx[2], lx[3]), Vector2(lx[4], lx[5]))
+	if lx is Array and lx.size() == 6 and not (lx as Array).any(func(v: Variant) -> bool: return not (v is float or v is int)):
+		look_m = Transform2D(Vector2(float(lx[0]), float(lx[1])), Vector2(float(lx[2]), float(lx[3])), Vector2(float(lx[4]), float(lx[5])))
 	var ls: Variant = d.get("ls")
 	if ls is Dictionary:
 		for k: String in ls:
 			if Brush.INPUTS.has(k) or k in ["gap", "aim", "barrel"] or (k.begins_with("mix") and k.length() < 7):
 				sense[k] = (ls[k] as PackedByteArray).duplicate() if ls[k] is PackedByteArray else Marshalls.base64_to_raw(str(ls[k]))
 	var c2: Variant = d.get("c2", color)
-	color2 = c2 if c2 is Color else Color.html(str(c2))
+	if c2 is Color:
+		color2 = c2
+	else:
+		var c2s := str(c2)
+		color2 = Color.html(c2s) if Color.html_is_valid(c2s) else color
 
 
 func read_tones(d: Dictionary) -> void:
@@ -3832,6 +3846,8 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 				var row: Variant = fd["ls"][k]
 				ls[k] = Marshalls.raw_to_base64(row) if row is PackedByteArray else row
 			d["ls"] = ls
+		if fd.has("lx"):
+			d["lx"] = fd["lx"]
 		d["c2"] = (fd["c2"] as Color).to_html(false)
 	if fd.has("tn"):
 		d["tk"] = fd["tk"]
@@ -3842,59 +3858,60 @@ static func fast_dict_to_json_dict(fd: Dictionary) -> Dictionary:
 
 static func from_dict(d: Dictionary) -> Stroke:
 	var s := Stroke.new()
-	s.color = Color.html(d["color"])
-	s.is_highlighter = d.get("hl", false)
-	s.is_hull = d.get("hull", false)
-	s.is_dashed = d.get("dashed", false)
-	s.dash_scale = float(d.get("ds", 1.0))
-	s.gap_scale = float(d.get("gs", 1.0))
-	s.fill_alpha = clampf(float(d.get("fa", 0.0)), 0.0, 1.0)
-	s.hl_layer = int(d.get("hl_layer", 0))
-	s.opacity = float(d.get("op", 0.48))
+	var col_s := str(d.get("color", "000000"))
+	s.color = Color.html(col_s) if Color.html_is_valid(col_s) else Color.BLACK
+	s.is_highlighter = _flag(d.get("hl", false))
+	s.is_hull = _flag(d.get("hull", false))
+	s.is_dashed = _flag(d.get("dashed", false))
+	s.dash_scale = _num(d.get("ds"), 1.0)
+	s.gap_scale = _num(d.get("gs"), 1.0)
+	s.fill_alpha = clampf(_num(d.get("fa"), 0.0), 0.0, 1.0)
+	s.hl_layer = int(_num(d.get("hl_layer"), 0.0))
+	s.opacity = _num(d.get("op"), 0.48)
 	s.shape_type = str(d.get("shape", ""))
 	if s.shape_type != "":
 		var sc = d.get("sc", [0.0, 0.0])
 		if typeof(sc) == TYPE_ARRAY and sc.size() >= 2:
-			s.shape_center = Vector2(float(sc[0]), float(sc[1]))
+			s.shape_center = Vector2(_num(sc[0], 0.0), _num(sc[1], 0.0))
 		var sh = d.get("sh", [0.0, 0.0])
 		if typeof(sh) == TYPE_ARRAY and sh.size() >= 2:
-			s.shape_half_size = Vector2(float(sh[0]), float(sh[1]))
-		s.shape_rotation = float(d.get("sr", 0.0))
-		s.shape_corner_radius = float(d.get("scr", 0.0))
-		s.arrow_head_scale = clampf(float(d.get("ahs", 1.0)), 0.35, 3.5)
-		s.arrow_head_style = clampi(int(d.get("ahy", 0)), 0, 7)
+			s.shape_half_size = Vector2(_num(sh[0], 0.0), _num(sh[1], 0.0))
+		s.shape_rotation = _num(d.get("sr"), 0.0)
+		s.shape_corner_radius = _num(d.get("scr"), 0.0)
+		s.arrow_head_scale = clampf(_num(d.get("ahs"), 1.0), 0.35, 3.5)
+		s.arrow_head_style = clampi(int(_num(d.get("ahy"), 0.0)), 0, 7)
 		var scp = d.get("scp", [])
 		if typeof(scp) == TYPE_ARRAY and scp.size() >= 2:
 			var cp_cnt := int(scp.size() / 2.0)
 			s.shape_control_points.resize(cp_cnt)
 			for i in cp_cnt:
-				s.shape_control_points[i] = Vector2(float(scp[i * 2]), float(scp[i * 2 + 1]))
+				s.shape_control_points[i] = Vector2(_num(scp[i * 2], 0.0), _num(scp[i * 2 + 1], 0.0))
 		if s.shape_type == "curve":
-			s.curve_closed = bool(d.get("cc", false))
+			s.curve_closed = _flag(d.get("cc", false))
 			var ccf = d.get("ccf", null)
 			if typeof(ccf) == TYPE_ARRAY:
 				for b in ccf:
-					s.curve_corner_flags.append(1 if int(b) != 0 else 0)
+					s.curve_corner_flags.append(1 if int(_num(b, 0.0)) != 0 else 0)
 		if s.shape_type == "coords":
-			s.coord_axes_mode = clampi(int(d.get("cam", 0)), 0, 3)
-			s.coord_arrows = clampi(int(d.get("car", 1)), 0, 2)
-			s.coord_ticks = bool(d.get("ctk", true))
-			s.coord_grid = bool(d.get("cgr", false))
-			s.coord_tick_step = clampf(float(d.get("cts", 32.0)), 8.0, 200.0)
+			s.coord_axes_mode = clampi(int(_num(d.get("cam"), 0.0)), 0, 3)
+			s.coord_arrows = clampi(int(_num(d.get("car"), 1.0)), 0, 2)
+			s.coord_ticks = _flag(d.get("ctk", true), true)
+			s.coord_grid = _flag(d.get("cgr", false))
+			s.coord_tick_step = clampf(_num(d.get("cts"), 32.0), 8.0, 200.0)
 			var cof = d.get("cof", [0.0, 0.0])
 			if typeof(cof) == TYPE_ARRAY and cof.size() >= 2:
-				s.coord_origin_frac = Vector2(float(cof[0]), float(cof[1]))
+				s.coord_origin_frac = Vector2(_num(cof[0], 0.0), _num(cof[1], 0.0))
 		elif s.shape_type == "grid":
-			s.grid_rows = clampi(int(d.get("gr", 4)), 1, 24)
-			s.grid_cols = clampi(int(d.get("gc", 4)), 1, 24)
+			s.grid_rows = clampi(int(_num(d.get("gr"), 4.0)), 1, 24)
+			s.grid_cols = clampi(int(_num(d.get("gc"), 4.0)), 1, 24)
 			var grf = d.get("grf", null)
 			if typeof(grf) == TYPE_ARRAY:
 				for v in grf:
-					s.grid_row_fracs.append(clampf(float(v), 0.01, 0.99))
+					s.grid_row_fracs.append(clampf(_num(v, 0.5), 0.01, 0.99))
 			var gcf = d.get("gcf", null)
 			if typeof(gcf) == TYPE_ARRAY:
 				for v in gcf:
-					s.grid_col_fracs.append(clampf(float(v), 0.01, 0.99))
+					s.grid_col_fracs.append(clampf(_num(v, 0.5), 0.01, 0.99))
 			var gls = d.get("gls", null)
 			if typeof(gls) == TYPE_DICTIONARY:
 				for k_var in (gls as Dictionary).keys():
@@ -3904,11 +3921,13 @@ static func from_dict(d: Dictionary) -> Stroke:
 	s.group_id = str(d.get("gid", ""))
 	s.layer_id = str(d.get("ly", ""))
 	s.read_tones(d)
-	var flat: Array = d["pts"]
-	if flat.has(null):
-		# An invalid number, written by an older version. Read as one, it is repaired below;
-		# before, the whole stroke was dropped.
-		flat = flat.map(func(v: Variant) -> float: return NAN if v == null else float(v))
+	var flat_v: Variant = d.get("pts")
+	if not (flat_v is Array):
+		return null
+	if (flat_v as Array).has(null):
+		# An invalid number, written by an older version. Read as one, it is repaired below.
+		flat_v = (flat_v as Array).map(func(v: Variant) -> float: return _num(v, NAN))
+	var flat := PackedFloat64Array(flat_v as Array)     # anything that is no number becomes 0
 	var n := int(flat.size() / 3.0)
 	if n == 0:
 		return null

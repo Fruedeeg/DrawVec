@@ -70,6 +70,11 @@ func stop() -> void:
 func _input(event: InputEvent) -> void:
 	if scroll == null or not scroll.is_visible_in_tree():
 		_down = false
+		_by_mouse = false
+		if _scrolling:
+			_scrolling = false
+			if scroll != null:
+				scroll.propagate_notification(Control.NOTIFICATION_SCROLL_END)
 		return
 	if event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION:
 		_mouse_input(event)
@@ -119,6 +124,7 @@ func _range(side: bool) -> float:
 func _press(p: Vector2) -> void:
 	_down = false
 	_by_mouse = false
+	_scrolling = false
 	if not scroll.get_global_rect().has_point(p):
 		return
 	for bar: ScrollBar in [scroll.get_v_scroll_bar(), scroll.get_h_scroll_bar()]:

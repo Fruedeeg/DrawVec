@@ -1978,6 +1978,15 @@ func _ready() -> void:
 func _follow_pen(delta: float) -> void:
 	var c := get_active_canvas()
 	if c == null or _trail == null or _frame_live == null:
+		if _was_writing:
+			_was_writing = false
+			_pen_was = Vector2.INF
+			if _trail != null:
+				_trail.lift()
+			if _sounds != null:
+				_sounds.writes(0.0)
+		if not IOSBridge.is_available() and _scroll_pair.is_empty():
+			set_process(false)
 		return
 	var writes: bool = c.live != null or c.live_erasing
 	var moved := false
@@ -2029,6 +2038,8 @@ func _follow_pen(delta: float) -> void:
 			_frame_live.queue_redraw()
 		if str(_get_active_theme_def().get("toolbar", "")) in ["lamps", "tape", "desk", "skiff", "chrome", "brass", "orrery", "sub", "tactical"]:
 			floating_toolbox.queue_redraw()
+	if not writes and not _was_writing and Stage.live["push"] == Vector2.ZERO and not IOSBridge.is_available() and _scroll_pair.is_empty():
+		set_process(false)
 
 
 ## A color as the page shows it now, unless that is switched off.
@@ -3554,6 +3565,8 @@ var _bars_faded := false
 
 # The bars get out of the way as long as something is being drawn.
 func _on_pen_down(on: bool) -> void:
+	if on:
+		set_process(true)
 	if on == _bars_faded or (on and Tuning.bars_alpha > 0.99):
 		return
 	_bars_faded = on
@@ -6885,7 +6898,7 @@ func _attach_palette_drag(btn: Button, kind: String, item_id: String, label_txt:
 			_tb_palette_drag_touch_idx = (ev as InputEventScreenTouch).index
 			_tb_palette_drop_idx = -1
 			_tb_palette_drop_group_id = ""
-			_tb_palette_drag_start = (ev as InputEventScreenTouch).position
+			_tb_palette_drag_start = btn.get_global_transform() * (ev as InputEventScreenTouch).position
 	)
 
 
@@ -8483,7 +8496,7 @@ func _attach_color_bar_long_press(ctrl: Control) -> void:
 				_color_bar_hold_timer.start()
 		elif ev is InputEventScreenTouch and ev.pressed and not ev.is_canceled():
 			_color_bar_hold_active = true
-			_color_bar_hold_pos = (ev as InputEventScreenTouch).position
+			_color_bar_hold_pos = ctrl.get_global_transform() * (ev as InputEventScreenTouch).position
 			_color_bar_hold_anchor = ctrl
 			_color_bar_hold_touch_idx = (ev as InputEventScreenTouch).index
 			if _color_bar_hold_timer != null:
@@ -10566,7 +10579,7 @@ func _detect_performance_preset() -> int:
 		return 1
 	if is_equal_approx(rs, 0.85) and ss == 1 and ms == int(Viewport.MSAA_2X) and sd == 1 and pq == 1 and fn and fps == 60 and pi and not su and not les:
 		return 2
-	if is_equal_approx(rs, 0.90) and ss == 1 and ms == int(Viewport.MSAA_2X) and sd == 0 and pq == 0 and fn and fps == 60 and pi and not su and pp == 0 and not les:
+	if is_equal_approx(rs, 1.0) and ss == 1 and ms == int(Viewport.MSAA_2X) and sd == 0 and pq == 0 and fn and fps == 60 and pi and not su and pp == 0 and not les:
 		return 3
 	if is_equal_approx(rs, 0.75) and ss == 1 and ms == int(Viewport.MSAA_DISABLED) and sd == 0 and pq == 0 and fn and les:
 		return 4
@@ -13919,13 +13932,19 @@ func _import_texture(kind: String) -> void:
 				tool_popup.set_pinned(false)
 				_hide_all_popups()
 				c._set_tool(InkCanvas.Tool.LASSO_SELECT)
+				var cid := c.get_instance_id()
 				_assist.notify_user("Select a drawing", "Use It", func():
-					var img: Image = await c.selection_picture()
+					var tc := instance_from_id(cid) as InkCanvas
+					if tc == null or not tc.is_inside_tree():
+						return
+					var img: Image = await tc.selection_picture()
+					if not is_instance_valid(tc) or not tc.is_inside_tree():
+						return
 					if img == null:
 						_assist.notify_user("Nothing selected")
 						return
-					c._clear_selection()
-					c._set_tool(InkCanvas.Tool.PEN)
+					tc._clear_selection()
+					tc._set_tool(InkCanvas.Tool.PEN)
 					_sync_toolbar()
 					_use_texture_image(img, "")
 				, true)
@@ -15051,7 +15070,12 @@ func _create_canvas_tab(nb: String, title: String, load_from_disk: bool = true, 
 	)
 	c.share_requested.connect(share_picture)
 	c.link_followed.connect(func(was: Vector2, z: float):
-		_assist.notify_user("Followed a link", "Back", func(): c.animate_view_to(was, z), false, 8.0)
+		var cref: WeakRef = weakref(c)
+		_assist.notify_user("Followed a link", "Back", func():
+			var target: InkCanvas = cref.get_ref()
+			if target != null:
+				target.animate_view_to(was, z)
+		, false, 8.0)
 	)
 	c.note_link_followed.connect(follow_note_link)
 	c.note_wanted.connect(_ask_for_note.bind(c))
@@ -16687,7 +16711,8 @@ func _populate_sync_ui_from_config() -> void:
 	if webdav_sync.is_configured():
 		var ts: float = webdav_sync.get_last_sync_ts()
 		if ts > 0.0:
-			var dt := Time.get_datetime_dict_from_unix_time(int(ts))
+			var off := int(Time.get_time_zone_from_system()["bias"]) * 60
+			var dt := Time.get_datetime_dict_from_unix_time(int(ts) + off)
 			_set_sync_status("Last synced %02d:%02d" % [int(dt["hour"]), int(dt["minute"])], Color(0.60, 0.90, 0.70))
 		else:
 			_set_sync_status("Ready to sync", Color(0.80, 0.88, 0.98))
@@ -16805,7 +16830,8 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 		var del_r := int(res.get("deleted_remote", 0))
 		var cf := int(res.get("conflicts", 0))
 		var meta_up := bool(res.get("meta_updated", false))
-		var dt := Time.get_datetime_dict_from_unix_time(int(res.get("sync_ts", Time.get_unix_time_from_system())))
+		var off := int(Time.get_time_zone_from_system()["bias"]) * 60
+		var dt := Time.get_datetime_dict_from_unix_time(int(res.get("sync_ts", Time.get_unix_time_from_system())) + off)
 		var hm := "%02d:%02d" % [int(dt["hour"]), int(dt["minute"])]
 		if bool(res.get("skipped_fast", false)) or (up == 0 and dl == 0 and del_l == 0 and del_r == 0 and cf == 0 and not meta_up):
 			_set_sync_status("Up to date (%s)" % hm, Color(0.60, 0.90, 0.70))
@@ -16847,6 +16873,8 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 						elif busy or sum != "" and FileAccess.get_md5(notes_manager.get_note_path(folder, title)) != sum:
 							_keep_both(folder, title, sum)
 						else:
+							c.undo_stack.clear()
+							c.redo_stack.clear()
 							c.load_notes()
 							c._refresh()
 			for c in canvases:
@@ -16854,8 +16882,11 @@ func _on_webdav_sync_finished(res: Dictionary) -> void:
 				if c != null and not c._deferred_disk_load and c.found_lost() and c.live == null and not c._is_editing_text():
 					if c._is_content_dirty():
 						c.save_notes()
+					c.undo_stack.clear()
+					c.redo_stack.clear()
 					c.load_notes()
 					c._refresh()
+			_sync_history_buttons()
 			if notes_manager.visible:
 				notes_manager.refresh_dialog(true)
 			_sync_suppress_local_event = false
@@ -17380,7 +17411,7 @@ func ask_picture() -> void:
 	_export_panel.set_meta("job", [c])
 	_export_shade.move_to_front()
 	_export_shade.visible = true
-	_export_panel.ask_inside(c.current_note, c._has_selection(), c.has_pdf_pages())
+	_export_panel.ask_inside(c.current_note, c._has_selection(), c.has_pdf_pages(), not (OS.get_name() in ["iOS", "Android", "Web"]))
 	Motion.pop_in(_export_panel)
 
 
@@ -18556,7 +18587,7 @@ func _open_sticker_import() -> void:
 func _import_stickers(paths: PackedStringArray) -> void:
 	_ensure_stamp_popup()
 	_busy_begin("Importing stickers")
-	await busy.step(0.1)
+	await busy.show_now()
 	var res := StemTools.import_files(paths, stamp_popup.target_pack())
 	busy.finish()
 	var n := int(res["count"])
@@ -18905,6 +18936,10 @@ func share_picture(what: String, area: Rect2) -> void:
 	# What is on the screen is there at once, and as sharp as it was asked for unless one is zoomed out.
 	if what == "area" and (Tuning.share_light > 0.5 or not c.dark_mode) and c.sharpness() >= Tuning.share_scale * 0.9:
 		img = await c.picture_from_screen(area)
+	if not is_instance_valid(c):
+		busy.finish()
+		_sharing = false
+		return
 	if img == null or img.is_empty():
 		img = await _exporter.picture_of(c, what != "area", area, {"background": what == "area" or Tuning.share_paper > 0.5, "light": Tuning.share_light > 0.5, "scale": Tuning.share_scale})
 	var tmp := ProjectSettings.globalize_path(EXPORT_TMP)
@@ -18925,14 +18960,14 @@ func share_picture(what: String, area: Rect2) -> void:
 		WorkerThreadPool.wait_for_task_completion(tid)
 		ok = done[0] == OK
 	busy.finish()
-	_sharing = false
 	if ok:
-		var stem := c.current_note.validate_filename().strip_edges()
+		var stem := c.current_note.validate_filename().strip_edges() if is_instance_valid(c) else ""
 		await _deliver_file(file, (stem if stem != "" else "Note") + ".png", "Exported")
 	else:
 		_export_note("Sharing failed", true)
 	_clear_dir(tmp)
-	if what == "area" and c.current_tool == InkCanvas.Tool.SCREENSHOT:
+	_sharing = false
+	if what == "area" and is_instance_valid(c) and c.current_tool == InkCanvas.Tool.SCREENSHOT:
 		c._set_tool(_share_back)
 		_sync_toolbar()
 
@@ -18942,7 +18977,7 @@ func open_tool_settings(id: String) -> void:
 	_hide_all_popups()
 	if id in ["pick", "toolbox", "share", "share_box", "read_box"] or id in ToolBox.SWITCHES and id != "snap":
 		return
-	if id in ["find", "words", "practice"]:
+	if id in ["find", "words", "practice", "layers"]:
 		if not _tool_window_on(id):
 			toggle_tool_window(id)
 		return
@@ -19074,11 +19109,14 @@ func _on_color_picked(col: Color, c: InkCanvas) -> void:
 	_sync_toolbar()
 	if palette_colors.any(func(p: Color) -> bool: return p.to_html(false) == hex):
 		return
+	var cref: WeakRef = weakref(c)
 	_assist.notify_user("Color Picked", "Add to Colors", func():
 		palette_colors.append(Color.html(hex))
 		_sync_palette_to_canvases()
 		_rebuild_color_buttons(true)
-		c.set_active_color_index(palette_colors.size() - 1)
+		var target: InkCanvas = cref.get_ref()
+		if target != null:
+			target.set_active_color_index(palette_colors.size() - 1)
 		_sync_toolbar()
 		_save_workspace()
 	)

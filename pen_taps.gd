@@ -79,6 +79,8 @@ func drop() -> void:
 
 
 func _rested(no: int) -> void:
+	if not is_instance_valid(c) or not c.is_inside_tree() or not c.is_visible_in_tree():
+		return
 	if no != _no or not _on or _far > STILL or c.selection_drag_mode != 0 and not c.vspace_active or c._shape_snapped:
 		return
 	_on = false

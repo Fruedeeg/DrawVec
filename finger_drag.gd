@@ -74,8 +74,10 @@ func moved(by: Vector2) -> bool:
 func up(left: int) -> bool:
 	_turn += 1
 	if kind == "":
-		if left == 0:
-			count = 0
+		count = left
+		if left < 2:
+			_way = Vector2.ZERO
+			_free = false
 		return false
 	if left == 0:
 		cancel()

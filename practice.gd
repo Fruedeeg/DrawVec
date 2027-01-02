@@ -179,6 +179,10 @@ func _button(icon: String, text: String, tip: String, what: Callable) -> Button:
 	return b
 
 
+func _ready() -> void:
+	set_process(visible)
+
+
 func open(canvas: Control) -> void:
 	if c != null and c != canvas:
 		_leave()
@@ -190,6 +194,7 @@ func open(canvas: Control) -> void:
 	visible = true
 	_ring.visible = true
 	_begin(false)
+	set_process(true)
 	Motion.fade_in(self, Motion.NORMAL, 0.25)
 
 
@@ -197,6 +202,7 @@ func close() -> void:
 	if not visible:
 		return
 	visible = false
+	set_process(false)
 	_leave()
 	closed.emit()
 
@@ -398,6 +404,7 @@ func _go() -> void:
 
 func _process(_d: float) -> void:
 	if not visible:
+		set_process(false)
 		return
 	if not _alive() or not c.visible:
 		close()

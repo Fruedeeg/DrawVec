@@ -69,11 +69,9 @@ static func put(c: InkCanvas, moved: Array[NoteImage], at: int, fresh: Array[Dic
 		leave[img] = true
 	var order: Array[Dictionary] = []
 	var dict_of := {}
-	for img in c.pages_in_order():
-		for g in groups:
-			for pg: Dictionary in g["pages"]:
-				if pg["img"] == img:
-					dict_of[img] = pg
+	for g in groups:
+		for pg: Dictionary in g["pages"]:
+			dict_of[pg["img"]] = pg
 	for g in groups:
 		c._note_extras(g)
 	for img in c.pages_in_order():

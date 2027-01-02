@@ -149,4 +149,28 @@ static func whole(path: String, most := 200000) -> String:
 	var f := FileAccess.open(file, FileAccess.WRITE)
 	if f != null:
 		f.store_string(t)
+	_tidy_folder()
 	return t
+
+
+static func _tidy_folder() -> void:
+	if not DirAccess.dir_exists_absolute(FOLDER):
+		return
+	var total := 0
+	var items: Array[Array] = []
+	for f in DirAccess.get_files_at(FOLDER):
+		if f.begins_with("."):
+			continue
+		var fp := FOLDER.path_join(f)
+		var fa := FileAccess.open(fp, FileAccess.READ)
+		var sz := fa.get_length() if fa != null else 0
+		total += sz
+		items.append([int(FileAccess.get_modified_time(fp)), sz, fp])
+	const MAX_TEXT_BYTES := 32 * 1024 * 1024
+	if total > MAX_TEXT_BYTES:
+		items.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+		for e in items:
+			if total <= MAX_TEXT_BYTES:
+				break
+			DirAccess.remove_absolute(str(e[2]))
+			total -= int(e[1])

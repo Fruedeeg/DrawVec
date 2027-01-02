@@ -2139,18 +2139,23 @@ func to_dict() -> Dictionary:
 	return d
 
 
+static func _num(v: Variant, fallback: float) -> float:
+	return float(v) if (v is float or v is int) else fallback
+
+
 static func from_dict(d: Dictionary) -> NoteText:
 	var txt_str := str(d.get("text", ""))
 	var raw_runs = d.get("runs", [])
 	if txt_str.is_empty() and (typeof(raw_runs) != TYPE_ARRAY or raw_runs.is_empty()):
 		return null
 	var item := NoteText.new()
-	item.position = Vector2(float(d.get("x", 0.0)), float(d.get("y", 0.0)))
-	item.font_size = clampf(float(d.get("size", 20.0)), 4.0, 400.0)
-	item.color = Color.html(str(d.get("color", "000000")))
+	item.position = Vector2(_num(d.get("x"), 0.0), _num(d.get("y"), 0.0))
+	item.font_size = clampf(_num(d.get("size"), 20.0), 4.0, 400.0)
+	var col_s := str(d.get("color", "000000"))
+	item.color = Color.html(col_s) if Color.html_is_valid(col_s) else Color.BLACK
 	item.font_id = str(d.get("font", ""))
-	item.rotation = float(d.get("rot", 0.0))
-	item.max_width = maxf(0.0, float(d.get("max_w", 0.0)))
+	item.rotation = _num(d.get("rot"), 0.0)
+	item.max_width = maxf(0.0, _num(d.get("max_w"), 0.0))
 	item.group_id = str(d.get("gid", ""))
 	item.layer_id = str(d.get("ly", ""))
 	item.fine = d.has("md")
@@ -2163,9 +2168,10 @@ static func from_dict(d: Dictionary) -> NoteText:
 			var rt := str(rd.get("t", ""))
 			if rt.is_empty():
 				continue
+			var rc_s := str(rd.get("c", item.color.to_html(false)))
 			var r_dict := make_style(
-				float(rd.get("sz", item.font_size)),
-				Color.html(str(rd.get("c", item.color.to_html(false)))),
+				clampf(_num(rd.get("sz"), item.font_size), 4.0, 400.0),
+				Color.html(rc_s) if Color.html_is_valid(rc_s) else item.color,
 				bool(rd.get("b", false)),
 				bool(rd.get("i", false)),
 				bool(rd.get("u", false)),

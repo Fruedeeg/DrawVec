@@ -136,11 +136,12 @@ func ask(what: String, several: bool, can_choose_folder: bool) -> void:
 
 
 ## Pictures of the open note
-func ask_inside(what: String, has_selection: bool, has_pages: bool) -> void:
+func ask_inside(what: String, has_selection: bool, has_pages: bool, can_choose_folder := true) -> void:
 	_title.text = "Export as Picture"
 	_what.text = what
 	_inside = true
 	_several = false
+	_can_choose_folder = can_choose_folder
 	if not opts["format"] in ["png", "svg"]:
 		opts["format"] = "png"
 	(_parts["selection"] as Button).visible = has_selection

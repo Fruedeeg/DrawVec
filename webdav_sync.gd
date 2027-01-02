@@ -959,6 +959,9 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 		call_deferred("_on_sync_worker_done", result)
 		return
 
+	var root_final_parts := _split_url(str(root_res.get("final_url", root_url)))
+	if bool(root_final_parts.get("ok", false)):
+		root_decoded_path = _decode_uri_path(str(root_final_parts["path"]))
 	var root_etag := ""
 	var root_entries := _parse_propfind_xml(root_res["body"], root_decoded_path)
 	for ent in root_entries:
@@ -1036,6 +1039,9 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 			result["error"] = "HTTP %d listing '%s'" % [d_code, rel_dir]
 			call_deferred("_on_sync_worker_done", result)
 			return
+		var d_final_parts := _split_url(str(d_res.get("final_url", d_url)))
+		if bool(d_final_parts.get("ok", false)):
+			d_decoded = _decode_uri_path(str(d_final_parts["path"]))
 		var entries := _parse_propfind_xml(d_res["body"], d_decoded)
 		if entries.is_empty():
 			# A folder always lists at least itself. Taking this for an empty one would delete what is here.
@@ -1190,7 +1196,7 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 						new_files_state[rel] = base
 			elif not local_changed and remote_changed:
 				_emit_progress_deferred("Downloading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
-				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime)
+				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime, r_etag, r_size)
 				if bool(dl.get("newer", false)):
 					# Written to here since the sync began. The next one finds both changed and keeps both.
 					if has_b:
@@ -1221,7 +1227,7 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 				if rel.ends_with(".json"):
 					_emit_progress_deferred("Resolving conflict: %s..." % rel.get_file())
 					var tmp_p := l_abs + ".conflict.tmp"
-					var dl_c := _download_file_to_raw(http, root_url, rel, tmp_p)
+					var dl_c := _download_file_to_raw(http, root_url, rel, tmp_p, r_etag, r_size)
 					if bool(dl_c["ok"]):
 						if local_md5.is_empty():
 							local_md5 = FileAccess.get_md5(l_abs)
@@ -1255,6 +1261,15 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 										"remote_etag": str(up_loc["etag"]),
 										"remote_size": l_size
 									}
+								else:
+									errors.append("Upload '%s': %s" % [rel, str(up_loc["error"])])
+									new_files_state[rel] = {
+										"local_mtime": -1,
+										"local_size": -1,
+										"local_md5": str(base.get("local_md5", "")),
+										"remote_etag": str(dl_c["etag"]) if not str(dl_c["etag"]).is_empty() else r_etag,
+										"remote_size": r_size
+									}
 								var up_cf := _upload_file(http, base_url, root_url, folder, conflict_rel, conflict_abs, created_dirs_cache)
 								if bool(up_cf["ok"]):
 									new_files_state[conflict_rel] = {
@@ -1264,11 +1279,17 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 										"remote_etag": str(up_cf["etag"]),
 										"remote_size": NotesManager._get_file_length(conflict_abs)
 									}
+								else:
+									errors.append("Upload '%s': %s" % [conflict_rel, str(up_cf["error"])])
 							else:
 								DirAccess.remove_absolute(tmp_p)
 								errors.append("Could not save conflict copy for '%s'" % rel)
+								if has_b:
+									new_files_state[rel] = base
 					else:
 						errors.append("Conflict fetch '%s': %s" % [rel, str(dl_c["error"])])
+						if has_b:
+							new_files_state[rel] = base
 				else:
 					# Binary asset: if sizes match keep safely, else keep local
 					if l_size == r_size:
@@ -1320,7 +1341,7 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 					new_files_state[rel] = base
 			else:
 				_emit_progress_deferred("Downloading %s (%d/%d)..." % [rel.get_file(), done_idx, total_files])
-				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime)
+				var dl := _download_file(http, root_url, rel, l_abs, rel.ends_with(".json"), l_size, l_mtime, r_etag, r_size)
 				if bool(dl.get("newer", false)):
 					# Written to here since the sync began. The next one finds both changed and keeps both.
 					if has_b:
@@ -1348,7 +1369,9 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 	# 6. Mirror empty notebook folders
 	var new_folders_list: Array = []
 	var folder_set: Dictionary = {}
-	for rd in remote_dirs.keys():
+	var rd_sorted: Array = remote_dirs.keys()
+	rd_sorted.sort_custom(func(a: String, b: String) -> bool: return a.length() > b.length())
+	for rd in rd_sorted:
 		var rds := str(rd)
 		if rds.ends_with("_assets"):
 			continue
@@ -1357,15 +1380,62 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 			if not DirAccess.dir_exists_absolute(abs_d):
 				DirAccess.make_dir_recursive_absolute(abs_d)
 			folder_set[rds] = true
+		elif not local_folders.has(rds) and prev_folders.has(rds):
+			var abs_d := local_sync_root + "/" + rds
+			if DirAccess.dir_exists_absolute(abs_d):
+				folder_set[rds] = true
+			else:
+				var pfx := rds + "/"
+				var has_remote_child := false
+				for rf_k in remote_files.keys():
+					if str(rf_k).begins_with(pfx):
+						has_remote_child = true
+						break
+				if not has_remote_child:
+					for rd_k in remote_dirs.keys():
+						if str(rd_k).begins_with(pfx):
+							has_remote_child = true
+							break
+				var del_d_url := root_url + _encode_rel_path(rds, true)
+				if not has_remote_child:
+					# Deleting takes everything inside along: look again, and only take what is really empty.
+					var look := http.request("PROPFIND", del_d_url, {"Depth": "1", "Content-Type": "application/xml; charset=utf-8"}, PROPFIND_BODY.to_utf8_buffer())
+					var look_parts := _split_url(str(look.get("final_url", del_d_url)))
+					var inside: Array = []
+					if bool(look.get("ok", false)) and int(look.get("code", 0)) in [200, 207] and bool(look_parts.get("ok", false)):
+						inside = _parse_propfind_xml(look["body"], _decode_uri_path(str(look_parts["path"])))
+					has_remote_child = inside.size() != 1 or not bool(inside[0]["is_self"])
+				if has_remote_child:
+					folder_set[rds] = true
+				else:
+					var del_d_res := http.request("DELETE", del_d_url)
+					var d_code := int(del_d_res.get("code", 0))
+					if bool(del_d_res.get("ok", false)) and (d_code == 204 or d_code == 200 or d_code == 404):
+						remote_dirs.erase(rds)
+						result["deleted_remote"] = int(result["deleted_remote"]) + 1
+					else:
+						errors.append("Remote delete folder '%s': HTTP %d" % [rds, d_code])
+						folder_set[rds] = true
 		elif local_folders.has(rds):
 			folder_set[rds] = true
-	for ld in local_folders.keys():
+	var ld_sorted: Array = local_folders.keys()
+	ld_sorted.sort_custom(func(a: String, b: String) -> bool: return a.length() > b.length())
+	for ld in ld_sorted:
 		var lds := str(ld)
 		if lds.ends_with("_assets"):
 			continue
 		if not remote_dirs.has(lds) and not prev_folders.has(lds):
 			var mk := _ensure_remote_dir_chain(http, base_url, folder + "/" + lds, created_dirs_cache)
 			if mk.is_empty():
+				folder_set[lds] = true
+		elif not remote_dirs.has(lds) and prev_folders.has(lds):
+			var abs_d := local_sync_root + "/" + lds
+			if DirAccess.dir_exists_absolute(abs_d) and DirAccess.get_files_at(abs_d).is_empty() and DirAccess.get_directories_at(abs_d).is_empty():
+				if DirAccess.remove_absolute(abs_d) != OK:
+					folder_set[lds] = true
+				else:
+					result["deleted_local"] = int(result["deleted_local"]) + 1
+			else:
 				folder_set[lds] = true
 		else:
 			folder_set[lds] = true
@@ -1404,26 +1474,32 @@ func _run_sync_worker(cfg: Dictionary, nb_root: String, st_path: String, force_f
 		var merged_colors := _merge_folder_colors(local_scoped_colors, remote_colors)
 		var colors_new_here := _meta_hash({}, merged_colors) != _meta_hash({}, local_scoped_colors)
 		var colors_new_there := _meta_hash({}, merged_colors) != _meta_hash({}, remote_colors)
+		var meta_put_ok := true
 		if bool(m_out["local_changed"]) or colors_new_here:
-			local_meta["folder_colors"] = _apply_scoped_notes_meta(local_all_colors, merged_colors, local_folder)
-			local_meta["notes"] = _apply_scoped_notes_meta(local_all_notes_meta, merged_scoped_notes, local_folder)
+			var fresh_meta := _load_local_meta(nb_root)
+			fresh_meta["folder_colors"] = _apply_scoped_notes_meta(fresh_meta.get("folder_colors", {}), merged_colors, local_folder)
+			fresh_meta["notes"] = _apply_scoped_notes_meta(fresh_meta.get("notes", {}), merged_scoped_notes, local_folder)
 			if not DirAccess.dir_exists_absolute(nb_root):
 				DirAccess.make_dir_recursive_absolute(nb_root)
-			NotesManager.atomic_write_text(meta_abs, JSON.stringify(local_meta))
+			NotesManager.atomic_write_text(meta_abs, JSON.stringify(fresh_meta))
 			meta_updated = true
 		if meta_unread:
 			pass                          # writing now would drop what only the server has
-		elif bool(m_out["remote_changed"]) or colors_new_there or (not has_remote_meta and not merged_scoped_notes.is_empty()):
+		elif bool(m_out["remote_changed"]) or colors_new_there or (not has_remote_meta and (not merged_scoped_notes.is_empty() or not merged_colors.is_empty())):
 			var up_body := JSON.stringify({"notes": merged_scoped_notes, "folder_colors": merged_colors}).to_utf8_buffer()
 			var up_m := http.request("PUT", root_url + _encode_segment(".browser_meta.json"), {"Content-Type": "application/json; charset=utf-8"}, up_body)
-			if bool(up_m.get("ok", false)) and (int(up_m.get("code", 0)) == 200 or int(up_m.get("code", 0)) == 201 or int(up_m.get("code", 0)) == 204):
+			var up_code := int(up_m.get("code", 0))
+			if bool(up_m.get("ok", false)) and (up_code == 200 or up_code == 201 or up_code == 204):
 				new_meta_remote_etag = str(up_m.get("etag", ""))
+			else:
+				meta_put_ok = false
+				final_scoped_meta_hash = str(st.get("meta_scoped_hash", ""))
+				errors.append("Upload '.browser_meta.json': %s" % (str(up_m.get("error", "network error")) if not bool(up_m.get("ok", false)) else ("HTTP %d" % up_code)))
 		else:
 			new_meta_remote_etag = remote_meta_etag
-		if not meta_unread:
+		if not meta_unread and meta_put_ok:
 			new_meta_notes_base = merged_scoped_notes.duplicate(true)
 			final_scoped_meta_hash = _meta_hash(merged_scoped_notes, merged_colors)
-
 	# 8. Refresh final root ETag & save state
 	var final_root_etag := root_etag
 	if int(result["uploaded"]) > 0 or int(result["deleted_remote"]) > 0 or meta_updated or errors.is_empty():
@@ -1491,12 +1567,12 @@ static func _is_as_seen(abs_path: String, size: int, mtime: int) -> bool:
 	return NotesManager._get_file_length(abs_path) == size and int(FileAccess.get_modified_time(abs_path)) == mtime
 
 
-func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: String, backup_existing: bool, seen_size: int, seen_mtime: int) -> Dictionary:
+func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: String, backup_existing: bool, seen_size: int, seen_mtime: int, expected_etag: String = "", expected_size: int = -1) -> Dictionary:
 	var base_dir := abs_path.get_base_dir()
 	if not DirAccess.dir_exists_absolute(base_dir):
 		DirAccess.make_dir_recursive_absolute(base_dir)
 	var tmp_p := abs_path + ".sync.tmp"
-	var res := _download_file_to_raw(http, root_url, rel, tmp_p)
+	var res := _download_file_to_raw(http, root_url, rel, tmp_p, expected_etag, expected_size)
 	if not bool(res["ok"]):
 		return res
 	if not _is_as_seen(abs_path, seen_size, seen_mtime):
@@ -1522,7 +1598,7 @@ func _download_file(http: _WebDavHttp, root_url: String, rel: String, abs_path: 
 	return res
 
 
-func _download_file_to_raw(http: _WebDavHttp, root_url: String, rel: String, out_path: String) -> Dictionary:
+func _download_file_to_raw(http: _WebDavHttp, root_url: String, rel: String, out_path: String, expected_etag: String = "", expected_size: int = -1) -> Dictionary:
 	var get_url := root_url + _encode_rel_path(rel, false)
 	var res := http.get_to_file(get_url, out_path)
 	if not bool(res.get("ok", false)):
@@ -1531,7 +1607,12 @@ func _download_file_to_raw(http: _WebDavHttp, root_url: String, rel: String, out
 		return {"ok": false, "error": str(res.get("error", "network error"))}
 	var code := int(res.get("code", 0))
 	if code == 200:
-		return {"ok": true, "etag": str(res.get("etag", ""))}
+		var dl_etag := str(res.get("etag", ""))
+		if bool(res.get("unframed_eof", false)) and expected_size >= 0 and (dl_etag.is_empty() or expected_etag.is_empty() or dl_etag == expected_etag) and NotesManager._get_file_length(out_path) != expected_size:
+			if FileAccess.file_exists(out_path):
+				DirAccess.remove_absolute(out_path)
+			return {"ok": false, "error": "Incomplete response body"}
+		return {"ok": true, "etag": dl_etag}
 	if FileAccess.file_exists(out_path):
 		DirAccess.remove_absolute(out_path)
 	return {"ok": false, "error": "HTTP %d" % code}
@@ -1661,6 +1742,8 @@ class _WebDavHttp extends RefCounted:
 		var deadline := Time.get_ticks_msec() + timeout_ms
 		while Time.get_ticks_msec() < deadline:
 			var connected := _poll_peer()
+			if not connected:
+				return 0
 			var avail := peer.get_available_bytes()
 			if avail > 0:
 				var rd: Array = peer.get_partial_data(mini(avail, STREAM_CHUNK_SIZE))
@@ -1730,6 +1813,8 @@ class _WebDavHttp extends RefCounted:
 				sz_line = sz_line.substr(0, semi).strip_edges()
 			if sz_line.is_empty():
 				continue
+			if not sz_line.is_valid_hex_number(false):
+				return false
 			var chunk_len := sz_line.hex_to_int()
 			if chunk_len < 0:
 				return false
@@ -1746,20 +1831,24 @@ class _WebDavHttp extends RefCounted:
 				return false
 		return false
 
-	func _read_eof_to(sink_file: FileAccess) -> void:
+	func _read_eof_to(sink_file: FileAccess) -> bool:
 		while true:
 			var avail_buf := _rbuf.size() - _rbuf_pos
 			if avail_buf > 0:
 				var part := _rbuf.slice(_rbuf_pos)
 				_rbuf_pos = _rbuf.size()
 				if sink_file != null:
-					sink_file.store_buffer(part)
+					if not sink_file.store_buffer(part):
+						return false
 				else:
 					_body_buf.append_array(part)
 			else:
 				var got := _read_more()
-				if got <= 0:
-					break
+				if got < 0:
+					return false
+				if got == 0:
+					return true
+		return true
 
 	func request(method: String, url: String, headers: Dictionary = {}, body: PackedByteArray = PackedByteArray()) -> Dictionary:
 		return _do_request(method, url, headers, body, "", "", 0)
@@ -1780,7 +1869,8 @@ class _WebDavHttp extends RefCounted:
 		var host: String = sp["host"]
 		var port: int = int(sp["port"])
 		var def_p := 443 if scheme == "https" else 80
-		var origin := "%s://%s" % [scheme, host]
+		var host_disp := host if (host.find(":") == -1 or host.begins_with("[")) else ("[%s]" % host)
+		var origin := "%s://%s" % [scheme, host_disp]
 		if port != def_p:
 			origin += ":%d" % port
 		if loc.begins_with("/"):
@@ -1897,9 +1987,8 @@ class _WebDavHttp extends RefCounted:
 				elif content_len >= 0:
 					body_ok = _read_exact_to(content_len, sink_file)
 				else:
-					_read_eof_to(sink_file)
+					body_ok = _read_eof_to(sink_file)
 					conn_close = true
-
 			if sink_file != null:
 				# On a full disk the file can be cut off without a word until it is closed.
 				var length := sink_file.get_position()
@@ -1923,7 +2012,9 @@ class _WebDavHttp extends RefCounted:
 			return {
 				"ok": true,
 				"code": code,
+				"final_url": url,
 				"etag": etag,
+				"unframed_eof": (not no_body and not is_chunked and content_len < 0),
 				"headers": resp_headers,
 				"body": final_body
 			}

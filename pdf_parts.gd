@@ -159,6 +159,8 @@ static func layers(path: String, page: int, img: Image, draw: Callable, part := 
 			t.resize(img.get_width(), img.get_height(), Image.INTERPOLATE_BILINEAR)
 		t.convert(Image.FORMAT_RGBA8)
 		twins.append(t)
+	if doc.gone:
+		_bury(doc)
 	var from := img
 	if img.get_format() != Image.FORMAT_RGBA8 or img.has_mipmaps():
 		from = img.get_region(Rect2i(Vector2i.ZERO, img.get_size()))

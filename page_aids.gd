@@ -633,7 +633,7 @@ static func _snap_deg(d: float) -> float:
 
 func _is_pen(p: Vector2) -> bool:
 	if IOSBridge.is_available():
-		return IOSBridge.is_pencil_touch_near(c.global_position + p, c.get_viewport_rect().size)
+		return IOSBridge.is_pencil_touch_near(c.glass_global(p), c.get_viewport_rect().size)
 	return Time.get_ticks_msec() - c._android_stylus_hover_msec < 350 and p.distance_to(c._android_stylus_hover_pos) < 72.0
 
 
@@ -647,11 +647,13 @@ func input(ev: InputEvent) -> bool:
 		return false
 	if ev is InputEventScreenTouch:
 		if ev.pressed and not ev.is_canceled():
-			if _held != "" and _touch != -1 and tools.at.has(_held.get_slice("_", 0)) and not _is_button(_held):
-				# A second finger turns it.
-				_touches[ev.index] = ev.position
-				_moved = true
-				return true
+			if _held != "" and _touch != -1:
+				if not _is_pen(ev.position) and tools.at.has(_held.get_slice("_", 0)) and not _is_button(_held):
+					# A second finger turns it.
+					_touches[ev.index] = ev.position
+					_moved = true
+					return true
+				return false
 			if c.active_touches.is_empty() and _grab(ev.position, 26.0, not _is_pen(ev.position)):
 				_touch = ev.index
 				_touches = {ev.index: ev.position}
@@ -875,7 +877,7 @@ func picked() -> Color:
 	if _pick_img == null:
 		return Color.BLACK
 	var k := Vector2(_pick_img.get_size()) / c.get_viewport_rect().size
-	var q := Vector2i(((c.global_position + _pick_at) * k).clamp(Vector2.ZERO, Vector2(_pick_img.get_size()) - Vector2.ONE))
+	var q := Vector2i((c.glass_global(_pick_at) * k).clamp(Vector2.ZERO, Vector2(_pick_img.get_size()) - Vector2.ONE))
 	var col := Color(_pick_img.get_pixelv(q), 1.0)
 	return InkCanvas.dark_unadapt_color(col) if c.dark_mode else col
 

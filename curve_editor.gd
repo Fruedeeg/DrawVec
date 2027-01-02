@@ -93,6 +93,16 @@ func setup(p_pal: Dictionary, p_now: Callable, p_put: Callable, high: float, p_n
 	add_child(_tiles)
 	_fill_tiles()
 	refresh()
+	set_process(live.is_valid() and is_visible_in_tree())
+
+
+func _ready() -> void:
+	set_process(live.is_valid() and is_visible_in_tree())
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_VISIBILITY_CHANGED:
+		set_process(live.is_valid() and is_visible_in_tree())
 
 
 ## Switched off: only the curve itself fades.
@@ -197,6 +207,7 @@ func _to_pad(p: Array) -> Vector2:
 
 func _process(_d: float) -> void:
 	if not live.is_valid() or not is_visible_in_tree():
+		set_process(false)
 		return
 	var x: float = live.call()
 	if x != _seen:

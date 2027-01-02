@@ -474,6 +474,8 @@ func _load_thumb(st: Dictionary, tr: TextureRect) -> void:
 		if img == null or img.is_empty():
 			return
 		img.generate_mipmaps()
+		if _tex.size() >= 256:
+			_tex.clear()
 		_tex[id] = ImageTexture.create_from_image(img)
 	if is_instance_valid(tr):
 		tr.texture = _tex[id]

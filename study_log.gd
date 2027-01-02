@@ -47,6 +47,8 @@ static func save() -> void:
 
 
 static func moved(from: String, to: String) -> void:
+	if from == to:
+		return
 	_load()
 	for d: Dictionary in days.values():
 		for k: String in d.keys():

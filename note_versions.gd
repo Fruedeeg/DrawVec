@@ -139,3 +139,22 @@ static func moved(from: String, to: String) -> void:
 			if w != null:
 				w.store_string(next)
 	_lock.unlock()
+
+
+## Deletes kept versions when a note or folder is permanently removed.
+static func forget(path: String) -> void:
+	var a := ProjectSettings.globalize_path(path)
+	if not DirAccess.dir_exists_absolute(ROOT):
+		return
+	_lock.lock()
+	for d in DirAccess.get_directories_at(ROOT) if not a.ends_with(".json") else PackedStringArray([a.md5_text()]):
+		var here := "%s/%s" % [ROOT, d]
+		if not FileAccess.file_exists(here + "/path.txt"):
+			continue
+		var p := FileAccess.get_file_as_string(here + "/path.txt")
+		if p != a and not p.begins_with(a + "/"):
+			continue
+		for f in DirAccess.get_files_at(here):
+			DirAccess.remove_absolute(here + "/" + f)
+		DirAccess.remove_absolute(here)
+	_lock.unlock()

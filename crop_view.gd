@@ -61,6 +61,7 @@ func _ready() -> void:
 	_bar.visible = true
 	_place()
 	resized.connect(_place)
+	set_process(_task >= 0)
 
 
 var _task := -1
@@ -83,6 +84,7 @@ func _take_whole() -> void:
 	if not _box.is_empty() and _box[0] != null and not (_box[0] as Image).is_empty():
 		_full = ImageTexture.create_from_image(_box[0])
 	_box.clear()
+	set_process(false)
 	queue_redraw()
 
 

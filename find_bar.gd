@@ -58,6 +58,10 @@ func _init() -> void:
 	)
 
 
+func _ready() -> void:
+	set_process(false)
+
+
 func open(canvas: Control, what := "") -> void:
 	if c != null and c != canvas and is_instance_valid(c):
 		_clear()
@@ -73,6 +77,7 @@ func open(canvas: Control, what := "") -> void:
 
 func close() -> void:
 	visible = false
+	set_process(false)
 	_wait.stop()
 	_turn += 1
 	_clear()
@@ -123,6 +128,7 @@ func _search() -> void:
 		if img.is_pdf_page and img.pdf_global_path != "" and is_zero_approx(img.rotation):
 			todo.append([img, img.pdf_global_path, img.pdf_page_index, img.rect.position.y])
 	_busy = not todo.is_empty() and PDFText.can()
+	set_process(_busy)
 	if _busy:
 		if _job >= 0:
 			WorkerThreadPool.wait_for_task_completion(_job)
@@ -161,7 +167,9 @@ static func _in_text(t: NoteText, a: int, b: int) -> Array[Rect2]:
 
 func _process(_d: float) -> void:
 	if not visible or c == null or not is_instance_valid(c):
+		set_process(false)
 		return
+	var still_busy := _busy
 	_lock.lock()
 	var got := _got
 	if not got.is_empty():
@@ -172,6 +180,8 @@ func _process(_d: float) -> void:
 		_show()
 	elif _count.has_meta("busy") != _busy:
 		_show()
+	if not still_busy and got.is_empty():
+		set_process(false)
 
 
 func _show() -> void:

@@ -257,7 +257,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_ESCAPE and _search != "":
 			_reset_search_field()
-			refresh_dialog(false)
+			refresh_dialog(false, false)
 			get_viewport().set_input_as_handled()
 		elif event.keycode == KEY_ESCAPE and on_escape.is_valid() and on_escape.call():
 			get_viewport().set_input_as_handled()
@@ -530,6 +530,8 @@ func _load_meta() -> void:
 	for k in ["layout", "sidebar_hidden", "sort_reverse"]:
 		if parsed.has(k):
 			_meta[k] = parsed[k]
+	if parsed.get("moved") is Dictionary:
+		_meta["moved"] = (parsed["moved"] as Dictionary).duplicate()
 	if parsed.has("last_folder"):
 		_meta["last_folder"] = sanitize_folder_path(str(parsed.get("last_folder", "")))
 	if parsed.has("notes") and typeof(parsed["notes"]) == TYPE_DICTIONARY:
@@ -642,8 +644,15 @@ func mark_note_opened(folder: String, title: String) -> void:
 	entry["last_opened_at"] = Time.get_unix_time_from_system()
 	_meta["notes"][key] = entry
 	_save_meta()
+	if _all_notes_valid:
+		for n in _all_notes_cache:
+			if n["folder"] == folder and n["title"] == title:
+				n["last_opened_at"] = entry["last_opened_at"]
+				if get_sort_mode() == SORT_LAST_OPENED:
+					n["shown_at"] = entry["last_opened_at"]
+				break
 	if visible:
-		refresh_dialog(false)
+		refresh_dialog(false, false)
 
 
 func is_note_pinned(folder: String, title: String) -> bool:
@@ -665,7 +674,12 @@ func toggle_note_pin(folder: String, title: String) -> bool:
 	_meta["notes"][key] = entry
 	_save_meta()
 	_rendered_folder = ""
-	refresh_dialog(false)
+	if _all_notes_valid:
+		for n in _all_notes_cache:
+			if n["folder"] == folder and n["title"] == title:
+				n["pinned"] = next_pinned
+				break
+	refresh_dialog(false, false)
 	return next_pinned
 
 
@@ -678,7 +692,12 @@ func set_note_pin(folder: String, title: String, pinned: bool) -> void:
 	_meta["notes"][key] = entry
 	_save_meta()
 	_rendered_folder = ""
-	refresh_dialog(false)
+	if _all_notes_valid:
+		for n in _all_notes_cache:
+			if n["folder"] == folder and n["title"] == title:
+				n["pinned"] = pinned
+				break
+	refresh_dialog(false, false)
 
 
 func get_sort_mode() -> String:
@@ -690,8 +709,7 @@ func set_sort_mode(mode: String) -> void:
 	_load_meta()
 	_meta["sort_mode"] = mode if mode in SORT_MODES else SORT_CREATED
 	_save_meta()
-	refresh_dialog(false)
-
+	refresh_dialog(false, false)
 
 func is_folder_collapsed(folder_path: String) -> bool:
 	_load_meta()
@@ -857,7 +875,7 @@ func get_notes(folder_path: String) -> Array[String]:
 	return out
 
 
-func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
+func get_notes_in_notebook(nb_name: String, save_if_dirty: bool = true) -> Array[Dictionary]:
 	_load_meta()
 	var res: Array[Dictionary] = []
 	var clean_folder := sanitize_folder_path(nb_name)
@@ -878,14 +896,13 @@ func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
 			continue
 		var full_file := "%s/%s" % [path, f]
 		var title := f.trim_suffix(".json")
-		var key := _note_key(clean_folder, title)
+		var key := "%s/%s" % [clean_folder, sanitize_name(title)]
+		var modified_at := float(FileAccess.get_modified_time(full_file))
 		if not notes_dict.has(key):
-			var mtime := float(FileAccess.get_modified_time(full_file))
-			if mtime <= 0.0:
-				mtime = Time.get_unix_time_from_system()
+			var ts := modified_at if modified_at > 0.0 else Time.get_unix_time_from_system()
 			notes_dict[key] = {
-				"created_at": mtime,
-				"last_opened_at": mtime,
+				"created_at": ts,
+				"last_opened_at": ts,
 				"pinned": false
 			}
 			meta_dirty = true
@@ -893,7 +910,6 @@ func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
 		var created_at := float(entry.get("created_at", 0.0))
 		var last_opened_at := float(entry.get("last_opened_at", created_at))
 		var pinned := bool(entry.get("pinned", false))
-		var modified_at := float(FileAccess.get_modified_time(full_file))
 		res.append({
 			"title": title,
 			"folder": clean_folder,
@@ -906,7 +922,7 @@ func get_notes_in_notebook(nb_name: String) -> Array[Dictionary]:
 			"pinned": pinned
 		})
 
-	if meta_dirty:
+	if meta_dirty and save_if_dirty:
 		_save_meta()
 
 	_sort_notes(res, sort_mode, true)
@@ -1097,14 +1113,20 @@ static func is_note(d: Variant) -> bool:
 static func fit_header(note: Dictionary) -> void:
 	_fit(note, _json_header_plain({}))
 	if note.has("pdf_look"):
-		_fit(note["pdf_look"], {"top": 0.0, "color": "", "pattern": 0, "lines": "", "spacing": 0.0, "thick": 0.0, "room": true, "laid": []})
-		var laid: Array = note["pdf_look"].get("laid", [])
-		if laid.any(func(v: Variant) -> bool: return not v is float):
-			note["pdf_look"].erase("laid")
+		if not (note["pdf_look"] is Dictionary):
+			note.erase("pdf_look")
+		else:
+			_fit(note["pdf_look"], {"top": 0.0, "color": "", "pattern": 0, "lines": "", "spacing": 0.0, "thick": 0.0, "room": true, "laid": []})
+			var laid_raw: Variant = note["pdf_look"].get("laid", [])
+			if not (laid_raw is Array) or (laid_raw as Array).any(func(v: Variant) -> bool: return not (v is float or v is int)):
+				note["pdf_look"].erase("laid")
 	if note.has("layers"):
-		note["layers"] = (note["layers"] as Array).filter(func(l: Variant) -> bool: return l is Dictionary and l.get("id") is String)
-		for l: Dictionary in note["layers"]:
-			_fit(l, {"name": "", "visible": true, "locked": false, "opacity": 1.0, "blend_mode": 0, "clip_below": false})
+		if not (note["layers"] is Array):
+			note.erase("layers")
+		else:
+			note["layers"] = (note["layers"] as Array).filter(func(l: Variant) -> bool: return l is Dictionary and l.get("id") is String)
+			for l: Dictionary in note["layers"]:
+				_fit(l, {"name": "", "visible": true, "locked": false, "opacity": 1.0, "blend_mode": 0, "clip_below": false})
 
 
 static func _fit(note: Dictionary, usual: Dictionary) -> void:
@@ -1122,7 +1144,8 @@ static func _fit(note: Dictionary, usual: Dictionary) -> void:
 
 ## Items that lack what every item has. Returns how many there were.
 static func drop_broken_items(note: Dictionary) -> int:
-	var all: Array = note.get("items", [])
+	var all_v: Variant = note.get("items", [])
+	var all: Array = all_v if all_v is Array else []
 	var good := all.filter(func(it: Variant) -> bool:
 		if not (it is Dictionary and it.get("d") is Dictionary):
 			return false
@@ -1132,12 +1155,14 @@ static func drop_broken_items(note: Dictionary) -> int:
 				d.erase(k)                # an invalid number: the usual value takes its place
 		match it.get("t"):
 			"s":
-				return d.get("pts") is Array and d.get("color") is String and Color.html_is_valid(d["color"])
+				var pts_v: Variant = d.get("pts")
+				return pts_v is Array and d.get("color") is String and Color.html_is_valid(d["color"])
 			"i":
 				for k: String in ["x", "y", "w", "h"]:
-					if not (d.get(k) is float):
+					var v: Variant = d.get(k)
+					if not (v is float or v is int):
 						return false
-				return d.get("rel_path", "") is String
+				return d.get("rel_path", "") is String and (not d.has("png") or d["png"] is String)
 			"t":
 				return true
 		return false
@@ -1197,6 +1222,15 @@ static func has_items(note_path: String) -> bool:
 static func get_note_backup_path(note_path: String) -> String:
 	var gp := ProjectSettings.globalize_path(note_path)
 	return "user://.note_backups/%s.bak.json" % gp.md5_text()
+
+
+static func _remove_note_backups(note_p: String) -> void:
+	var bak := get_note_backup_path(note_p)
+	if FileAccess.file_exists(bak):
+		DirAccess.remove_absolute(bak)
+	var kept := "user://.note_backups/%s.kept.json" % ProjectSettings.globalize_path(note_p).md5_text()
+	if FileAccess.file_exists(kept):
+		DirAccess.remove_absolute(kept)
 
 
 static func atomic_write_text(path: String, content: String, backup_path: String = "") -> bool:
@@ -1268,7 +1302,38 @@ func _prune_trash(max_entries: int = 30) -> void:
 	entries.sort()
 	var remove_cnt := entries.size() - max_entries
 	for i in range(remove_cnt):
-		_remove_dir_recursive(tr + "/" + str(entries[i]))
+		_purge_trash_bucket(tr + "/" + str(entries[i]))
+
+
+# Along with what was kept about them elsewhere, unless there is a new note of that name by now.
+func _purge_trash_bucket(bucket_dir: String) -> void:
+	var origin := FileAccess.get_file_as_string(bucket_dir + "/origin.txt").strip_edges() if FileAccess.file_exists(bucket_dir + "/origin.txt") else ""
+	if origin != "":
+		var was := "%s/%s" % [notebooks_root, origin]
+		if origin.ends_with(".json"):
+			_forget_note(was)
+		else:
+			_forget_notes_in(bucket_dir + "/" + origin.get_file(), was)
+	_remove_dir_recursive(bucket_dir)
+
+
+func _forget_note(was: String) -> void:
+	if FileAccess.file_exists(was):
+		return
+	Versions.forget(was)
+	Handwriting.forget(was)
+	_remove_note_backups(was)
+
+
+func _forget_notes_in(dir: String, was: String) -> void:
+	var d := DirAccess.open(dir)
+	if d == null:
+		return
+	for f in d.get_files():
+		if f.ends_with(".json"):
+			_forget_note(was + "/" + f)
+	for sub in d.get_directories():
+		_forget_notes_in(dir + "/" + sub, was + "/" + sub)
 
 
 func _move_to_trash(abs_path: String, label: String, is_dir: bool) -> bool:
@@ -1525,6 +1590,7 @@ func _rewrite_note_json_metadata(json_path: String, new_folder: String, old_titl
 
 func _migrate_folder_meta_and_previews(old_prefix: String, new_prefix: String) -> void:
 	_load_meta()
+	preload("res://study_log.gd").moved(old_prefix, new_prefix)
 	var notes_dict: Dictionary = _meta["notes"]
 	var old_slash := old_prefix + "/"
 	var moved_notes: Dictionary = {}
@@ -1536,7 +1602,7 @@ func _migrate_folder_meta_and_previews(old_prefix: String, new_prefix: String) -
 			notes_dict.erase(k)
 			var old_note_p := "%s/%s.json" % [notebooks_root, ks]
 			var new_note_p := "%s/%s/%s.json" % [notebooks_root, new_prefix, rest]
-			_relocate_preview(old_note_p, new_note_p)
+			_relocate_preview(old_note_p, new_note_p, false)
 	for nk in moved_notes.keys():
 		notes_dict[nk] = moved_notes[nk]
 
@@ -1546,8 +1612,14 @@ func _migrate_folder_meta_and_previews(old_prefix: String, new_prefix: String) -
 		var pks := str(pk)
 		if pks.begins_with(old_abs_slash):
 			var rest_p := pks.substr(old_abs_slash.length())
-			_relocate_preview(pks, new_abs_slash + rest_p)
-
+			_relocate_preview(pks, new_abs_slash + rest_p, false)
+	for d in [_text_index, _text_index_times, _practice, _practice_times, _links, _hits]:
+		for pk in d.keys():
+			var pks := str(pk)
+			if pks.begins_with(old_abs_slash):
+				d[new_abs_slash + pks.substr(old_abs_slash.length())] = d[pk]
+				d.erase(pk)
+	Handwriting._save_done()
 	var cf: Dictionary = _meta["collapsed_folders"]
 	var moved_cf: Dictionary = {}
 	for k in cf.keys():
@@ -1800,7 +1872,7 @@ func move_notes_bulk(src_folder: String, note_titles: Array, dst_folder: String)
 
 		var old_key := _note_key(src_clean, title_clean)
 		var new_key := _note_key(dst_clean, final_title)
-		_remember_move(old_key, new_key)
+		_remember_move(old_key, new_key, false)
 		if notes_dict.has(old_key):
 			notes_dict[new_key] = notes_dict[old_key]
 			notes_dict.erase(old_key)
@@ -2164,7 +2236,7 @@ const NoteLinks := preload("res://note_links.gd")
 
 
 # Links keep the name a note had. Where it went is remembered, so that they still lead there.
-func _remember_move(old_key: String, new_key: String) -> void:
+func _remember_move(old_key: String, new_key: String, save: bool = true) -> void:
 	if not _meta.get("moved") is Dictionary:
 		_meta["moved"] = {}
 	var moved: Dictionary = _meta["moved"]
@@ -2172,7 +2244,8 @@ func _remember_move(old_key: String, new_key: String) -> void:
 	moved[old_key] = new_key
 	while moved.size() > 2000:
 		moved.erase(moved.keys()[0])
-	_save_meta()
+	if save:
+		_save_meta()
 
 
 ## Where the note of a link is now: [folder, title], or empty if it can't be found.
@@ -2235,9 +2308,9 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 		if notes_dict.has(old_key):
 			notes_dict[new_key] = notes_dict[old_key]
 			notes_dict.erase(old_key)
-			_save_meta()
 
-		_remember_move(old_key, new_key)
+		_remember_move(old_key, new_key, false)
+		_save_meta()
 		_relocate_preview(old_p, new_p)
 		if rewrote_json:
 			_invalidate_note_cache(new_p)
@@ -2245,11 +2318,24 @@ func rename_note(nb_name: String, old_title: String, new_title: String) -> Strin
 		if current_notebook == clean_folder and current_note == old_clean:
 			current_note = new_clean
 		_update_clipboard_for_note_move(clean_folder, old_clean, clean_folder, new_clean)
+		if _all_notes_valid:
+			var updated_cache := false
+			for n in _all_notes_cache:
+				if n["folder"] == clean_folder and n["title"] == old_clean:
+					n["title"] = new_clean
+					n["filename"] = new_clean + ".json"
+					n["path"] = new_p
+					if rewrote_json:
+						n["modified_at"] = float(FileAccess.get_modified_time(new_p))
+					updated_cache = true
+					break
+			if not updated_cache:
+				_all_notes_valid = false
 		note_renamed.emit(clean_folder, old_clean, new_clean)
 		local_files_changed.emit()
-		refresh_dialog(false)
+		refresh_dialog(false, false)
 		return new_clean
-	refresh_dialog(false)
+	refresh_dialog(false, false)
 	return ""
 
 
@@ -2286,6 +2372,11 @@ func _reap_completed_write_tasks() -> void:
 	_write_mutex.unlock()
 	for tid in to_reap:
 		WorkerThreadPool.wait_for_task_completion(tid)
+
+
+func _track_preview_task(tid: int) -> void:
+	_reap_completed_preview_tasks()
+	_preview_task_ids.append(tid)
 
 
 func _reap_completed_preview_tasks() -> void:
@@ -2911,13 +3002,27 @@ func _relocate_note_cache(old_note_p: String, new_note_p: String) -> void:
 				DirAccess.remove_absolute(old_bin)
 
 
-func _relocate_preview(old_note_p: String, new_note_p: String) -> void:
-	Versions.moved(old_note_p, new_note_p)
-	var StudyLog := preload("res://study_log.gd")
-	StudyLog.moved(old_note_p.trim_prefix(notebooks_root + "/").get_basename(), new_note_p.trim_prefix(notebooks_root + "/").get_basename())
+func _relocate_preview(old_note_p: String, new_note_p: String, relocate_study_log: bool = true) -> void:
 	if old_note_p == new_note_p:
 		return
+	Versions.moved(old_note_p, new_note_p)
+	if relocate_study_log:
+		var StudyLog := preload("res://study_log.gd")
+		StudyLog.moved(old_note_p.trim_prefix(notebooks_root + "/").get_basename(), new_note_p.trim_prefix(notebooks_root + "/").get_basename())
 	_relocate_note_cache(old_note_p, new_note_p)
+	Handwriting.moved(old_note_p, new_note_p, relocate_study_log)
+	var old_bak := get_note_backup_path(old_note_p)
+	var new_bak := get_note_backup_path(new_note_p)
+	if FileAccess.file_exists(old_bak):
+		if FileAccess.file_exists(new_bak):
+			DirAccess.remove_absolute(new_bak)
+		if DirAccess.rename_absolute(old_bak, new_bak) != OK:
+			if DirAccess.copy_absolute(old_bak, new_bak) == OK:
+				DirAccess.remove_absolute(old_bak)
+	for d in [_text_index, _text_index_times, _practice, _practice_times, _links, _hits]:
+		if d.has(old_note_p):
+			d[new_note_p] = d[old_note_p]
+			d.erase(old_note_p)
 	if _preview_cache.has(old_note_p):
 		var cached: Dictionary = (_preview_cache[old_note_p] as Dictionary).duplicate()
 		_preview_cache.erase(old_note_p)
@@ -3622,7 +3727,7 @@ func _next_dark() -> void:
 	var stamp := _dark_stamp
 	var entry: Dictionary = _preview_cache[note_p]
 	var place := _dark_preview_place(note_p)
-	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+	_track_preview_task(WorkerThreadPool.add_task(func():
 		var at := maxi(int(FileAccess.get_modified_time(note_p)), int(view.get("ts", 0)))
 		var img: Image = null
 		var f := FileAccess.open(place, FileAccess.READ)
@@ -4156,7 +4261,7 @@ func _set_view(v: String) -> void:
 	_reset_search_field()
 	_clear_multi_selection(true)
 	_close_portrait_sidebar()
-	refresh_dialog(false)
+	refresh_dialog(false, false)
 	_animate_content()
 
 
@@ -4175,9 +4280,10 @@ func _set_search(q: String) -> void:
 	_search = clean
 	_clear_multi_selection(true)
 	_close_portrait_sidebar()
-	if _all_notes_valid and _rendered_folder != "":
-		# The list of notes is there. Looking through the folders again for every letter would only take time.
-		_update_folder_tree_selection()
+	if _rendered_folder != "":
+		if not _all_notes_valid:
+			get_all_notes()
+		_update_tree_highlights()
 		if clean == "" or _text_index.is_empty():
 			_show_found()
 		else:
@@ -4198,17 +4304,17 @@ func _look_in_texts(what: String) -> void:
 	var turns := _hits_turn
 	var texts := _text_index
 	# Who types on only makes it fewer.
+	var words := what.split(" ", false)
 	var among: Array = texts.keys()
-	if _hits_for != "" and what.begins_with(_hits_for) and not _hits.is_empty() and what.count(" ") == _hits_for.count(" "):
-		var last := _hits_for.count(" ")
+	if _hits_for != "" and what.begins_with(_hits_for) and not _hits.is_empty() and words.size() == _hits_for.split(" ", false).size():
+		var last := words.size() - 1
 		among = []
 		for p: String in _hits:
-			if _hits[p][last] >= 0:
+			if last < _hits[p].size() and _hits[p][last] >= 0:
 				among.append(p)
-	var words := what.split(" ", false)
 	var all := texts.keys()
 	texts = texts.duplicate()
-	_preview_task_ids.append(WorkerThreadPool.add_task(func() -> void:
+	_track_preview_task(WorkerThreadPool.add_task(func() -> void:
 		var out := {}
 		for p: String in all:
 			out[p] = PackedInt32Array()
@@ -4254,7 +4360,7 @@ func _open_folder(path: String) -> void:
 	_reset_search_field()
 	_clear_multi_selection(true)
 	_set_selected_folder(path, true)
-	refresh_dialog(false)
+	refresh_dialog(false, false)
 	_animate_content()
 
 
@@ -4271,9 +4377,13 @@ func _animate_content() -> void:
 
 func get_all_notes() -> Array[Dictionary]:
 	if not _all_notes_valid:
+		_load_meta()
+		var before_sz: int = (_meta["notes"] as Dictionary).size()
 		_all_notes_cache.clear()
 		for f in get_all_folders():
-			_all_notes_cache.append_array(get_notes_in_notebook(f))
+			_all_notes_cache.append_array(get_notes_in_notebook(f, false))
+		if (_meta["notes"] as Dictionary).size() != before_sz:
+			_save_meta()
 		_all_notes_valid = true
 	return _all_notes_cache
 
@@ -4413,7 +4523,7 @@ func _open_sort_menu() -> void:
 		if id == "rev":
 			_meta["sort_reverse"] = not is_sort_reversed()
 			_save_meta()
-			refresh_dialog(false)
+			refresh_dialog(false, false)
 		else:
 			set_sort_mode(SORTS[int(id)][0])
 	)
@@ -4492,7 +4602,7 @@ func _read_index(search: bool) -> void:
 		return
 	_text_index_busy = true
 	var with_ink := Handwriting.wanted
-	_preview_task_ids.append(WorkerThreadPool.add_task(func() -> void:
+	_track_preview_task(WorkerThreadPool.add_task(func() -> void:
 		_on_index_read.call_deferred(_read_text_index(with_ink))
 	))
 
@@ -4550,7 +4660,7 @@ func _index_missing_note_texts() -> void:
 	var times := _text_index_times.duplicate()
 	var texts := _text_index.duplicate()
 	var with_ink := Handwriting.wanted
-	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+	_track_preview_task(WorkerThreadPool.add_task(func():
 		var ink_rx := RegEx.create_from_string("\"ink_words\":\\s*\\[(?:\\s*\\{(?:\"(?:[^\"\\\\]|\\\\.)*+\"|[^{}\"])*+\\},?)*+\\s*\\]")
 		var rx := RegEx.create_from_string("\"text\":(\"(?:[^\"\\\\]|\\\\.)*\")")
 		var pdf_rx := RegEx.create_from_string("\"rel_path\":(\"(?:[^\"\\\\]|\\\\.)*\\.pdf\")")
@@ -4599,7 +4709,10 @@ func _on_texts_indexed(found: Dictionary, with_ink: bool) -> void:
 		_text_index_times[k] = found[k][0]
 		_text_index[k] = found[k][1]
 	if visible and _search != "":
-		_rebuild_notes_grid()
+		if _text_index.is_empty():
+			_rebuild_notes_grid()
+		else:
+			_look_in_texts(_search)
 
 
 var _practice_times: Dictionary = {}    # note path -> file time it was read at
@@ -4624,7 +4737,7 @@ func _find_practice() -> void:
 	if todo.is_empty():
 		return
 	_practice_busy = true
-	_preview_task_ids.append(WorkerThreadPool.add_task(func():
+	_track_preview_task(WorkerThreadPool.add_task(func():
 		var found := {}
 		for e: Array in todo:
 			found[e[0]] = [e[1]] + _head_of(e[0])
@@ -4706,7 +4819,7 @@ func look_changed() -> void:
 	_current_card_w = 0.0
 	_smart_box.visible = Tuning.nb_side > 0.5
 	if visible:
-		refresh_dialog(false)
+		refresh_dialog(false, false)
 
 
 # ---- Notes that belong together
@@ -4781,7 +4894,7 @@ func _prompt_new_folder(parent: String) -> void:
 func _on_empty_button() -> void:
 	if _search != "":
 		_reset_search_field()
-		refresh_dialog(false)
+		refresh_dialog(false, false)
 	else:
 		_create_note_now()
 
@@ -6173,7 +6286,7 @@ func _trash_entries() -> Array[Dictionary]:
 func _confirm_empty_trash() -> void:
 	confirm_user("Empty Recently Deleted?", "Everything in it is deleted for good. This cannot be undone.", "Delete All", func():
 		for b in _trash_buckets():
-			_remove_dir_recursive(_trash_root() + "/" + b)
+			_purge_trash_bucket(_trash_root() + "/" + b)
 		refresh_dialog(false)
 	)
 
@@ -6218,14 +6331,15 @@ func _rebuild_trash_list() -> void:
 
 # ---------------------------------------------------------------- Refresh
 
-func refresh_dialog(rebuild_tree: bool = true) -> void:
+func refresh_dialog(rebuild_tree: bool = true, rescan: bool = true) -> void:
 	if folder_tree_box == null or notes_grid == null:
 		return
 	_clear_browser_drag()
 	_load_meta()
 	ensure_notebooks_structure()
 	_read_index(false)
-	_all_notes_valid = false
+	if rescan:
+		_all_notes_valid = false
 	_find_practice()
 	if not DirAccess.dir_exists_absolute(get_folder_dir(selected_manager_notebook)):
 		var all_f := get_all_folders()
@@ -6262,32 +6376,40 @@ func _add_folder_tree_rows(folder_path: String, depth: int) -> void:
 			_add_folder_tree_rows(ch, depth + 1)
 
 
+func _update_tree_highlights() -> void:
+	for row in _folder_rows:
+		if is_instance_valid(row):
+			row.set_selected(_is_folder_view() and row.folder_path == selected_manager_notebook)
+			row.set_multi_selected(_selected_folders.has(row.folder_path))
+	for r in _smart_rows:
+		r.set_selected(_search == "" and _view == r.view)
+
+
 func _update_folder_tree_selection() -> void:
 	var counts := {}
 	var pinned := 0
-	for n in get_all_notes():
+	var ask := 0
+	var any := false
+	var all_notes := get_all_notes()
+	for n in all_notes:
 		counts[n["folder"]] = int(counts.get(n["folder"], 0)) + 1
 		if n["pinned"]:
 			pinned += 1
+		if _practice.has(n["path"]):
+			any = true
+			ask += Practice.count_due(_practice[n["path"]])
 	for row in _folder_rows:
 		if is_instance_valid(row):
 			row.set_selected(_is_folder_view() and row.folder_path == selected_manager_notebook)
 			row.set_multi_selected(_selected_folders.has(row.folder_path))
 			row.set_count(int(counts.get(row.folder_path, 0)))
-	var ask := 0
-	var any := false
-	for n in get_all_notes():
-		if _practice.has(n["path"]):
-			any = true
-			ask += Practice.count_due(_practice[n["path"]])
 	for r in _smart_rows:
 		if r.view == VIEW_PRACTICE:
 			r.visible = any or _view == VIEW_PRACTICE
-	var smart := {VIEW_PRACTICE: ask, VIEW_ALL: get_all_notes().size(), VIEW_RECENT: 0, VIEW_PINNED: pinned, VIEW_TRASH: _trash_entries().size()}
+	var smart := {VIEW_PRACTICE: ask, VIEW_ALL: all_notes.size(), VIEW_RECENT: 0, VIEW_PINNED: pinned, VIEW_TRASH: _trash_entries().size()}
 	for r in _smart_rows:
 		r.set_selected(_search == "" and _view == r.view)
 		r.set_count(smart[r.view])
-
 
 func _update_header(notes: int, subs: int) -> void:
 	for c in _crumbs.get_children():
@@ -6380,7 +6502,6 @@ func _rebuild_notes_grid() -> void:
 	if trash:
 		_rebuild_trash_list()
 	_update_header(notes.size(), subs.size())
-	_update_grid_columns()
 
 	# Anything that changes how a card looks is part of the signature.
 	var sig := PackedStringArray([_view_id(), _get_layout(), get_sort_mode(), str(is_sort_reversed())])
@@ -6400,6 +6521,7 @@ func _rebuild_notes_grid() -> void:
 	_show_empty_state(notes.is_empty() and subs.is_empty() and not (trash and _trash_box.get_child_count() > 0))
 
 	if sig == _rendered_sig and _rendered_folder != "":
+		_update_grid_columns()
 		for i in notes.size():
 			var card: _NoteCard = _card_by_key.get(keys[i], null)
 			if is_instance_valid(card):

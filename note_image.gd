@@ -356,14 +356,24 @@ func to_dict() -> Dictionary:
 	return d
 
 
+static func _num(v: Variant, fallback: float) -> float:
+	return float(v) if (v is float or v is int) else fallback
+
+
+static func _flag(v: Variant, fallback: bool = false) -> bool:
+	return bool(v) if (v is bool or v is int or v is float) else fallback
+
+
 static func read_snap(d: Dictionary) -> Rect2:
 	var k: Variant = d.get("snap")
-	return Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])) if k is Array and k.size() == 4 else Rect2()
+	if not (k is Array and k.size() == 4) or (k as Array).any(func(v: Variant) -> bool: return not (v is float or v is int)):
+		return Rect2()
+	return Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3]))
 
 
 static func read_crop(d: Dictionary) -> Rect2:
 	var k: Variant = d.get("crop")
-	if not k is Array or k.size() != 4:
+	if not (k is Array and k.size() == 4) or (k as Array).any(func(v: Variant) -> bool: return not (v is float or v is int)):
 		return Rect2(0, 0, 1, 1)
 	var r := Rect2(float(k[0]), float(k[1]), float(k[2]), float(k[3])).intersection(Rect2(0, 0, 1, 1))
 	return r if r.size.x > 0.0005 and r.size.y > 0.0005 else Rect2(0, 0, 1, 1)
@@ -371,27 +381,27 @@ static func read_crop(d: Dictionary) -> Rect2:
 
 static func from_dict(d: Dictionary, note_base_dir: String, defer_asset_load: bool = false) -> NoteImage:
 	var item := NoteImage.new()
-	item.rect = Rect2(d["x"], d["y"], d["w"], d["h"])
-	item.rotation = d.get("rot", 0.0)
-	item.rel_path = d.get("rel_path", "")
-	item.is_pdf_page = d.get("is_pdf", false)
-	item.pdf_page_index = int(d.get("page", 0))
+	item.rect = Rect2(_num(d.get("x"), 0.0), _num(d.get("y"), 0.0), _num(d.get("w"), 1.0), _num(d.get("h"), 1.0))
+	item.rotation = _num(d.get("rot"), 0.0)
+	item.rel_path = str(d.get("rel_path", "")) if d.get("rel_path", "") is String else ""
+	item.is_pdf_page = _flag(d.get("is_pdf", false))
+	item.pdf_page_index = int(_num(d.get("page"), 0.0))
 	item.pdf_doc_id = str(d.get("pdf_doc", ""))
 	item.group_id = str(d.get("gid", ""))
 	item.layer_id = str(d.get("ly", ""))
 	item.crop = read_crop(d)
 	item.snap = read_snap(d)
-	item.night_look = int(d.get("night", 0))
-	item.dark_look = clampi(int(d.get("look", 0)), 0, 3) as Look
+	item.night_look = int(_num(d.get("night"), 0.0))
+	item.dark_look = clampi(int(_num(d.get("look"), 0.0)), 0, 3) as Look
 
 	# 1. Load by file reference
 	if item.rel_path != "":
 		var full_path := note_base_dir + "/" + item.rel_path
 		if item.is_pdf_page:
 			var gp := ProjectSettings.globalize_path(full_path)
-			item.pdf_turn = posmod(int(d.get("turn", 0)), 4)
+			item.pdf_turn = posmod(int(_num(d.get("turn"), 0.0)), 4)
 			item.set_pdf_file(gp)
-			item.pdf_base_size = Vector2(float(d.get("pdf_w", 0.0)), float(d.get("pdf_h", 0.0)))
+			item.pdf_base_size = Vector2(_num(d.get("pdf_w"), 0.0), _num(d.get("pdf_h"), 0.0))
 			if item.pdf_base_size == Vector2.ZERO and item.rect.size.x > 0.0 and item.rect.size.y > 0.0:
 				item.pdf_base_size = item.rect.size
 			if FileAccess.file_exists(gp):

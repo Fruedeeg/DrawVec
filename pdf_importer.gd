@@ -414,7 +414,9 @@ static func clear_static_caches() -> void:
 	_docs.clear()
 	_ios_open.clear()
 	_singles.clear()
+	_ios_sizes.clear()
 	_outline_cache.clear()
+	_whole_only.clear()
 	_rx_mutex.lock()
 	_rx_cache.clear()
 	_rx_mutex.unlock()
@@ -528,10 +530,32 @@ static func _ensure_pdf_thumbs_dir() -> String:
 		_pdf_mutex.lock()
 		if not DirAccess.dir_exists_absolute(tdir):
 			DirAccess.make_dir_recursive_absolute(tdir)
-		# Those of earlier versions
+		var cutoff := int(Time.get_unix_time_from_system()) - 90 * 86400
+		var keep: Array[Array] = []
+		var total := 0
 		for f in DirAccess.get_files_at(tdir):
+			if f.begins_with("."):
+				continue
+			var fp := tdir.path_join(f)
 			if f.ends_with(".jpg"):
-				DirAccess.remove_absolute(tdir.path_join(f))
+				DirAccess.remove_absolute(fp)
+				continue
+			var mt := int(FileAccess.get_modified_time(fp))
+			if mt > 0 and mt < cutoff:
+				DirAccess.remove_absolute(fp)
+				continue
+			var fa := FileAccess.open(fp, FileAccess.READ)
+			var sz := fa.get_length() if fa != null else 0
+			total += sz
+			keep.append([mt, sz, fp])
+		const MAX_THUMBS_BYTES := 128 * 1024 * 1024
+		if total > MAX_THUMBS_BYTES:
+			keep.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+			for e in keep:
+				if total <= MAX_THUMBS_BYTES:
+					break
+				DirAccess.remove_absolute(str(e[2]))
+				total -= int(e[1])
 		_thumb_dir_ready = true
 		_pdf_mutex.unlock()
 	return tdir

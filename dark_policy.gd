@@ -555,7 +555,7 @@ static func _pieces(run: PackedInt32Array, colors: PackedColorArray, boxes: Arra
 		if k > 0 and _far(colors[keep[k - 1]], colors[keep[k]]) > 0.002:
 			step.append(_far(colors[keep[k - 1]], colors[keep[k]]))
 	# Only real steps count: the lines of a table are black, black, black, red, and no shape of many colors.
-	return none if kinds.size() < 6 or _middle(step) > (0.3 if tiles else 0.15) else keep
+	return none if kinds.size() < 6 or not step.is_empty() and _middle(step) > (0.3 if tiles else 0.15) else keep
 
 
 static func _key(c: Color) -> Vector3i:

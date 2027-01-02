@@ -488,7 +488,7 @@ static func look_at(path: String, page: int, img: Image) -> void:
 	else:
 		apart = load("res://pdf_parts.gd").of(path, page)
 		if apart != null:
-			out = apart.get("clean", [])
+			out = (apart.get("clean", []) as Array).duplicate()
 		if apart != null and apart.get("full", false) and Array(_tones(img, all, 28)).filter(func(v: float) -> bool: return v < 0.5).size() > 28 * 28 * 0.6:
 			# A dark photo behind everything: what is on it was made for it.
 			out = [[all, WHOLE]]

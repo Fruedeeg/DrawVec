@@ -417,11 +417,7 @@ static func busy() -> bool:
 static func read_another(notes: Array, go_on: Callable, when_done: Callable) -> bool:
 	if _busy or not can():
 		return false
-	if not _done_read:
-		_done_read = true
-		var d: Variant = NotesManager.read_json(FileAccess.get_file_as_bytes(DONE)) if FileAccess.file_exists(DONE) else null
-		if d is Dictionary:
-			_done = d
+	_ensure_done_loaded()
 	for n: Array in notes:
 		if int(_done.get(n[0], -1)) == int(n[1]):
 			continue
@@ -489,3 +485,65 @@ static func set_aside(path: String) -> Variant:
 	if d is Dictionary and int(d.get("m", 0)) == int(FileAccess.get_modified_time(path)):
 		return tidy(d.get("w"))
 	return null
+
+
+static func _ensure_done_loaded() -> void:
+	if not _done_read:
+		_done_read = true
+		var d: Variant = NotesManager.read_json(FileAccess.get_file_as_bytes(DONE)) if FileAccess.file_exists(DONE) else null
+		if d is Dictionary:
+			_done = d
+
+
+static func _save_done() -> void:
+	DirAccess.make_dir_recursive_absolute(FOLDER)
+	NotesManager.atomic_write_text(DONE, JSON.stringify(_done))
+
+
+static func moved(from: String, to: String, save := true) -> void:
+	if from == to:
+		return
+	var src_side := _side(from)
+	if FileAccess.file_exists(src_side):
+		var dst_side := _side(to)
+		if FileAccess.file_exists(dst_side):
+			DirAccess.remove_absolute(dst_side)
+		if DirAccess.rename_absolute(src_side, dst_side) != OK:
+			if DirAccess.copy_absolute(src_side, dst_side) == OK:
+				DirAccess.remove_absolute(src_side)
+	_ensure_done_loaded()
+	var changed := false
+	if _done.has(from):
+		_done[to] = _done[from]
+		_done.erase(from)
+		changed = true
+	elif not from.ends_with(".json"):
+		var pref := from + "/"
+		for k in _done.keys():
+			var ks := str(k)
+			if ks.begins_with(pref):
+				_done[to + "/" + ks.substr(pref.length())] = _done[k]
+				_done.erase(k)
+				changed = true
+	if changed and save:
+		_save_done()
+
+
+static func forget(path: String) -> void:
+	if path.ends_with(".json"):
+		var side := _side(path)
+		if FileAccess.file_exists(side):
+			DirAccess.remove_absolute(side)
+	_ensure_done_loaded()
+	var changed := false
+	if _done.has(path):
+		_done.erase(path)
+		changed = true
+	elif not path.ends_with(".json"):
+		var pref := path + "/"
+		for k in _done.keys():
+			if str(k).begins_with(pref):
+				_done.erase(k)
+				changed = true
+	if changed:
+		_save_done()

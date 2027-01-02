@@ -87,6 +87,8 @@ func _next() -> void:
 			_pages.erase(p)
 			p.view.queue_free()
 	if total > MOST:
+		if not _wanted.is_empty():
+			_c.get_tree().create_timer(0.3).timeout.connect(_next)      # the others may be smaller, or there is room by then
 		return
 	if free == null:
 		free = Page.new()

@@ -853,6 +853,8 @@ static func _svg_tex(key: String, svg: String) -> Texture2D:
 		var img := Image.new()
 		if img.load_svg_from_string(svg, 1.0) != OK:
 			return null
+		if _made.size() >= 256:
+			_made.clear()
 		_made[key] = ImageTexture.create_from_image(img)
 	return _made[key]
 

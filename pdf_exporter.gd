@@ -1490,6 +1490,8 @@ static func _emit_shapes(parts: PackedStringArray, frame: Transform2D, at: Vecto
 			if font.is_valid() and int(g["index"]) > 0:
 				var key := [font, int(g["index"])]
 				if not _outlines.has(key):
+					if _outlines.size() >= 4096:
+						_outlines.clear()
 					_outlines[key] = _outline(ts, font, int(g["font_size"]), int(g["index"]))
 				var path: String = _outlines[key]
 				if path != "":

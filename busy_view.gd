@@ -35,6 +35,7 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	set_process(active or _ring_wanted)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_ring = Control.new()
 	_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE

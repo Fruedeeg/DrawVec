@@ -1060,6 +1060,7 @@ func _ready() -> void:
 	_curve_corner_hold_timer.timeout.connect(_on_curve_corner_hold_timeout)
 	add_child(_curve_corner_hold_timer)
 
+	add_to_group("_ink_canvases")
 	clip_contents = true
 	
 	var is_mobile_os := (OS.get_name() == "iOS" or OS.get_name() == "Android")
@@ -1961,6 +1962,28 @@ func _detach_and_dispose_heavy_arrays() -> void:
 	_dispose_ref_arrays_async(old_st, old_do, old_u, old_r, extras)
 
 
+func _close_unused_pdfs() -> void:
+	var mine: Dictionary = {}
+	for item: NoteImage in images:
+		if item.is_pdf_page and not item.pdf_global_path.is_empty():
+			mine[item.pdf_global_path] = true
+	if mine.is_empty():
+		return
+	var tree := get_tree()
+	if tree != null:
+		for node in tree.get_nodes_in_group("_ink_canvases"):
+			var other := node as InkCanvas
+			if other == null or other == self or other._is_disposed:
+				continue
+			for item: NoteImage in other.images:
+				if item.is_pdf_page and mine.has(item.pdf_global_path):
+					mine.erase(item.pdf_global_path)
+			if mine.is_empty():
+				return
+	for gp: String in mine.keys():
+		PDFImporter.close_doc(gp)
+
+
 func _exit_tree() -> void:
 	if not _suppress_exit_save and not _is_disposed:
 		save_notes()
@@ -1975,6 +1998,7 @@ func _exit_tree() -> void:
 		_pdf_task_ids.clear()
 		_img_task_ids.clear()
 	_detach_and_dispose_heavy_arrays()
+	_close_unused_pdfs()
 	for d_map in [_sel_btn_map, _tf_btn_map, _tm_btn_map]:
 		for bk in d_map.keys():
 			var b: Variant = d_map[bk]
@@ -7195,19 +7219,18 @@ func _process(delta: float) -> void:
 					_pdf_tile_queue.append(item)
 			uploaded_any = true
 
-	# 2. Drain completed deferred non-PDF images (up to 3 per frame)
-	var img_done: Array[Dictionary] = []
+	# 2. Drain completed deferred non-PDF images (at least 1, capped by a 4 ms frame budget)
 	var i_mtx: Mutex = _img_state["mutex"]
-	i_mtx.lock()
-	var i_res_arr: Array = _img_state["results"]
-	var take_img := mini(3, i_res_arr.size())
-	for _i in range(take_img):
-		img_done.append(i_res_arr.pop_front())
-	var cur_img_gen := int(_img_state["gen"])
-	var active_img_w := int(_img_state["active"])
-	i_mtx.unlock()
-
-	for res in img_done:
+	var img_t0 := Time.get_ticks_usec()
+	var img_taken := 0
+	while img_taken < 3:
+		i_mtx.lock()
+		var i_res_arr: Array = _img_state["results"]
+		var res: Dictionary = i_res_arr.pop_front() if not i_res_arr.is_empty() else {}
+		var cur_img_gen := int(_img_state["gen"])
+		i_mtx.unlock()
+		if res.is_empty():
+			break
 		var item: NoteImage = res["item"]
 		if int(res["gen"]) != cur_img_gen:
 			continue
@@ -7217,12 +7240,32 @@ func _process(delta: float) -> void:
 		var im = res.get("img", null)
 		if im is Image and not (im as Image).is_empty():
 			_img_asked.erase(item)
-			item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
+			var same_crop := (res.get("crop", Rect2(0, 0, 1, 1)) as Rect2).is_equal_approx(item.crop)
+			if same_crop:
+				var cim: Image = im
+				if not cim.is_compressed() and not cim.has_mipmaps():
+					cim.generate_mipmaps()
+				var ntex := ImageTexture.create_from_image(cim)
+				var sm = res.get("small", null)
+				if sm is Image:
+					ntex.set_meta("small", sm)
+				item.texture = ntex
+			else:
+				item.texture = NoteImage.make_mipmapped_texture(item.cropped(im as Image))
+			if _stack != null and not _stack.is_main(item):
+				_stack.touch(item_layer_id(item))
+				_stack.soon()
 			uploaded_any = true
+			img_taken += 1
+			if Time.get_ticks_usec() - img_t0 >= 4000:
+				break
 		else:
 			if item.texture == null:
 				item.texture = NoteImage.get_pdf_placeholder_texture()
 			push_warning("Image asset failed to load (kept in note to prevent data loss): %s" % item.rel_path)
+	i_mtx.lock()
+	var active_img_w := int(_img_state["active"])
+	i_mtx.unlock()
 
 	if uploaded_any:
 		var ev_preload_n := clampi(pdf_preload_pages, 0, 4)
@@ -7317,23 +7360,36 @@ func _process(delta: float) -> void:
 		active_img_w = int(_img_state["active"])
 		var ig_id := int(_img_state["gen"])
 		i_mtx.unlock()
+		var crop_rect := iitem.crop
 		var ist := _img_state
 		var itid := WorkerThreadPool.add_task(func():
 			var imtx: Mutex = ist["mutex"]
 			var loaded: Image = null
+			var small_im: Image = null
 			imtx.lock()
 			var live_igen := int(ist["gen"])
 			imtx.unlock()
 			if ig_id == live_igen:
 				loaded = NoteImage.load_file(ipath)
 				if loaded != null and not loaded.is_empty():
+					if crop_rect != Rect2(0, 0, 1, 1):
+						var ls := Vector2(loaded.get_size())
+						var ca := Vector2i((crop_rect.position * ls).round())
+						var cb := Vector2i((crop_rect.end * ls).round())
+						if loaded.is_compressed():
+							loaded.decompress()
+						loaded = loaded.get_region(Rect2i(ca, (cb - ca).max(Vector2i.ONE)))
+						loaded.clear_mipmaps()
 					if not loaded.is_compressed() and not loaded.has_mipmaps():
 						loaded.generate_mipmaps()
+					small_im = PictureLook.small_of(loaded)
 			imtx.lock()
 			if ig_id == int(ist["gen"]):
 				(ist["results"] as Array).append({
 					"item": iitem,
 					"img": loaded,
+					"small": small_im,
+					"crop": crop_rect,
 					"gen": ig_id
 				})
 			ist["active"] = maxi(0, int(ist["active"]) - 1)
@@ -8309,6 +8365,9 @@ func _on_new_note_created(nb_name: String, note_title: String) -> void:
 
 
 func _cancel_live_drawing() -> void:
+	var was_active := live != null or _joined != null or rewet.on or line_active or lasso_active or text_drag_active or screenshot_drag_active or _finger_erase_pending or _stylus_erase_pending
+	var was_hl := live != null and live.is_highlighter
+	_unlend()
 	pen_taps.drop()
 	_cancel_touch_hold()
 	if _hold_shape_timer != null:
@@ -8340,6 +8399,34 @@ func _cancel_live_drawing() -> void:
 	_finger_draw_touch_idx = -1
 	_finger_erase_pending = false
 	_set_raw_input_active(false)
+	if was_active:
+		_sync_live_ink_viewport()
+		if was_hl:
+			_refresh_highlighters()
+		if overlay != null:
+			overlay.queue_redraw()
+
+
+func _cancel_selection_drag() -> void:
+	if selection_drag_mode == 4 or _text_live_reflow_active:
+		_lasso_released(Vector2.INF)
+	_text_live_reflow_active = false
+	if selection_drag_mode != 0:
+		selection_drag_mode = 0
+		selection_drag_handle = -1
+		selection_live_box_world = Rect2()
+		selection_transform = Transform2D.IDENTITY
+		selection_move_offset = Vector2.ZERO
+		selection_scale_factor = Vector2.ONE
+		selection_rot_angle = 0.0
+		selection_orig_strokes_data.clear()
+		selection_orig_images_data.clear()
+		selection_orig_texts_data.clear()
+		_end_selection_live_proxy()
+		_reattach_detached_selected_strokes()
+		_recalculate_selection_bounds()
+	touch_drag_selection = false
+	touch_drag_handle = -1
 
 
 func _cancel_touch_hold() -> void:
@@ -8777,6 +8864,7 @@ func _clear_canvas_for_new_note() -> void:
 	_cancel_live_drawing()
 	_clear_selection()
 	_detach_and_dispose_heavy_arrays()
+	_close_unused_pdfs()
 	images.clear()
 	_lost_items.clear()
 	texts.clear()
@@ -8979,7 +9067,11 @@ func selection_picture() -> Image:
 	vp.add_child(n)
 	add_child(vp)
 	await RenderingServer.frame_post_draw
+	if _is_disposed or not is_instance_valid(vp):
+		return null
 	await RenderingServer.frame_post_draw
+	if _is_disposed or not is_instance_valid(vp):
+		return null
 	var img := vp.get_texture().get_image()
 	vp.queue_free()
 	return img
@@ -9216,7 +9308,7 @@ func save_notes(async_write: bool = false) -> void:
 func open_note(nb_name: String, note_title: String) -> void:
 	if current_notebook == nb_name and current_note == note_title:
 		return
-	save_notes()
+	save_notes(true)
 	current_notebook = nb_name
 	current_note = note_title
 	load_notes()
@@ -9269,6 +9361,31 @@ func load_notes() -> void:
 			parsed_raw = got["note"]
 			_say_later.call_deferred("This note was damaged. This is how it was %s." % got["when"])
 		parsed = parsed_raw
+		if not parsed.has("items") and (parsed.has("strokes") or parsed.has("images") or parsed.has("texts")):
+			var legacy_items: Array = []
+			for idata in parsed.get("images", []) if parsed.get("images") is Array else []:
+				if idata is Dictionary:
+					legacy_items.append({"t": "i", "d": idata})
+			for sdata in parsed.get("strokes", []) if parsed.get("strokes") is Array else []:
+				if sdata is Dictionary:
+					var sd: Dictionary = (sdata as Dictionary).duplicate()
+					if not sd.has("hl") and sd.has("is_highlighter"):
+						sd["hl"] = bool(sd["is_highlighter"])
+					var raw_pts: Variant = sd.get("pts")
+					if raw_pts is Array and not (raw_pts as Array).is_empty() and (raw_pts as Array)[0] is Array:
+						var flat_pts: Array = []
+						for p in (raw_pts as Array):
+							if p is Array and (p as Array).size() >= 3:
+								flat_pts.append_array([p[0], p[1], p[2]])
+						sd["pts"] = flat_pts
+					legacy_items.append({"t": "s", "d": sd})
+			for tdata in parsed.get("texts", []) if parsed.get("texts") is Array else []:
+				if tdata is Dictionary:
+					var td: Dictionary = (tdata as Dictionary).duplicate()
+					if not td.has("size") and td.has("font_size"):
+						td["size"] = td["font_size"]
+					legacy_items.append({"t": "t", "d": td})
+			parsed["items"] = legacy_items
 		NotesManager.fit_header(parsed)
 		if NotesManager.drop_broken_items(parsed) > 0:
 			NotesManager.set_aside(path)
@@ -9281,6 +9398,7 @@ func load_notes() -> void:
 	_cancel_live_drawing()
 	_clear_selection()
 	_detach_and_dispose_heavy_arrays()
+	_close_unused_pdfs()
 	images.clear()
 	_lost_items.clear()
 	texts.clear()
@@ -9507,7 +9625,8 @@ func load_notes() -> void:
 	if (cached_snap if cache_ver == 2 else parsed).get("pdf_look", {}).is_empty():
 		_guess_margin_room()
 	_margins_were = margins.key()
-
+	_pdf_dual_were = pdf_dual_page
+	_pdf_cover_were = pdf_cover_alone
 	var saved_view := notes_manager.get_note_view(current_notebook, current_note)
 	if not saved_view.is_empty():
 		origin = Vector2(float(saved_view.get("x", origin.x)), float(saved_view.get("y", origin.y)))
@@ -9570,19 +9689,27 @@ func load_notes() -> void:
 					vis_pdf[pi].pdf_thumb = ttex
 					vis_pdf[pi].texture = ttex
 
-	# 2. Decode initially visible non-PDF images now, defer off-screen ones to background queue
+	# 2. Stream visible and off-screen non-PDF images asynchronously (keep sync only for hidden export canvases)
 	if not pending_imgs.is_empty():
 		var vis_imgs: Array[Dictionary] = []
 		for entry in pending_imgs:
 			var pitem: NoteImage = entry["item"]
 			if init_view.intersects(pitem.get_bounds()):
-				vis_imgs.append(entry)
+				if _suppress_exit_save:
+					vis_imgs.append(entry)
+				else:
+					pitem.texture = NoteImage.get_pdf_placeholder_texture()
+					vis_imgs.append(entry)
+					_img_asked[pitem] = true
 			else:
 				pitem.texture = NoteImage.get_pdf_placeholder_texture()
 				# With many pictures each is read when it comes near, see _look_after_pictures().
 				if _suppress_exit_save or pending_imgs.size() <= 12 or not NoteImage.small_device():
 					_img_load_queue.append(entry)
 					_img_asked[pitem] = true
+		if not _suppress_exit_save and not vis_imgs.is_empty():
+			_img_load_queue = vis_imgs + _img_load_queue
+			vis_imgs.clear()
 
 		if vis_imgs.size() == 1:
 			var entry: Dictionary = vis_imgs[0]
@@ -10091,12 +10218,21 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			last_pen_time_msec = Time.get_ticks_msec()
 			_cancel_touch_hold()
 			_snap_modifier_touches.clear()
-			if not active_touches.is_empty():
+			var had_finger_draw := _finger_drawing or live != null or live_erasing or lasso_active or line_active or text_drag_active or screenshot_drag_active or vspace_active or _finger_erase_pending or selection_drag_mode != 0 or _lent >= 0
+			if not had_finger_draw and not active_touches.is_empty():
 				for tidx in active_touches.keys():
 					if tidx != e.index:
 						_snap_modifier_touches[tidx] = true
+			if had_finger_draw:
+				_cancel_live_drawing()
+				_cancel_selection_drag()
+			fingers.cancel()
 			active_touches.clear()
 			touch_last_seen.clear()
+			_touch_gesture_start_pos.clear()
+			_touch_gesture_max_fingers = 0
+			_touch_gesture_moved = false
+			single_touch_dragging = false
 			_finger_drawing = false
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
@@ -10110,12 +10246,21 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			last_pen_time_msec = Time.get_ticks_msec()
 			_cancel_touch_hold()
 			_snap_modifier_touches.clear()
-			if not active_touches.is_empty():
+			var had_finger_draw := _finger_drawing or live != null or live_erasing or lasso_active or line_active or text_drag_active or screenshot_drag_active or vspace_active or _finger_erase_pending or selection_drag_mode != 0 or _lent >= 0
+			if not had_finger_draw and not active_touches.is_empty():
 				for tidx in active_touches.keys():
 					if tidx != e.index:
 						_snap_modifier_touches[tidx] = true
+			if had_finger_draw:
+				_cancel_live_drawing()
+				_cancel_selection_drag()
+			fingers.cancel()
 			active_touches.clear()
 			touch_last_seen.clear()
+			_touch_gesture_start_pos.clear()
+			_touch_gesture_max_fingers = 0
+			_touch_gesture_moved = false
+			single_touch_dragging = false
 			_finger_drawing = false
 			_finger_erase_pending = false
 			_finger_gesture_lock = false
@@ -10141,8 +10286,10 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 			return
 
 	if Time.get_ticks_msec() - last_pen_time_msec < palm_rejection_ms:
-		if _finger_drawing or live != null:
+		if _finger_drawing or live != null or live_erasing or lasso_active or line_active or text_drag_active or screenshot_drag_active or vspace_active or _finger_erase_pending or _lent >= 0:
 			_cancel_live_drawing()
+		if selection_drag_mode != 0:
+			_cancel_selection_drag()
 		_cancel_touch_hold()
 		fingers.cancel()
 		active_touches.clear()
@@ -10299,20 +10446,9 @@ func _handle_screen_touch(e: InputEventScreenTouch) -> void:
 				return
 			_stop_pan_inertia(true)
 			_cancel_touch_hold()
-			touch_drag_selection = false
-			touch_drag_handle = -1
-			if selection_drag_mode == 4 or _text_live_reflow_active:
-				_lasso_released(Vector2.INF)   # the shape or text is changed already: keep it, with its undo step
-			_text_live_reflow_active = false
-			if selection_drag_mode != 0:
-				selection_drag_mode = 0
-				selection_drag_handle = -1
-				selection_live_box_world = Rect2()
-				selection_transform = Transform2D.IDENTITY
-				selection_orig_strokes_data.clear()
-				selection_orig_images_data.clear()
-				selection_orig_texts_data.clear()
-				_end_selection_live_proxy()
+			var had_sel_drag := selection_drag_mode != 0
+			_cancel_selection_drag()
+			if had_sel_drag:
 				_refresh()
 			_finger_landed()
 			_begin_pinch()
@@ -10537,11 +10673,13 @@ func _handle_screen_drag(e: InputEventScreenDrag) -> void:
 		_touch_gesture_max_fingers = 0
 		_touch_gesture_moved = false
 		_cancel_touch_hold()
+		_cancel_live_drawing()
+		_cancel_selection_drag()
+		fingers.cancel()
 		active_touches.clear()
 		touch_last_seen.clear()
 		single_touch_dragging = false
-		touch_drag_selection = false
-		touch_drag_handle = -1
+		_finger_gesture_lock = false
 		_stylus_touch_idx = e.index
 		var p0 := e.pressure if e.pressure > 0.0 else (IOSBridge.pencil_pressure if IOSBridge.pencil_active else 0.5)
 		_begin_stylus_touch(start_p, p0)
@@ -10716,15 +10854,7 @@ func _handle_finger_draw_touch(e: InputEventScreenTouch) -> void:
 			_finger_erase_pending = false
 			_finger_gesture_lock = true
 			_cancel_live_drawing()
-			if selection_drag_mode != 0:
-				selection_drag_mode = 0
-				selection_drag_handle = -1
-				selection_live_box_world = Rect2()
-				selection_transform = Transform2D.IDENTITY
-				selection_orig_strokes_data.clear()
-				selection_orig_images_data.clear()
-				selection_orig_texts_data.clear()
-				_end_selection_live_proxy()
+			_cancel_selection_drag()
 			_finger_landed()
 			_begin_pinch()
 			_refresh()
@@ -14199,24 +14329,29 @@ func _commit_text_edit() -> void:
 			if idx != -1:
 				item.color = orig.get("color", item.color)
 				item.font_size = float(orig.get("font_size", item.font_size))
+				item.font_id = str(orig.get("font_id", item.font_id))
 				item.max_width = float(orig.get("max_width", item.max_width))
 				item.set_runs(orig.get("runs", []))
+				var oi := _find_in_order(item)
 				texts.remove_at(idx)
 				draw_order.erase(item)
 				undo_stack.append({
 					"type": "lasso_erase",
 					"strokes": [],
 					"images": [],
-					"texts": [[idx, item]]
+					"texts": [[idx, item]],
+					"order": [[oi, item]] if oi >= 0 else []
 				})
 				redo_stack.clear()
 		else:
 			item.lay_all()
 			var old_runs: Array = orig.get("runs", [])
 			var new_runs := item.state()
+			var old_font := str(orig.get("font_id", item.font_id))
 			var changed :bool = (
 				old_runs.size() != new_runs.size()
 				or item.color != orig.get("color", Color.BLACK)
+				or item.font_id != old_font
 				or not is_equal_approx(item.font_size, float(orig.get("font_size", item.font_size)))
 				or not is_equal_approx(item.max_width, float(orig.get("max_width", item.max_width)))
 			)
@@ -14237,6 +14372,8 @@ func _commit_text_edit() -> void:
 					"new_color": item.color,
 					"old_size": float(orig.get("font_size", item.font_size)),
 					"new_size": item.font_size,
+					"old_font": old_font,
+					"new_font": item.font_id,
 					"old_max_w": float(orig.get("max_width", item.max_width)),
 					"new_max_w": item.max_width
 				})
@@ -14277,6 +14414,8 @@ func _should_partial_erase() -> bool:
 func _begin_erase(screen_p: Vector2) -> int:
 	if layers.size() > 1 and not _check_active_layer_drawable():
 		return 0
+	if _has_selection() or text_pick.has():
+		_clear_selection()
 	_set_raw_input_active(true)
 	live_erasing = true
 	_erase_ops = []
@@ -14930,7 +15069,9 @@ func _cache_selection_original_data() -> void:
 			"grid_cols": s.grid_cols,
 			"grid_row_fracs": s.grid_row_fracs.duplicate(),
 			"grid_col_fracs": s.grid_col_fracs.duplicate(),
-			"grid_line_styles": s.duplicate_grid_line_styles()
+			"grid_line_styles": s.duplicate_grid_line_styles(),
+			"look_m": s.look_m,
+			"look": s.look
 		})
 	selection_orig_images_data.clear()
 	for img in selected_images:
@@ -15413,9 +15554,12 @@ func _handle_lasso_select_press(screen_p: Vector2) -> void:
 				selection_drag_start = wp
 				selection_initial_rect = selection_rect
 				_cache_selection_original_data()
+				var was_cp := sh_idx < sh.shape_control_points.size()
+				if sh.shape_type == "curve" and not was_cp:
+					_detach_selected_strokes_for_edit()
 				_handle_curve_insert_handle_press(sh, sh_idx)
-				if sh.shape_type == "curve" and sh_idx < sh.shape_control_points.size():
-					_start_curve_corner_hold(sh, sh_idx, screen_p)
+				if sh.shape_type == "curve" and selection_drag_handle < sh.shape_control_points.size():
+					_start_curve_corner_hold(sh, selection_drag_handle, screen_p)
 				_update_selection_menu()
 				return
 			if sh.shape_type == "grid":
@@ -15551,7 +15695,7 @@ func _handle_lasso_select_motion(screen_p: Vector2) -> void:
 		if sh.shape_type == "line" or sh.shape_type == "arrow":
 			if sh.shape_type == "arrow" and selection_drag_handle == 3:
 				# The middle: bends the arrow, or makes it straight again.
-				var ends := sh.shape_control_points
+				var ends := sh.shape_control_points if sh.shape_control_points.size() >= 2 else PackedVector2Array([sh.points[0], sh.points[1]])
 				var straight := Geometry2D.get_closest_point_to_segment(wp, ends[0], ends[1]).distance_to(wp) * zoom < 6.0
 				sh.shape_control_points = PackedVector2Array([ends[0], ends[1]]) if straight else PackedVector2Array([ends[0], ends[1], wp])
 				sh.rebuild_shape_geometry(-1.0, false)
@@ -16171,6 +16315,8 @@ func select_same_color_as_selection() -> void:
 	selected_images.clear()
 	selected_texts.clear()
 	for s in strokes:
+		if not is_item_editable(s):
+			continue
 		if s.is_highlighter and not select_highlights:
 			continue
 		if not s.is_highlighter and not select_strokes:
@@ -16179,7 +16325,7 @@ func select_same_color_as_selection() -> void:
 			selected_strokes.append(s)
 	if include_texts:
 		for txt in texts:
-			if _colors_close(txt.color, ref_col):
+			if is_item_editable(txt) and _colors_close(txt.color, ref_col):
 				selected_texts.append(txt)
 	_update_selection_maps()
 	_recalculate_selection_bounds()
@@ -16210,7 +16356,9 @@ func _record_transform_undo() -> void:
 			"grid_cols": s.grid_cols,
 			"grid_row_fracs": s.grid_row_fracs.duplicate(),
 			"grid_col_fracs": s.grid_col_fracs.duplicate(),
-			"grid_line_styles": s.duplicate_grid_line_styles()
+			"grid_line_styles": s.duplicate_grid_line_styles(),
+			"look_m": s.look_m,
+			"look": s.look
 		})
 	var cur_images_data: Array = []
 	for img in selected_images:
@@ -17512,7 +17660,7 @@ func detach_drag_duplicate_payload() -> Dictionary:
 	return _extract_selection_payload(_drag_dup_touch_index)
 
 
-func _snapshot_erase_indices(items: Array, master: Array, clone_fn: Callable) -> Array:
+func _snapshot_erase_indices(items: Array, master: Array, clone_fn: Callable, clone_map: Dictionary = {}) -> Array:
 	var indexed: Array = []
 	if items.is_empty() or master.is_empty():
 		return indexed
@@ -17522,7 +17670,9 @@ func _snapshot_erase_indices(items: Array, master: Array, clone_fn: Callable) ->
 	for it in items:
 		var idx: int = int(pos_map.get(it, -1))
 		if idx != -1:
-			indexed.append([idx, clone_fn.call(it)])
+			var cl: Variant = clone_fn.call(it)
+			clone_map[it] = cl
+			indexed.append([idx, cl])
 	indexed.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
 	for k in range(indexed.size()):
 		indexed[k][0] = int(indexed[k][0]) - k
@@ -17534,14 +17684,22 @@ func detach_drag_move_payload(touch_idx: int = -1) -> Dictionary:
 		return {}
 	_ensure_render_batches()
 	_detach_selected_strokes_for_edit()
-	var erased_strokes := _snapshot_erase_indices(selected_strokes, strokes, _clone_stroke)
-	var erased_imgs := _snapshot_erase_indices(selected_images, images, _clone_image)
-	var erased_texts := _snapshot_erase_indices(selected_texts, texts, _clone_text)
+	var clone_map: Dictionary = {}
+	var erased_strokes := _snapshot_erase_indices(selected_strokes, strokes, _clone_stroke, clone_map)
+	var erased_imgs := _snapshot_erase_indices(selected_images, images, _clone_image, clone_map)
+	var erased_texts := _snapshot_erase_indices(selected_texts, texts, _clone_text, clone_map)
+	var order_pairs: Array = []
+	for orig in clone_map.keys():
+		var oi := _find_in_order(orig)
+		if oi >= 0:
+			order_pairs.append([oi, clone_map[orig]])
+	order_pairs.sort_custom(func(x: Array, y: Array) -> bool: return int(x[0]) < int(y[0]))
 	undo_stack.append({
 		"type": "lasso_erase",
 		"strokes": erased_strokes,
 		"images": erased_imgs,
-		"texts": erased_texts
+		"texts": erased_texts,
+		"order": order_pairs
 	})
 	redo_stack.clear()
 	return _extract_selection_payload(touch_idx)
@@ -17865,7 +18023,9 @@ func _change_selected_arrows_head(new_scale: float, new_style: int, both := -1, 
 			s.arrow_head_style = clampi(new_style, 0, 3) | (s.arrow_head_style & 4)
 		if both >= 0:
 			s.arrow_head_style = s.arrow_head_style & 3 | both * 4
-		var ends := s.shape_control_points
+		if s.shape_control_points.size() < 2 and s.points.size() < 2:
+			continue
+		var ends := s.shape_control_points if s.shape_control_points.size() >= 2 else PackedVector2Array([s.points[0], s.points[1]])
 		if bend == 0:
 			s.shape_control_points = PackedVector2Array([ends[0], ends[1]])
 		elif bend == 1 and ends.size() == 2:
@@ -18159,7 +18319,8 @@ func copy_selection() -> void:
 		"texts": copied_texts,
 		"rect": selection_rect,
 		"paste_count": 0,
-		"source": _note_key()
+		"source": _note_key(),
+		"source_base_dir": _get_note_base_dir()
 	}
 
 ## Writes an image's pixels into THIS note's assets as WebP and makes it a plain image item
@@ -18238,6 +18399,8 @@ func _localize_image(item: NoteImage, source_base_dir: String = "") -> void:
 	item.snap = Rect2()
 	item.rel_path = _get_note_assets_rel_dir() + "/" + fname
 	item.is_pdf_page = false
+	item.pdf_doc_id = ""
+	item.pdf_page_index = 0
 	item.pdf_thumb = null
 	item.pdf_global_path = ""
 	item.pdf_turn = 0
@@ -18267,6 +18430,7 @@ func paste(override_world_center: Variant = null) -> void:
 func paste_selection(override_world_center: Variant = null) -> void:
 	if selection_clipboard.is_empty():
 		return
+	var re_mask := _reattach_detached_selected_strokes()
 
 	var cross_note: bool = selection_clipboard.get("source", "") != _note_key()
 	if str(selection_clipboard.get("last_dest", "")) != _note_key():
@@ -18310,7 +18474,7 @@ func paste_selection(override_world_center: Variant = null) -> void:
 		if not cloned.is_pdf_document_page() and not paste_lid.is_empty():
 			cloned.layer_id = paste_lid
 		if cross_note:
-			_localize_image(cloned)
+			_localize_image(cloned, str(selection_clipboard.get("source_base_dir", "")))
 		cloned.translate(delta)
 		images.append(cloned)
 		draw_order.append(cloned)
@@ -18345,7 +18509,7 @@ func paste_selection(override_world_center: Variant = null) -> void:
 	})
 	redo_stack.clear()
 	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
-		var add_mask := 0
+		var add_mask := re_mask
 		for ns in new_strokes:
 			_append_stroke_to_batches(ns)
 			add_mask |= _stroke_layer_mask(ns)
@@ -18360,6 +18524,7 @@ func duplicate_selection() -> void:
 	if not _has_selection():
 		return
 
+	var re_mask := _reattach_detached_selected_strokes()
 	var offset := Vector2.ONE * Tuning.copy_shift / zoom
 	var new_strokes: Array[Stroke] = []
 	for s in selected_strokes:
@@ -18404,7 +18569,7 @@ func duplicate_selection() -> void:
 	})
 	redo_stack.clear()
 	if new_images.is_empty() and new_texts.is_empty() and not _batches_dirty:
-		var add_mask := 0
+		var add_mask := re_mask
 		for ns in new_strokes:
 			_append_stroke_to_batches(ns)
 			add_mask |= _stroke_layer_mask(ns)
@@ -18906,8 +19071,10 @@ func _every_image() -> Array:
 				for w: Variant in (v as Dictionary).values():
 					if w is NoteImage or w is Dictionary or w is Array:
 						next.append(w)
-			elif v is Array and not (v as Array).is_empty() and (v[0] is NoteImage or v[0] is Dictionary or v[0] is Array):
-				next.append_array(v)
+			elif v is Array:
+				for w: Variant in (v as Array):
+					if w is NoteImage or w is Dictionary or w is Array:
+						next.append(w)
 		todo = next
 		depth += 1
 	return found.keys()
@@ -19631,6 +19798,8 @@ func _layout_pdf_group(pages: Array[NoteImage], start_y: float, center_x: float)
 	if not images.any(func(im: NoteImage) -> bool: return im.is_pdf_document_page() and not im in pages):
 		margins.laid = margins.now_laid()
 		_margins_were = margins.key()
+		_pdf_dual_were = pdf_dual_page
+		_pdf_cover_were = pdf_cover_alone
 	var m := margins.laid
 
 	var heights: Array[float] = []
@@ -19684,6 +19853,8 @@ func set_pdf_margins(left_f: float, right_f: float, bottom_f: float, _reflow_exi
 
 var _margin_turn := 0
 var _margins_were: Array = []            # before the change that is going on, for undo
+var _pdf_dual_were := false
+var _pdf_cover_were := false
 
 
 ## Shows new margins at once. The pages make room once the slider has come to rest.
@@ -19778,6 +19949,7 @@ func set_pdf_dual_page(enabled: bool, reflow_existing: bool = true) -> void:
 	if reflow_existing:
 		reflow_pdf_pages(true)
 	else:
+		_pdf_dual_were = enabled
 		_refresh()
 
 
@@ -19880,6 +20052,10 @@ func reflow_pdf_pages(record_undo: bool = true, only_margins := false) -> void:
 				img_records.append({"image": pg["img"], "old_rect": pg["from"], "new_rect": pg["to"]})
 	var margins_before := _margins_were
 	_margins_were = margins.key()
+	var dual_before := _pdf_dual_were
+	_pdf_dual_were = pdf_dual_page
+	var cover_before := _pdf_cover_were
+	_pdf_cover_were = pdf_cover_alone
 	if img_records.is_empty():
 		mark_content_dirty()
 		_refresh()
@@ -19897,7 +20073,7 @@ func reflow_pdf_pages(record_undo: bool = true, only_margins := false) -> void:
 	origin = (see_page["to"] as Rect2).position + (see - (see_page["from"] as Rect2).position) * float(see_page["k"]) - view_px * 0.5 / maxf(0.001, zoom)
 
 	if record_undo:
-		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved, "margins": [margins_before if margins_before.size() == _margins_were.size() else _margins_were, _margins_were]})
+		undo_stack.append({"type": "pdf_layout", "images": img_records, "moved": moved, "margins": [margins_before if margins_before.size() == _margins_were.size() else _margins_were, _margins_were], "dual": [dual_before, pdf_dual_page], "cover": [cover_before, pdf_cover_alone]})
 		redo_stack.clear()
 	mark_content_dirty()
 	_recalculate_selection_bounds()
@@ -20497,6 +20673,7 @@ func sharpness() -> float:
 
 # Takes `sel_r` of the screen, but shows only `shown` of it.
 func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
+	_screenshot_capturing = true
 	if _ink_rough:
 		# Some ink here is still being built. Ink elsewhere on the page can take its time.
 		_chunk_force_sync = true
@@ -20505,8 +20682,8 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 		_chunk_force_sync = false
 	await _light_pages(Rect2(to_world(sel_r.position), sel_r.size / zoom))
 	if viewport == null or view_px.x <= 1.0 or view_px.y <= 1.0:
+		_screenshot_capturing = false
 		return
-	_screenshot_capturing = true
 	var world_rect := Rect2(to_world(sel_r.position), sel_r.size / zoom)
 	var cap_vp := _screen_part(sel_r, shown)
 	var out_w := cap_vp.size.x
@@ -20524,6 +20701,10 @@ func _capture_and_insert_screenshot(sel_r: Rect2, shown: Rect2) -> void:
 	_screenshot_capturing = false
 	_snap_until = 0
 	if not is_inside_tree() or not is_instance_valid(cap_vp):
+		if is_instance_valid(cap_vp):
+			cap_vp.queue_free()
+		if is_instance_valid(night_vp):
+			night_vp.queue_free()
 		return
 	# It is on the page right away, straight from the graphics card. The picture itself is fetched, made
 	# smaller for far zooms and saved in the background.
@@ -20865,8 +21046,10 @@ func import_pdf_file(pdf_source_path: String) -> void:
 			draw_order.append(item)
 			new_page_items.append(item)
 
-	_layout_pdf_group(new_page_items, start_y, 0.0)
+	if new_page_items.is_empty():
+		return
 
+	_layout_pdf_group(new_page_items, start_y, 0.0)
 	if auto_select_inserted and not pdf_locked:
 		selected_strokes.clear()
 		selected_texts.clear()
@@ -20990,7 +21173,7 @@ func undo() -> void:
 		if text_editor.undo():
 			return
 		_commit_text_edit()
-	if live != null or live_erasing or vspace_active or undo_stack.is_empty():
+	if live != null or live_erasing or vspace_active or lasso_active or selection_drag_mode != 0 or drag_duplicate_active or text_drag_active or screenshot_drag_active or _stylus_erase_pending or _finger_erase_pending or undo_stack.is_empty():
 		return
 	var a: Dictionary = undo_stack.pop_back()
 	var mask := 0
@@ -21033,6 +21216,7 @@ func undo() -> void:
 			var txt: NoteText = a["text"]
 			txt.color = a["old_color"]
 			txt.font_size = a["old_size"]
+			txt.font_id = str(a.get("old_font", txt.font_id))
 			txt.max_width = a.get("old_max_w", txt.max_width)
 			if a.has("old_runs"):
 				txt.go_back_to(a["old_runs"])
@@ -21061,17 +21245,21 @@ func undo() -> void:
 			_clear_selection()
 			need_full_rebuild = true
 		"lasso_erase":
+			var ord_items: Array = a.get("order", [])
+			var has_ord := not ord_items.is_empty()
 			var st_items: Array = a["strokes"]
 			for j in range(st_items.size() - 1, -1, -1):
 				var s: Stroke = st_items[j][1]
 				strokes.insert(st_items[j][0], s)
-				draw_order.append(s)
+				if not has_ord:
+					draw_order.append(s)
 				mask |= _append_stroke_to_batches(s)
 			var img_items: Array = a["images"]
 			for j in range(img_items.size() - 1, -1, -1):
 				var img: NoteImage = img_items[j][1]
 				images.insert(img_items[j][0], img)
-				draw_order.append(img)
+				if not has_ord:
+					draw_order.append(img)
 				if not _batches_dirty:
 					_ordered_images.append(img)
 					_img_lists_stale = true
@@ -21080,10 +21268,15 @@ func undo() -> void:
 			for j in range(txt_items.size() - 1, -1, -1):
 				var txt: NoteText = txt_items[j][1]
 				texts.insert(txt_items[j][0], txt)
-				draw_order.append(txt)
+				if not has_ord:
+					draw_order.append(txt)
 				if not _batches_dirty:
 					_add_entry(txt)
 				mask |= 4
+			if has_ord:
+				for p: Array in ord_items:
+					draw_order.insert(mini(int(p[0]), draw_order.size()), p[1])
+				need_full_rebuild = true
 		"transform":
 			var s_data: Array = a["old_strokes"]
 			for item in s_data:
@@ -21121,6 +21314,11 @@ func undo() -> void:
 						for k_u in gls_u.keys():
 							var v_u: Variant = gls_u[k_u]
 							s.grid_line_styles[str(k_u)] = (v_u as Dictionary).duplicate() if v_u is Dictionary else v_u
+				if item.has("look_m"):
+					s.look_m = item["look_m"]
+				if item.has("look"):
+					s.look = item["look"]
+				s._reset_incremental_bake()
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["old_images"]
@@ -21283,6 +21481,12 @@ func undo() -> void:
 				_move_with_page(m, true)
 			if a.has("margins"):
 				_take_margins(a["margins"][0])
+			if a.has("dual"):
+				pdf_dual_page = bool(a["dual"][0])
+				_pdf_dual_were = pdf_dual_page
+			if a.has("cover"):
+				pdf_cover_alone = bool(a["cover"][0])
+				_pdf_cover_were = pdf_cover_alone
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -21318,7 +21522,7 @@ func redo() -> void:
 	if _is_editing_text():
 		text_editor.redo()
 		return
-	if live != null or live_erasing or vspace_active or redo_stack.is_empty():
+	if live != null or live_erasing or vspace_active or lasso_active or selection_drag_mode != 0 or drag_duplicate_active or text_drag_active or screenshot_drag_active or _stylus_erase_pending or _finger_erase_pending or redo_stack.is_empty():
 		return
 	var a: Dictionary = redo_stack.pop_back()
 	var mask := 0
@@ -21357,6 +21561,7 @@ func redo() -> void:
 			var txt: NoteText = a["text"]
 			txt.color = a["new_color"]
 			txt.font_size = a["new_size"]
+			txt.font_id = str(a.get("new_font", txt.font_id))
 			txt.max_width = a.get("new_max_w", txt.max_width)
 			if a.has("new_runs"):
 				txt.go_back_to(a["new_runs"])
@@ -21442,6 +21647,11 @@ func redo() -> void:
 						for k_u in gls_u.keys():
 							var v_u: Variant = gls_u[k_u]
 							s.grid_line_styles[str(k_u)] = (v_u as Dictionary).duplicate() if v_u is Dictionary else v_u
+				if item.has("look_m"):
+					s.look_m = item["look_m"]
+				if item.has("look"):
+					s.look = item["look"]
+				s._reset_incremental_bake()
 				s.finalize()
 				mask |= _mark_stroke_chunk_dirty(s)
 			var i_data: Array = a["new_images"]
@@ -21605,6 +21815,12 @@ func redo() -> void:
 				_move_with_page(m, false)
 			if a.has("margins"):
 				_take_margins(a["margins"][1])
+			if a.has("dual"):
+				pdf_dual_page = bool(a["dual"][1])
+				_pdf_dual_were = pdf_dual_page
+			if a.has("cover"):
+				pdf_cover_alone = bool(a["cover"][1])
+				_pdf_cover_were = pdf_cover_alone
 			_recalculate_selection_bounds()
 			need_full_rebuild = true
 		"vertical_space":
@@ -21722,7 +21938,7 @@ func _append_merged_stroke_chunks(stroke_list: Array, out_chunks: Array, use_opa
 			s._recalculate_bounds()
 		var est_v := s.cached_tris.size() if not s.cached_tris.is_empty() else maxi(36, s.points.size() * 14)
 
-		var is_glaze := not use_opacity_rgb and s.is_glaze()
+		var is_glaze := not use_opacity_rgb and not s.look.is_empty() and s.is_glaze()
 		var split := chunk_est_verts + est_v > max_verts or is_glaze != glazes
 		if not split and chunk_est_verts >= CHUNK_SPLIT_VERTS:
 			# Keep chunks spatially compact so off-screen ones can be skipped.
@@ -23770,12 +23986,28 @@ func _set_tool(t: Tool) -> void:
 	_lent = -1
 	if _is_editing_text():
 		_commit_text_edit()
+	if drag_duplicate_active:
+		_finish_drag_duplicate()
+	_cancel_selection_drag()
+	if not active_touches.is_empty():
+		if finger_draw_mode:
+			_finger_gesture_lock = true
+		elif screenshot_drag_active:
+			fingers.cancel()
+			active_touches.clear()
+			touch_last_seen.clear()
+			_touch_gesture_start_pos.clear()
+			_touch_gesture_max_fingers = 0
+			_touch_gesture_moved = false
+			single_touch_dragging = false
 	_cancel_live_drawing()
 	_hide_touch_context_menu()
 	#canvas_activated.emit()
 	current_tool = t
 	shot_shares = false
 	shot_reads = false
+	if aids.special == "pick":
+		PageAids.PageEffects.pause(false)
 	aids.special = ""
 	if text_pick.on:
 		text_pick.set_on(false)
