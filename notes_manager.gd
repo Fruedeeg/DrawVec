@@ -2900,12 +2900,24 @@ func _process(_delta: float) -> void:
 		var res_img = res.get("img", null)
 		if res_img is Image and not (res_img as Image).is_empty():
 			var tex := _mipmapped(res_img as Image)
-			_preview_cache[note_p] = {
+			if res["look"] is Array:
+				tex.set_meta("dark", res["look"])
+				tex.remove_meta("small")
+			var was: Dictionary = _preview_cache.get(note_p, {})
+			var entry := {
 				"mtime": int(res.get("mtime", 0)),
 				"tex": tex,
 				"stale": false,
 				"last_used": Time.get_ticks_msec()
 			}
+			var dark_got: Dictionary = res["dark"]
+			if not dark_got.is_empty():
+				var dark_img: Image = dark_got["img"]
+				entry["dark"] = ImageTexture.create_from_image(dark_img) if dark_img != null else null
+				entry["dark_stamp"] = dark_got["stamp"] if dark_got["at"] == entry["mtime"] else 0
+			elif was.get("dark") != null:
+				entry["dark"] = was["dark"]
+			_preview_cache[note_p] = entry
 			_evict_preview_cache_if_needed()
 			if int(res.get("gen", -1)) == cur_gen and _preview_card_map.has(note_p):
 				var card = _preview_card_map[note_p]
@@ -2942,6 +2954,9 @@ func _process(_delta: float) -> void:
 		var force_r := bool(job.get("force", false))
 		var view_ov := _get_note_view_for_path(jpath)
 		var view_ts := int(view_ov.get("ts", 0))
+		var dark_on := dark_pages
+		var dark_p := _dark_preview_place(jpath)
+		var look_p := _look_place(jpath)
 		var ptid := WorkerThreadPool.add_task(func():
 			var out_img: Image = null
 			var note_mtime := int(FileAccess.get_modified_time(jpath)) if FileAccess.file_exists(jpath) else 0
@@ -2960,11 +2975,20 @@ func _process(_delta: float) -> void:
 					out_img = _render_note_preview_image(jpath, PREVIEW_W, PREVIEW_H, view_ov)
 					if out_img != null and not out_img.is_empty():
 						out_img.save_png(cache_gp)
+			# The dark one comes along, so that nothing glares first.
+			var dark_got := {}
+			var dark_list: Variant = null
+			if dark_on and out_img != null and not out_img.is_empty():
+				dark_got = _read_dark_preview(dark_p)
+				if dark_got.get("img") == null:
+					dark_list = _look_of_preview(out_img, look_p)
 			_preview_mutex.lock()
 			_preview_results.append({
 				"note_path": jpath,
 				"mtime": note_mtime,
 				"img": out_img,
+				"dark": dark_got,
+				"look": dark_list,
 				"gen": gen_id
 			})
 			_preview_active_workers = maxi(0, _preview_active_workers - 1)
@@ -3030,7 +3054,7 @@ func _relocate_preview(old_note_p: String, new_note_p: String, relocate_study_lo
 			cached["mtime"] = int(FileAccess.get_modified_time(new_note_p))
 		_preview_cache[new_note_p] = cached
 	var pdir := _previews_dir()
-	_forget_dark_preview(old_note_p)
+	_move_dark_preview(old_note_p, new_note_p)
 	var old_disk := "%s/%s.png" % [pdir, old_note_p.md5_text()]
 	var new_disk := "%s/%s.png" % [pdir, new_note_p.md5_text()]
 	if FileAccess.file_exists(old_disk):
@@ -3198,6 +3222,12 @@ func _render_note_preview_image(note_path: String, w: int, h: int, view_override
 		paper.a = 1.0
 	if not dark.is_empty() and paper.get_luminance() > 0.45:
 		paper = InkCanvas.dark_adapt_color(paper)
+	if not dark.is_empty() and dark["look"].get("tint") is String:
+		# As in InkCanvas._page_tint()
+		var lab := PdfLook.oklab(paper)
+		var own: Dictionary = dark["look"].duplicate()
+		own["tint"] = Color(maxf(0.01, lab.x), lab.y, lab.z)
+		dark = {"look": own, "stamp": PdfTwins.stamp_of(own)}
 	img.fill(paper)
 
 	# Draw subtle background pattern
@@ -3685,7 +3715,12 @@ var _dark_jobs: Array[String] = []
 var _dark_busy := ""
 
 
-func set_dark_look(look: Dictionary, stamp: int) -> void:
+## by_note: the pages take the color of the paper of their note. That of the open note must not count for all others.
+func set_dark_look(look: Dictionary, stamp: int, by_note := false) -> void:
+	if by_note:
+		look = look.duplicate()
+		look["tint"] = "note"
+		stamp = PdfTwins.stamp_of(look)
 	if stamp == _dark_stamp:
 		return
 	_dark_look = look
@@ -3694,17 +3729,19 @@ func set_dark_look(look: Dictionary, stamp: int) -> void:
 		get_tree().call_group("note_previews", "queue_redraw")
 
 
-## The dark preview of a note, or null as long as there is none.
+## The dark preview of a note, or null as long as there is none. One that is out of date stays until the new one is done.
 func dark_preview(note_p: String) -> Texture2D:
 	var entry: Dictionary = _preview_cache.get(note_p, {})
-	if entry.is_empty() or _dark_stamp == 0:
+	if entry.is_empty():
 		return null
+	if _dark_stamp == 0:
+		return entry.get("dark")
 	if entry.get("dark_stamp", 0) == _dark_stamp:
 		return entry["dark"]
 	if note_p != _dark_busy and not _dark_jobs.has(note_p):
 		_dark_jobs.append(note_p)
 		_next_dark.call_deferred()
-	return null
+	return entry.get("dark")
 
 
 # One at a time, and only when the light ones are done.
@@ -3722,39 +3759,78 @@ func _next_dark() -> void:
 		_next_dark.call_deferred()
 		return
 	_dark_busy = note_p
-	var view := _get_note_view_for_path(note_p)
 	var look := _dark_look
 	var stamp := _dark_stamp
 	var entry: Dictionary = _preview_cache[note_p]
 	var place := _dark_preview_place(note_p)
 	_track_preview_task(WorkerThreadPool.add_task(func():
-		var at := maxi(int(FileAccess.get_modified_time(note_p)), int(view.get("ts", 0)))
+		# Such a note shows its first page, wherever it was left.
+		var at := int(FileAccess.get_modified_time(note_p))
 		var img: Image = null
-		var f := FileAccess.open(place, FileAccess.READ)
-		var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
-		if got is Array and got.size() == 3 and got[0] == stamp and got[1] == at:
-			if not got[2].is_empty():
-				img = Image.new()
-				if img.load_webp_from_buffer(got[2]) != OK:
-					img = null
+		var got := _read_dark_preview(place)
+		if not got.is_empty() and got["stamp"] == stamp and got["at"] == at:
+			img = got["img"]
 		else:
-			img = _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H, view, "", {"look": look, "stamp": stamp}) if _has_pdf(note_p) else null
-			f = FileAccess.open(place, FileAccess.WRITE)
-			if f != null:
-				f.store_var([stamp, at, img.save_webp_to_buffer() if img != null else PackedByteArray()])
-				f.close()
-		if img != null:
-			img.generate_mipmaps()
+			var pages := _has_pdf(note_p)
+			img = _render_note_preview_image(note_p, PREVIEW_W, PREVIEW_H, {}, "", {"look": look, "stamp": stamp}) if pages else null
+			if img != null or not pages:       # a page that could not be read this time gets another chance
+				_store_beside(place, [stamp, at, img.save_webp_to_buffer() if img != null else PackedByteArray()])
+			if img != null:
+				img.generate_mipmaps()
 		var tex: ImageTexture = ImageTexture.create_from_image(img) if img != null else null
 		(func():
 			_dark_busy = ""
-			entry["dark"] = tex
-			entry["dark_stamp"] = stamp
+			# The light one may have been made again meanwhile, from a newer note. Then this one only shows until it is looked at once more.
+			var now: Dictionary = _preview_cache.get(note_p, entry)
+			now["dark"] = tex
+			now["dark_stamp"] = stamp if is_same(now, entry) else 0
 			if is_inside_tree():
 				get_tree().call_group("note_previews", "queue_redraw")
 				_next_dark()
 		).call_deferred()
 	))
+
+
+# What is kept of a dark preview: {"stamp": its look, "at": file time of the note, "img": null if there is none for this note}
+static func _read_dark_preview(place: String) -> Dictionary:
+	var f := FileAccess.open(place, FileAccess.READ)
+	var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
+	if not (got is Array and got.size() == 3 and got[0] is int and got[1] is int and got[2] is PackedByteArray):
+		return {}
+	var img: Image = null
+	if not got[2].is_empty():
+		img = Image.new()
+		if img.load_webp_from_buffer(got[2]) != OK or img.is_empty():
+			return {}
+		img.generate_mipmaps()
+	return {"stamp": got[0], "at": got[1], "img": img}
+
+
+# How the light preview turns dark, see picture_look.gd. Finding out takes a while, so it is kept as well.
+static func _look_of_preview(img: Image, place: String) -> Variant:
+	var id := hash([PictureLook.VERSION, img.get_data()])
+	var f := FileAccess.open(place, FileAccess.READ)
+	var got: Variant = f.get_var() if f != null and f.get_length() > 8 else null
+	if got is Array and got.size() == 2 and got[0] is int and got[0] == id and got[1] is Array:
+		return got[1]
+	f = null
+	var before := PictureLook.stops
+	var list := PictureLook.look_at(img)
+	if PictureLook.stops != before:
+		return null                          # the app closes, it was not finished
+	_store_beside(place, [id, list])
+	return list
+
+
+# All or nothing, as the app can be closed at any time.
+static func _store_beside(place: String, what: Variant) -> void:
+	var f := FileAccess.open(place + ".tmp", FileAccess.WRITE)
+	if f == null:
+		return
+	var ok := f.store_var(what)
+	f.close()
+	if not ok or DirAccess.rename_absolute(place + ".tmp", place) != OK:
+		DirAccess.remove_absolute(place + ".tmp")
 
 
 # Whether a note has PDF pages at all. Without any there is nothing to do.
@@ -3766,10 +3842,22 @@ func _dark_preview_place(note_p: String) -> String:
 	return "%s/%s.dark" % [_previews_dir(), note_p.md5_text()]
 
 
+# How its light preview turns dark
+func _look_place(note_p: String) -> String:
+	return "%s/%s.look" % [_previews_dir(), note_p.md5_text()]
+
+
 func _forget_dark_preview(note_p: String) -> void:
-	var place := _dark_preview_place(note_p)
-	if FileAccess.file_exists(place):
-		DirAccess.remove_absolute(place)
+	for place: String in [_dark_preview_place(note_p), _look_place(note_p)]:
+		if FileAccess.file_exists(place):
+			DirAccess.remove_absolute(place)
+
+
+func _move_dark_preview(old_note_p: String, new_note_p: String) -> void:
+	_forget_dark_preview(new_note_p)
+	for p: Array in [[_dark_preview_place(old_note_p), _dark_preview_place(new_note_p)], [_look_place(old_note_p), _look_place(new_note_p)]]:
+		if FileAccess.file_exists(p[0]) and DirAccess.rename_absolute(p[0], p[1]) != OK:
+			DirAccess.remove_absolute(p[0])
 
 
 # ---------------------------------------------------------------- UI Construction

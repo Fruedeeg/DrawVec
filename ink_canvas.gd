@@ -2684,8 +2684,8 @@ func _take_look() -> void:
 	_dark_look["contrast"] = dark_pdf_contrast
 	_dark_stamp = PdfTwins.stamp_of(_dark_look)
 	_look_new = _dark_stamp
-	if notes_manager != null:
-		notes_manager.set_dark_look(_dark_look, _dark_stamp)
+	if notes_manager != null and not _suppress_exit_save:      # hidden ones for exports know nothing about the settings
+		notes_manager.set_dark_look(_dark_look, _dark_stamp, str(pdf_look["tint"]) == "note")
 	if dark_mode and is_inside_tree() and not images.is_empty():
 		_update_pdf_pages()
 

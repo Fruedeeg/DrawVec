@@ -5,11 +5,13 @@ extends RefCounted
 const PdfLook := preload("res://pdf_look.gd")
 const PictureJudge := preload("res://picture_judge.gd")
 const ALL := Rect2(0, 0, 1, 1)
+const VERSION := 1       # of what look_at() finds. A higher one makes the note browser look at its previews again
 const SIDE := 960        # how large a picture gets looked at
 const PAGE := Color(10, 3, 0, 1)       # drawn like a page
 const INK := Color(12, 12, 12, 1)      # drawn like ink
 
 static var _tasks: Array[int] = []     # what is still running in the background
+static var stops := 0                  # how often finish() cut something short
 static var _over := false              # the app closes
 static var _next := 0                  # the frame in which the next one may be read back from the graphics chip
 
@@ -86,6 +88,7 @@ static func in_background(what: Callable) -> void:
 ## Before the app closes
 static func finish() -> void:
 	_over = true
+	stops += 1
 	for t in _tasks:
 		WorkerThreadPool.wait_for_task_completion(t)
 	_tasks.clear()
